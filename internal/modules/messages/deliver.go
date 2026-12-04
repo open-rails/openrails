@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,6 +64,11 @@ var ErrSendFailed = errors.New("customer message send failed")
 // ErrDirectory is a direct send whose contact directory did not answer.
 var ErrDirectory = errors.New("customer directory unavailable")
 
+// ErrNoContact is a direct send to a customer neither the host's directory
+// nor the notifier's own contacts give an email address: held until one
+// does, or the message is MaxWait old.
+var ErrNoContact = errors.New("customer has no email address")
+
 // HeldLate is how old a held notice's fact is when its notices.endpoint item
 // is raised.
 const HeldLate = 24 * time.Hour
@@ -77,8 +83,9 @@ const HeldLate = 24 * time.Hour
 // or a one-time fact MaxWait old (a backlog's, logged). A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination
 // decides, and direct sends none not in livemode. A withdrawal is always
-// handed on. A publication names its recipient and looks up no contact: its
-// receiver holds the customer's.
+// handed on, a customer's erasure's too (withdrawErased). A publication
+// names its recipient and looks up no contact: its receiver holds the
+// customer's.
 //
 // The publisher's failure is classified here: a refusal (notify.ErrInvalid,
 // notify.ErrConflict) cancels the job with notices.refused; an endpoint that
@@ -125,11 +132,16 @@ func heldFor(err error) (string, bool) {
 		return "", false
 	case errors.Is(err, ErrDirectory):
 		return "the customer directory did not answer", true
+	case errors.Is(err, ErrNoContact):
+		return "the customer directory holds no email address for the customer", true
 	}
 	return "the merchant's configuration or OpenRails' database could not be read; the logs name the error", true
 }
 
 func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNoticeFactRow) error {
+	if len(args.Erased) > 0 {
+		return s.withdrawErased(ctx, args, out)
+	}
 	mid := billing.MerchantID(args.MerchantID)
 	q := s.DB.Gen(ctx)
 	fact, err := q.GetNoticeFact(ctx, gen.GetNoticeFactParams{MerchantID: args.MerchantID, ID: args.EventID})
@@ -200,6 +212,68 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	publication.ID, publication.Sequence = id, sequence
 	err = publisher.Publish(notice.WithDelivery(ctx, delivery), []notify.Publication{publication})
 	return s.failed(ctx, args, change, customer, err)
+}
+
+// withdrawErased withdraws at the customer's destination the notices its
+// erasure names (notice.Args.Erased), in batches, each under the sequence of
+// its customer.erased fact: past every change its customer's facts made, so
+// a publication of theirs that arrives later is ignored. A withdrawal of a
+// notice never shown leaves the receiver its fence alone. A batch the
+// destination refuses holds back none of the rest: the notices it named are
+// an item of notices.refused, and the job completes. Direct keeps no notice
+// and ignores them.
+func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen.GetNoticeFactRow) error {
+	mid := billing.MerchantID(args.MerchantID)
+	q := s.DB.Gen(ctx)
+	fact, err := q.GetErasureFact(ctx, gen.GetErasureFactParams{MerchantID: args.MerchantID, ID: args.EventID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	out.EventType, out.RecordedAt = string(billing.HostEventCustomerErased), fact.RecordedAt
+	customer, err := uuid.Parse(fact.CustomerID)
+	if err != nil {
+		return river.JobCancel(fmt.Errorf("erasure %s: customer: %w", args.EventID, err))
+	}
+	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: args.MerchantID, ID: customer})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	delivery := notice.Delivery{EventID: args.EventID, RecordedAt: fact.RecordedAt}
+	if row.Issuer != nil {
+		delivery.Issuer = *row.Issuer
+	}
+	publisher := s.Destinations.Publisher(s.DB, mid, s.Direct())
+	sequence := fact.RecordedAt.UnixMicro()
+	var refused []string
+	var refusal error
+	for keys := range slices.Chunk(args.Erased, notify.MaxMutations) {
+		batch := make([]notify.Withdrawal, len(keys))
+		for i, key := range keys {
+			batch[i] = notify.Withdrawal{RecipientID: customer.String(), ID: notice.ID(mid.UUID(), key), Sequence: sequence}
+		}
+		err := publisher.Withdraw(notice.WithDelivery(ctx, delivery), batch)
+		switch {
+		case err == nil:
+		case errors.Is(err, notify.ErrInvalid) || errors.Is(err, notify.ErrConflict):
+			for _, w := range batch {
+				refused = append(refused, w.ID)
+			}
+			refusal = err
+		default:
+			return s.failed(ctx, args, notice.Change{Kind: out.EventType, Withdrawn: true}, customer, err)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return incidents.RecordNoticeRefused(ctx, s.DB, s.Clock.Now(), incidents.NoticeRefused{
+		CustomerID: customer, EventID: args.EventID, EventType: out.EventType, Notices: refused, Err: refusal})
 }
 
 // failed classifies the publisher's answer to one change (Deliver).
@@ -290,7 +364,7 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 	if s.Email == nil {
 		return skipNoSender, nil
 	}
-	found, err := s.Contacts.Contacts(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
+	found, err := s.Recipients.Recipients(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
 	if err != nil {
 		return "", err
 	}

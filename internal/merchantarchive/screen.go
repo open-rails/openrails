@@ -240,7 +240,7 @@ var customerKeyKinds = map[string]string{
 func operationKey(r row, v string) string {
 	typ := r.text("intent_type")
 	switch typ {
-	case intents.TypeNMIRefund, intents.TypeStripeRefund, intents.TypeCCBillRefund:
+	case intents.TypeRefund:
 		// A refund's key ends in the digest of its caller's key, after the
 		// payment it refunds (intents.RefundIdempotencyKey).
 		payment, err := uuid.Parse(r.jsonText("payload", "original_payment_id"))
@@ -248,14 +248,16 @@ func operationKey(r row, v string) string {
 		if err == nil && strings.HasPrefix(v, prefix) && sha256Hex(v[len(prefix):]) {
 			return prefix
 		}
-	case intents.TypeNMIDeleteSubscription:
-		// A delete's key digests the schedule it deletes
-		// (intents.NMIDeleteIdempotencyKey), perhaps for a destructive action.
-		subscription, _ := uuid.Parse(r.text("subscription_id"))
-		psp, _ := uuid.Parse(r.text("psp_id"))
-		key := intents.NMIDeleteIdempotencyKey(subscription, psp, r.jsonText("payload", "rail_subscription_id"))
-		if action, ok := strings.CutPrefix(v, key); ok && (action == "" || strings.HasPrefix(action, ":action:") && uuidPattern.MatchString(action[len(":action:"):])) {
-			return key[:len(key)-64] + action
+	case intents.TypeProviderCancel:
+		if r.text("rail") == string(models.RailNMI) {
+			// A delete's key digests the schedule it deletes
+			// (intents.NMIDeleteIdempotencyKey), perhaps for a destructive action.
+			subscription, _ := uuid.Parse(r.text("subscription_id"))
+			psp, _ := uuid.Parse(r.text("psp_id"))
+			key := intents.NMIDeleteIdempotencyKey(subscription, psp, r.jsonText("payload", "rail_subscription_id"))
+			if action, ok := strings.CutPrefix(v, key); ok && (action == "" || strings.HasPrefix(action, ":action:") && uuidPattern.MatchString(action[len(":action:"):])) {
+				return key[:len(key)-64] + action
+			}
 		}
 	}
 	customer, _ := uuid.Parse(r.text("customer_id"))
@@ -388,10 +390,21 @@ func (t *tablePlan) inspect(values []*string) error {
 }
 
 // shapeOf is the shape of the row's JSON column: a provider operation's by its
-// type, else its column's, else all text.
+// type and rail (when a unified type's rails carry distinct shapes) or type,
+// else its column's, else all text.
 func (r row) shapeOf(column string) shape {
 	if r.table.Name == "provider_intents" && (column == "payload" || column == "result_evidence") {
-		if s, ok := operationShapes[r.text("intent_type")+"."+column]; ok {
+		typ := r.text("intent_type")
+		rail := r.text("rail")
+		if rail == models.CustodianBasisTheory {
+			rail = models.CustodianPlatform
+		}
+		if rail != "" {
+			if s, ok := operationShapes[typ+"."+rail+"."+column]; ok {
+				return s
+			}
+		}
+		if s, ok := operationShapes[typ+"."+column]; ok {
 			return s
 		}
 		return operationShapes[column]

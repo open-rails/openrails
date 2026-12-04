@@ -75,6 +75,8 @@ func check(f Fact) error {
 		want = shape{"payment", true, true, true}
 	case billing.HostEventDelinquencyGrace, billing.HostEventDelinquencyEntered, billing.HostEventDelinquencyCleared, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted:
 		want = shape{subject: "customer", currency: true}
+	case billing.HostEventCustomerErased:
+		want = shape{subject: "customer"}
 	case billing.HostEventInvoicePaid, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceVoided:
 		// The invoice's total: a usage invoice's is negative when its period
 		// credited more than it charged.

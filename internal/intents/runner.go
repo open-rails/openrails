@@ -271,8 +271,7 @@ func RebillTypes() []string {
 // delete convergence or an operator queues, but a customer's own accepted
 // cancel or the stop a provider's chargeback notice requires.
 func WaitsOnArming(in gen.BillingProviderIntent) bool {
-	_, armed := armedIntentTypes[in.IntentType]
-	return armed && !isAcceptedCustomerCancel(in) && !isChargebackStop(in)
+	return isArmedIntent(in) && !isAcceptedCustomerCancel(in) && !isChargebackStop(in)
 }
 
 // Preview is the runner's gates for intent under the merchant controls c:
@@ -457,6 +456,32 @@ func (r *Runner) newTicker(d time.Duration) clockwork.Ticker {
 // opt in; the marker never bypasses durable-state readback.
 type terminalCommitter interface{ CommitsTerminalOutcome() bool }
 
+// intentTerminalCommitter lets a rail-dispatched handler commit terminal
+// outcomes for some rails while leaving others to the runner.
+type intentTerminalCommitter interface {
+	CommitsTerminalOutcomeFor(gen.BillingProviderIntent) bool
+}
+
+func commitsTerminalOutcome(handler Handler, in gen.BillingProviderIntent) bool {
+	if owner, ok := handler.(intentTerminalCommitter); ok {
+		return owner.CommitsTerminalOutcomeFor(in)
+	}
+	owner, ok := handler.(terminalCommitter)
+	return ok && owner.CommitsTerminalOutcome()
+}
+
+// intentBackoff lets a rail-dispatched handler select per-rail retry backoff.
+type intentBackoff interface {
+	BackoffFor(gen.BillingProviderIntent) time.Duration
+}
+
+func backoffFor(handler Handler, in gen.BillingProviderIntent) time.Duration {
+	if b, ok := handler.(intentBackoff); ok {
+		return b.BackoffFor(in)
+	}
+	return handler.Backoff(in.Attempts)
+}
+
 // apply writes one classified outcome to the ledger, detached from the
 // caller's cancellation. verifying selects how OutcomeAmbiguous is read: still
 // inconclusive (back off by attempts and operation age) or fresh (first verify soon).
@@ -466,7 +491,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 	ctx = r.transitionContext(ctx)
 	now := r.now()
 	terminalOwned := false
-	if owner, ok := handler.(terminalCommitter); ok && owner.CommitsTerminalOutcome() && (outcome.Class == OutcomeSucceeded || outcome.Class == OutcomeTerminal) {
+	if commitsTerminalOutcome(handler, intent) && (outcome.Class == OutcomeSucceeded || outcome.Class == OutcomeTerminal) {
 		expected := StatusSucceeded
 		if outcome.Class == OutcomeTerminal {
 			expected = StatusFailedTerminal
@@ -490,7 +515,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 			err = r.Store.MarkSucceeded(ctx, intent, now, outcome.Evidence)
 		}
 	case OutcomeRetryable:
-		next := now.Add(handler.Backoff(intent.Attempts))
+		next := now.Add(backoffFor(handler, intent))
 		if verifying && (intent.IntentType == "subscription_collection" || intent.IntentType == TypeInvoiceCollection) {
 			submitted, malformed := hasSubmissionEvidence(intent)
 			if !submitted && malformed == nil {
@@ -524,7 +549,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 	case OutcomeAmbiguous:
 		delay := VerifyDelay
 		if verifying {
-			delay = max(handler.Backoff(intent.Attempts), min(now.Sub(submittedAt(handler, intent))/2, DefaultBackoff.Cap))
+			delay = max(backoffFor(handler, intent), min(now.Sub(submittedAt(handler, intent))/2, DefaultBackoff.Cap))
 		}
 		err = r.Store.MarkUnknown(ctx, intent, now.Add(delay), outcome.Reason, outcome.Evidence)
 	case OutcomeTerminal:
@@ -566,7 +591,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 		attemptsNoted.Clear(intent.ID)
 		stats.Succeeded++
 		logEntry.InfoContext(ctx, "intent succeeded", "evidence", outcome.Evidence)
-		keepPayload, keepEvidence := prunePolicyFor(handler)
+		keepPayload, keepEvidence := prunePolicyFor(handler, intent)
 		if err := r.Store.PruneSucceeded(ctx, intent.ID, outcome.Evidence, keepPayload, keepEvidence); err != nil {
 			logEntry.WarnContext(ctx, "intent ledger: prune failed; full durable result retained", logx.Err(err))
 		}
@@ -623,6 +648,12 @@ type prunePolicy interface {
 	PrunePolicy() (keepPayload, keepEvidence bool)
 }
 
+// intentPrunePolicy lets a multi-rail handler choose its prune policy per
+// operation.
+type intentPrunePolicy interface {
+	PrunePolicyFor(gen.BillingProviderIntent) (keepPayload, keepEvidence bool)
+}
+
 // terminalPayloadPruner is implemented by handlers whose live payload contains
 // a short-lived credential that must not remain after terminal classification.
 type terminalPayloadPruner interface {
@@ -631,7 +662,10 @@ type terminalPayloadPruner interface {
 
 // prunePolicyFor resolves the handler's prune policy, defaulting to the
 // aggressive slim (drop payload, slim evidence to the pointer keys).
-func prunePolicyFor(handler Handler) (keepPayload, keepEvidence bool) {
+func prunePolicyFor(handler Handler, in gen.BillingProviderIntent) (keepPayload, keepEvidence bool) {
+	if pp, ok := handler.(intentPrunePolicy); ok {
+		return pp.PrunePolicyFor(in)
+	}
 	if pp, ok := handler.(prunePolicy); ok {
 		return pp.PrunePolicy()
 	}

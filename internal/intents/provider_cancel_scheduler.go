@@ -74,8 +74,7 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	if s == nil || s.db == nil {
 		return fmt.Errorf("intent ledger unavailable for provider cancel scheduling")
 	}
-	intentType, ok := ProviderCancelType(sub)
-	if !ok {
+	if _, ok := ProviderCancelType(sub); !ok {
 		return nil
 	}
 	at := now
@@ -88,35 +87,31 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	}); err != nil {
 		return fmt.Errorf("hold slot for provider stop: %w", err)
 	}
-	switch intentType {
-	case TypeNMIDeleteSubscription:
+	switch {
+	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
 		return s.ScheduleNMIDelete(ctx, sub.CustomerID.String(), sub.ID, at)
-	case TypeCCBillCancelSubscription:
-		return s.enqueue(ctx, sub, TypeCCBillCancelSubscription, CCBillCancelIdempotencyKey(sub.ID),
+	case sub.Rail == models.RailCCBill:
+		return s.enqueue(ctx, sub, TypeProviderCancel, CCBillCancelIdempotencyKey(sub.ID),
 			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID}, now)
 	default:
 		// A resume that never reached Stripe is undone before it is sent.
 		if _, err := s.store.SupersedeBySubject(ctx, TypeStripeResumeSubscription, sub.ID, "a later cancel undoes it"); err != nil {
 			return err
 		}
-		return s.enqueue(ctx, sub, TypeStripeCancelSubscription, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
+		return s.enqueue(ctx, sub, TypeProviderCancel, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
 			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID}, now)
 	}
 }
 
 // ProviderCancelType is the intent ScheduleProviderCancel queues to stop
-// sub's provider schedule: an NMI delete, a CCBill cancel or a Stripe cancel;
-// ok is false when no provider schedule bills it.
+// sub's provider schedule (TypeProviderCancel); ok is false when no provider
+// schedule bills it.
 func ProviderCancelType(sub *models.Subscription) (string, bool) {
-	switch {
-	case sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "":
+	if sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "" {
 		return "", false
-	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
-		return TypeNMIDeleteSubscription, true
-	case sub.Rail == models.RailCCBill:
-		return TypeCCBillCancelSubscription, true
-	case StripeOwned(sub):
-		return TypeStripeCancelSubscription, true
+	}
+	if rails.RemoteDeleteOnTerminalCancel(sub.Rail) || sub.Rail == models.RailCCBill || StripeOwned(sub) {
+		return TypeProviderCancel, true
 	}
 	return "", false
 }
@@ -125,16 +120,17 @@ func ProviderCancelType(sub *models.Subscription) (string, bool) {
 // sub's provider cancel under in ctx; false when no provider schedule bills
 // it.
 func ProviderCancelKey(ctx context.Context, sub *models.Subscription) (string, bool) {
-	t, ok := ProviderCancelType(sub)
-	switch t {
-	case TypeNMIDeleteSubscription:
-		return cancelActionKey(ctx, NMIDeleteIdempotencyKey(sub.ID, sub.PspID, sub.RailSubscriptionID)), ok
-	case TypeCCBillCancelSubscription:
-		return cancelActionKey(ctx, CCBillCancelIdempotencyKey(sub.ID)), ok
-	case TypeStripeCancelSubscription:
-		return cancelActionKey(ctx, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt)), ok
+	if _, ok := ProviderCancelType(sub); !ok {
+		return "", false
 	}
-	return "", false
+	switch {
+	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
+		return cancelActionKey(ctx, NMIDeleteIdempotencyKey(sub.ID, sub.PspID, sub.RailSubscriptionID)), true
+	case sub.Rail == models.RailCCBill:
+		return cancelActionKey(ctx, CCBillCancelIdempotencyKey(sub.ID)), true
+	default:
+		return cancelActionKey(ctx, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt)), true
+	}
 }
 
 // enqueue writes one remote-cancel intent, addressed to the PSP account that
@@ -181,7 +177,7 @@ func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID 
 	_, err = s.store.Enqueue(ctx, EnqueueParams{
 		MerchantID:     sub.MerchantID,
 		Provider:       strings.ToLower(sub.Rail),
-		IntentType:     TypeNMIDeleteSubscription,
+		IntentType:     TypeProviderCancel,
 		SubscriptionID: &subscriptionID,
 		PspID:          sub.PspID,
 		Payload: NMIDeletePayload{

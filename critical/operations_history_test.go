@@ -362,7 +362,7 @@ func TestOperationsHistory(t *testing.T) {
 			return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/v5/customers/"+vaults[0].ID)
 		}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
 			var o observed
-			_ = a.pool.QueryRow(r.Context(), "SELECT id, status, attempts, sent_attempt FROM "+intents+" WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1",
+			_ = a.pool.QueryRow(r.Context(), "SELECT id, status, attempts, sent_attempt FROM "+intents+" WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1",
 				method.ID.UUID().String()).Scan(&o.intent, &o.status, &o.attempts, &o.sent)
 			mu.Lock()
 			seen = append(seen, o)
@@ -387,7 +387,7 @@ func TestOperationsHistory(t *testing.T) {
 		// card's PSP, executed, with NMI's answer.
 		done := writeRecordOf(t, a.world, during.intent)
 		require.Equal(t, "succeeded", done.Status)
-		require.Equal(t, "nmi_vault_delete", done.Kind)
+		require.Equal(t, "method_delete", done.Kind)
 		require.Equal(t, "user", done.Origin, "a customer's own card removal is the customer's")
 		require.NotNil(t, done.Actor)
 		require.NotEmpty(t, *done.Actor)
@@ -493,7 +493,7 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		var intent uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1", method.ID.UUID().String()).Scan(&intent))
+			" WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1", method.ID.UUID().String()).Scan(&intent))
 		state, attempts, sent := intentAttempt(t, a.world, intent)
 		require.Equal(t, "in_flight", state)
 		require.NotNil(t, sent)

@@ -353,7 +353,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			held := nmiDeletes(t, a.world)
-			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID && strings.Contains(*held[0].Reason, trip.ID.String())
+			return heldOn(t, a.world, "provider_cancel", 1) == trip.ID && strings.Contains(*held[0].Reason, trip.ID.String())
 		}, 20*time.Second, 100*time.Millisecond, "the trip holds the queued delete")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
@@ -390,7 +390,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 		// Its window ends half an hour after it is due.
 		window := deleteAt.Add(30 * time.Minute)
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'nmi_delete_subscription'",
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'provider_cancel'",
 			a.alpha.MerchantID().UUID(), window)
 		require.NoError(t, err)
 
@@ -408,7 +408,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
-			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID
+			return heldOn(t, a.world, "provider_cancel", 1) == trip.ID
 		}, 20*time.Second, 100*time.Millisecond, "the trip holds the delete")
 		settleOperations(t, fleet)
 
@@ -416,7 +416,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		a.clock.advanceTo(window.Add(time.Minute))
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
-			ops := opsOf(t, a.world, "nmi_delete_subscription")
+			ops := opsOf(t, a.world, "provider_cancel")
 			return len(ops) == 1 && ops[0].Status == "expired" && ops[0].BlockedBy == nil
 		}, 20*time.Second, 100*time.Millisecond, "the held delete expires at its window")
 		settleOperations(t, fleet)
@@ -430,7 +430,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule), "an expired write is dropped, never run")
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
-		require.Equal(t, "expired", opsOf(t, a.world, "nmi_delete_subscription")[0].Status)
+		require.Equal(t, "expired", opsOf(t, a.world, "provider_cancel")[0].Status)
 	})
 
 	t.Run("OR-J34-S48/a-trip-holds-a-day-whatever-its-windows-and-a-reset-releases-it-at-once", func(t *testing.T) {

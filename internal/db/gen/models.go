@@ -322,6 +322,8 @@ type BillingDestructiveAction struct {
 	FinishedAt         *time.Time
 	CompletionSequence *int64
 	Result             *string
+	// An erasure's: the unmatched import records naming the customer's email when it was admitted, which it scrubs when it runs.
+	ImportRecordIds []uuid.UUID
 }
 
 // What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.
@@ -1268,6 +1270,8 @@ type BillingProviderIntent struct {
 	BoundAt *time.Time
 	// The fencing token of the claim that holds it: every claim, and every recovery of a lapsed one, increments it, and an outcome is written only by the claim whose token it still carries.
 	ClaimToken int32
+	// Whether the operation is an irreversible provider write counted by the destructive-action breaker (intents.IsIrreversibleIntentType).
+	Irreversible bool
 }
 
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.

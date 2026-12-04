@@ -42,12 +42,15 @@ const Attempts = 10
 // Args is one fact's delivery, one per fact: its event id in its merchant's
 // log, whether the merchant's writes were readonly when it was recorded, and
 // whether the fact moved real money then (livemode: false for a fact on a
-// test PSP, as Stripe marks a test event).
+// test PSP, as Stripe marks a test event). A customer's erasure (EventID its
+// customer.erased fact) names in Erased the keys of the notices its
+// customer's facts made, which it withdraws.
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	EventID    string    `json:"event_id"`
 	ReadOnly   bool      `json:"readonly,omitempty"`
 	Livemode   bool      `json:"livemode"`
+	Erased     []string  `json:"erased,omitempty"`
 }
 
 func (Args) Kind() string { return JobKind }
@@ -159,6 +162,19 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 		return Change{}, false
 	}
 	return OneTime(kind, eventID), true
+}
+
+// Told is the change a fact of eventType with data, logged as eventID, makes
+// to the notice it tells: an ongoing notice's (Of), else its own one-time
+// notice; false for a notice's update or resolution that changes none.
+func Told(eventType string, data billing.NotificationData, eventID string) (Change, bool) {
+	if c, ok := Of(eventType, data, eventID); ok {
+		return c, true
+	}
+	if IsNoticeFact(eventType) {
+		return Change{}, false
+	}
+	return OneTime(eventType, eventID), true
 }
 
 // subjectKey is the notice of kind about the subscription or invoice data

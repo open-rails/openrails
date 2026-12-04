@@ -82,7 +82,7 @@ func decodeCollectedTerms(in gen.BillingProviderIntent) (collectedTerms, error) 
 		}
 		minor, err := moneyutil.NativeToRailMinorExact(p.Terms.Currency, p.Terms.Amount)
 		return collectedTerms{in.Rail, p.Terms.Currency, minor, p.Instrument, p.Instrument.RailCustomerRef, payments.NMISaleOrderReference(in.ID, p.E2ERunID), false, false}, err
-	case subscriptions.TypeNMIUpgrade:
+	case subscriptions.TypeTierChange:
 		p, err := subscriptions.DecodeNMIUpgradePayload(in)
 		if err != nil {
 			return collectedTerms{}, err

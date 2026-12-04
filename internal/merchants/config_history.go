@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -198,6 +199,7 @@ func (s *Service) recordDocuments(ctx context.Context, tx pgx.Tx, id billing.Mer
 	slices.Sort(names)
 	var entries []history.Entry
 	follow := SettingsFollowArgs{MerchantID: id.UUID(), ChangedAt: p.At.UTC()}
+	notifications := false
 	for _, name := range slices.Compact(names) {
 		objectType, objectID := configObject(id, name)
 		rec, known := recorded[name]
@@ -255,16 +257,27 @@ func (s *Service) recordDocuments(ctx context.Context, tx pgx.Tx, id billing.Mer
 			fieldsAfter[field] = canonical(v)
 		}
 		follow.note(name, rec.fields, fieldsAfter, !known)
+		// A new document has no contacts kept against it yet.
+		notifications = notifications || known && name == merchantdocs.MerchantDoc && !bytes.Equal(rec.fields["notifications"], fieldsAfter["notifications"])
 		recorded[name] = &recordedDocument{revision: cur.Revision, fields: fieldsAfter}
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	if err := history.Record(ctx, q, id.UUID(), p, entries...); err != nil || follow.empty() {
+	if err := history.Record(ctx, q, id.UUID(), p, entries...); err != nil {
 		return err
 	}
-	if s.jobs == nil {
+	if (notifications || !follow.empty()) && s.jobs == nil {
 		return errors.New("merchants: a settings change's follow-up has no job queue")
+	}
+	if notifications {
+		forget := &river.InsertOpts{ScheduledAt: s.now().Add(ContactsForgetDelay)}
+		if _, err := s.jobs.InsertRiverJobTx(ctx, tx, ContactsForgetArgs{MerchantID: id.UUID()}, forget); err != nil {
+			return err
+		}
+	}
+	if follow.empty() {
+		return nil
 	}
 	at, err := q.ConfigurationClock(ctx)
 	if err != nil {

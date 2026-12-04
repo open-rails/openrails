@@ -243,7 +243,7 @@ func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subsc
 		Within: func(ctx context.Context, tx pgx.Tx, resumed *models.Subscription, canceledAt time.Time) error {
 			store := intents.NewStore(r.State.DB.NewWithPgxTx(tx))
 			// A cancel that never reached Stripe is undone before it is sent.
-			if _, err := store.SupersedeBySubject(ctx, intents.TypeStripeCancelSubscription, resumed.ID, "a later resume undoes it"); err != nil {
+			if _, err := store.SupersedeBySubject(ctx, intents.TypeProviderCancel, resumed.ID, "a later resume undoes it"); err != nil {
 				return err
 			}
 			row, err := store.Enqueue(ctx, intents.EnqueueParams{
@@ -318,7 +318,7 @@ func resumeNMI(ctx context.Context, r *httprequest.Request, sub *models.Subscrip
 			if underway {
 				return subscriptions.ErrNotResumable
 			}
-			if _, err := intents.NewStore(d).SupersedeBySubject(ctx, intents.TypeNMIDeleteSubscription, locked.ID, "cancellation undone (resume) for customer "+locked.CustomerID.String()); err != nil {
+			if _, err := intents.NewStore(d).SupersedeBySubject(ctx, intents.TypeProviderCancel, locked.ID, "cancellation undone (resume) for customer "+locked.CustomerID.String()); err != nil {
 				return fmt.Errorf("supersede the deferred NMI delete: %w", err)
 			}
 			locked.DeletionScheduledAt = nil

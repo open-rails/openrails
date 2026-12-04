@@ -29,7 +29,7 @@ func TestRefundSendFence(t *testing.T) {
 		refund, err := a.alpha.Payments().Refund(t.Context(), "held", charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, refund.Status)
-		operation := operationOf(t, a.world, intents.TypeNMIRefund, charge.ID)
+		operation := operationOf(t, a.world, intents.TypeRefund, charge.ID)
 
 		// NMI now reads the test account as live: when writes open, the
 		// posture gate holds the refund instead.

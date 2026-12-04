@@ -63,7 +63,7 @@
 // one charge, whole: a sale held for refund (its payment names the
 // subscription, SaleSubscriptionKey) or a staff refund of a one-charge
 // subscription. Any other is ErrRefundUnsupported (400 refund_unsupported),
-// refunded in CCBill's admin. The refund is a durable intent (ccbill_refund):
+// refunded in CCBill's admin. The refund is a durable intent (refund, rail=ccbill):
 // a status read must show the one sale (no rebill, refund, void or
 // chargeback), then refundTransaction, then a status read confirms the refund
 // and cancel. Only 1 is success and only a documented refusal code a refusal;

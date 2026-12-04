@@ -389,7 +389,7 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 		if err != nil {
 			return err
 		}
-		canceling, err := pending(intents.TypeStripeCancelSubscription)
+		canceling, err := pending(intents.TypeProviderCancel)
 		if err != nil {
 			return err
 		}

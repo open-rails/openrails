@@ -31,6 +31,9 @@ const (
 	HoldBreaker = "hold.breaker"
 	// HoldErasures: the merchant's contact erasures passed their budget.
 	HoldErasures = "hold.erasures"
+	// ErasuresHeld: a contact erasure has waited a day for the customer
+	// directory, which did not answer it (an item named by the erasure).
+	ErasuresHeld = "erasures.held"
 	// HoldPSPCredentials: work waits for a PSP's credentials.
 	HoldPSPCredentials = "hold.psp_credentials"
 	// PSPUnavailable: a PSP has not answered for an hour.
@@ -164,6 +167,8 @@ var registry = []Type{
 		Fix: operator + "review the destructive actions that tripped it; it ends a day after the trip, or when another authorized person resolves it. The deployment's: its operator."},
 	{Name: HoldErasures, Label: "Contact erasures over their budget wait", Severity: High, Resolver: ByPerson, Hold: HoldsErasures,
 		Fix: operator + "review the waiting contact erasures; a person other than the one whose erasure opened it, holding merchant:customer:manage, resolves it, and they run."},
+	{Name: ErasuresHeld, Label: "Contact erasures wait for the customer directory", Severity: High, Resolver: ByRecovery,
+		Fix: operator + "restore the customer directory the host reads (its directory service or AuthKit); each erasure an item names is tried again every ten minutes, and its item clears when it runs."},
 	{Name: HoldPSPCredentials, Label: "Work waits for a PSP's credentials", Severity: High, Resolver: ByCondition, Hold: HoldsPSP,
 		Fix: operator + "update the PSP's credentials; the waiting work then runs in order."},
 	{Name: PSPUnavailable, Label: "PSP not answering", Severity: High, Resolver: ByCondition, Hold: HoldsPSP,

@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -30,7 +29,6 @@ type Deps struct {
 	RailConfigsFn   func() railresolve.Source
 	StripeClients   *stripeapi.Factory
 	StripeClientsFn func() *stripeapi.Factory
-	DispatcherFn    func() *webhooks.WebhookDispatcher
 	Log             *slog.Logger
 }
 
@@ -62,13 +60,6 @@ func (r *Rail) railConfigs() railresolve.Source {
 	return r.deps.RailConfigsFn()
 }
 
-func (r *Rail) dispatcher() *webhooks.WebhookDispatcher {
-	if r == nil || r.deps.DispatcherFn == nil {
-		return nil
-	}
-	return r.deps.DispatcherFn()
-}
-
 func (r *Rail) stripeClients() *stripeapi.Factory {
 	if r == nil {
 		return nil
@@ -78,7 +69,6 @@ func (r *Rail) stripeClients() *stripeapi.Factory {
 	}
 	return r.deps.StripeClients
 }
-
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {
 	svc := r.merchants()
 	if svc == nil {
