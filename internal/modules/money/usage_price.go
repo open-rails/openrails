@@ -19,20 +19,31 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A period's usage is priced from its total: each meter cell is priced price
-// version by version, in version order, each version pricing its own
-// quantity on top of the earlier versions' (R_v(Q_<v + q_v) - R_v(Q_<v)), so a
-// change mid-period bills each side at its own price and never grants an
+// A period's usage is priced from its total: in each meter cell, each price
+// (a product's price key) rates its own usage from zero, so a plan change
+// mid-period bills the old plan's usage on its terms and the new plan's from
+// the change, each with its own included units and tiers. A price's versions
+// price version by version, in version order, each version its own quantity
+// on top of the earlier versions' (R_v(Q_<v + q_v) - R_v(Q_<v)), so a new
+// version mid-period bills each side at its own price and never grants an
 // allowance or tier twice; a dynamic price charges what was stated. Within one
 // version the order usage arrived in changes nothing, so late usage and
 // concurrent gates price exactly and per-unit rounding happens once per
 // total. A posting bills the price less what the period's earlier postings
 // billed.
 
-// versionCard is a price version's terms and when it was made.
+// versionCard is a price version's terms, the price it is a version of and
+// when it was made.
 type versionCard struct {
 	card  ratingCard
+	price priceChain
 	order time.Time
+}
+
+// priceChain is a price: the versions of one product's price key.
+type priceChain struct {
+	product uuid.UUID
+	key     string
 }
 
 // priceVersions are the price versions usage was priced under, by price row.
@@ -117,7 +128,7 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}
-		out[r.ID] = versionCard{card: card, order: r.CreatedAt}
+		out[r.ID] = versionCard{card: card, price: priceChain{r.ProductID, r.Key}, order: r.CreatedAt}
 	}
 	return out, nil
 }
@@ -135,11 +146,14 @@ func (p priceVersions) dynamic(version uuid.UUID) bool {
 }
 
 // cellPrice prices a period's quantities of one meter cell, by version, in
-// place: qs is sorted into version order and the amounts are aligned with it.
-// A version not loaded is an error.
+// place: qs is sorted by price, then into version order, and the amounts are
+// aligned with it. Each price starts from zero. A version not loaded is an
+// error.
 func (p priceVersions) cellPrice(cell string, qs []versionQuantity) ([]int64, error) {
 	slices.SortFunc(qs, func(a, b versionQuantity) int {
-		return cmp.Or(p[a.version].order.Compare(p[b.version].order), compareUUID(a.version, b.version))
+		x, y := p[a.version], p[b.version]
+		return cmp.Or(compareUUID(x.price.product, y.price.product), strings.Compare(x.price.key, y.price.key),
+			x.order.Compare(y.order), compareUUID(a.version, b.version))
 	})
 	out := make([]int64, len(qs))
 	var before int64
@@ -147,6 +161,9 @@ func (p priceVersions) cellPrice(cell string, qs []versionQuantity) ([]int64, er
 		pc, ok := p[q.version]
 		if !ok {
 			return nil, fmt.Errorf("price version %s is not metered", q.version)
+		}
+		if i > 0 && p[qs[i-1].version].price != pc.price {
+			before = 0
 		}
 		if before > maxQuantity-q.quantity || q.quantity < 0 {
 			return nil, fmt.Errorf("meter %q: period quantity out of range", pc.card.MeterKey)
