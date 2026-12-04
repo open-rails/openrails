@@ -87,7 +87,7 @@ func compareCatalogObjects(a, b catalogObject) int {
 
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
-	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "wallet_grant"},
+	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
 	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "dimensions"},
 	billing.CatalogObjectLimit:   {"meter", "capacity", "unit", "reset", "overrun", "rollover", "max_balance"},
@@ -158,11 +158,11 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		entitlements := slices.Sorted(slices.Values(p.Entitlements))
 		credit := json.RawMessage("null")
 		if len(p.WalletGrant) > 0 && string(p.WalletGrant) != "null" {
-			var spec catalogwire.WalletGrantSpec
+			var spec catalogwire.CreditGrantSpec
 			if err := json.Unmarshal(p.WalletGrant, &spec); err != nil {
 				return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
 			}
-			normalized, err := normalizeWalletGrant(&spec)
+			normalized, err := normalizeCreditGrant(&spec)
 			if err != nil {
 				return nil, err
 			}
@@ -176,7 +176,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			"archived":              catalogJSON(p.Archived),
 			"ownership":             catalogOptionalText(p.Ownership),
 			"entitlements":          catalogJSON(append([]string{}, entitlements...)),
-			"wallet_grant":          credit,
+			"credit_grant":          credit,
 			"required_entitlements": catalogJSON(append([]string{}, p.RequiredEntitlements...)),
 		}}
 	}
@@ -327,8 +327,8 @@ func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]j
 		return nil, apperr.Invalidf("product %q: %v", key, err)
 	}
 	credit := json.RawMessage("null")
-	if d.WalletGrant.Set && !d.WalletGrant.Null {
-		normalized, err := normalizeWalletGrant(&d.WalletGrant.Value)
+	if d.CreditGrant.Set && !d.CreditGrant.Null {
+		normalized, err := normalizeCreditGrant(&d.CreditGrant.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +344,7 @@ func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]j
 		"ownership":             catalogOptionalText(&ownership),
 		"entitlements":          catalogJSON(entitlements),
 		"required_entitlements": catalogJSON(append([]string{}, required...)),
-		"wallet_grant":          credit,
+		"credit_grant":          credit,
 	}, nil
 }
 

@@ -136,7 +136,7 @@ products:
   modes-pack:
     display_name: Pack
     ownership: consumable
-    wallet_grant: {currency: USD, amount: '5000000', expires_after_days: 30}
+    credit_grant: {currency: USD, amount: '5000000', expires_after_days: 30}
     prices:
       once: {kind: fixed, currency: USD, fixed: {unit_amount: '5000000'}}
 `

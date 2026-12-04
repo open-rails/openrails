@@ -138,8 +138,8 @@ func (s *Service) ownUnit(ctx context.Context, param, code string) error {
 func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Application) error {
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
 		product := app.Products[key]
-		if grant := product.WalletGrant; grant.Set && !grant.Null {
-			if err := s.ownUnit(ctx, "products."+key+".wallet_grant.currency", string(grant.Value.Currency)); err != nil {
+		if grant := product.CreditGrant; grant.Set && !grant.Null {
+			if err := s.ownUnit(ctx, "products."+key+".credit_grant.currency", string(grant.Value.Currency)); err != nil {
 				return err
 			}
 		}

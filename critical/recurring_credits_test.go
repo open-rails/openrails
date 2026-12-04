@@ -24,7 +24,7 @@ func recurringCredits(t *testing.T) {
 	a, provider := newPaymentWorld(t)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 		Key: "monthly-credit", DisplayName: "Monthly service credits", Ownership: catalog.OwnershipUnique,
-		WalletGrant: &catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)},
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)},
 	})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
@@ -53,15 +53,15 @@ func recurringCredits(t *testing.T) {
 	require.NoError(t, err)
 	// Existing accepted benefits survive a catalog edit before renewal.
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{
-		WalletGrant: catalog.Value(catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(99_000_000)), ExpiresAfterDays: ptr(10)}),
+		CreditGrant: catalog.Value(catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(99_000_000)), ExpiresAfterDays: ptr(10)}),
 	})
 	require.NoError(t, err)
 	due := *sub.CurrentPeriodEndsAt
-	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{WalletGrant: catalog.Null[catalog.WalletGrantSpec]()})
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
 	require.Error(t, err, "an accepted credit subscription must not become an access product")
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 	require.NoError(t, err)
-	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{WalletGrant: catalog.Null[catalog.WalletGrantSpec]()})
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
 	require.Error(t, err, "archiving the sale price cannot erase existing subscribers' credit promise")
 	_, err = invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", sub.ID, billing.ChangeSubscriptionParams{Quantity: ptr(2)})
 	require.Error(t, err, "credit-plan changes are refused before charging")

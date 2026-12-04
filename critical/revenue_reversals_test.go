@@ -502,7 +502,7 @@ func TestRevenueReversals(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
 		require.NoError(t, err)
 		pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
-			WalletGrant: &catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)

@@ -1674,6 +1674,7 @@ pkg openrails/billing, type CreateProductAccessParams struct, ProductID ProductI
 pkg openrails/billing, type CreateProductAccessParams struct, Reason GrantReason `json:"reason,omitempty"`
 pkg openrails/billing, type CreateProductParams struct
 pkg openrails/billing, type CreateProductParams struct, Archived bool `json:"archived,omitempty"`
+pkg openrails/billing, type CreateProductParams struct, CreditGrant *catalog.CreditGrantSpec `json:"credit_grant,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, Description string `json:"description,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type CreateProductParams struct, Entitlements []string `json:"entitlements,omitempty"`
@@ -1682,7 +1683,6 @@ pkg openrails/billing, type CreateProductParams struct, Ownership catalog.Owners
 pkg openrails/billing, type CreateProductParams struct, RequiredEntitlements []string `json:"required_entitlements,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, TierGroup *string `json:"tier_group,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, TierRank int `json:"tier_rank,omitempty"`
-pkg openrails/billing, type CreateProductParams struct, WalletGrant *catalog.WalletGrantSpec `json:"wallet_grant,omitempty"`
 pkg openrails/billing, type CreateProviderPriceParams struct
 pkg openrails/billing, type CreateProviderPriceParams struct, AccessDurationHours catalog.Field[int] `json:"access_duration_hours,omitzero"`
 pkg openrails/billing, type CreateProviderPriceParams struct, Archived bool `json:"archived,omitempty"`
@@ -3347,6 +3347,7 @@ pkg openrails/billing, type PriceProvider struct, SyncStatus SyncStatus `json:"s
 pkg openrails/billing, type Product struct
 pkg openrails/billing, type Product struct, Archived bool `json:"archived"`
 pkg openrails/billing, type Product struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type Product struct, CreditGrant *catalog.CreditGrantSpec `json:"credit_grant,omitempty"`
 pkg openrails/billing, type Product struct, Description string `json:"description"`
 pkg openrails/billing, type Product struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type Product struct, Entitlements []string `json:"entitlements"`
@@ -3359,7 +3360,6 @@ pkg openrails/billing, type Product struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type Product struct, TierGroup *string `json:"tier_group"`
 pkg openrails/billing, type Product struct, TierRank int `json:"tier_rank"`
 pkg openrails/billing, type Product struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type Product struct, WalletGrant *catalog.WalletGrantSpec `json:"wallet_grant,omitempty"`
 pkg openrails/billing, type ProductAccessGrant struct
 pkg openrails/billing, type ProductAccessGrant struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type ProductAccessGrant struct, CustomerID CustomerID `json:"customer_id"`
@@ -4022,6 +4022,7 @@ pkg openrails/billing, type UpdatePriceParams struct, ExpectedRevision *int64 `j
 pkg openrails/billing, type UpdatePriceParams struct, SellVia catalog.Field[[]catalog.SellVia] `json:"sell_via,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct
 pkg openrails/billing, type UpdateProductParams struct, Archived catalog.Field[bool] `json:"archived,omitzero"`
+pkg openrails/billing, type UpdateProductParams struct, CreditGrant catalog.Field[catalog.CreditGrantSpec] `json:"credit_grant,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, Description catalog.Field[string] `json:"description,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, DisplayName catalog.Field[string] `json:"display_name,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, Entitlements catalog.Field[[]string] `json:"entitlements,omitzero"`
@@ -4030,7 +4031,6 @@ pkg openrails/billing, type UpdateProductParams struct, Ownership catalog.Field[
 pkg openrails/billing, type UpdateProductParams struct, RequiredEntitlements catalog.Field[[]string] `json:"required_entitlements,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TierGroup catalog.Field[string] `json:"tier_group,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TierRank catalog.Field[int] `json:"tier_rank,omitzero"`
-pkg openrails/billing, type UpdateProductParams struct, WalletGrant catalog.Field[catalog.WalletGrantSpec] `json:"wallet_grant,omitzero"`
 pkg openrails/billing, type Usage struct
 pkg openrails/billing, type Usage struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Usage struct, CustomerID CustomerID `json:"customer_id"`
@@ -4358,10 +4358,10 @@ pkg openrails/catalog, func Value[T any](T) Field[T]
 pkg openrails/catalog, method (*ApplyPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyProviderPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Capacity) UnmarshalJSON([]byte) error
+pkg openrails/catalog, method (*CreditGrantSpec) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*CustomerAmount) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Field[T]) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Quantity) UnmarshalJSON([]byte) error
-pkg openrails/catalog, method (*WalletGrantSpec) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (Application) CanonicalDigest() ([32]byte, error)
 pkg openrails/catalog, method (Application) Validate() error
 pkg openrails/catalog, method (ApplyProviderPrice) DeclaresTerms() bool
@@ -4419,6 +4419,7 @@ pkg openrails/catalog, type ApplyPrice struct, Metered *MeteredPrice `json:"mete
 pkg openrails/catalog, type ApplyPrice struct, embedded *ApplyFixedPrice
 pkg openrails/catalog, type ApplyProduct struct
 pkg openrails/catalog, type ApplyProduct struct, Archived Field[bool] `json:"archived,omitzero"`
+pkg openrails/catalog, type ApplyProduct struct, CreditGrant Field[CreditGrantSpec] `json:"credit_grant,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, Description Field[string] `json:"description,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, DisplayName Field[string] `json:"display_name,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, Entitlements Field[[]string] `json:"entitlements,omitzero"`
@@ -4428,7 +4429,6 @@ pkg openrails/catalog, type ApplyProduct struct, ProviderPrices map[string]Apply
 pkg openrails/catalog, type ApplyProduct struct, RequiredEntitlements Field[[]string] `json:"required_entitlements,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, TierGroup Field[string] `json:"tier_group,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, TierRank Field[int] `json:"tier_rank,omitzero"`
-pkg openrails/catalog, type ApplyProduct struct, WalletGrant Field[WalletGrantSpec] `json:"wallet_grant,omitzero"`
 pkg openrails/catalog, type ApplyProviderPrice struct
 pkg openrails/catalog, type ApplyProviderPrice struct, AccessDurationHours Field[int] `json:"access_duration_hours,omitzero"`
 pkg openrails/catalog, type ApplyProviderPrice struct, Archived Field[bool] `json:"archived,omitzero"`
@@ -4442,6 +4442,11 @@ pkg openrails/catalog, type ApplyProviderPrice struct, PriceID string `json:"pri
 pkg openrails/catalog, type ApplyProviderPrice struct, RecurringBillingOptionID string `json:"recurring_billing_option_id,omitempty"`
 pkg openrails/catalog, type ApplyProviderPrice struct, UnitAmount *int64 `json:"unit_amount,omitempty,string"`
 pkg openrails/catalog, type Capacity int64
+pkg openrails/catalog, type CreditGrantSpec struct
+pkg openrails/catalog, type CreditGrantSpec struct, Amount *int64 `json:"amount,omitempty,string"`
+pkg openrails/catalog, type CreditGrantSpec struct, Currency Currency `json:"currency"`
+pkg openrails/catalog, type CreditGrantSpec struct, ExpiresAfterDays *int `json:"expires_after_days,omitempty"`
+pkg openrails/catalog, type CreditGrantSpec struct, FromPayment bool `json:"from_payment,omitempty"`
 pkg openrails/catalog, type Currency string
 pkg openrails/catalog, type CurrencyUnits struct
 pkg openrails/catalog, type CurrencyUnits struct, Code Currency `json:"code"`
@@ -4508,11 +4513,6 @@ pkg openrails/catalog, type TierMode string
 pkg openrails/catalog, type TieredPrice struct
 pkg openrails/catalog, type TieredPrice struct, Mode TierMode `json:"mode,omitempty"`
 pkg openrails/catalog, type TieredPrice struct, Tiers []RateTier `json:"tiers,omitempty"`
-pkg openrails/catalog, type WalletGrantSpec struct
-pkg openrails/catalog, type WalletGrantSpec struct, Amount *int64 `json:"amount,omitempty,string"`
-pkg openrails/catalog, type WalletGrantSpec struct, Currency Currency `json:"currency"`
-pkg openrails/catalog, type WalletGrantSpec struct, ExpiresAfterDays *int `json:"expires_after_days,omitempty"`
-pkg openrails/catalog, type WalletGrantSpec struct, FromPayment bool `json:"from_payment,omitempty"`
 pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authtest.Cases)
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)
 pkg openrails/openrailstest, method (*UserInfo) Get(context.Context, []string) (map[string]userinfo.User, error)

@@ -29,7 +29,7 @@ products:
               unit_amount: '100'
   credits-10:
     display_name: $10 of usage
-    wallet_grant: {currency: USD, amount: "10000000"} # a balance usage draws down; expires after 365 days
+    credit_grant: {currency: USD, amount: "10000000"} # a balance usage draws down; expires after 365 days
     prices:
       purchase:
         kind: fixed

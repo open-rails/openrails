@@ -78,7 +78,7 @@ export function useCatalogSells():
       (meter) => meter.price_id !== null || meter.plan_price_ids.length > 0
     )
   return {
-    credit: products.data.data.some((product) => product.wallet_grant) || usage,
+    credit: products.data.data.some((product) => product.credit_grant) || usage,
     usage,
   }
 }

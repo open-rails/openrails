@@ -205,7 +205,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		return terms, fmt.Errorf("prepare renewal product: %w", err)
 	}
 	terms.ProductName = product.DisplayName
-	if terms.WalletGrant, err = models.AcceptWalletGrant(product.WalletGrant, price.Currency, price.Amount); err != nil {
+	if terms.WalletGrant, err = models.AcceptWalletGrant(product.CreditGrant, price.Currency, price.Amount); err != nil {
 		return terms, fmt.Errorf("prepare renewal credit: %w", err)
 	}
 	return terms, terms.Validate()

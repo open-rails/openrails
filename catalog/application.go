@@ -185,7 +185,7 @@ type ApplyProduct struct {
 	// RequiredEntitlements are the keys a customer must already hold to
 	// buy the product.
 	RequiredEntitlements Field[[]string]        `json:"required_entitlements,omitzero"`
-	WalletGrant          Field[WalletGrantSpec] `json:"wallet_grant,omitzero"`
+	CreditGrant          Field[CreditGrantSpec] `json:"credit_grant,omitzero"`
 	// Prices are OpenRails' own: it vaults the card and runs the billing.
 	Prices map[string]ApplyPrice `json:"prices,omitempty"`
 	// ProviderPrices are prices a provider owns and runs. A key names one

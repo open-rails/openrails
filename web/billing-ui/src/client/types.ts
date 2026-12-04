@@ -619,7 +619,7 @@ export const productSchema = z.object({
   /** Keys a customer must already hold to buy the product. */
   required_entitlements: z.array(z.string()).optional(),
   /** Prepaid balance fulfilled once for each qualifying successful payment. */
-  wallet_grant: z
+  credit_grant: z
     .object({
       currency: z.string(),
       amount: amount.nullish(),
