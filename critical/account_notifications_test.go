@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -1325,8 +1328,8 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, incident.ID.String(), data["incident_id"])
 		require.Equal(t, incidents.RenewalStalled, data["type"])
 		require.Equal(t, incidents.RenewalRefused, data["subject"])
-		require.True(t, strings.HasSuffix(data["link"].(string), "/ops/incidents/"+incident.ID.String()+"#merchant="+a.alpha.MerchantID().String()),
-			"it links the incident's page in its merchant: %v", data["link"])
+		require.Equal(t, "/ops/incidents/"+incident.ID.String()+"#merchant="+a.alpha.MerchantID().String(), data["link"],
+			"it links the incident's page in its merchant, a path where no console URL is set")
 		require.NotEmpty(t, data["actions"], "and names what a person may do")
 		require.Empty(t, accountNotices(t, box.store, a.alice.ID), "no customer is told")
 
@@ -1341,5 +1344,64 @@ func TestIncidentNotices(t *testing.T) {
 			incidents.Item{Key: uuid.NewString()})
 		incidentNoticesDelivered(t, a.world)
 		require.Empty(t, box.notices(t), "an incident needing no person is told to no one")
+
+		// A grouped type's notice links its incidents of that type.
+		raise(t, a.world, database, incidents.Incident{Type: incidents.OrphanUnplaced, Subject: "price.unmapped:psp:price_gold"},
+			incidents.Item{Key: "subscription:" + uuid.NewString()})
+		eventually(t, func() bool { return len(box.notices(t)) == 1 }, 20*time.Second, 20*time.Millisecond, "the orphans are told")
+		require.NoError(t, json.Unmarshal(box.notices(t)[0].Data, &data))
+		require.Equal(t, "/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+a.alpha.MerchantID().String(), data["link"])
+	})
+
+	t.Run("OR-J06-S173/a-standalone-servers-incident-notice-links-its-consoles-incident-page", func(t *testing.T) {
+		notices := filepath.Join(t.TempDir(), "notices.jsonl")
+		w := newStandaloneWorld(t, func(c map[string]any) { c["Console"], c["Notices"] = true, notices })
+		alpha := w.Merchants["alpha"].ID
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		raiseIn := func(in incidents.Incident, items ...incidents.Item) {
+			in.Merchant = alpha.UUID()
+			require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), alpha), func(ctx context.Context) error {
+				_, err := incidents.Raise(ctx, database.Gen(ctx), in, items...)
+				return err
+			}))
+		}
+		// linkOf is the link of the incident notice the operator's inbox got
+		// whose data matches.
+		linkOf := func(match func(map[string]any) bool) string {
+			t.Helper()
+			var link string
+			eventually(t, func() bool {
+				raw, err := os.ReadFile(notices)
+				if err != nil {
+					return false
+				}
+				for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+					var p struct {
+						Kind string
+						Data map[string]any
+					}
+					if json.Unmarshal(line, &p) == nil && p.Kind == incidents.NoticeKindOf && match(p.Data) {
+						link, _ = p.Data["link"].(string)
+						return true
+					}
+				}
+				return false
+			}, 30*time.Second, 100*time.Millisecond, "the server tells its operator")
+			return link
+		}
+
+		raiseIn(incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused}, incidents.Item{Key: uuid.NewString()})
+		var stalled string
+		link := linkOf(func(d map[string]any) bool {
+			stalled, _ = d["incident_id"].(string)
+			return d["type"] == incidents.RenewalStalled
+		})
+		require.Equal(t, w.URL+"/admin/billing/ops/incidents/"+stalled+"#merchant="+alpha.String(), link)
+		// A grouped type's links its incidents of that type there.
+		raiseIn(incidents.Incident{Type: incidents.OrphanUnplaced, Subject: "price.unmapped:psp:price_gold"},
+			incidents.Item{Key: "subscription:" + uuid.NewString()})
+		require.Equal(t, w.URL+"/admin/billing/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+alpha.String(),
+			linkOf(func(d map[string]any) bool { return d["type"] == incidents.OrphanUnplaced }))
 	})
 }
