@@ -233,7 +233,9 @@ function MeterRow({ meter }: { meter: Meter }) {
         <Badge variant="secondary">{meter.aggregation}</Badge>
       </TableCell>
       <TableCell className="font-medium tabular-nums">
-        {meter.price_id ? "Metered" : "Not priced"}
+        {meter.price_id || meter.plan_price_ids.length > 0
+          ? "Metered"
+          : "Not priced"}
       </TableCell>
       <TableCell>{meter.price_id ?? "—"}</TableCell>
       <TableCell>
@@ -407,7 +409,7 @@ export function MeterDetailPage() {
             label={adminText("Billing support")}
             value={meter.billing_supported ? "Supported" : "Read only"}
           />
-          {Object.entries(meter.group_by ?? {}).map(([name, property]) => (
+          {Object.entries(meter.dimensions ?? {}).map(([name, property]) => (
             <ContractFact
               key={name}
               label={`Dimension: ${name}`}

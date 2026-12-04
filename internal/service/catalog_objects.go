@@ -89,7 +89,7 @@ func compareCatalogObjects(a, b catalogObject) int {
 var catalogFields = map[billing.CatalogObjectKind][]string{
 	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "wallet_grant"},
 	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
-	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "group_by"},
+	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "dimensions"},
 	billing.CatalogObjectLimit:   {"meter", "capacity", "unit", "reset", "overrun", "rollover", "max_balance"},
 	billing.CatalogObjectGrant:   {"entitlements"},
 }
@@ -300,16 +300,16 @@ func catalogLimitValues(d limits.Definition) map[string]json.RawMessage {
 }
 
 func catalogMeterValues(m catalogrules.Meter) map[string]json.RawMessage {
-	groupBy := json.RawMessage("null")
-	if len(m.GroupBy) > 0 {
-		groupBy = catalogJSON(m.GroupBy)
+	dimensions := json.RawMessage("null")
+	if len(m.Dimensions) > 0 {
+		dimensions = catalogJSON(m.Dimensions)
 	}
 	return map[string]json.RawMessage{
 		"event_type":     catalogJSON(m.EventType),
 		"value_property": catalogJSON(m.ValueProperty),
 		"aggregation":    catalogJSON(string(m.Aggregation)),
 		"unit":           catalogJSON(m.Unit),
-		"group_by":       groupBy,
+		"dimensions":     dimensions,
 	}
 }
 
@@ -412,7 +412,7 @@ func providerFieldValue(psp string, link map[string]string) map[string]string {
 // documentMeterFields are a meter declaration's fields, whole, normalized as
 // the apply stores them.
 func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.RawMessage {
-	spec := catalogrules.Meter{Key: key, EventType: d.EventType.Value, ValueProperty: d.ValueProperty.Value, Aggregation: d.Aggregation.Value, Unit: d.Unit.Value, GroupBy: d.GroupBy.Value}
+	spec := catalogrules.Meter{Key: key, EventType: d.EventType.Value, ValueProperty: d.ValueProperty.Value, Aggregation: d.Aggregation.Value, Unit: d.Unit.Value, Dimensions: d.Dimensions.Value}
 	_ = catalogrules.ValidateMeter("meter", &spec)
 	return catalogMeterValues(spec)
 }

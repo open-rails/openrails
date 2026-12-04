@@ -1,23 +1,43 @@
 -- Rating at intake: the metered prices an event type uses, and the
 -- period anchor.
 
--- Every meter of an event type that has a metered price, with its terms.
+-- Every live metered price of the meters of event types, with its terms and
+-- its product's tier group and rank: a price on a product in a tier group
+-- rates its holders' usage, the one on a product outside any the rest.
 -- name: ListUsageRatingCards :many
-SELECT cm.key AS meter_key,
-       COALESCE(NULLIF(cm.value_property, ''), cm.key)::text AS value_property,
+SELECT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type,
+       cm.key AS meter_key,
+       COALESCE(cm.value_property, '')::text AS value_property,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
-       cm.group_by,
+       cm.dimensions,
        price.public_id AS price_id,
        price.id AS price_version,
        price.currency,
-       price.metered_terms
+       price.metered_terms,
+       product.id AS product_id,
+       product.tier_group,
+       product.tier_rank
 FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
  AND price.kind = 'metered' AND NOT price.archived
+JOIN billing.products product ON product.merchant_id = price.merchant_id AND product.id = price.product_id
 WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = sqlc.arg(event_type)::text
-ORDER BY cm.key;
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[])
+ORDER BY cm.key, product.id;
+
+-- When customers held products, over the windows that overlap [since, until]:
+-- each held from starts_at until the earlier of ends_at and revoked_at.
+-- name: ListHeldProductWindows :many
+SELECT pa.customer_id, pa.product_id, pa.starts_at, pa.ends_at, pa.revoked_at
+FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND pa.product_id = ANY(sqlc.arg(product_ids)::uuid[])
+  AND pa.deleted_at IS NULL
+  AND pa.starts_at <= sqlc.arg(until)::timestamptz
+  AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > sqlc.arg(since)::timestamptz
+ORDER BY pa.customer_id, pa.product_id, pa.starts_at;
 
 -- name: GetCustomerPeriodAnchor :one
 -- The anchor of a customer's anniversary usage periods: when its balance in

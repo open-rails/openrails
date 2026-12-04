@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/holds"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -614,14 +613,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 	}
 	// A live subscription is decided from its read as the verifier decides
-	// any: its cancels pass the cancel gate together. A decision read of an
-	// NMI schedule past its rebill deadline then settles its cycle.
+	// any: its cancels pass the cancel gate together. A decision read on a rail
+	// with overdue-cycle settlement then settles its overdue cycles.
 	if len(live) > 0 {
-		var nmiClient *nmi.NMIClient
-		if r, ok := reader.(*nmiPSPReader); ok && mode != readFull {
-			nmiClient = r.client
+		var settler OverdueCycleSettler
+		if s, ok := reader.(OverdueCycleSettler); ok && mode != readFull {
+			settler = s
 		}
-		undecided, err := applyVerified(ctx, v.DB, lc, provider, psp, live, snaps, now, nmiClient)
+		undecided, err := applyVerified(ctx, v.DB, lc, provider, psp, live, snaps, now, settler)
 		if err != nil {
 			return nil, err
 		}

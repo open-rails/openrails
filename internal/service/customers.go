@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -64,7 +65,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			return nil, err
 		}
 		out[i] = billing.Customer{
-			ID: billing.CustomerID(row.ID), CreatedAt: row.CreatedAt,
+			ID: billing.CustomerID(row.ID), Key: row.Key, CreatedAt: row.CreatedAt,
 			Settings: settings[row.ID], Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
 		}
 		if contact, ok := found[row.ID]; ok {
@@ -98,6 +99,37 @@ func (s *Service) GetCustomer(ctx context.Context, id billing.CustomerID) (*bill
 		return nil, err
 	}
 	return &out[0], nil
+}
+
+// CustomerByRef is the customer a reference names, its id or the merchant's
+// key for it: a UUID is an id, anything else a key. A key no customer holds is
+// ErrCustomerNotFound; an id is not looked up.
+func (s *Service) CustomerByRef(ctx context.Context, ref string) (billing.CustomerID, error) {
+	id, key, err := customerkey.Ref(ref)
+	if err != nil {
+		return id, apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, err.Error()).WithParam("customer_id")
+	}
+	if key == "" {
+		return id, nil
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return id, err
+	}
+	defer release()
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return id, err
+	}
+	found, err := customerkey.Resolve(ctx, s.rt.DB.Gen(ctx), mid.UUID(), []string{key})
+	if err != nil {
+		return id, err
+	}
+	id, ok := found[key]
+	if !ok {
+		return id, ErrCustomerNotFound.WithParam("customer_id")
+	}
+	return id, nil
 }
 
 // ListCustomers lists the merchant's customers, newest first, or those a

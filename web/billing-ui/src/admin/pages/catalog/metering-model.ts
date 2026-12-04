@@ -37,7 +37,7 @@ export interface MeterFormValues {
   aggregation: "sum" | "count"
   valueProperty: string
   unit: string
-  groupBy: KeyValueRow[]
+  dimensions: KeyValueRow[]
 }
 
 export type AllowanceMode = "none" | "included"
@@ -103,7 +103,7 @@ export function meterFormValues(meter?: Meter): MeterFormValues {
     aggregation: meter?.aggregation === "count" ? "count" : "sum",
     valueProperty: meter?.value_property ?? "",
     unit: meter?.unit ?? "",
-    groupBy: Object.entries(meter?.group_by ?? {}).map(([key, value]) => ({
+    dimensions: Object.entries(meter?.dimensions ?? {}).map(([key, value]) => ({
       key,
       value,
     })),
@@ -118,10 +118,7 @@ export function buildMeterRequest(values: MeterFormValues): {
   if (!key) throw new Error("Enter a meter key.")
   const eventType = values.eventType.trim()
   const valueProperty = values.valueProperty.trim()
-  if (values.aggregation === "sum" && !valueProperty) {
-    throw new Error("Sum meters require a value property.")
-  }
-  const groupBy = rowsToMap(values.groupBy, "group")
+  const dimensions = rowsToMap(values.dimensions, "dimension")
   return {
     key,
     meter: {
@@ -129,7 +126,7 @@ export function buildMeterRequest(values: MeterFormValues): {
       aggregation: values.aggregation,
       value_property: values.aggregation === "sum" ? valueProperty : "",
       unit: values.unit.trim() || undefined,
-      group_by: groupBy,
+      dimensions,
     },
   }
 }

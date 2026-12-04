@@ -968,7 +968,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "nothing is copied")
 	})
 
-	t.Run("OR-J39-S89/new-refuses-a-host-that-emails-with-a-directory-but-passes-no-contacts", func(t *testing.T) {
+	t.Run("OR-J39-S93/new-refuses-a-host-that-emails-with-a-directory-but-passes-no-contacts", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		deps := a.deps
 		deps.Email, deps.Contacts = &alertMailbox{}, nil

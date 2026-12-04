@@ -160,13 +160,15 @@ func validateReplacements(pairs []EntitlementReplacement, products map[string]Ap
 	return nil
 }
 
-// ApplyMeter declares the meter its map key names.
+// ApplyMeter declares the meter its map key names, in OpenMeter's terms:
+// ValueProperty (a key or a JSONPath such as $.usage.tokens) defaults to
+// value, and Dimensions name the property each dimension reads.
 type ApplyMeter struct {
 	EventType     Field[string]            `json:"event_type,omitzero"`
 	ValueProperty Field[string]            `json:"value_property,omitzero"`
 	Aggregation   Field[Aggregation]       `json:"aggregation,omitzero"`
 	Unit          Field[string]            `json:"unit,omitzero"`
-	GroupBy       Field[map[string]string] `json:"group_by,omitzero"`
+	Dimensions    Field[map[string]string] `json:"dimensions,omitzero"`
 }
 
 // ApplyProduct declares the product its map key names and its prices; a

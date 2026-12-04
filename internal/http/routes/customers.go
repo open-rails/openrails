@@ -14,20 +14,20 @@ var customersRoutes = []Route{
 		Query: billing.CustomerListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Customer]{}}},
 		Errors: codes("invalid_cursor", "invalid_param", "service_unavailable"), Handler: h(handlers.ListCustomers)},
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "GetCustomer", Level: LevelRead,
-		Doc: "GetCustomer reads one customer: its contact, its settings, its default card, and per currency its " +
+		Doc: "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its " +
 			"balance and its effective trust tier.",
 		Responses: []Reply{{200, billing.Customer{}}}, Errors: withCustomer("customer_not_found", "service_unavailable"), Handler: h(handlers.GetCustomer)},
 	{Method: PATCH, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "UpdateCustomer", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
-		Doc: "UpdateCustomer changes one customer's settings, only the fields params names, and returns its ID and " +
-			"saved settings; a customer not billed yet is created. Its authority is the route's permission; no " +
+		Doc: "UpdateCustomer changes one customer's key and settings, only the fields params names, and returns its ID, " +
+			"key and saved settings; a customer not billed yet is created. Its authority is the route's permission; no " +
 			"recent sign-in is asked for.",
 		Request: billing.UpdateCustomerParams{}, Responses: []Reply{{200, billing.CustomerSettingsResult{}}},
-		Errors: withCustomer("billing_policy_not_found", "currency_unsupported", "invalid_param", billing.CodeLimitNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
+		Errors: withCustomer("billing_policy_not_found", "currency_unsupported", "customer_key_taken", "invalid_param", billing.CodeLimitNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
 	{Method: POST, Path: "/v1/admin/customers", Group: Admin, Auth: AuthMerchant, Name: "EnsureCustomers", Level: LevelUpdate,
 		Doc:     "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
 		Request: billing.EnsureCustomersParams{}, Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "invalid_query"), Handler: h(handlers.EnsureCustomers)},
 	{Method: DELETE, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "DeleteCustomer", Level: LevelUpdate,
-		Doc:       "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
+		Doc:       "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, its key, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
 		Responses: []Reply{{204, nil}}, Errors: withCustomer("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "resource_conflict", "service_unavailable", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.DeleteCustomer)},
 	{Method: GET, Path: "/v1/admin/shared-cards", Group: Admin, Auth: AuthMerchant, Name: "ListSharedCards", Level: LevelRead,
 		Doc: "ListSharedCards lists the cards two or more customers hold, each with a live subscription, newest shared " +

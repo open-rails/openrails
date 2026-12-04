@@ -144,51 +144,6 @@ func (q *Queries) DeleteProductPrices(ctx context.Context, arg DeleteProductPric
 	return err
 }
 
-const getActivePriceForMeter = `-- name: GetActivePriceForMeter :one
-SELECT id, product_id, kind, amount, currency, archived, created_at, updated_at, merchant_id, access_duration_hours, key, revision, customer_amount, billing_interval_hours, quantity, deleted_at, public_id, provider_owned, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, sell_via, meter_key, metered_terms, edits FROM billing.prices
-WHERE merchant_id = $1::uuid AND meter_key = $2::text
-  AND kind = 'metered' AND NOT archived
-`
-
-type GetActivePriceForMeterParams struct {
-	MerchantID uuid.UUID
-	MeterKey   string
-}
-
-func (q *Queries) GetActivePriceForMeter(ctx context.Context, arg GetActivePriceForMeterParams) (BillingPrice, error) {
-	row := q.db.QueryRow(ctx, getActivePriceForMeter, arg.MerchantID, arg.MeterKey)
-	var i BillingPrice
-	err := row.Scan(
-		&i.ID,
-		&i.ProductID,
-		&i.Kind,
-		&i.Amount,
-		&i.Currency,
-		&i.Archived,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.MerchantID,
-		&i.AccessDurationHours,
-		&i.Key,
-		&i.Revision,
-		&i.CustomerAmount,
-		&i.BillingIntervalHours,
-		&i.Quantity,
-		&i.DeletedAt,
-		&i.PublicID,
-		&i.ProviderOwned,
-		&i.ProviderPspID,
-		&i.ProviderSnapshot,
-		&i.BillingIntervalMonths,
-		&i.ProviderAccessDefault,
-		&i.SellVia,
-		&i.MeterKey,
-		&i.MeteredTerms,
-		&i.Edits,
-	)
-	return i, err
-}
-
 const getCurrentPriceByKey = `-- name: GetCurrentPriceByKey :one
 SELECT id, product_id, kind, amount, currency, archived, created_at, updated_at, merchant_id, access_duration_hours, key, revision, customer_amount, billing_interval_hours, quantity, deleted_at, public_id, provider_owned, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, sell_via, meter_key, metered_terms, edits FROM billing.prices
 WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND key = $3::text AND NOT archived
@@ -683,6 +638,65 @@ type ListActivePricesByProductOrderedParams struct {
 
 func (q *Queries) ListActivePricesByProductOrdered(ctx context.Context, arg ListActivePricesByProductOrderedParams) ([]BillingPrice, error) {
 	rows, err := q.db.Query(ctx, listActivePricesByProductOrdered, arg.ProductID, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPrice
+	for rows.Next() {
+		var i BillingPrice
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Kind,
+			&i.Amount,
+			&i.Currency,
+			&i.Archived,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.MerchantID,
+			&i.AccessDurationHours,
+			&i.Key,
+			&i.Revision,
+			&i.CustomerAmount,
+			&i.BillingIntervalHours,
+			&i.Quantity,
+			&i.DeletedAt,
+			&i.PublicID,
+			&i.ProviderOwned,
+			&i.ProviderPspID,
+			&i.ProviderSnapshot,
+			&i.BillingIntervalMonths,
+			&i.ProviderAccessDefault,
+			&i.SellVia,
+			&i.MeterKey,
+			&i.MeteredTerms,
+			&i.Edits,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActivePricesForMeter = `-- name: ListActivePricesForMeter :many
+SELECT id, product_id, kind, amount, currency, archived, created_at, updated_at, merchant_id, access_duration_hours, key, revision, customer_amount, billing_interval_hours, quantity, deleted_at, public_id, provider_owned, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, sell_via, meter_key, metered_terms, edits FROM billing.prices
+WHERE merchant_id = $1::uuid AND meter_key = $2::text
+  AND kind = 'metered' AND NOT archived
+ORDER BY id
+`
+
+type ListActivePricesForMeterParams struct {
+	MerchantID uuid.UUID
+	MeterKey   string
+}
+
+func (q *Queries) ListActivePricesForMeter(ctx context.Context, arg ListActivePricesForMeterParams) ([]BillingPrice, error) {
+	rows, err := q.db.Query(ctx, listActivePricesForMeter, arg.MerchantID, arg.MeterKey)
 	if err != nil {
 		return nil, err
 	}

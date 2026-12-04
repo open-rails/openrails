@@ -91,10 +91,14 @@ type UsageHold struct {
 // stated amount a dynamic card charges. Roles and Resource describe the
 // invoker and request.
 // AdmittedAt places the usage in the limit windows current when its request
-// was admitted; null, in those current when it settles.
+// was admitted; null, in those current when it settles. An item names its
+// customer by CustomerID or by CustomerKey, the merchant's own key for it
+// (UpdateCustomerParams.Key), exactly one (invalid_param); a key no customer
+// of the merchant holds refuses the item customer_not_found.
 type UsageItem struct {
 	N           int64            `json:"n"`
 	CustomerID  CustomerID       `json:"customer_id"`
+	CustomerKey string           `json:"customer_key,omitempty"`
 	Invoker     string           `json:"invoker"`
 	InvokerType InvokerType      `json:"invoker_type"`
 	Roles       []uuid.UUID      `json:"roles"`
@@ -140,8 +144,8 @@ type ViewParams struct {
 // of each customer and currency it named (read after its usage settled), the
 // limit set of each ViewParams in order (null when the sync ran out of time
 // for it: ask again, or when RefusedViews names it), the pricing of each
-// currency and event type named, and how many of the merchant's streams are
-// live.
+// customer, currency and event type named, and how many of the merchant's
+// streams are live.
 type SyncUsageResult struct {
 	Stream    UsageStream      `json:"stream"`
 	Usage     UsageItemsResult `json:"usage"`
@@ -245,12 +249,14 @@ type LimitSet struct {
 	Refusal          *Refusal           `json:"refusal"`
 }
 
-// ViewPricing is how a gate costs a request of EventType in Currency: how
-// each named-unit limit counts it, and the metered prices in force with
-// their price bounds. Unpriced is an event type no metered price prices in
-// any currency: it costs nothing and spends no balance or rated-spend limit.
-// The server prices settlement exactly.
+// ViewPricing is how a gate costs a request of CustomerID's of EventType in
+// Currency: how each named-unit limit counts it, and the metered prices in
+// force for the customer (its plans', else the meters' defaults) with their
+// price bounds. Unpriced is an event type no metered price prices for the
+// customer in any currency: it costs nothing and spends no balance or
+// rated-spend limit. The server prices settlement exactly.
 type ViewPricing struct {
+	CustomerID    CustomerID         `json:"customer_id"`
 	Currency      catalog.Currency   `json:"currency"`
 	EventType     string             `json:"event_type"`
 	Unpriced      bool               `json:"unpriced"`
@@ -278,7 +284,7 @@ type ViewMeteredPrice struct {
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`
-	GroupBy       map[string]string   `json:"group_by"`
+	Dimensions    map[string]string   `json:"dimensions"`
 	Filter        map[string][]string `json:"filter"`
 	Included      int64               `json:"included"`
 	Price         catalog.RatePrice   `json:"price"`

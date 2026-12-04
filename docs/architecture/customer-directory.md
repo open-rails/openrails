@@ -5,7 +5,7 @@ Who a merchant's customers are: their email, name and username. OpenRails bills 
 ## Concepts
 
 - **Customer**: a `billing.customers` row `(merchant_id, issuer, id)`; `id` is the
-  issuer's subject UUID, `issuer` NULL the host's own users. `signed_in_at` is when it first signed in there with a credential its issuer gave it, set by the customer gate (`db.AdmitCustomer`); never by a merchant's assertion, a pay URL, a host's mapping, an import or an archive.
+  issuer's subject UUID, `issuer` NULL the host's own users. `signed_in_at` is when it first signed in there with a credential its issuer gave it, set by the customer gate (`db.AdmitCustomer`); never by a merchant's assertion, a pay URL, a host's mapping, an import or an archive. `key` is the merchant's own identifier for it (`Customers.Update`), unique per merchant and never a UUID, which usage and the customer's usage reads may name it by (`internal/customerkey`); an erasure clears it (OR-J07-S33, OR-J07-S34).
 - **Contact**: `identity.Contact`: email, name, username; `SyncedAt` only for
   the kept copy. The API shape is `billing.CustomerContact`.
 - **Directory**: `identity.Directory`, what every reader calls: `Contacts(ctx, merchantID, ids)`, `Search(ctx, merchantID, query, limit)` (people the directory holds, customers or not) and `SearchCustomers` (only the merchant's customers). A customer without a contact is absent, never an error.

@@ -57,8 +57,8 @@ products:
 // one stream's life.
 const sessionPlan = `schema_version: 1
 meters:
-  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
-  week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
+  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
+  week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
 limits:
   session:
     capacity: '1000'

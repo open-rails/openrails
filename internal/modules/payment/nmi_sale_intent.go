@@ -29,9 +29,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	hscharge "github.com/open-rails/openrails/internal/modules/payments/rails/hyperswitch"
-	"github.com/open-rails/openrails/internal/modules/payments/rails/nmidirect"
-	"github.com/open-rails/openrails/internal/modules/payments/rails/nmiproxy"
+	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
+	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
+	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 

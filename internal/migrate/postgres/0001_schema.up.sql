@@ -557,6 +557,7 @@ CREATE TABLE billing.customers (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     issuer text CHECK (issuer = btrim(issuer) AND issuer <> ''),
+    key text CHECK (key = btrim(key) AND key <> '' AND octet_length(key) <= 255),
     created_at timestamptz NOT NULL DEFAULT now(),
     billing_policy text CHECK (billing_policy <> ''),
     signed_in_at timestamptz,
@@ -570,6 +571,7 @@ CREATE TABLE billing.customers (
     default_payment_method_id uuid,
     collection_revoked_at timestamptz,
     PRIMARY KEY (merchant_id, id),
+    CONSTRAINT customers_key_key UNIQUE (merchant_id, key),
     CONSTRAINT customers_invoice_profile_check CHECK (
         (invoice_collection_method IS NULL) = (invoice_net_terms_days IS NULL)
         AND (invoice_collection_method IS NOT NULL
@@ -583,6 +585,7 @@ CREATE TABLE billing.customers (
 );
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
 COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject id, fixed at creation; NULL for the host''s own users.';
+COMMENT ON COLUMN billing.customers.key IS 'The merchant''s own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.';
 COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
@@ -703,14 +706,14 @@ CREATE TABLE billing.catalog_meters (
     value_property text,
     aggregation text CHECK (aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest')),
     unit text,
-    group_by jsonb NOT NULL,
+    dimensions jsonb NOT NULL,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     PRIMARY KEY (merchant_id, key)
 );
 COMMENT ON TABLE billing.catalog_meters IS 'Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.';
 COMMENT ON COLUMN billing.catalog_meters.event_type IS 'The usage event type; defaults to key.';
-COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate.';
-COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name to event property, for matrix pricing.';
+COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate: a key or a JSONPath; value when the meter names none, NULL for a count.';
+COMMENT ON COLUMN billing.catalog_meters.dimensions IS 'Dimension name to the event property it reads (a key or a JSONPath), for filters and matrix pricing.';
 COMMENT ON COLUMN billing.catalog_meters.revision IS 'Advances on every change to the meter definition.';
 
 CREATE INDEX catalog_meters_event_type_idx ON billing.catalog_meters (merchant_id, COALESCE(NULLIF(event_type, ''::text), key));
@@ -800,11 +803,12 @@ COMMENT ON COLUMN billing.prices.sell_via IS 'Methods our price sells through; N
 
 COMMENT ON COLUMN billing.prices.currency IS 'Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.';
 COMMENT ON COLUMN billing.prices.metered_terms IS 'Metered pricing, allowance and filter, as accepted in this price version.';
+COMMENT ON COLUMN billing.prices.meter_key IS 'The meter a metered price rates: for the holders of its product when the product is in a tier group, else for every other customer (the meter''s default). One live price per product and meter.';
 
 CREATE UNIQUE INDEX prices_product_amount_window_key ON billing.prices
     (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, customer_amount, billing_interval_months, provider_access_default, quantity) NULLS NOT DISTINCT
     WHERE kind = 'fixed';
-CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices (merchant_id, meter_key)
+CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices (merchant_id, meter_key, product_id)
     WHERE kind = 'metered' AND NOT archived;
 CREATE INDEX prices_archived_created_at_id_idx ON billing.prices (merchant_id, archived, created_at DESC, id DESC);
 CREATE INDEX prices_created_at_id_idx ON billing.prices (merchant_id, created_at DESC, id DESC);
@@ -1970,6 +1974,9 @@ CREATE INDEX product_access_closed_at_idx ON billing.product_access (merchant_id
 CREATE INDEX product_access_customer_created_idx ON billing.product_access (merchant_id, customer_id, id);
 CREATE INDEX product_access_customer_idx ON billing.product_access (merchant_id, customer_id, product_id) INCLUDE (starts_at, ends_at, quantity)
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
+-- When customers held products, revoked windows included: rating reads the plans held when usage occurred.
+CREATE INDEX product_access_customer_windows_idx ON billing.product_access (merchant_id, customer_id, product_id, starts_at) INCLUDE (ends_at, revoked_at)
+    WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX product_access_idempotency_key ON billing.product_access (merchant_id, source_id)
     WHERE source_type = 'grant' AND grant_reason <> 'migration';
 COMMENT ON INDEX billing.product_access_idempotency_key IS 'A free product grant permanently owns its source id.';

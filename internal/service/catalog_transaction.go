@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -81,7 +82,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 			out, callErr = fn(ctx, &scoped)
 			return callErr
 		}
-		before, err := q.ListRecurringBenefitOverlaps(ctx, mid.UUID())
+		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID(), true)
 		if err != nil {
 			return err
 		}
@@ -121,7 +122,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		if err := scoped.recordCatalogHistory(ctx, q, mid.UUID(), after, revisions); err != nil {
 			return err
 		}
-		if err := refuseNewBenefitOverlap(ctx, q, mid.UUID(), before); err != nil {
+		if err := overlaps.refuseNew(ctx, q, mid.UUID()); err != nil {
 			return err
 		}
 		if admission != nil && admission.action != nil {
@@ -149,27 +150,51 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 	return out, err
 }
 
-// ErrCatalogBenefitOverlap refuses a catalog change that lets two recurring
-// products grant one entitlement outside a shared tier group.
-func errCatalogBenefitOverlap(o gen.ListRecurringBenefitOverlapsRow) error {
-	return apperr.New(http.StatusConflict, billing.CodeCatalogBenefitOverlap, fmt.Sprintf("products %q and %q both grant %q on a recurring price; put them in one tier group so a customer cannot pay for it twice", o.FirstProduct, o.SecondProduct, o.Entitlement))
+// catalogOverlaps are what a catalog change must not add to: recurring
+// products granting one entitlement outside a shared tier group, which a
+// customer could pay for twice, and, read only over a whole change, metered
+// prices on one meter a customer could hold two of at once. A document's
+// objects write one by one, so a tier group renamed or ranks swapped pass
+// through states that overlap: only the state it leaves counts.
+type catalogOverlaps struct {
+	benefits []gen.ListRecurringBenefitOverlapsRow
+	metered  []gen.ListMeteredPriceOverlapsRow
+	whole    bool
 }
 
-// refuseNewBenefitOverlap refuses an overlap the mutation created. An overlap
-// the catalog already held does not block unrelated edits.
-func refuseNewBenefitOverlap(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before []gen.ListRecurringBenefitOverlapsRow) error {
-	after, err := q.ListRecurringBenefitOverlaps(ctx, merchantID)
+func readCatalogOverlaps(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, whole bool) (catalogOverlaps, error) {
+	out := catalogOverlaps{whole: whole}
+	var err error
+	if out.benefits, err = q.ListRecurringBenefitOverlaps(ctx, merchantID); err != nil || !whole {
+		return out, err
+	}
+	out.metered, err = q.ListMeteredPriceOverlaps(ctx, merchantID)
+	return out, err
+}
+
+// refuseNew refuses an overlap the change created. An overlap the catalog
+// already held does not block unrelated edits.
+func (before catalogOverlaps) refuseNew(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
+	after, err := readCatalogOverlaps(ctx, q, merchantID, before.whole)
 	if err != nil {
 		return err
 	}
-	known := make(map[gen.ListRecurringBenefitOverlapsRow]bool, len(before))
-	for _, o := range before {
-		known[o] = true
+	if o, ok := added(before.benefits, after.benefits); ok {
+		return apperr.New(http.StatusConflict, billing.CodeCatalogBenefitOverlap, fmt.Sprintf("products %q and %q both grant %q on a recurring price; put them in one tier group so a customer cannot pay for it twice", o.FirstProduct, o.SecondProduct, o.Entitlement))
 	}
-	for _, o := range after {
-		if !known[o] {
-			return errCatalogBenefitOverlap(o)
-		}
+	if o, ok := added(before.metered, after.metered); ok {
+		return apperr.New(http.StatusConflict, billing.CodeMeteredPriceOverlap, fmt.Sprintf("products %q and %q both price meter %q and a customer could hold both; put the plans that price a meter in one tier group at different tier ranks, with at most one product outside a tier group pricing it", o.FirstProduct, o.SecondProduct, o.MeterKey))
 	}
 	return nil
+}
+
+// added is the first of after not in before.
+func added[T comparable](before, after []T) (T, bool) {
+	for _, o := range after {
+		if !slices.Contains(before, o) {
+			return o, true
+		}
+	}
+	var none T
+	return none, false
 }

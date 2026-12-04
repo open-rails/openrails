@@ -17,7 +17,7 @@ func GetMyUsage(r *httprequest.Request) {
 
 // GetUsage reports a customer's usage to staff.
 func GetUsage(r *httprequest.Request) {
-	customer, ok := customerParam(r)
+	customer, ok := customerRefParam(r)
 	if !ok {
 		return
 	}
@@ -35,7 +35,7 @@ func GetMyUsageSeries(r *httprequest.Request) {
 
 // GetUsageSeries reports a customer's usage over time to staff.
 func GetUsageSeries(r *httprequest.Request) {
-	customer, ok := customerParam(r)
+	customer, ok := customerRefParam(r)
 	if !ok {
 		return
 	}

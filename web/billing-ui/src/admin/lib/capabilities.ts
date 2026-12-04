@@ -73,7 +73,10 @@ export function useCatalogSells():
     return { credit: true, usage: served }
   if (!products.data || !meters.data) return undefined
   const usage =
-    served && meters.data.data.some((meter) => meter.price_id !== null)
+    served &&
+    meters.data.data.some(
+      (meter) => meter.price_id !== null || meter.plan_price_ids.length > 0
+    )
   return {
     credit: products.data.data.some((product) => product.wallet_grant) || usage,
     usage,

@@ -5,8 +5,9 @@
 // asked. None of it can be undone: imports refuse an erased contact and
 // claims are undated. So nothing goes before it runs: within the scope's
 // budget at once, otherwise once its hold is cleared and the queue drains
-// (Drain). It then takes the kept contact, notification facts, message log,
-// checkouts' attribution and usage's invoker and metadata together, records
+// (Drain). It then takes the kept contact, the merchant's key for the
+// customer, notification facts, message log, checkouts' attribution and
+// usage's invoker and metadata together, records
 // customer.erased on the merchant's event log for hosts that keep the
 // customer's data, and withdraws the notices its facts made at the
 // customer's publishing destination (billingfact.EraseCustomer).

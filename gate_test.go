@@ -278,7 +278,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		f.usageHolds[p.StreamID] = lines
 	}
 	viewed := map[billing.CustomerID]bool{}
-	priced := map[string]bool{}
+	priced := map[[2]string]bool{}
 	for i, vp := range p.Views {
 		switch {
 		case f.broken[vp.CustomerID]:
@@ -299,9 +299,9 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 			viewed[vp.CustomerID] = true
 			res.Views = append(res.Views, f.view(vp.CustomerID, now, p.StreamID))
 		}
-		if vp.EventType != nil && !priced[*vp.EventType] {
-			priced[*vp.EventType] = true
-			res.Pricing = append(res.Pricing, f.pricing(*vp.EventType))
+		if vp.EventType != nil && !priced[[2]string{vp.CustomerID.String(), *vp.EventType}] {
+			priced[[2]string{vp.CustomerID.String(), *vp.EventType}] = true
+			res.Pricing = append(res.Pricing, f.pricing(vp.CustomerID, *vp.EventType))
 		}
 	}
 	for id, l := range f.streams {
@@ -350,8 +350,8 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 
 // pricing prices "work" (with money); "elsewhere" is priced in another
 // currency; every other event type is unpriced.
-func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
-	p := billing.ViewPricing{Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: []billing.ViewMeteredPrice{}, PriceBounds: []billing.PriceBound{}}
+func (f *fakeViews) pricing(customer billing.CustomerID, eventType string) billing.ViewPricing {
+	p := billing.ViewPricing{CustomerID: customer, Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: []billing.ViewMeteredPrice{}, PriceBounds: []billing.PriceBound{}}
 	switch eventType {
 	case "work":
 		p.Unpriced = !f.money
@@ -1563,6 +1563,46 @@ func TestGateCapturePreservesCaptureUsageResource(t *testing.T) {
 			t.Fatalf("item.Resource = %v, want admit_res", item.Resource)
 		}
 	})
+}
+
+// An evicted view's pricing goes with it: a gate keeps no customer's
+// pricing past its view.
+func TestGateEvictDropsAViewsPricing(t *testing.T) {
+	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f.pool(t, 1)
+	g := newTestGate(t, f, GateDeps{})
+	defer closeGate(t, g)
+	customer := billing.CustomerID(uuid.New())
+	warm(t, g, customer)
+	priced := func() bool {
+		g.g.vmu.RLock()
+		defer g.g.vmu.RUnlock()
+		for k := range g.g.prices {
+			if k.customer == customer {
+				return true
+			}
+		}
+		return false
+	}
+	if !priced() {
+		t.Fatal("the customer's view was priced")
+	}
+	g.g.vmu.RLock()
+	c := g.g.views[customer]
+	c.mu.Lock()
+	c.currencies["USD"].used = time.Now().Add(-(viewKeep + time.Hour))
+	c.mu.Unlock()
+	g.g.vmu.RUnlock()
+	g.g.evict()
+	g.g.vmu.RLock()
+	_, kept := g.g.views[customer]
+	g.g.vmu.RUnlock()
+	if kept {
+		t.Fatal("the stale view was not evicted")
+	}
+	if priced() {
+		t.Fatal("an evicted view's pricing is kept")
+	}
 }
 
 func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {

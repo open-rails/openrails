@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -68,4 +69,16 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	}
 }
 
-var _ reconcile.FetcherProvider = (*Rail)(nil)
+// StepHistory reads the PSP's next days of CCBill DataLink history backward.
+func (r *Rail) StepHistory(ctx context.Context, req reconcile.HistoryStepRequest) (time.Duration, error) {
+	prober, ok := req.Armed.Probers[reconcile.ProviderCCBill].(*reconcile.CCBillSubscriptionProber)
+	if !ok || prober.Client == nil {
+		return 0, nil
+	}
+	return reconcile.CCBillHistoryStep(ctx, req.DB, req.MerchantID, req.PSPID, prober.Client, req.Now)
+}
+
+var (
+	_ reconcile.FetcherProvider = (*Rail)(nil)
+	_ reconcile.HistoryProvider = (*Rail)(nil)
+)

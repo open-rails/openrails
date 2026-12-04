@@ -43,13 +43,6 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 	return out, nil
 }
 
-// WithBasisTheoryTransport replaces only the read-only vendor account
-// verification wire for Basis Theory. A supplied wire is refused for live
-// custodian claims.
-func (s *Service) WithBasisTheoryTransport(transport http.RoundTripper) {
-	s.WithCustodianTransport(models.CustodianBasisTheory, transport)
-}
-
 func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.MerchantID, rail, environment, key string) error {
 	if key == "" {
 		return nil

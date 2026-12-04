@@ -149,8 +149,8 @@ type Customers struct{ c *Client }
 // Customers is the handle's customer operations.
 func (c *Client) Customers() Customers { return Customers{c} }
 
-// Get reads a customer: contact, settings, default card and, per currency,
-// balance and trust level.
+// Get reads a customer: key, contact, settings, default card and, per
+// currency, balance and trust level.
 func (g Customers) Get(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
 	return call(ctx, g.c, "GET /v1/admin/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Customer, error) {
 		return s.GetCustomer(ctx, id)
@@ -166,8 +166,8 @@ func (g Customers) Ensure(ctx context.Context, ids []billing.CustomerID) error {
 	return err
 }
 
-// Update changes the settings params names, making a customer not billed
-// yet.
+// Update changes the key and settings params names, making a customer not
+// billed yet.
 func (g Customers) Update(ctx context.Context, id billing.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
 	return call(ctx, g.c, "PATCH /v1/admin/customers/{customer_id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.CustomerSettingsResult, error) {
 		return s.UpdateCustomer(ctx, id, params)

@@ -75,46 +75,119 @@ func (q *Queries) ListCustomerPeriodAnchors(ctx context.Context, arg ListCustome
 	return items, nil
 }
 
+const listHeldProductWindows = `-- name: ListHeldProductWindows :many
+SELECT pa.customer_id, pa.product_id, pa.starts_at, pa.ends_at, pa.revoked_at
+FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid
+  AND pa.customer_id = ANY($2::uuid[])
+  AND pa.product_id = ANY($3::uuid[])
+  AND pa.deleted_at IS NULL
+  AND pa.starts_at <= $4::timestamptz
+  AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > $5::timestamptz
+ORDER BY pa.customer_id, pa.product_id, pa.starts_at
+`
+
+type ListHeldProductWindowsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	ProductIds  []uuid.UUID
+	Until       time.Time
+	Since       time.Time
+}
+
+type ListHeldProductWindowsRow struct {
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	StartsAt   time.Time
+	EndsAt     *time.Time
+	RevokedAt  *time.Time
+}
+
+// When customers held products, over the windows that overlap [since, until]:
+// each held from starts_at until the earlier of ends_at and revoked_at.
+func (q *Queries) ListHeldProductWindows(ctx context.Context, arg ListHeldProductWindowsParams) ([]ListHeldProductWindowsRow, error) {
+	rows, err := q.db.Query(ctx, listHeldProductWindows,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.ProductIds,
+		arg.Until,
+		arg.Since,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHeldProductWindowsRow
+	for rows.Next() {
+		var i ListHeldProductWindowsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.ProductID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsageRatingCards = `-- name: ListUsageRatingCards :many
 
-SELECT cm.key AS meter_key,
-       COALESCE(NULLIF(cm.value_property, ''), cm.key)::text AS value_property,
+SELECT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type,
+       cm.key AS meter_key,
+       COALESCE(cm.value_property, '')::text AS value_property,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
-       cm.group_by,
+       cm.dimensions,
        price.public_id AS price_id,
        price.id AS price_version,
        price.currency,
-       price.metered_terms
+       price.metered_terms,
+       product.id AS product_id,
+       product.tier_group,
+       product.tier_rank
 FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
  AND price.kind = 'metered' AND NOT price.archived
+JOIN billing.products product ON product.merchant_id = price.merchant_id AND product.id = price.product_id
 WHERE cm.merchant_id = $1::uuid
-  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = $2::text
-ORDER BY cm.key
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
+ORDER BY cm.key, product.id
 `
 
 type ListUsageRatingCardsParams struct {
 	MerchantID uuid.UUID
-	EventType  string
+	EventTypes []string
 }
 
 type ListUsageRatingCardsRow struct {
+	EventType     string
 	MeterKey      string
 	ValueProperty string
 	Aggregation   string
-	GroupBy       []byte
+	Dimensions    []byte
 	PriceID       string
 	PriceVersion  uuid.UUID
 	Currency      *string
 	MeteredTerms  []byte
+	ProductID     uuid.UUID
+	TierGroup     *string
+	TierRank      int32
 }
 
 // Rating at intake: the metered prices an event type uses, and the
 // period anchor.
-// Every meter of an event type that has a metered price, with its terms.
+// Every live metered price of the meters of event types, with its terms and
+// its product's tier group and rank: a price on a product in a tier group
+// rates its holders' usage, the one on a product outside any the rest.
 func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingCardsParams) ([]ListUsageRatingCardsRow, error) {
-	rows, err := q.db.Query(ctx, listUsageRatingCards, arg.MerchantID, arg.EventType)
+	rows, err := q.db.Query(ctx, listUsageRatingCards, arg.MerchantID, arg.EventTypes)
 	if err != nil {
 		return nil, err
 	}
@@ -123,14 +196,18 @@ func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingC
 	for rows.Next() {
 		var i ListUsageRatingCardsRow
 		if err := rows.Scan(
+			&i.EventType,
 			&i.MeterKey,
 			&i.ValueProperty,
 			&i.Aggregation,
-			&i.GroupBy,
+			&i.Dimensions,
 			&i.PriceID,
 			&i.PriceVersion,
 			&i.Currency,
 			&i.MeteredTerms,
+			&i.ProductID,
+			&i.TierGroup,
+			&i.TierRank,
 		); err != nil {
 			return nil, err
 		}
