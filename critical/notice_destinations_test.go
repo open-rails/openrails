@@ -4,6 +4,8 @@ package critical_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river/rivertype"
@@ -188,14 +193,71 @@ func (p *strayPublisher) Withdraw(_ context.Context, batch []notify.Withdrawal, 
 	return nil
 }
 
-// issuedCustomer is a customer of issuer with a contact on file.
+// issuedCustomer is a customer of issuer with the contact its import
+// declares, kept when its notices are sent direct.
 func issuedCustomer(t *testing.T, a *authorityWorld, name, issuer string) billing.CustomerID {
 	t.Helper()
-	id := keptCustomer(t, a, name)
-	_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" SET issuer = $3 WHERE merchant_id = $1 AND id = $2",
+	id := issuerCustomer(t, a, issuer)
+	declareContact(t, a.alpha, id, name, name+"@directory.invalid")
+	return id
+}
+
+// issuerCustomer is a new customer of issuer with no contact: its import
+// declares it, and its issuer is fixed before anything else is told of it.
+func issuerCustomer(t *testing.T, a *authorityWorld, issuer string) billing.CustomerID {
+	t.Helper()
+	return issuerCustomerOf(t, a, billing.CustomerID(uuid.New()), issuer)
+}
+
+// issuerCustomerOf is issuerCustomer for the subject id.
+func issuerCustomerOf(t *testing.T, a *authorityWorld, id billing.CustomerID, issuer string) billing.CustomerID {
+	t.Helper()
+	res, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(), Customers: []billing.DeclaredCustomer{{Customer: id}}})
+	require.NoError(t, err)
+	require.Empty(t, res.Reasons)
+	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" SET issuer = $3 WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), id.UUID(), issuer)
 	require.NoError(t, err)
 	return id
+}
+
+// pushedCustomer is alpha's customer of a new trusted issuer that the
+// issuer's application pushed, with email, into alpha's directory in the
+// host's AuthKit over SCIM (/directory/scim/v2), as a remote merchant
+// application does. OpenRails holds no contact for it.
+func pushedCustomer(t *testing.T, a *authorityWorld, email string) billing.CustomerID {
+	t.Helper()
+	ctx := t.Context()
+	issuer := "https://app-" + uuid.NewString() + ".example"
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := keys.SignerFromKey("pushing-app", "", private)
+	require.NoError(t, err)
+	jwk := keys.PublicJWK(signer.Public(), signer.KID(), signer.Algorithm())
+	app, err := a.auth.UpsertRemoteApplication(ctx, iam.SystemIdentity(), a.alphaGroup, iam.RemoteApplication{Issuer: issuer, Enabled: true,
+		Mode: iam.RemoteApplicationModeStatic, PublicKeys: []iam.RemoteApplicationKey{{KID: signer.KID(), JWK: &jwk}}})
+	require.NoError(t, err)
+	role, err := a.auth.CreateGroupRole(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "provisioner",
+		Permissions: []iam.Perm{a.merchant.Directory.Read, a.merchant.Directory.Manage}})
+	require.NoError(t, err)
+	key, err := a.auth.CreateAPIKey(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "directory", Role: role.Name, ProvisionsFor: app.ID})
+	require.NoError(t, err)
+	directory := httptest.NewServer(a.auth.Handler())
+	t.Cleanup(directory.Close)
+	subject := uuid.New()
+	body, err := json.Marshal(map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": subject.String(), "userName": "pushed-" + subject.String()[:8],
+		"emails": []any{map[string]any{"value": email, "primary": true}}, "active": true})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, directory.URL+hostDirectoryPath+"/Users", strings.NewReader(string(body)))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+key.Secret)
+	req.Header.Set("Content-Type", "application/scim+json")
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	raw, _ := io.ReadAll(res.Body)
+	require.NoError(t, res.Body.Close())
+	require.Equal(t, http.StatusCreated, res.StatusCode, string(raw))
+	return issuerCustomerOf(t, a, billing.CustomerID(subject), issuer)
 }
 
 // changes are the kept mutations of the notice keyed id, in arrival order.
@@ -401,7 +463,7 @@ func TestNoticeDestinations(t *testing.T) {
 
 	t.Run("OR-J39-S74/an-erased-customer-is-told-nothing", func(t *testing.T) {
 		var endpoint *signedEndpoint
-		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		erased, alice := keptCustomer(t, a, "erased-notices"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-notice")
 		paidExternally(t, a, alice, messageSale(t, a), "kept-notice")
@@ -439,7 +501,7 @@ func TestNoticeDestinations(t *testing.T) {
 		stray := &strayPublisher{}
 		var atOne, atTwo *signedEndpoint
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.deps.Email = mail
 			atOne, atTwo = issuerEndpoint(t, w, one), issuerEndpoint(t, w, two)
 			// The first host's own channel takes its users and the first
@@ -665,8 +727,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 			w.deps.Email = mail
 		})
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "directory-outage")
@@ -738,8 +800,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		var endpoint *signedEndpoint
 		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 		})
 		alice := customerOf(a.alice)
 		paidExternally(t, a, alice, messageSale(t, a), "no-contact")
@@ -792,8 +854,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 			w.deps.Email = mail
 		})
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "held-a-day")
@@ -818,6 +880,23 @@ func TestNoticeDestinations(t *testing.T) {
 			return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentResolved)) == 1
 		},
 			20*time.Second, 20*time.Millisecond, "its item clears, and the incident with it")
+	})
+
+	t.Run("OR-J39-S88/the-built-in-notifier-reaches-a-customer-through-the-hosts-lookup-by-its-issuer", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		// The merchant's application pushed its customer into the host's
+		// AuthKit; Alice is the host's own. Neither is copied into OpenRails.
+		pushed, alice := pushedCustomer(t, a, "pushed-dana@app.invalid"), customerOf(a.alice)
+		lines := messageSale(t, a)
+		paidExternally(t, a, pushed, lines, "pushed-receipt")
+		paidExternally(t, a, alice, lines, "native-receipt")
+		startFleet(t, a.world)
+		messageJobsSettled(t, a.world, 2)
+		require.Len(t, mail.to("pushed-dana@app.invalid"), 1, "the pushed customer is emailed where its application said, read by its issuer")
+		require.Len(t, mail.to(a.alice.Email), 1, "the host's own customer at its verified address")
+		require.Len(t, mail.all(), 2)
+		require.Empty(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "nothing is copied")
 	})
 
 	t.Run("OR-J39-S87/replicas-on-two-configurations-keep-one-circuit-and-its-age", func(t *testing.T) {

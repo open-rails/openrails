@@ -66,6 +66,16 @@ type Deps struct {
 	// record of what it sent. Nil sends none.
 	Email message.Sender
 
+	// Contacts is where Email reaches a customer: the host's directory
+	// (AuthKit's Client.Contacts()), asked with message.Scope{Tenant: the
+	// merchant's id, Issuer: the customer's issuer} each time a message is
+	// sent, and never copied. A customer it does not hold is sent to the
+	// contact OpenRails keeps for customers no publishing destination takes
+	// (what imports declared, and verified token claims where there is no
+	// UserInfo). Nil reads only those. User Intelligence takes the same
+	// value.
+	Contacts message.Contacts
+
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
 	// once by New; OpenRails never changes the default.
 	Logger *slog.Logger
@@ -79,8 +89,9 @@ type Deps struct {
 	Meter metric.MeterProvider
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
-	// each customer is, asked whenever OpenRails emails a customer or shows
-	// one, and never copied. Its Email is an address the person proved: a
+	// each customer is, asked whenever OpenRails shows, searches or matches
+	// one, and never copied (Email reaches them through Contacts). Its
+	// Email is an address the person proved: a
 	// PSP import links a provider's cards and subscriptions to whoever holds
 	// it, so an unverified address is answered empty, as AuthKit does. Nil
 	// reads only the copy OpenRails keeps: what imports declared and
@@ -201,6 +212,7 @@ func engineDeps(deps Deps) engine.Deps {
 			Vault:                deps.Vault,
 			ClickHouse:           deps.ClickHouse,
 			UserInfo:             deps.UserInfo,
+			Contacts:             deps.Contacts,
 			StripeTransport:      deps.StripeTransport,
 			BasisTheoryTransport: deps.BasisTheoryTransport,
 			NMITransport:         deps.NMITransport,

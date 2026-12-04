@@ -92,11 +92,16 @@ func (c *Channels) Publishes(ctx context.Context, merchant billing.MerchantID, i
 	if err != nil {
 		return false, err
 	}
+	return c.PublishesUnder(n, merchant, issuer), nil
+}
+
+// PublishesUnder is Publishes with merchant's notifications configuration n.
+func (c *Channels) PublishesUnder(n *billing.NotificationsConfig, merchant billing.MerchantID, issuer string) bool {
 	if _, ok := endpointOf(n, issuer); ok {
-		return true, nil
+		return true
 	}
 	h := c.hosted(merchant)
-	return h != nil && h.Addresses(issuer), nil
+	return h != nil && h.Addresses(issuer)
 }
 
 // endpointEntry is one endpoint of a merchant document.

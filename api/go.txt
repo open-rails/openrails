@@ -135,6 +135,7 @@ pkg openrails, type Deps struct, BasisTheoryTransport http.RoundTripper
 pkg openrails, type Deps struct, CheckoutAssets fs.FS
 pkg openrails, type Deps struct, ClickHouse driver.Conn
 pkg openrails, type Deps struct, Clock clockwork.Clock
+pkg openrails, type Deps struct, Contacts message.Contacts
 pkg openrails, type Deps struct, DeploymentNotifications *DeploymentNotifications
 pkg openrails, type Deps struct, Email message.Sender
 pkg openrails, type Deps struct, FXTransport http.RoundTripper
@@ -4501,6 +4502,7 @@ pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authte
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)
 pkg openrails/openrailstest, method (*UserInfo) Get(context.Context, []string) (map[string]userinfo.User, error)
 pkg openrails/openrailstest, method (*UserInfo) Put(userinfo.User)
+pkg openrails/openrailstest, method (*UserInfo) Recipients(context.Context, message.Scope, []string) (map[string]message.Recipient, error)
 pkg openrails/openrailstest, method (*UserInfo) Search(context.Context, string, int) ([]userinfo.User, error)
 pkg openrails/openrailstest, type UserInfo struct
 pkg openrails/openrailstest/nmimock, const InsufficientFunds untyped string = "202"

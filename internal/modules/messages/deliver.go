@@ -290,7 +290,7 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 	if s.Email == nil {
 		return skipNoSender, nil
 	}
-	found, err := s.Contacts.Contacts(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
+	found, err := s.Recipients.Recipients(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
 	if err != nil {
 		return "", err
 	}

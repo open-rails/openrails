@@ -1044,7 +1044,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.deps.Email = mail
 		})
 		erased, alice := keptCustomer(t, a, "erased-facts"), customerOf(a.alice)

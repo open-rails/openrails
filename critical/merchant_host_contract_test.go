@@ -820,7 +820,7 @@ products:
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
-		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		kept := keptCustomer(t, a, "purged-contact")
 		linked, unmatched, other := importedCopies(t, a.world, kept.UUID(), "purged-contact@directory.invalid")
 		rows := func(table string) int {

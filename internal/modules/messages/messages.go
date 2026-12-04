@@ -137,10 +137,10 @@ type Service struct {
 	// Destinations are the merchants' publishing destinations; a merchant
 	// without one is sent direct.
 	Destinations *notificationinbox.Channels
-	// Contacts is the built-in notifier's directory: the host's live
-	// directory over the notifier's own contacts (identity.Kept).
-	Contacts identity.Directory
-	Profiles *merchantconfig.Store
+	// Recipients is where the built-in notifier reaches customers: the
+	// host's directory (Deps.Contacts), then its own contacts.
+	Recipients identity.Notifier
+	Profiles   *merchantconfig.Store
 	// Abuse counts each customer's messages against RateCap.
 	Abuse *abusestate.Store
 	Clock clockwork.Clock

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -70,6 +71,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 			r.followStripeWebhooks(id, previous, set)
 			r.recordRefusedDocuments(ctx, id, previous, set)
 			r.followNoticeCircuits(ctx, id, set)
+			r.followNotifierContacts(ctx, id, previous, set)
 			if err := svc.RecordConfigLoad(ctx, id, previous, set); err != nil && ctx.Err() == nil {
 				r.Log.WarnContext(ctx, "merchant config: recording what the load changed failed; a later load records it", logx.Err(err), "merchant_id", id.String())
 			}
@@ -458,6 +460,32 @@ const awaitTimeout = 30 * time.Second
 // serveAwait bounds how long a serving process's boot waits on Vault holding
 // merchant configuration before it serves without it.
 const serveAwait = 5 * time.Second
+
+// followNotifierContacts forgets the kept contacts of the merchant's
+// customers whose notices the loaded configuration sends to a publishing
+// destination: only the built-in notifier keeps contacts. It reads them when
+// the merchant's notifications change, or first load in this process (the
+// host's channels are fixed for its life).
+func (r *Runtime) followNotifierContacts(ctx context.Context, id billing.MerchantID, previous, set merchantdocs.Set) {
+	var before, after *billing.NotificationsConfig
+	if previous.HasMerchant {
+		before = previous.Merchant.Value.Notifications
+	}
+	if set.HasMerchant {
+		after = set.Merchant.Value.Notifications
+	}
+	if previous.HasMerchant && reflect.DeepEqual(before, after) {
+		return
+	}
+	ctx = merchant.WithID(ctx, id)
+	forgot, err := identity.Kept{DB: r.DB}.Forget(ctx, id, func(issuer string) bool { return r.NoticeChannels.PublishesUnder(after, id, issuer) })
+	switch {
+	case err != nil && ctx.Err() == nil:
+		r.Log.WarnContext(ctx, "customer notices: forgetting the contacts a publishing destination now holds failed; the next change of notifications retries", logx.Err(err), "merchant_id", id.String())
+	case forgot > 0:
+		r.Log.InfoContext(ctx, "customer notices: forgot the kept contacts of customers a publishing destination now tells", "merchant_id", id.String(), "contacts", forgot)
+	}
+}
 
 // followNoticeCircuits closes the circuits of the merchant's notice
 // endpoints the loaded configuration changed, waking their notices.
