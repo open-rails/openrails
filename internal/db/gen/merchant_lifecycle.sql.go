@@ -44,6 +44,17 @@ func (q *Queries) CountMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 	return count, err
 }
 
+const countMerchantRowsAllowanceWindows = `-- name: CountMerchantRowsAllowanceWindows :one
+SELECT count(*) FROM billing.allowance_windows WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsAllowanceWindows(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsAllowanceWindows, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCheckoutSessionLines = `-- name: CountMerchantRowsCheckoutSessionLines :one
 SELECT count(*) FROM billing.checkout_session_lines l
 JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
@@ -121,17 +132,6 @@ WHERE r.merchant_id = $1 AND (r.facts, r.data) IS DISTINCT FROM (
 // provider copy's contact or raw record, or evidence.
 func (q *Queries) CountMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsImportRecordContacts, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsIncludedUsageMarks = `-- name: CountMerchantRowsIncludedUsageMarks :one
-SELECT count(*) FROM billing.included_usage_marks WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsIncludedUsageMarks(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsIncludedUsageMarks, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -316,6 +316,15 @@ func (q *Queries) PurgeMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 	return err
 }
 
+const purgeMerchantRowsAllowanceWindows = `-- name: PurgeMerchantRowsAllowanceWindows :exec
+DELETE FROM billing.allowance_windows WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsAllowanceWindows(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsAllowanceWindows, merchantID)
+	return err
+}
+
 const purgeMerchantRowsCheckoutSessionLines = `-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
 DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
 WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
@@ -401,15 +410,6 @@ WHERE r.merchant_id = $1 AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM 
 // contact and raw record, and its evidence goes.
 func (q *Queries) PurgeMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsImportRecordContacts, merchantID)
-	return err
-}
-
-const purgeMerchantRowsIncludedUsageMarks = `-- name: PurgeMerchantRowsIncludedUsageMarks :exec
-DELETE FROM billing.included_usage_marks WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsIncludedUsageMarks(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsIncludedUsageMarks, merchantID)
 	return err
 }
 

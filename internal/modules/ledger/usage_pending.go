@@ -19,15 +19,14 @@ import (
 )
 
 // The event store's running totals (usage_periods) are what usage counts:
-// intake stamps, the store sums, and a posting takes a period's total, less
-// what allowances with overage charge include (usage_included.go), less what
-// earlier postings took (usage_totals, the posted positions), so each event
-// posts once and late usage on the next posting. Pending usage is that
-// difference priced, per period never below zero: a volume tier's fall is
-// credited when it posts, not before. What posted stays posted: an
-// allowance that includes more later credits nothing back. A total below
-// what posted and was decided included (a store restored from an older
-// copy) is read as what posted, and the posting raises
+// intake stamps, the store sums, and a posting takes a period's total (of a
+// meter allowances with overage charge include, what they leave of it:
+// usage_excess.go), less what earlier postings took (usage_totals, the
+// posted positions), so each event posts once and late usage on the next
+// posting. Pending usage is that difference priced, per period never below
+// zero: a volume tier's fall is credited when it posts, not before. What
+// posted stays posted. A total below what posted (a store restored from an
+// older copy) is read as what posted, and the posting raises
 // usage.store_behind_postings.
 
 // UsageReadLag is how long a read of the event store may miss an insert it
@@ -52,14 +51,17 @@ func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageRe
 // totals and the posted positions, by period (its start), meter cell and
 // price version.
 type customerUsage struct {
-	// total is what is billable: the store's totals less what allowances
-	// include, never below what posted.
+	// total is what is billable: the store's totals, of a charged meter what
+	// allowances leave of them, never below what posted.
 	total  periodTotals
 	posted periodTotals
-	// included is what allowances include of the totals; charged the meters
-	// an allowance with overage charge includes.
-	included periodTotals
-	charged  map[string]bool
+	// charged are the meters an allowance with overage charge includes;
+	// excess what they leave billable of each line, bucket by bucket.
+	charged map[string]bool
+	excess  []excessLine
+	// moved are the charged lines usage that reached their buckets later
+	// left below what posted of them.
+	moved []periodLine
 	// recorded is when each posted position was written.
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
@@ -130,14 +132,13 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 			u.addStored(r)
 		}
 	}
-	inc, err := s.readIncluded(ctx, q, merchantID, customers, now, time.Time{}, nil)
+	ex, err := s.readExcess(ctx, q, merchantID, customers, now)
 	if err != nil {
 		return nil, err
 	}
 	for c, u := range out {
-		all, decided := inc.lines[c].of(currency)
-		u.charged = inc.charged
-		u.settle(all, decided)
+		u.charged = ex.charged
+		u.settle(ex.of(c, currency))
 	}
 	return out, nil
 }
@@ -151,12 +152,20 @@ func (u *customerUsage) addStored(r eventstore.PeriodUsage) {
 	}
 }
 
-// settle makes the totals billable: each line's total less what allowances
-// include of it, never below what posted. A total below what posted and was
-// decided included (a store restored from an older copy) is recorded, and
-// read as what posted.
-func (u *customerUsage) settle(included, decided periodTotals) {
-	u.included = included
+// settle makes the totals billable: a line of a charged meter bills what
+// allowances leave of it (excess), any other line its total; neither below
+// what posted. A total below what posted (a store restored from an older
+// copy) is recorded, and read as what posted. Where usage that reached a
+// bucket later left a charged line below what posted of it (it moved what a
+// bucket leaves between its lines), the meter's lines billing past what
+// posted bill that much less, newest period first: a meter never bills past
+// what its allowances leave.
+func (u *customerUsage) settle(excess []excessLine) {
+	u.excess = excess
+	left := periodTotals{}
+	for _, e := range excess {
+		left.add(e.line.period, e.line.key, e.units, 0)
+	}
 	for period, lines := range u.posted {
 		for k, p := range lines {
 			t := u.total.get(period, k)
@@ -164,27 +173,72 @@ func (u *customerUsage) settle(included, decided periodTotals) {
 				t = &periodQuantity{period: period, key: k}
 				u.total.set(period, k, 0, 0)
 			}
-			var d periodQuantity
-			if v := decided.get(period, k); v != nil {
-				d = *v
-			}
-			if t.quantity < addSat(p.quantity, d.quantity) || t.stated < addSat(p.stated, d.stated) {
+			if t.quantity < p.quantity || t.stated < p.stated {
 				u.behind = append(u.behind, behindLine{stored: *t, posted: *p, recorded: u.recorded[periodLine{period, k}]})
 			}
 		}
 	}
+	over := map[string]int64{}
 	for period, lines := range u.total {
 		for k, t := range lines {
 			quantity, stated := t.quantity, t.stated
-			if inc := included.get(period, k); inc != nil {
-				quantity, stated = max(quantity-inc.quantity, 0), max(stated-inc.stated, 0)
+			if u.charged[k.meter] {
+				quantity = 0
+				if l := left.get(period, k); l != nil {
+					quantity = min(l.quantity, t.quantity)
+				}
+				stated = proRata(t.stated, quantity, t.quantity)
 			}
 			if p := u.posted.get(period, k); p != nil {
+				if u.charged[k.meter] && quantity < p.quantity && t.quantity >= p.quantity {
+					over[k.meter] = addSat(over[k.meter], p.quantity-quantity)
+					u.moved = append(u.moved, periodLine{period, k})
+				}
 				quantity, stated = max(quantity, p.quantity), max(stated, p.stated)
 			}
 			t.quantity, t.stated = quantity, stated
 		}
 	}
+	for meter, o := range over {
+		var lines []*periodQuantity
+		for _, period := range u.total {
+			for k, t := range period {
+				if k.meter == meter {
+					lines = append(lines, t)
+				}
+			}
+		}
+		slices.SortFunc(lines, func(a, b *periodQuantity) int {
+			return cmp.Or(b.period.Compare(a.period), compareLineKeys(a.key, b.key))
+		})
+		for _, t := range lines {
+			was := int64(0)
+			if p := u.posted.get(t.period, t.key); p != nil {
+				was = p.quantity
+			}
+			take := min(o, max(t.quantity-was, 0))
+			if take == 0 {
+				continue
+			}
+			t.stated = max(t.stated-proRata(t.stated, take, t.quantity), 0)
+			t.quantity -= take
+			if o -= take; o == 0 {
+				break
+			}
+		}
+	}
+}
+
+// excessBefore is what allowances leave billable of a charged line in the
+// buckets that end by cut.
+func (u *customerUsage) excessBefore(period time.Time, k lineKey, cut time.Time) int64 {
+	out := int64(0)
+	for _, e := range u.excess {
+		if e.line.period.Equal(period) && e.line.key == k && !e.end.After(cut) {
+			out = addSat(out, e.units)
+		}
+	}
+	return out
 }
 
 // unposted reports a period whose total differs from what posted.

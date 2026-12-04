@@ -84,6 +84,33 @@ SELECT c.id::uuid, ''::text, COALESCE(cu.created_at, 'epoch'::timestamptz)::time
 FROM c LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = c.id
 ORDER BY 1, 2;
 
+-- name: ListCustomersLevelEntitlementIntervals :many
+-- When customers held the boolean entitlements the allowances' levels name,
+-- from held_from on: a catalog grant (to everyone, or to a trust tier the
+-- customer qualifies on now) since the epoch; a product's access from its
+-- start until it ended or was revoked (ends_at NULL: still).
+WITH ct AS (
+    SELECT x.customer_id, x.tier FROM unnest(sqlc.arg(tier_customer_ids)::uuid[], sqlc.arg(tiers)::text[]) AS x(customer_id, tier)
+), named AS (
+    SELECT DISTINCT lv->>'entitlement' AS key
+    FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
+    WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND lv ? 'entitlement' AND jsonb_typeof(lv->'entitlement') = 'string'
+), held AS (
+    SELECT c.id AS customer_id, g.entitlements, 'epoch'::timestamptz AS starts_at, NULL::timestamptz AS ends_at
+    FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(id)
+    JOIN billing.catalog_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid
+        AND (g.tier = '' OR EXISTS (SELECT 1 FROM ct WHERE ct.customer_id = c.id AND ct.tier = g.tier))
+    UNION ALL
+    SELECT pa.customer_id, p.entitlements, pa.starts_at, LEAST(pa.ends_at, pa.revoked_at)
+    FROM billing.product_access pa
+    JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND pa.deleted_at IS NULL
+      AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > sqlc.arg(held_from)::timestamptz)
+)
+SELECT h.customer_id::uuid AS customer_id, n.key::text AS entitlement, h.starts_at::timestamptz AS starts_at, h.ends_at
+FROM held h JOIN named n ON h.entitlements @> ARRAY[n.key]::text[]
+ORDER BY 1, 2, 3;
+
 -- Whether an allowance has a customer's grant or log row, and where the
 -- fold job read ended windows through (the epoch before its first pass):
 -- the event store's usage of windows that ended after it may not be folded

@@ -100,13 +100,16 @@ func (d Definition) width() time.Duration {
 // use opens: tiles from the epoch of the largest width that divides the
 // window and is at most a sixtieth of it, so a window opened at one ends at
 // one and a bucket never straddles a window's end.
-func useBucket(d Definition, at time.Time) time.Time {
+func useBucket(d Definition, at time.Time) time.Time { return tile(Epoch, at.UTC(), useWidth(d)) }
+
+// useWidth is the width of useBucket's buckets.
+func useWidth(d Definition) time.Duration {
 	seconds := max(d.UsagePeriod.Seconds(), 1)
 	width := max(seconds/RollingBuckets, 1)
 	for seconds%width != 0 {
 		width--
 	}
-	return tile(Epoch, at.UTC(), time.Duration(width)*time.Second)
+	return time.Duration(width) * time.Second
 }
 
 // Use is the event store's usage of one window of an allowance's line, or of
@@ -133,7 +136,8 @@ type Stored struct {
 // stores) and Used the event store's usage of Window. A Window not Open (a
 // first-use window ended or never opened) opens at the next use, holding
 // Balance. Moved reports a grant whose stored form changed: a window closed
-// or opened, or its amount changed since.
+// or opened, or its amount changed since. Closed are the first-use windows
+// that closed since the stored grant's, by start.
 type Settled struct {
 	Key     string
 	Balance int64
@@ -141,6 +145,7 @@ type Settled struct {
 	Used    int64
 	Window  Window
 	Moved   bool
+	Closed  []Window
 }
 
 // Fold is s as stored.
@@ -194,7 +199,7 @@ func Settle(d Definition, prior *Stored, anchors Anchors, now time.Time, uses []
 		w.bal = min(addSat(w.bal, subSat(terms.Amount, w.t.Amount)), terms.Most())
 		w.t, w.moved = terms, true
 	}
-	return Settled{Key: d.Key, Start: w.bal, Used: w.used, Window: w.win, Moved: w.moved, Balance: subSat(w.bal, w.used)}, nil
+	return Settled{Key: d.Key, Start: w.bal, Used: w.used, Window: w.win, Moved: w.moved, Balance: subSat(w.bal, w.used), Closed: w.closedWins}, nil
 }
 
 // firstUse is the earliest use's start.
@@ -219,6 +224,8 @@ type walk struct {
 	win       Window
 	// closed reports a window closed; moved, any change to what is stored.
 	closed, moved bool
+	// closedWins are the first-use windows it closed.
+	closedWins []Window
 }
 
 // counted are the uses the walk counts, in order: those the store places at
@@ -267,6 +274,7 @@ func (w *walk) to(at time.Time) error {
 	w.bal = w.t.Refresh(subSat(w.bal, w.used), 1)
 	w.used, w.closed, w.moved = 0, true, true
 	if FirstUse(w.d.UsagePeriod) {
+		w.closedWins = append(w.closedWins, w.win)
 		w.win = Window{StartsAt: end}
 		return nil
 	}

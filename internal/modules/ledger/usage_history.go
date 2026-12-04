@@ -76,8 +76,9 @@ func (s *Service) history(ctx context.Context, events bool, f eventstore.History
 // shared across the bucket's rows by quantity. A positive part
 // is the row's Amount, a negative one (a volume tier's fall) its Discount,
 // so a period's rows less their discounts sum to the price of its total.
-// What allowances with overage charge include of a period's line is its
-// first usage, free, so the period's rows sum to what posts.
+// Of a meter allowances with overage charge include, each bucket prices
+// what they leave of the line through its end, so a period's rows sum to
+// what posts.
 func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f eventstore.HistoryFilter, rows []eventstore.UsageBucket) error {
 	type cell struct {
 		customer         billing.CustomerID
@@ -131,7 +132,7 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 	if err != nil {
 		return err
 	}
-	included, err := s.readIncluded(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now(), time.Time{}, nil)
+	left, err := s.readExcess(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now())
 	if err != nil {
 		return err
 	}
@@ -140,13 +141,23 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 		if cum == nil {
 			cum = map[uuid.UUID]*versionQuantity{}
 		}
-		inc, _ := included.lines[k.customer.UUID()].of(k.currency)
-		price := func() (map[uuid.UUID]int64, error) {
+		charged := left.charged[k.meter]
+		lines := left.of(k.customer.UUID(), k.currency)
+		// price prices the cell's usage so far: of a charged meter, what its
+		// allowances leave of each version's through through.
+		price := func(through time.Time) (map[uuid.UUID]int64, error) {
 			qs := make([]versionQuantity, 0, len(cum))
 			for _, v := range cum {
 				q := *v
-				if free := inc.get(periods[k], lineKey{k.meter, k.cell, q.version}); free != nil {
-					q.quantity, q.stated = max(q.quantity-free.quantity, 0), max(q.stated-free.stated, 0)
+				if charged {
+					billable := int64(0)
+					for _, l := range lines {
+						if l.line.period.Equal(periods[k]) && l.line.key == (lineKey{k.meter, k.cell, q.version}) && !l.end.After(through) {
+							billable = addSat(billable, l.units)
+						}
+					}
+					billable = min(billable, q.quantity)
+					q.quantity, q.stated = billable, proRata(q.stated, billable, q.quantity)
 				}
 				qs = append(qs, q)
 			}
@@ -170,7 +181,8 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 			for j < len(idx) && rows[idx[j]].BucketAt.Equal(rows[idx[i]].BucketAt) {
 				j++
 			}
-			was, err := price()
+			at := rows[idx[i]].BucketAt
+			was, err := price(at)
 			if err != nil {
 				return err
 			}
@@ -183,7 +195,7 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 				}
 				v.quantity, v.stated = addSat(v.quantity, r.Quantity), addSat(v.stated, r.Stated)
 			}
-			now, err := price()
+			now, err := price(historyBucketEnd(f, at))
 			if err != nil {
 				return err
 			}
@@ -220,6 +232,16 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 		}
 	}
 	return nil
+}
+
+// historyBucketEnd is where a history bucket starting at at ends: a quarter
+// hour on, or with a zone the next day's start there.
+func historyBucketEnd(f eventstore.HistoryFilter, at time.Time) time.Time {
+	if f.Zone == nil {
+		return at.Add(eventstore.HistoryBucket)
+	}
+	day := at.In(f.Zone).AddDate(0, 0, 1)
+	return calendarutil.DayStart(day.Year(), day.Month(), day.Day(), f.Zone).UTC()
 }
 
 // UsageForgiveness is what the usage invoices issued ending in (from, to]

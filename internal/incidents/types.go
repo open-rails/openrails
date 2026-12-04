@@ -112,6 +112,12 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
+	// UsageIncludedMoved: usage that reached a bucket after a posting moved
+	// what allowances with overage charge include onto a posted line, which
+	// is never credited back: the meter bills no more than they leave, but
+	// the moved part may have billed at another line's price. Subject:
+	// <customer>:<currency>:<period>.
+	UsageIncludedMoved = "usage.included_moved"
 	// UsageTotalOverflow: a customer's period total of a meter cell is past
 	// what an int64 counts in micro-units (9.2 trillion units), so the
 	// account's postings fail until a person bills the period another way.
@@ -230,6 +236,8 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
+	{Name: UsageIncludedMoved, Label: "Included usage moved after posting", Severity: Low, Resolver: ByPerson,
+		Fix: operator + "review the customer's usage invoice for the period: late usage moved what its allowances with overage charge include between price lines after one posted; credit any difference between the lines' prices."},
 	{Name: UsageTotalOverflow, Label: "Usage total past what OpenRails counts", Severity: High, Resolver: ByPerson,
 		Fix: operator + "bill the period's usage another way (its total is past 9.2 trillion units of the meter), and meter it in a larger unit from now on; the account's postings fail while the period is read (retention.UsageReadWindow), so its lapsed grants stay unexpired and its merchant cannot be purged."},
 	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,

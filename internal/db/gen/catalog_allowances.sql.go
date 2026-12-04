@@ -420,6 +420,80 @@ func (q *Queries) ListCatalogGrants(ctx context.Context, merchantID uuid.UUID) (
 	return items, nil
 }
 
+const listCustomersLevelEntitlementIntervals = `-- name: ListCustomersLevelEntitlementIntervals :many
+WITH ct AS (
+    SELECT x.customer_id, x.tier FROM unnest($1::uuid[], $2::text[]) AS x(customer_id, tier)
+), named AS (
+    SELECT DISTINCT lv->>'entitlement' AS key
+    FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
+    WHERE l.merchant_id = $3::uuid AND lv ? 'entitlement' AND jsonb_typeof(lv->'entitlement') = 'string'
+), held AS (
+    SELECT c.id AS customer_id, g.entitlements, 'epoch'::timestamptz AS starts_at, NULL::timestamptz AS ends_at
+    FROM unnest($4::uuid[]) AS c(id)
+    JOIN billing.catalog_grants g ON g.merchant_id = $3::uuid
+        AND (g.tier = '' OR EXISTS (SELECT 1 FROM ct WHERE ct.customer_id = c.id AND ct.tier = g.tier))
+    UNION ALL
+    SELECT pa.customer_id, p.entitlements, pa.starts_at, LEAST(pa.ends_at, pa.revoked_at)
+    FROM billing.product_access pa
+    JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+    WHERE pa.merchant_id = $3::uuid AND pa.customer_id = ANY($4::uuid[]) AND pa.deleted_at IS NULL
+      AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > $5::timestamptz)
+)
+SELECT h.customer_id::uuid AS customer_id, n.key::text AS entitlement, h.starts_at::timestamptz AS starts_at, h.ends_at
+FROM held h JOIN named n ON h.entitlements @> ARRAY[n.key]::text[]
+ORDER BY 1, 2, 3
+`
+
+type ListCustomersLevelEntitlementIntervalsParams struct {
+	TierCustomerIds []uuid.UUID
+	Tiers           []string
+	MerchantID      uuid.UUID
+	CustomerIds     []uuid.UUID
+	HeldFrom        time.Time
+}
+
+type ListCustomersLevelEntitlementIntervalsRow struct {
+	CustomerID  uuid.UUID
+	Entitlement string
+	StartsAt    time.Time
+	EndsAt      *time.Time
+}
+
+// When customers held the boolean entitlements the allowances' levels name,
+// from held_from on: a catalog grant (to everyone, or to a trust tier the
+// customer qualifies on now) since the epoch; a product's access from its
+// start until it ended or was revoked (ends_at NULL: still).
+func (q *Queries) ListCustomersLevelEntitlementIntervals(ctx context.Context, arg ListCustomersLevelEntitlementIntervalsParams) ([]ListCustomersLevelEntitlementIntervalsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersLevelEntitlementIntervals,
+		arg.TierCustomerIds,
+		arg.Tiers,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.HeldFrom,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersLevelEntitlementIntervalsRow
+	for rows.Next() {
+		var i ListCustomersLevelEntitlementIntervalsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Entitlement,
+			&i.StartsAt,
+			&i.EndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomersLevelEntitlements = `-- name: ListCustomersLevelEntitlements :many
 WITH c AS (
     SELECT DISTINCT x.id FROM unnest($1::uuid[]) AS x(id)

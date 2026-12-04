@@ -74,6 +74,10 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.allowance_windows aw
+        WHERE aw.merchant_id = m.id AND aw.ends_at < sqlc.arg(allowance_windows_cutoff)::timestamptz
+    )
   )
 ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
@@ -169,6 +173,19 @@ WHERE (l.merchant_id, l.id, l.meter_key, l.type) IN (
     FROM billing.allowance_log e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.created_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.created_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);
+
+-- A closed first-use window once no period it holds usage of is read
+-- (retention.ChargedUsage after its end).
+-- name: DeleteAllowanceWindowsBefore :execrows
+DELETE FROM billing.allowance_windows w
+WHERE (w.merchant_id, w.customer_id, w.allowance_key, w.starts_at) IN (
+    SELECT e.merchant_id, e.customer_id, e.allowance_key, e.starts_at
+    FROM billing.allowance_windows e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.ends_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.ends_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

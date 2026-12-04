@@ -72,9 +72,7 @@ func (s *Service) FoldAllowances(ctx context.Context, since time.Time) error {
 // is read first, from the grants as they stood then, so no lock is held
 // across it; under their locks, taken at once, the grants are read again
 // (they only move forward, so what was read covers them) with the
-// customers' grants and tiers, once for all of them. The usage history the
-// decision of what allowances with overage charge include walks is read
-// before the locks too: their marks only move forward, so it covers them.
+// customers' grants and tiers, once for all of them.
 func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, customers []uuid.UUID, store *eventstore.Store, at time.Time) error {
 	q := s.db.Gen(ctx)
 	defs, err := allowances.Definitions(ctx, q, merchantID)
@@ -93,20 +91,10 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 	if err != nil {
 		return err
 	}
-	history, err := s.includedHistory(ctx, q, merchantID, customers, s.now())
-	if err != nil {
-		return err
-	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		s := s.WithDatabase(s.db.NewWithPgxTx(tx))
 		q := gen.New(tx)
 		if err := q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: merchantID, CustomerIds: customers}); err != nil {
-			return err
-		}
-		// What allowances with overage charge include is decided through the
-		// fold first, from the grants as they stood, over the usage history
-		// read before the locks.
-		if err := s.decideIncluded(ctx, q, merchantID, customers, s.now(), at, history); err != nil {
 			return err
 		}
 		currencyTiers, err := s.CustomersQualifyingTiers(ctx, customers)

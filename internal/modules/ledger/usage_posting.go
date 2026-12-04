@@ -141,8 +141,7 @@ type usageAccount struct {
 
 // lockUsage takes the customer's lock and its queued account's (every sync
 // that queued the customer's usage committed, its usage in the store, and
-// later ones wait), decides what allowances include of its usage, then
-// takes its draft.
+// later ones wait), then its draft.
 func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
 	a, err := s.lockUsageDraft(ctx, q, merchantID, customer, currency)
 	if err != nil {
@@ -171,11 +170,6 @@ func (s *Service) lockUsageDraft(ctx context.Context, q *gen.Queries, merchantID
 		return nil, err
 	}
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
-		return nil, err
-	}
-	// What allowances include of the usage before the quarter hours a sync
-	// may still reach is decided first: the posting is final for it.
-	if err := s.DecideIncluded(ctx, q, merchantID, []uuid.UUID{customer}, a.now, a.now.Add(-AllowanceFoldDelay)); err != nil {
 		return nil, err
 	}
 	draft, err := q.LockUsageDraft(ctx, gen.LockUsageDraftParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
@@ -408,17 +402,17 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 			was := u.posted.get(period, k)
 			target := *t
 			if !everything {
-				// What occurred before the cut, less all an allowance includes
-				// of the period (what it includes before the cut, at most),
-				// never less than what posted.
+				// What occurred before the cut (of a charged meter, what its
+				// allowances leave of the buckets that end by it), never less
+				// than what posted.
 				o := occurred.get(period, k)
 				target.quantity, target.stated = 0, 0
-				if o != nil {
-					quantity, stated := o.quantity, o.stated
-					if inc := u.included.get(period, k); inc != nil {
-						quantity, stated = max(quantity-inc.quantity, 0), max(stated-inc.stated, 0)
-					}
-					target.quantity, target.stated = min(quantity, t.quantity), min(stated, t.stated)
+				switch {
+				case u.charged[k.meter]:
+					target.quantity = min(u.excessBefore(period, k, cut), t.quantity)
+					target.stated = proRata(t.stated, target.quantity, t.quantity)
+				case o != nil:
+					target.quantity, target.stated = min(o.quantity, t.quantity), min(o.stated, t.stated)
 				}
 				if was != nil {
 					target.quantity, target.stated = max(target.quantity, was.quantity), max(target.stated, was.stated)
@@ -515,6 +509,40 @@ func (s *Service) reportStore(ctx context.Context, q *gen.Queries, a *usageAccou
 	return nil
 }
 
+// reportMoved raises usage.included_moved for each period with a charged
+// line that usage reaching its buckets later left below what posted of it.
+func (s *Service) reportMoved(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
+	if u == nil || len(u.moved) == 0 {
+		return nil
+	}
+	moved := map[time.Time][]lineKey{}
+	for _, l := range u.moved {
+		moved[l.period] = append(moved[l.period], l.key)
+	}
+	customer := billing.CustomerID(a.customer).String()
+	for _, period := range slices.SortedFunc(maps.Keys(moved), time.Time.Compare) {
+		keys := moved[period]
+		slices.SortFunc(keys, compareLineKeys)
+		lines := make([]map[string]any, 0, len(keys))
+		for _, k := range keys {
+			p := u.posted.get(period, k)
+			lines = append(lines, map[string]any{"meter": k.meter, "cell": k.cell, "price_version": k.version.String(), "posted_quantity": p.quantity})
+		}
+		raw, err := json.Marshal(map[string]any{"customer_id": customer, "currency": a.currency, "period_starts_at": period.Format(time.RFC3339Nano), "lines": lines})
+		if err != nil {
+			return err
+		}
+		action := fmt.Sprintf("Usage of customer %s in %s, period starting %s, that reached its buckets after a posting moved what its allowances with overage charge include onto %d posted lines: "+
+			"the meter bills no more than the allowances leave, but the part that moved may have billed at another line's price. Review the usage invoice and credit any difference.",
+			customer, a.currency, period.Format(time.RFC3339), len(lines))
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageIncludedMoved, Subject: storeBehindSubject(a, period),
+			Action: action, Evidence: raw}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // storeBehindSubject names a store-behind incident: <customer>:<currency>:<period>.
 func storeBehindSubject(a *usageAccount, period time.Time) string {
 	return billing.CustomerID(a.customer).String() + ":" + a.currency + ":" + period.UTC().Format(time.RFC3339Nano)
@@ -590,6 +618,9 @@ func (s *Service) reschedule(ctx context.Context, q *gen.Queries, a *usageAccoun
 		return err
 	}
 	if err := s.reportStore(ctx, q, a, p.usage); err != nil {
+		return err
+	}
+	if err := s.reportMoved(ctx, q, a, p.usage); err != nil {
 		return err
 	}
 	_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})

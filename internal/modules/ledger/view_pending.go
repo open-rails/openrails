@@ -44,8 +44,9 @@ const (
 // merchant and currency at most once a viewPendingRefresh, so another
 // replica's usage counts within about a second. A posting the replica
 // commits forgets its account. Usage of a meter an allowance with overage
-// charge includes is never added: what of it is included is decided by a
-// read, so the account is forgotten, and its next view reads it.
+// charge includes is never added: what of it is included is judged over the
+// meter's whole window by a read, so the account is forgotten, and its next
+// view reads it.
 type viewPending struct {
 	root *Service
 
@@ -242,18 +243,6 @@ func (vp *viewPending) posted(k pendingKey) {
 	delete(vp.accounts, k)
 }
 
-// included forgets a customer's accounts whose included usage a decision
-// moved.
-func (vp *viewPending) included(merchantID, customer uuid.UUID) {
-	vp.mu.Lock()
-	defer vp.mu.Unlock()
-	for k := range vp.accounts {
-		if k.merchant == merchantID && k.customer == customer {
-			delete(vp.accounts, k)
-		}
-	}
-}
-
 // load is the price versions the usages name, read once each.
 func (vp *viewPending) load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, usages map[uuid.UUID]*customerUsage) (priceVersions, error) {
 	out := priceVersions{}
@@ -373,7 +362,7 @@ func (s *Service) CloseViews() {
 
 // clone copies the usage a view prices outside the lock.
 func (u *customerUsage) clone() *customerUsage {
-	out := &customerUsage{total: periodTotals{}, posted: periodTotals{}, included: u.included, charged: u.charged}
+	out := &customerUsage{total: periodTotals{}, posted: periodTotals{}, charged: u.charged}
 	for _, from := range []struct{ src, dst periodTotals }{{u.total, out.total}, {u.posted, out.posted}} {
 		for period, lines := range from.src {
 			for k, q := range lines {
@@ -401,16 +390,6 @@ func (s *Service) viewPendingPosted(q *gen.Queries, merchantID, customer uuid.UU
 		k := pendingKey{merchantID, customer, currency}
 		if !db.AfterCommit(q, func(context.Context) { vp.posted(k) }) {
 			vp.posted(k)
-		}
-	}
-}
-
-// viewPendingIncluded has the replica's views read again a customer whose
-// included usage a decision moved, once it commits.
-func (s *Service) viewPendingIncluded(q *gen.Queries, merchantID, customer uuid.UUID) {
-	if vp := s.views; vp != nil {
-		if !db.AfterCommit(q, func(context.Context) { vp.included(merchantID, customer) }) {
-			vp.included(merchantID, customer)
 		}
 	}
 }

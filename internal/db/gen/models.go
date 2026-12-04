@@ -53,6 +53,17 @@ type BillingAllowanceLog struct {
 	CreatedAt time.Time
 }
 
+// A window of a first-use allowance with overage charge that a fold closed, as the customer's grant placed it: billing judges usage dated in it there, also usage that reaches it after the fold. Written once, under the customer lock, by the fold. Retention: rows are deleted 180 days after ends_at.
+type BillingAllowanceWindow struct {
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	AllowanceKey string
+	// The first use's bucket, where the window opened.
+	StartsAt  time.Time
+	EndsAt    time.Time
+	CreatedAt time.Time
+}
+
 // This database's billing book, one row: the PostgreSQL cluster, database and schema it was armed in, and the id tagged on provider objects it creates. A copy found anywhere else writes nothing to providers until armed.
 type BillingBookIdentity struct {
 	Singleton        bool
@@ -87,7 +98,7 @@ type BillingCatalogAllowance struct {
 	UsagePeriodInterval *string
 	UsagePeriodAnchor   *string
 	UsagePeriodKind     *string
-	// What happens once it is used up: refuse refuses; charge includes the usage that fits it, and usage beyond it continues, priced by the meter's metered price (included_usage_marks).
+	// What happens once it is used up: refuse refuses; charge includes the usage that fits it, judged at each use's instant, and usage beyond it continues, priced by the meter's metered price.
 	Overage string
 	Overrun string
 	// At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.
@@ -495,28 +506,6 @@ type BillingIncidentItem struct {
 	IntentIds []uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
-}
-
-// Where an allowance with overage charge stands in deciding what of its meter's usage it includes: the event store's quarter hours before decided_through are decided (usage_totals.included), and the walk over later ones resumes from here. Written under the customer lock by a fold or a posting, ahead of it; a customer whose metered usage no fold or posting reached has no row.
-type BillingIncludedUsageMark struct {
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	AllowanceKey string
-	MeterKey     string
-	// The quarter hour the decided ones end at; every charge allowance on the meter is decided through the same instant.
-	DecidedThrough time.Time
-	// What the allowance held at window_starts_at, under amount and the rollover amounts.
-	Balance int64
-	// The meter's priced usage of the window before decided_through, in the event store's quarter hours.
-	Used              int64
-	Amount            int64
-	MaxRolloverAmount int64
-	MinRolloverAmount int64
-	WindowStartsAt    time.Time
-	// The window's end; NULL for one that never ends, equal to window_starts_at when a first-use window closed and none is open.
-	WindowEndsAt *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
 }
 
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.
@@ -1561,7 +1550,7 @@ type BillingUsageStream struct {
 	ClosedAt *time.Time
 }
 
-// Usage per customer, currency, pricing period (its start), meter cell and price version: the posted positions, the quantity and stated amount postings took of the event store's running totals (usage_periods) less what allowances with overage charge included, written by postings; and what those allowances included, written as folds and postings decide it. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.
+// Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.
 type BillingUsageTotal struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
@@ -1574,14 +1563,10 @@ type BillingUsageTotal struct {
 	Cell string
 	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
-	// The running total the postings took, in micro-units (millionths) of the meter's unit, past what allowances included: the next takes the event store's total less included, less it.
-	Quantity int64
-	Stated   int64
-	// What allowances with overage charge included of the line, in micro-units, decided a quarter hour at a time in time order by folds and postings (included_usage_marks): pending usage and postings price only the rest. Usage that reaches a decided quarter hour later is priced.
-	Included int64
-	// Under a dynamic price, the stated amounts of the included usage, pro rata within each quarter hour.
-	IncludedStated int64
-	UpdatedAt      time.Time
+	// The running total the postings took, in micro-units (millionths) of the meter's unit: the next takes the event store's total less it.
+	Quantity  int64
+	Stated    int64
+	UpdatedAt time.Time
 }
 
 // A customer's wallet in one of the merchant's units, never a real currency (real currency lives only in receivables), read in one row on the admission path: what its grants hold, when it opened and its low-balance alerts. Its first movement opens it.
