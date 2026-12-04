@@ -299,7 +299,7 @@ func TestUsageSeries(t *testing.T) {
 			}
 		}
 		require.Len(t, events, 1, "one row for the bucket's events")
-		require.Equal(t, [3]int64{2, 1, 0}, [3]int64{events[0].Requests, events[0].FailedRequests, events[0].FailedAmount}, "no grace window: nothing charged")
+		require.Equal(t, [2]int64{2, 1}, [2]int64{events[0].Requests, events[0].FailedRequests}, "the failure counts on the bucket's row")
 
 		now := w.clock.Now()
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: now.Add(-time.Hour), To: now.Add(time.Hour)})

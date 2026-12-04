@@ -133,6 +133,12 @@ const (
 	// attempt of them may have been stored and dropped since, so they were
 	// refused usage_expired and are not billed. Subject: <stream>:<first>-<last>.
 	UsageBatchExpired = "usage.batch_expired"
+	// UsageFailedWindowStraddles: a billing policy edit changed a grace
+	// window's length, and a window overlaps a longer one without lying in
+	// it, so what it would charge beyond the shorter windows it holds is left
+	// out of the charge rather than risk charging a failure twice. Subject:
+	// <customer>:<currency>.
+	UsageFailedWindowStraddles = "usage.failed_window_straddles"
 )
 
 // What a PSP read found that it could not apply itself: the pull engine's
@@ -249,6 +255,8 @@ var registry = []Type{
 		Fix: operator + "bill the period's usage another way (its total is past 9.2 trillion units of the meter), and meter it in a larger unit from now on; the account's postings fail while the period is read (retention.UsageReadWindow), so its lapsed grants stay unexpired and its merchant cannot be purged."},
 	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,
 		Fix: operator + "find why the host's gate did not settle its usage for that long (an outage, a stopped process kept with its outbox); the refused items are kept in the event store with their code."},
+	{Name: UsageFailedWindowStraddles, Label: "Failed usage left uncharged", Severity: Low, Resolver: ByPerson,
+		Fix: operator + "decide whether to bill the failed usage the evidence names another way: a billing policy edit changed a grace window's length, so a window straddling one of another length is left out of the charge; dismiss it once decided."},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition,
 		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},

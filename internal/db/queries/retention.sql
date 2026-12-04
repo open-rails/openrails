@@ -74,6 +74,11 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.failed_usage_totals ft
+        WHERE ft.merchant_id = m.id
+          AND ft.window_ends_at < sqlc.arg(failed_usage_totals_cutoff)::timestamptz
+    )
   )
 ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
@@ -194,6 +199,19 @@ WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key
     FROM billing.usage_totals e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.period_starts_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.period_starts_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);
+
+-- A grace window's posted position two days after it is last read
+-- (retention.FailedUsageTotals after its end).
+-- name: DeleteClosedFailedUsageTotals :execrows
+DELETE FROM billing.failed_usage_totals t
+WHERE (t.merchant_id, t.customer_id, t.currency, t.window_key, t.window_starts_at, t.window_ends_at) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.window_key, e.window_starts_at, e.window_ends_at
+    FROM billing.failed_usage_totals e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.window_ends_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.window_ends_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

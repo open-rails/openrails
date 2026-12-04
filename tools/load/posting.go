@@ -292,11 +292,11 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
 	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, id, "+
-		"stream_id, occurred_at, admitted_at, period_starts_at, properties, stated, charged, forgiven, "+
+		"stream_id, occurred_at, admitted_at, period_starts_at, properties, stated, "+
 		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, "+
 		"`limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`) "+
 		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, concat(id, '-', toString(number)), "+
-		"stream_id, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, properties, stated, charged, forgiven, "+
+		"stream_id, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, properties, stated, "+
 		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units "+
 		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[3]d) AS num WHERE src.merchant_id = toUUID('%[4]s') AND src.customer_id = toUUID('%[5]s')",
 		database, back, n, merchant, customer)

@@ -151,6 +151,63 @@ func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePost
 	return items, nil
 }
 
+const listFailedUsagePositions = `-- name: ListFailedUsagePositions :many
+SELECT customer_id, window_key, window_starts_at, window_ends_at, charged
+FROM billing.failed_usage_totals
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND currency = $3::text
+  AND window_ends_at > $4::timestamptz
+ORDER BY customer_id, window_key, window_starts_at, window_ends_at
+`
+
+type ListFailedUsagePositionsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currency    string
+	EndedAfter  time.Time
+}
+
+type ListFailedUsagePositionsRow struct {
+	CustomerID     uuid.UUID
+	WindowKey      string
+	WindowStartsAt time.Time
+	WindowEndsAt   time.Time
+	Charged        int64
+}
+
+// Customers' posted failed-usage positions in a currency, of the grace
+// windows that end after ended_after: what postings charged of each one's
+// family on it.
+func (q *Queries) ListFailedUsagePositions(ctx context.Context, arg ListFailedUsagePositionsParams) ([]ListFailedUsagePositionsRow, error) {
+	rows, err := q.db.Query(ctx, listFailedUsagePositions,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.Currency,
+		arg.EndedAfter,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFailedUsagePositionsRow
+	for rows.Next() {
+		var i ListFailedUsagePositionsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.WindowKey,
+			&i.WindowStartsAt,
+			&i.WindowEndsAt,
+			&i.Charged,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMerchantUsagePostings = `-- name: ListMerchantUsagePostings :many
 SELECT customer_id, currency FROM billing.usage_accounts
 WHERE merchant_id = $1::uuid AND post_due_at IS NOT NULL
@@ -413,6 +470,45 @@ func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingPa
 		arg.CustomerIds,
 		arg.Currencies,
 		arg.DueAts,
+	)
+	return err
+}
+
+const setFailedUsagePositions = `-- name: SetFailedUsagePositions :exec
+INSERT INTO billing.failed_usage_totals AS t (merchant_id, customer_id, currency, window_key, window_starts_at, window_ends_at, charged, updated_at)
+SELECT $1::uuid, $2::uuid, $3::text, m.window_key, m.window_starts_at, m.window_ends_at,
+       m.charged, $4::timestamptz
+FROM unnest($5::text[], $6::timestamptz[], $7::timestamptz[], $8::bigint[])
+    AS m(window_key, window_starts_at, window_ends_at, charged)
+ORDER BY m.window_key, m.window_starts_at, m.window_ends_at
+ON CONFLICT (merchant_id, customer_id, currency, window_key, window_starts_at, window_ends_at) DO UPDATE SET
+    charged = EXCLUDED.charged, updated_at = EXCLUDED.updated_at
+`
+
+type SetFailedUsagePositionsParams struct {
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
+	Now             time.Time
+	WindowKeys      []string
+	WindowStartsAts []time.Time
+	WindowEndsAts   []time.Time
+	Chargeds        []int64
+}
+
+// A posting records what it has charged of each family of grace windows on
+// the window ending last, in key order, under the customer's lock: the next
+// charges what the family holds beyond its graces less their sum.
+func (q *Queries) SetFailedUsagePositions(ctx context.Context, arg SetFailedUsagePositionsParams) error {
+	_, err := q.db.Exec(ctx, setFailedUsagePositions,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Now,
+		arg.WindowKeys,
+		arg.WindowStartsAts,
+		arg.WindowEndsAts,
+		arg.Chargeds,
 	)
 	return err
 }

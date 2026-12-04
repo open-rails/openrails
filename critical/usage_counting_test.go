@@ -148,6 +148,34 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 	return ran, slices.Sorted(maps.Keys(counter.carried))
 }
 
+// viewStatements counts the statements one sync asking for views runs,
+// by name.
+func viewStatements(t *testing.T, w *world, counter *statementCounter, views []billing.ViewParams) map[string]int {
+	t.Helper()
+	id := uuid.NewString()
+	counter.mu.Lock()
+	counter.ran, counter.carried = map[string]int{}, map[string]bool{}
+	counter.mu.Unlock()
+	counter.request.Store(&id)
+	defer counter.request.Store(nil)
+	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Views: views}})
+	body, err := json.Marshal(in)
+	require.NoError(t, err)
+	var out billing.SyncUsageResult
+	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
+	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
+		return json.NewDecoder(resp.Body).Decode(&out)
+	}))
+	require.Empty(t, out.RefusedViews)
+	require.Len(t, out.Views, len(views))
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	require.NotEmpty(t, counter.ran, "the sync's statements are counted")
+	ran := maps.Clone(counter.ran)
+	delete(ran, "PGNotifyMany")
+	return ran
+}
+
 // weeklyCompute is an allowance of compute units a week at plan's level,
 // tiled from the customer's subscription to a product granting plan;
 // compute is not priced.
@@ -197,7 +225,7 @@ func TestUsageCounting(t *testing.T) {
 		require.Equal(t, billedUsage{Requests: 3, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
 	})
 
-	t.Run("OR-J24-S178/a-failed-items-charge-does-not-wait-on-another-sync-of-its-account", func(t *testing.T) {
+	t.Run("OR-J24-S178/a-failed-item-neither-waits-on-another-sync-of-its-account-nor-is-owed-before-its-window-posts", func(t *testing.T) {
 		w := newWorld(t, meteredPolicy)
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
@@ -224,22 +252,22 @@ func TestUsageCounting(t *testing.T) {
 			done <- err
 		}()
 		<-entered
-		// Another sync's failed item beyond the empty wallet is billed on the
-		// draft at once, without waiting for the held sync.
+		// Another sync's failed item takes no lock and moves nothing: it counts
+		// in its grace window, without waiting for the held sync.
 		failed := usageInput(customer, "s178-failed", 0)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
 		started := time.Now()
 		settleUsage(t, w.alpha, newStream(), failed)
-		require.Less(t, time.Since(started), time.Second, "the failed charge waited on the held sync")
+		require.Less(t, time.Since(started), time.Second, "the failed item waited on the held sync")
 		let()
 		require.NoError(t, <-done)
-		var due int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT amount_due FROM "+pgx.Identifier{w.schema, "receivables"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&due))
-		require.EqualValues(t, 300, due, "the failure beyond its grace is owed on the draft")
+		// 2 units and the 300 beyond the grace are pending; nothing is owed
+		// until the window posts.
+		dollars(t, w.alpha, customer, 302, 0)
+		require.Zero(t, failedCharged(t, w, customer))
 	})
 
-	t.Run("OR-J24-S188/a-failed-charge-just-after-a-period-ends-leaves-that-periods-invoice-due-and-issued", func(t *testing.T) {
+	t.Run("OR-J24-S188/a-failure-just-after-a-period-ends-posts-with-the-next-and-leaves-the-ended-periods-invoice-due-and-issued", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd, meteredPolicy)
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
@@ -247,8 +275,8 @@ func TestUsageCounting(t *testing.T) {
 		monthEnd := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 		settleUsage(t, w.alpha, newStream(), usageInput(customer, "s188-before", 7))
 		// Ten minutes into the next month, before the month's posting is due,
-		// a failed item is billed: on the ended month's draft, its posting
-		// still due.
+		// a failed item counts in the new month's grace window: the ended
+		// month's posting stays due.
 		w.clock.advanceTo(monthEnd.Add(10 * time.Minute))
 		failed := usageInput(customer, "s188-failed", 0)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
@@ -264,7 +292,9 @@ func TestUsageCounting(t *testing.T) {
 		ended := invoices[0]
 		require.True(t, ended.Usage.PeriodEndsAt.Equal(monthEnd), "the ended month's invoice: %s", ended.Usage.PeriodEndsAt)
 		require.NotEqual(t, billing.InvoiceDraft, ended.Status, "issued at its posting")
-		require.EqualValues(t, 7+300, ended.Total, "its usage and the failure beyond its grace")
+		require.EqualValues(t, 7, ended.Total, "its usage alone")
+		require.Zero(t, failedCharged(t, w, customer), "the failure's window began after the period: it posts with the next")
+		dollars(t, w.alpha, customer, 300, 7)
 	})
 
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
@@ -409,6 +439,39 @@ func TestUsageCounting(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), usageInput(customers[0], "while-locked", 1))
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))
+	})
+
+	t.Run("OR-J24-S231/a-syncs-views-in-a-unit-bought-on-account-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
+		counter := &statementCounter{}
+		w := newWorld(t, traced(t, counter), func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.Currencies = []billing.MerchantCurrency{creditsUnit}
+			m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		// CREDITS' list price in USD: a shortfall is bought on account from
+		// the USD line, which each customer's view reads.
+		_, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
+		require.NoError(t, err)
+		priceMeter(t, w.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+		customers := make([]billing.CustomerID, billing.MaxSyncViews)
+		used := make([]billing.UsageEvent, len(customers))
+		for i := range customers {
+			customers[i] = billing.CustomerID(uuid.New())
+			used[i] = usageInput(customers[i], "first-use", 1)
+			used[i].Currency = "CREDITS"
+		}
+		settleUsage(t, w.alpha, newStream(), used...)
+		views := make([]billing.ViewParams, len(customers))
+		for i, c := range customers {
+			views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "CREDITS", EventType: ptr("compute")}
+		}
+		// The settings, trust tiers, receivables, collection agreements and
+		// unposted usage the lines read are read once for every customer.
+		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views)),
+			"views of ten customers and of a thousand run the same statements")
 	})
 
 	t.Run("OR-J24-S124/with-allowances-a-syncs-statements-do-not-grow-with-its-customers", func(t *testing.T) {

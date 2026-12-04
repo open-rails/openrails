@@ -215,8 +215,8 @@ func TestUsageContracts(t *testing.T) {
 			m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		// Dollars, which the grace window counts in: a charged failure is
-		// owed, as no wallet holds them.
+		// Dollars, which the grace window counts in: a failure past its grace
+		// is owed once its window posts, as no wallet holds them.
 		customer := billing.CustomerID(uuid.New())
 		failed := func(id string, amount int64) billing.UsageEvent {
 			v := usageInput(customer, id, 0)
@@ -227,9 +227,9 @@ func TestUsageContracts(t *testing.T) {
 		first := []billing.UsageEvent{failed("failed-once", 400)}
 		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
-		// A charged failure is owed at once: 300 past the 100 of grace.
-		dollars(t, w.alpha, customer, 0, 300)
-		require.EqualValues(t, 300, owed(t, w.alpha, customer))
+		// 300 past the 100 of grace is pending in its window: intake charges
+		// nothing.
+		dollars(t, w.alpha, customer, 300, 0)
 
 		// Past raw retention the gate's resend, marked so, could repeat a
 		// copy the store has dropped: it is refused usage_expired, changed or
@@ -242,11 +242,16 @@ func TestUsageContracts(t *testing.T) {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: resend, Resend: true})
 			require.Equal(t, billing.CodeUsageExpired, refusedItem(t, out, 0).Error.Code)
 		}
-		require.EqualValues(t, 300, owed(t, w.alpha, customer))
+		dollars(t, w.alpha, customer, 300, 0)
 
 		// The resend counted nothing toward this window's grace.
 		settleUsage(t, w.alpha, stream, failed("failed-next", 100))
-		require.EqualValues(t, 300, owed(t, w.alpha, customer))
+		dollars(t, w.alpha, customer, 300, 0)
+
+		// The first period's posting charges its window's 300, once.
+		postDays(t, startFleet(t, w))
+		dollars(t, w.alpha, customer, 0, 300)
+		require.EqualValues(t, 300, failedCharged(t, w, customer))
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)

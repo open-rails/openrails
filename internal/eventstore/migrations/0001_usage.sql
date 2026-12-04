@@ -46,8 +46,6 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     period_starts_at DateTime64(6, 'UTC'),
     properties String CODEC(ZSTD(3)),
     stated Nullable(Int64),
-    charged Int64,
-    forgiven Int64,
     `charges.meter` Array(LowCardinality(String)),
     `charges.cell` Array(String),
     `charges.price_id` Array(UUID) CODEC(ZSTD(1)),
@@ -103,10 +101,10 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- Usage history per UTC quarter hour, kept indefinitely: every zone's offset
 -- is a whole number of quarter hours, so its hours, days, weeks and months
 -- are exact when read. A row with no meter counts a bucket's events
--- (requests; failed_requests, failed_amount and forgiven of the failed
--- ones); a meter cell's row counts what they took of it under one price
--- version in one pricing period (requests, quantity, stated): a bucket's
--- cost is priced when read. The invoker is not kept: reads by invoker read
+-- (requests, failed_requests of the failed ones); a meter cell's row counts
+-- what they took of it under one price version in one pricing period
+-- (requests, quantity, stated): a bucket's cost is priced when read. What
+-- failed usage costs is charged from its grace windows (limit_usage). The invoker is not kept: reads by invoker read
 -- raw usage. A customer's rows sort by UTC day, then by what they
 -- count, then by bucket. A merchant purge deletes its rows.
 CREATE TABLE IF NOT EXISTS {database}.usage_history (
@@ -124,8 +122,6 @@ CREATE TABLE IF NOT EXISTS {database}.usage_history (
     quantity SimpleAggregateFunction(sum, Int128),
     stated SimpleAggregateFunction(sum, Int128),
     failed_requests SimpleAggregateFunction(sum, Int64),
-    failed_amount SimpleAggregateFunction(sum, Int64),
-    forgiven SimpleAggregateFunction(sum, Int64),
     rolled_through SimpleAggregateFunction(max, UInt32),
     checked_through SimpleAggregateFunction(max, UInt32)
 ) ENGINE = AggregatingMergeTree
@@ -134,14 +130,19 @@ TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE inges
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- Units per limit window, summed exactly: an allowance's usage (limit_key
--- allowance:<meter>) in each window of its usage period, or in each bucket
--- of a window its first use opens; failed-usage windows. Rated spend is
--- priced from history when read. A finished failed-usage window's units go a
--- day after it ends: nothing reads one once it is over, and the day covers
--- clock skew and syncs in flight. An allowance's go 40 days after it ends:
--- balances read them until a fold burns them into the customer's grant, which
--- the fold job does minutes after the window closes. A window without an end
--- (a lifetime allowance) stays. A meter's charged usage (limit_key
+-- allowance:<key>) in each window of its usage period, or in each bucket of
+-- a window its first use opens; a customer's failed usage in each of its
+-- grace windows (grace:<currency>:<grace>:<seconds>:<window>, the grace in
+-- force when it counted and the window's length); a delegated invoker's in
+-- each of its cutoff windows (cutoff:<currency>:<window>:<invoker>). Rated
+-- spend is priced from history when read. A finished cutoff window's units
+-- go a day after it ends: only admission reads one, while it is current, and
+-- the day covers clock skew and syncs in flight. An allowance's go 40 days
+-- after it ends: balances read them until a fold burns them into the
+-- customer's grant, which the fold job does minutes after the window closes.
+-- A grace window's go 112 days after it ends, past the last posting that
+-- charges what it holds beyond its grace. A window without an end (a
+-- lifetime allowance) stays. A meter's charged usage (limit_key
 -- charge:<meter>, per price line, in its charge grid's buckets) goes 180
 -- days after its bucket ends: billing judges what allowances with overage
 -- charge include over it while a period it holds is read. by_window_end,
@@ -161,8 +162,9 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     INDEX by_window_end window_ends_at TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
-TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND NOT startsWith(limit_key, 'allowance:') AND NOT startsWith(limit_key, 'charge:'),
+TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'cutoff:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
+    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 112 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'grace:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 180 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'charge:'),
     toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;

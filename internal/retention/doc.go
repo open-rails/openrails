@@ -23,13 +23,15 @@
 // 90 days after completion; idempotency_keys at expiry; allowance_log 90 days;
 // usage_streams 61 days
 // after the last sync; usage_totals two days after their period is last read (UsageTotals after its start);
+// failed_usage_totals two days after their grace window is last read (FailedUsageTotals after its end);
 // signal_counts 90 days.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by
-// default, the owner's choice) after ingestion, limit_usage (failed usage's
-// grace windows) a day after its window ends, an allowance's 40 days and a
-// meter's charged usage ChargedUsage. usage_periods and
+// default, the owner's choice) after ingestion, limit_usage's cutoff windows
+// a day after they end, allowance windows 40 days, grace windows 112 (past
+// the last posting that charges them) and a meter's charged usage
+// ChargedUsage. usage_periods and
 // usage_history have no TTL and name no invoker (a customer's erasure clears
 // the raw events'); a merchant purge deletes their rows. What posted is in
 // PostgreSQL, permanently, and no posting reads the store's rollups.

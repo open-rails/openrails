@@ -111,13 +111,15 @@ INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at
 SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
 
 -- name: AddUsageFailedLine :exec
--- What a failed usage charge left owed beyond the wallet, added to the
--- draft's line of its event type's failed usage.
+-- What a posting charged of failed usage beyond its grace windows, added to
+-- the draft's failed-usage line.
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
   VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
-      sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz)
+      'failed_usage', sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, 'failed_usage', sqlc.arg(now)::timestamptz)
+  ON CONFLICT (merchant_id, invoice_id) WHERE source = 'failed_usage' DO UPDATE SET
+      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount
   RETURNING l.id
 )
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
@@ -184,6 +186,18 @@ WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.origin = 'usage' AND i.s
   AND i.period_ends_at > sqlc.arg(after)::timestamptz AND i.period_ends_at <= sqlc.arg(through)::timestamptz
   AND l.forgiven <> 0
 ORDER BY i.period_ends_at, i.id, l."position";
+
+-- name: ListFailedUsageLines :many
+-- The failed-usage lines of the merchant's issued usage invoices ending after
+-- one instant and through another: what failed usage was charged beyond its
+-- grace windows.
+SELECT l.customer_id, i.currency, i.period_ends_at::timestamptz AS period_ends_at, l.amount
+FROM billing.invoices i
+JOIN billing.invoice_lines l ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.origin = 'usage' AND i.status <> 'draft'
+  AND i.period_ends_at > sqlc.arg(after)::timestamptz AND i.period_ends_at <= sqlc.arg(through)::timestamptz
+  AND l.source = 'failed_usage'
+ORDER BY i.period_ends_at, i.id;
 
 -- name: ListDueUsageCollections :many
 -- CROSS-MERCHANT: open usage and merchant invoices collected automatically

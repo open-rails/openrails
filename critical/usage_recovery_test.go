@@ -376,10 +376,10 @@ func TestUsageRecovery(t *testing.T) {
 		resendUsage(t, w.alpha, stream, items...)
 		require.Zero(t, owed(t, w.alpha, customer))
 
-		// One sync's two failures: the second's grace counts the first's. 80
-		// and 15 leave 5, so the last 15 is charged 10.
+		// One sync's two failures share the window with the first: 80, 15
+		// and 15 are 110, 10 past the 100 of grace.
 		settleUsage(t, w.alpha, newStream(), failed("second", 15), failed("third", 15))
-		require.EqualValues(t, 10, owed(t, w.alpha, customer))
+		dollars(t, w.alpha, customer, 10, 0)
 	})
 }
 

@@ -255,8 +255,8 @@ func (r *intake) eventID(i int) uuid.UUID {
 // first copy wins. expired, when set, refuses every event (stored refused).
 // With lookup, each event's earlier copy stored since then is found by its
 // id, under whichever customer: a refused copy answers its refusal, a stored
-// one is answered stored (its failed charge and posting taken as the copy
-// says) and not taken again: allowances read its stamp in the store once.
+// one is answered stored (its posting queued as the copy says) and not taken
+// again: allowances and grace windows read its stamp in the store once.
 // Without it nothing is read from the store.
 func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 	ids := make([]uuid.UUID, len(r.b.events))
@@ -321,7 +321,7 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 		index = append(index, i)
 	}
 	if len(copies) > 0 {
-		queued, err := r.ledger.StoredUsage(r.ctx, r.q, r.settled, r.merchant, copies)
+		queued, err := r.ledger.StoredUsage(r.ctx, r.q, r.merchant, copies)
 		if err != nil {
 			return err
 		}
@@ -332,9 +332,7 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 		if err != nil {
 			return err
 		}
-		if err := r.ledger.CommitUsageTx(r.ctx, r.q, in); err != nil {
-			return err
-		}
+		r.ledger.CommitUsageTx(r.q, in)
 		for j, res := range in.Results {
 			if res.Err == nil {
 				continue
@@ -346,7 +344,7 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 		}
 	}
 	r.answerCopies(copyOf)
-	return r.ledger.FinishUsageActions(r.ctx, r.q, r.settled.Changed())
+	return nil
 }
 
 // decodeRefusal refuses an event that did not decode from JSON: a field of

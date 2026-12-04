@@ -552,8 +552,9 @@ func TestAllowanceDecisions(t *testing.T) {
 
 	t.Run("OR-J23-S42/credit-and-metered-spend-ceilings-are-independent", func(t *testing.T) {
 		// The policy caps arrears at $20. The tier's meter caps spend at $15
-		// an hour. A view exposes both ceilings.
-		a, _, customer := usageBillingWorld(t, false, func(w *world) {
+		// an hour. A view exposes both ceilings. Invoices are sent, not
+		// charged, so what is owed stays owed.
+		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(20_000_000)),
 				BadSpendWindows: &[]billing.BudgetWindow{{Key: "grace", WindowSeconds: 3600, Limit: 1, Currency: "USD"}}}}
@@ -573,11 +574,13 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Equal(t, billing.DenyInsufficientCredit, set.BalanceDenyCode)
 		require.EqualValues(t, 15_000_000, window.Remaining)
 
-		// $20 owed takes the whole line: a failure past its grace is owed at
-		// once.
+		// $20 owed takes the whole line: a failure past its grace, owed once
+		// its window posts.
 		failed := usageInput(customer, "owed", 0)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(20_000_001))
 		settleUsage(t, a.alpha, newStream(), failed)
+		require.Zero(t, owed(t, a.alpha, customer), "pending until a posting")
+		postUsageMonth(t, a.world, startFleet(t, a.world))
 		require.EqualValues(t, 20_000_000, owed(t, a.alpha, customer))
 		set, _ = view()
 		require.Zero(t, set.CreditLine)
