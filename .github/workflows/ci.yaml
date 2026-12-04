@@ -232,7 +232,7 @@ jobs:
           CHANGES: ${{ toJSON(steps.changes.outputs) }}
           CRITICAL: ${{ inputs.critical }}
           # The whole suite runs on this many runners.
-          CRITICAL_SHARDS: 8
+          CRITICAL_SHARDS: 12
         run: |
           set -euo pipefail
           on() { [[ "$(jq -r --arg f "$1" '.[$f] // "false"' <<<"$CHANGES")" == true ]]; }
@@ -557,7 +557,8 @@ jobs:
       - run: task check:browser
 
   # The whole suite on CRITICAL_SHARDS runners (the Scope job), or a
-  # focused selection on one.
+  # focused selection on one. The runner stops a top-level test past its
+  # limit (three times its measured seconds, at least 2m) and runs the rest.
   critical:
     name: Critical journeys ${{ matrix.shard }}
     needs: scope
