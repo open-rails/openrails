@@ -617,8 +617,7 @@ func chargeLimits(defs []allowances.Definition, grids map[string]time.Duration, 
 			out = append(out, eventstore.UsageLimit{Key: eventstore.ChargeKey(meter, line), WindowStartsAt: start, WindowEndsAt: &end, Units: n})
 		}
 		for _, c := range p.charges {
-			if c.Meter == meter && c.Quantity > 0 {
-				take := min(c.Quantity, units)
+			if take := min(c.Quantity, units); c.Meter == meter && take > 0 {
 				units -= take
 				limit(eventstore.ChargeLine{Currency: currency, PeriodStartsAt: p.period, PriceID: c.PriceID, Cell: c.Cell}, take)
 			}
