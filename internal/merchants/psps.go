@@ -17,12 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
@@ -51,17 +49,8 @@ var (
 	ErrConfigReadOnly = apperr.New(http.StatusConflict, billing.CodeMerchantConfigReadOnly, "the merchant's configuration is read from a file; change the file")
 )
 
-// providerCredentialError types a provider-side credential rejection; any
-// other probe outcome (transport, indeterminate) stays an internal failure.
-func providerCredentialError(err error) error {
-	if errors.Is(err, nmi.ErrCredentialsRejected) || errors.Is(err, nmi.ErrEnvironmentMismatch) || errors.Is(err, ccbill.ErrDataLinkAuth) {
-		return fmt.Errorf("%w: %v", ErrPSPCredentialsRejected, err)
-	}
-	return err
-}
-
 // ProbeLimitedError refuses a credential probe the provider's lockout of
-// failed logins forbids for now (ccbill.ProbeInterval).
+// failed logins forbids for now.
 type ProbeLimitedError struct {
 	RetryAfter time.Duration
 }
@@ -82,13 +71,11 @@ func (e *LastActivePSPError) Error() string {
 
 // pspSettingKeys are the settings a PSP on rail takes through the API.
 func pspSettingKeys(rail string) []string {
-	switch rail {
-	case string(models.RailStripe):
-		return []string{"publishable_key"}
-	case string(models.RailNMI):
-		return []string{"tokenization_key"}
+	d, ok := rails.Lookup(models.Rail(rail))
+	if !ok || len(d.APISettingKeys) == 0 {
+		return []string{}
 	}
-	return []string{}
+	return slices.Clone(d.APISettingKeys)
 }
 
 // RailDefinitions lists the rails a merchant can arm a PSP on, in registry
@@ -286,9 +273,6 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if err := s.refuseCCBillAccountElsewhere(ctx, id, rail, environment, accountID); err != nil {
 		return billing.PSP{}, err
 	}
-	if err := s.verifyNMIEnvironment(ctx, id, doc); err != nil {
-		return billing.PSP{}, err
-	}
 	probed, err := s.probePaymentProviderCredentials(ctx, id, doc)
 	if err != nil {
 		return billing.PSP{}, err
@@ -427,16 +411,11 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			if req.TakesNewPayments != nil {
 				next.TakesNewPayments = *req.TakesNewPayments
 			}
-			if len(credentials) > 0 {
-				if err := s.verifyNMIEnvironment(ctx, id, next); err != nil {
+			if len(credentials) > 0 && !probedOnce {
+				if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
 					return billing.PSP{}, err
 				}
-				if !probedOnce {
-					if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
-						return billing.PSP{}, err
-					}
-					probedOnce = true
-				}
+				probedOnce = true
 			}
 		}
 		_, err = s.config.PutPSP(ctx, id, scope.Key, next, cas)
@@ -467,19 +446,21 @@ func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]s
 		p.Settings = map[string]any{}
 	}
 	rotated := false
-	key := webhookSecretKey(p.Rail)
+	key, previousKey := webhookSecretKey(s.railsRegistry(), p.Rail)
 	if next, ok := credentials[key]; ok && key != "" {
 		current := strings.TrimSpace(p.Secrets[key])
 		if current != "" && current != next {
 			rotated = true
-			if !retire {
-				p.Secrets[key+"_previous"] = current
+			if !retire && previousKey != "" {
+				p.Secrets[previousKey] = current
 				p.Settings[WebhookOverlapExpiresKey] = s.now().Add(webhookSecretOverlap).Format(time.RFC3339)
 			}
 		}
 	}
 	if retire {
-		delete(p.Secrets, key+"_previous")
+		if previousKey != "" {
+			delete(p.Secrets, previousKey)
+		}
 		delete(p.Settings, WebhookOverlapExpiresKey)
 	}
 	maps.Copy(p.Secrets, credentials)
@@ -630,7 +611,7 @@ func (s *Service) normalizeCredentials(ctx context.Context, rail string, in map[
 			return nil, apperr.Invalidf("credential %q is set by the operator, not over the API", normalized).WithParam("credentials")
 		}
 		value = strings.TrimSpace(value)
-		if err := validateCredentialValue(rail, normalized, value); err != nil {
+		if err := validateCredentialValueWith(s.railsRegistry(), rail, normalized, value); err != nil {
 			return nil, apperr.Invalidf("credential %q: %v", normalized, err).WithParam("credentials")
 		}
 		out[normalized] = value
@@ -671,7 +652,8 @@ func (s *Service) refuseCCBillAccountElsewhere(ctx context.Context, id billing.M
 
 // claimNeedsProof lists rails whose inbound events route by account id.
 func claimNeedsProof(rail string) bool {
-	return rail == "stripe" || rail == "nmi" || rail == "ccbill"
+	d, ok := rails.Lookup(models.Rail(rail))
+	return ok && d.ClaimNeedsProof
 }
 
 // apiSettings are the public keys an API create or update names; on an
@@ -823,18 +805,11 @@ func pspFields(scope PSPScope) billing.PSPFields {
 // pspValidationCredentialsConfigured reports whether the credentials the
 // provider check reads are all present.
 func pspValidationCredentialsConfigured(rail string, configured map[string]struct{}) bool {
-	var required []string
-	switch rail {
-	case "stripe":
-		required = []string{"secret_key"}
-	case "nmi":
-		required = []string{"security_key"}
-	case "ccbill":
-		required = []string{"datalink_username", "datalink_password"}
-	default:
+	d, ok := rails.Lookup(models.Rail(rail))
+	if !ok || len(d.ValidationCredentialKeys) == 0 {
 		return false
 	}
-	for _, key := range required {
+	for _, key := range d.ValidationCredentialKeys {
 		if _, ok := configured[key]; !ok {
 			return false
 		}
@@ -858,44 +833,9 @@ func credentialValidatedAt(rail, key string, validatedAt *time.Time) *time.Time 
 	if validatedAt == nil {
 		return nil
 	}
-	switch rail {
-	case "stripe":
-		if key == "secret_key" {
-			return validatedAt
-		}
-	case "nmi":
-		if key == "security_key" {
-			return validatedAt
-		}
-	case "ccbill":
-		if key == "datalink_username" || key == "datalink_password" {
-			return validatedAt
-		}
-	}
-	return nil
-}
-
-// verifyNMIEnvironment requires NMI's own answer to agree with the PSP's
-// declared environment before its credentials are armed: a live account not
-// in test mode, a test-mode gateway account, or a sandbox.nmi.com account.
-// A disagreeing or indeterminate answer refuses the arm.
-func (s *Service) verifyNMIEnvironment(ctx context.Context, id billing.MerchantID, p merchantdocs.PSP) error {
-	if p.Rail != string(models.RailNMI) {
+	d, ok := rails.Lookup(models.Rail(rail))
+	if !ok || !slices.Contains(d.ValidationCredentialKeys, key) {
 		return nil
 	}
-	securityKey := strings.TrimSpace(p.Secrets["security_key"])
-	if securityKey == "" {
-		return nil
-	}
-	client, err := nmi.NewAccountClient(s.Log, id.UUID(), PspID(p.Rail, p.Environment, p.AccountID), p.AccountID, &config.NMIProviderSettings{SecurityKey: securityKey, Environment: p.Environment})
-	if err != nil {
-		return fmt.Errorf("construct NMI environment qualification client: %w", err)
-	}
-	if s.nmiWire != nil {
-		s.nmiWire(client)
-	}
-	if err := nmi.CheckEnvironmentArm(ctx, client); err != nil {
-		return providerCredentialError(fmt.Errorf("merchants: rail %q account %q: %w", p.Rail, p.AccountID, err))
-	}
-	return nil
+	return validatedAt
 }

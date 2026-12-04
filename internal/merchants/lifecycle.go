@@ -16,11 +16,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/eventlog"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/rails"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -78,15 +77,9 @@ type Service struct {
 	// fakeProviders are the fake providers wired beside this deployment's
 	// PSPs: with any, a live PSP is refused.
 	fakeProviders []string
-	// nmiWire points credential probes at the runtime's NMI gateway and
-	// transport, as every NMI client it builds.
-	nmiWire func(*nmi.NMIClient)
-	// dataLinkURL is the loopback fake DataLink (Deps.ProviderEndpoints),
-	// which CCBill credential probes read as every DataLink client does.
-	dataLinkURL string
-	// dataLinkPacing keeps CCBill accounts' probe slots, shared by every
-	// instance (ccbill.ProbeInterval).
-	dataLinkPacing ccbill.Pacing
+	// rails is the runtime-wired rail capability registry; nil falls back to
+	// rails.DefaultStatic() for static descriptor capabilities.
+	rails *rails.Registry
 	// destructive gates the merchant purge; nil denies (the gate fails closed).
 	destructive *destructive.Gate
 	// jobs queues a purge's secret cleanup and event store deletion with the
@@ -280,28 +273,18 @@ func (s *Service) merchantByID(ctx context.Context, id billing.MerchantID) (*Mer
 	return toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
 }
 
-// WithDataLinkPacing keeps CCBill credential probes' slots where every
-// DataLink client keeps its own.
-func (s *Service) WithDataLinkPacing(p ccbill.Pacing) *Service {
+// WithRails wires the runtime rail capability registry used for live
+// credential probes and rail-specific metadata.
+func (s *Service) WithRails(reg *rails.Registry) *Service {
 	if s != nil {
-		s.dataLinkPacing = p
+		s.rails = reg
 	}
 	return s
 }
 
-// WithNMIWire points credential probes at the runtime's NMI gateway.
-func (s *Service) WithNMIWire(wire func(*nmi.NMIClient)) *Service {
-	if s != nil {
-		s.nmiWire = wire
+func (s *Service) railsRegistry() *rails.Registry {
+	if s != nil && s.rails != nil {
+		return s.rails
 	}
-	return s
-}
-
-// WithDataLinkURL points CCBill credential probes at a loopback fake DataLink
-// (Deps.ProviderEndpoints); "" is CCBill's.
-func (s *Service) WithDataLinkURL(url string) *Service {
-	if s != nil {
-		s.dataLinkURL = url
-	}
-	return s
+	return rails.DefaultStatic()
 }

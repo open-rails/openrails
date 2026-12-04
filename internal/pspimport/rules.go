@@ -3,12 +3,12 @@ package pspimport
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -26,6 +26,9 @@ const (
 )
 
 var factName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9_-]+)?$`)
+
+// ValidFactName reports whether name is a valid staged identity fact name.
+func ValidFactName(name string) bool { return factName.MatchString(name) }
 
 // maxRules bounds an import's rules.
 const maxRules = 20
@@ -86,22 +89,7 @@ func compileRules(in []billing.PSPImportRule) ([]rule, error) {
 }
 
 // facts are a staged object's identity facts: each name's distinct values.
-type facts map[string][]string
-
-func (f facts) add(name string, values ...string) {
-	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			continue
-		}
-		if name == FactEmail {
-			v = strings.ToLower(v)
-		}
-		if !slices.Contains(f[name], v) {
-			f[name] = append(f[name], v)
-		}
-	}
-}
+type facts = rails.ImportFacts
 
 // customerIDKey reads a customer id fact.
 func customerIDKey(key string) (uuid.UUID, bool) {

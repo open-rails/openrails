@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -24,7 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspreads"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -135,7 +134,7 @@ func (r *Runtime) verifyProviderPosture(ctx context.Context, declared []billing.
 		var ids []uuid.UUID
 		scopes, err := r.Merchants.LivePSPScopes(merchant.WithID(ctx, mid), mid)
 		for _, scope := range scopes {
-			if verifiesPosture(scope) && !(readonly && probeWrites(scope)) {
+			if r.verifiesPosture(scope) && !(readonly && r.probeWrites(scope)) {
 				ids = append(ids, scope.ID)
 			}
 		}
@@ -219,16 +218,29 @@ func (r *Runtime) refuseCredentials(mid billing.MerchantID, scope merchants.PSPS
 }
 
 // verifiesPosture reports whether the PSP's environment is proven with its
-// provider at load: every NMI account, Stripe key (and its declared account)
-// and Solana network, and every non-live PSP.
-func verifiesPosture(scope merchants.PSPScope) bool {
-	return scope.Rail == string(models.RailNMI) || scope.Rail == string(models.RailStripe) || scope.Rail == string(models.RailSolana) || !config.LiveEnvironment(scope.Rail, scope.Environment)
+// provider at load.
+func (r *Runtime) verifiesPosture(scope merchants.PSPScope) bool {
+	verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail))
+	return ok && verifier.VerifiesPosture(scope.Environment)
 }
 
-// probeWrites reports a PSP whose posture check writes to the provider: an
-// NMI sandbox account proves itself with an authorization and its void.
-func probeWrites(scope merchants.PSPScope) bool {
-	return scope.Rail == string(models.RailNMI) && scope.Environment == config.EnvironmentSandbox
+// probeWrites reports a PSP whose posture check writes to the provider.
+func (r *Runtime) probeWrites(scope merchants.PSPScope) bool {
+	verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail))
+	return ok && verifier.ProbeWrites(scope.Environment)
+}
+
+func pspTarget(mid billing.MerchantID, scope merchants.PSPScope) rails.PSPTarget {
+	return rails.PSPTarget{
+		MerchantID:  mid,
+		ID:          scope.ID,
+		Key:         scope.Key,
+		Rail:        models.Rail(scope.Rail),
+		Environment: scope.Environment,
+		AccountID:   scope.AccountID,
+		Declared:    scope.Declared,
+		Settings:    scope.Settings,
+	}
 }
 
 // verifyPSPPosture reports whether the PSP's verdict is now known.
@@ -244,51 +256,28 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 	}
 	fields = append(fields, "rail", scope.Rail)
 	fields = append(fields, "account_id", scope.AccountID)
-	var status providerposture.Status
-	var check providerposture.Check
-	switch scope.Rail {
-	case string(models.RailNMI):
-		armer := &railresolve.NMIArmer{Config: r.Config, DB: r.DB, MerchantsFn: func() *merchants.Service { return svc }, Factory: r.NMIClients, Log: r.Log}
-		client, err := armer.NMIClient(ctx, mid, scope)
-		if err != nil {
-			r.noteCredentials(ctx, pspID, fields, "NMI", err)
-			return r.refuseCredentials(mid, scope, err)
-		}
-		if client.LoopbackFixture && !client.Live() {
-			return true
-		}
-		status, check = client.VerifyPosture(ctx), client.PostureCheck()
-	case string(models.RailStripe):
-		secret, err := pspSecret(ctx, svc, mid, scope, "secret_key")
-		if errors.Is(err, merchants.ErrSecretNotFound) && scope.Declared {
-			name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, "secret_key")
-			err = psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name)
-		}
-		if err != nil {
-			r.noteCredentials(ctx, pspID, fields, "Stripe", err)
-			return r.refuseCredentials(mid, scope, err)
-		}
-		status, check = r.StripeClients.VerifyPosture(ctx, mid.UUID(), scope.ID, scope.AccountID, secret), r.StripeClients.PostureCheckFor(secret, scope.AccountID)
-	case string(models.RailSolana):
-		if r.SolanaRPCResolver == nil {
-			return true
-		}
-		client, err := r.SolanaRPCResolver.Resolve(ctx, mid)
-		if err != nil || client == nil {
-			if postureNoted.Changed(pspID.String(), "solana: "+errState(err)) {
-				r.Log.With(fields...).ErrorContext(ctx, "provider posture: Solana RPC unavailable; PSP disarmed", logx.Err(err))
-			}
-			return false
-		}
-		status, check = client.VerifyPosture(ctx), client.CheckPosture
-	case string(models.RailCCBill):
-		if postureNoted.Changed(pspID.String(), "ccbill") {
-			r.Log.With(fields...).InfoContext(ctx, "provider posture: CCBill has no authoritative test-mode signal; a sandbox CCBill PSP's mutations are refused")
-		}
-		return true
-	default:
+	verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail))
+	if !ok {
 		return true
 	}
+	res, err := verifier.VerifyPosture(ctx, pspTarget(mid, scope))
+	if err != nil {
+		if res.CredentialsUnavailable {
+			r.noteCredentials(ctx, pspID, fields, strings.ToUpper(scope.Rail), err)
+			return r.refuseCredentials(mid, scope, err)
+		}
+		if postureNoted.Changed(pspID.String(), scope.Rail+": "+errState(err)) {
+			r.Log.With(fields...).ErrorContext(ctx, "provider posture: "+rails.DisplayName(models.Rail(scope.Rail))+" unavailable; PSP disarmed", logx.Err(err))
+		}
+		return false
+	}
+	if !res.Tracked {
+		if res.Notice != "" && postureNoted.Changed(pspID.String(), scope.Rail) {
+			r.Log.With(fields...).InfoContext(ctx, res.Notice)
+		}
+		return res.Settled
+	}
+	status, check := res.Status, res.Check
 	r.providerPosture.AddPSP(mid.UUID(), pspID, status.Key, check)
 	psphold.Clear(ctx, r.Log, mid.UUID(), pspID)
 	if !postureNoted.Changed(pspID.String(), "verdict: "+status.Verdict.String()) {
@@ -352,7 +341,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 		for _, scope := range scopes {
 			if !changed[strings.ToLower(scope.Key)] {
 				unchanged[scope.ID] = true
-			} else if verifiesPosture(scope) && !(readonly && probeWrites(scope)) {
+			} else if r.verifiesPosture(scope) && !(readonly && r.probeWrites(scope)) {
 				verify[scope.ID] = true
 			}
 		}
@@ -416,21 +405,10 @@ func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool,
 	if err != nil || !ok {
 		return true, err
 	}
-	switch scope.Rail {
-	case string(models.RailNMI):
-		armer := &railresolve.NMIArmer{Config: r.Config, DB: r.DB, MerchantsFn: func() *merchants.Service { return r.Merchants }, Factory: r.NMIClients, Log: r.Log}
-		if _, err := armer.NMIClient(ctx, mid, scope); err != nil {
-			if _, held := psphold.As(err); held {
-				return true, nil
-			}
-			return true, err
-		}
-	case string(models.RailStripe):
-		if _, err := pspSecret(ctx, r.Merchants, mid, scope, "secret_key"); err != nil {
-			if errors.Is(err, merchants.ErrSecretNotFound) {
-				return true, nil
-			}
-			return true, err
+	if verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail)); ok {
+		held, err := verifier.CheckHeld(ctx, pspTarget(mid, scope))
+		if held || err != nil {
+			return held, err
 		}
 	}
 	return r.PSPPostureDisarmed(psp), nil
@@ -516,21 +494,6 @@ func (r *Runtime) postureState() error {
 		reasons = append(reasons, s.Error().Error())
 	}
 	return fmt.Errorf("PSPs not armed: %s", strings.Join(reasons, "; "))
-}
-
-func pspSecret(ctx context.Context, svc *merchants.Service, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, error) {
-	ref, err := scope.SecretRef(key)
-	if err != nil {
-		return "", err
-	}
-	sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), mid, ref)
-	if err != nil {
-		return "", err
-	}
-	if value := strings.TrimSpace(sec.Value); value != "" {
-		return value, nil
-	}
-	return "", merchants.ErrSecretNotFound
 }
 
 // CheckBookIdentity says loudly when this database is a copy of the billing

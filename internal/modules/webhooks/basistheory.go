@@ -23,65 +23,18 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// BasisTheoryWebhookHandler folds Basis Theory custody events into instrument
+// ApplyBasisTheoryWebhook folds Basis Theory custody events into instrument
 // state. HTTP ingestion verifies the signature (RSA-PSS vs the CDN key), so
-// Verify trusts the ingestion-set flag. The event source is the custodian, not
+// Apply trusts the ingestion-set flag. The event source is the custodian, not
 // a rail. A token the vault reports gone removes its cards: nothing is
 // canceled and nothing rail-side is deleted.
-type BasisTheoryWebhookHandler struct {
-	Log *slog.Logger
-}
-
-func (BasisTheoryWebhookHandler) Rail() string { return string(models.EventSourceBasisTheory) }
-
-func (h BasisTheoryWebhookHandler) Verify(msg *WebhookMessage) error {
-	if msg == nil {
-		return fmt.Errorf("nil webhook message")
-	}
-	if !webhookSignatureVerified(msg) {
-		return fmt.Errorf("basistheory webhook signature was not verified at ingestion")
-	}
-	return nil
-}
-
-func (h BasisTheoryWebhookHandler) Normalize(msg *WebhookMessage) (WebhookEvent, error) {
-	if msg == nil {
-		return WebhookEvent{}, fmt.Errorf("nil webhook message")
-	}
-	var evt basistheory.Event
-	if err := json.Unmarshal(msg.Payload, &evt); err != nil {
-		return WebhookEvent{}, fmt.Errorf("parse basistheory webhook: %w", err)
-	}
-	out := WebhookEvent{
-		Rail:    string(models.EventSourceBasisTheory),
-		Type:    mapBasisTheoryEventType(evt.Type),
-		RawType: evt.Type,
-		RailRef: evt.ID,
-		Raw:     msg.Payload,
-	}
-	if evt.DeliveredAt != nil {
-		out.OccurredAt = evt.DeliveredAt.UTC()
-	}
-	return out, nil
-}
-
-func mapBasisTheoryEventType(t string) WebhookEventType {
-	switch t {
-	case basistheory.EventTokenUpdated, basistheory.EventNetworkTokenUpdated,
-		basistheory.EventTokenDeleted, basistheory.EventTokenExpired,
-		basistheory.EventNetworkTokenDeleted:
-		return WebhookEventCustomerUpdated
-	default:
-		return WebhookEventUnknown
-	}
-}
-
-func (h BasisTheoryWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, msg *WebhookMessage) error {
-	if err := h.Verify(msg); err != nil {
-		return MarkWebhookErrorNonRetryable(err)
+func (d *WebhookDispatcher) ApplyBasisTheoryWebhook(ctx context.Context, msg rails.WebhookDispatchMessage) error {
+	if !dispatchSignatureVerified(msg) {
+		return MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory webhook signature was not verified at ingestion"))
 	}
 	var evt basistheory.Event
 	if err := json.Unmarshal(msg.Payload, &evt); err != nil {
@@ -90,7 +43,7 @@ func (h BasisTheoryWebhookHandler) Apply(ctx context.Context, d *WebhookDispatch
 	if strings.TrimSpace(evt.ID) == "" {
 		return MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory webhook has no event id"))
 	}
-	svc := &basisTheoryWebhookService{d: d, accountID: msg.CustodianAccountID, Log: h.Log}
+	svc := &basisTheoryWebhookService{d: d, accountID: msg.CustodianAccountID, Log: d.Log}
 	return d.DeduplicationService.ProcessWebhook(ctx, evt.ID, evt.Type, models.EventSourceBasisTheory, func(ctx context.Context) error {
 		return svc.apply(ctx, evt)
 	})

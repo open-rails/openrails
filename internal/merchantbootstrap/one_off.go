@@ -20,6 +20,11 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/rails"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
+	solanarail "github.com/open-rails/openrails/internal/rails/solana"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	"github.com/open-rails/openrails/internal/vaultconn"
 )
 
@@ -65,7 +70,15 @@ func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, cl
 		return nil, err
 	}
 	svc.WithJobs(database)
-	svc.StripeClients = stripeapi.NewFactory(nil, controls.View{DB: database})
+	stripeClients := stripeapi.NewFactory(nil, controls.View{DB: database})
+	svc.StripeClients = stripeClients
+	merchantsFn := func() *merchants.Service { return svc }
+	svc.WithRails(rails.NewRegistry(
+		nmirail.New(nmirail.Deps{Config: cfg, DB: database, MerchantsFn: merchantsFn, Log: database.Log}),
+		ccbillrail.New(ccbillrail.Deps{MerchantsFn: merchantsFn, Log: database.Log}),
+		striperail.New(striperail.Deps{MerchantsFn: merchantsFn, StripeClients: stripeClients, Log: database.Log}),
+		solanarail.New(solanarail.Deps{}),
+	))
 	if vault, ok := source.(*merchantdocs.VaultSource); ok {
 		key, err := vault.FingerprintKey(ctx)
 		if err == nil {

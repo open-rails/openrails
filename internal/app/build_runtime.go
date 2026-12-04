@@ -459,6 +459,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		custodianTransport = overrides.BasisTheoryTransport
 	}
 	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: custodianTransport}
+	runtime.buildRegistries()
 	if err := runtime.wireMerchantConfig(ctx, borrowedVault, custodianTransport); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}

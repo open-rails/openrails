@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // DuplicateAccountFindingType is the finding a duplicate declaration opens.
@@ -28,11 +30,8 @@ const fingerprintIndex = "psps_live_credential_fingerprint_key"
 // two PSPs holding the same one declare one account. Rails whose account id
 // is derived (CCBill, Solana) have none.
 func AccountCredentialKey(rail string) string {
-	switch strings.ToLower(strings.TrimSpace(rail)) {
-	case "nmi":
-		return "security_key"
-	case "stripe":
-		return "secret_key"
+	if fp, ok := rails.As[rails.CredentialFingerprinter](rails.DefaultStatic(), models.Rail(rail)); ok {
+		return fp.AccountCredentialKey()
 	}
 	return ""
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -242,7 +244,7 @@ func (l *lander) declare(groups []customerGroup) (billing.DeclaredBilling, []uui
 			}
 			switch billing.PSPImportRecordKind(r.Kind) {
 			case billing.PSPImportCustomer:
-				var data customerData
+				var data CustomerData
 				if err := json.Unmarshal(r.Data, &data); err != nil {
 					return book, nil, nil, err
 				}
@@ -284,7 +286,7 @@ func (l *lander) declarePSPCustomer(book *billing.DeclaredBilling, customer bill
 				linked = append(linked, r)
 			}
 		case billing.PSPImportSubscription:
-			var data subscriptionData
+			var data SubscriptionData
 			if err := json.Unmarshal(r.Data, &data); err != nil {
 				return err
 			}
@@ -328,7 +330,7 @@ func (l *lander) declarePSPCustomer(book *billing.DeclaredBilling, customer bill
 // several prices. An ended one ends as the provider states it ended, its
 // reason when the provider states one.
 func (l *lander) subscription(customer billing.CustomerID, r gen.BillingImportRecord, rebill rebills) (billing.DeclaredSubscription, string, error) {
-	var data subscriptionData
+	var data SubscriptionData
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		return billing.DeclaredSubscription{}, "", err
 	}
@@ -408,7 +410,7 @@ func rebillsOf(rail string, records []gen.BillingImportRecord) map[string]rebill
 		if r.Kind != string(billing.PSPImportTransaction) || r.SubscriptionRef == nil {
 			continue
 		}
-		var data transactionData
+		var data TransactionData
 		if json.Unmarshal(r.Data, &data) != nil || data.Decimal == "" || data.Type != "sale" || !data.Success {
 			continue
 		}
@@ -472,7 +474,7 @@ func (t priceTerms) agrees(cadence time.Duration) bool {
 // that is known; one that never rebilled, on the terms it signed up for. A
 // PSP with a price in another currency matches none: an accounting amount
 // cannot tell which it bills.
-func (l *lander) priceOf(r gen.BillingImportRecord, plan string, stated *statedTerms, rebill rebills, cadence time.Duration) (priceTerms, string) {
+func (l *lander) priceOf(r gen.BillingImportRecord, plan string, stated *StatedTerms, rebill rebills, cadence time.Duration) (priceTerms, string) {
 	if planned[l.scope.Rail] {
 		if plan == "" {
 			return priceTerms{}, "the provider names no plan for it"
@@ -517,4 +519,13 @@ func (l *lander) priceOf(r gen.BillingImportRecord, plan string, stated *statedT
 		return priceTerms{}, fmt.Sprintf("%s %s%s: %d match among this PSP's recurring provider prices; %s", terms, rebill.decimal, every, len(match), pick)
 	}
 	return match[0], ""
+}
+
+// ccbillAccountingMismatch refuses a DataLink amount, a USD accounting
+// amount, as an amount in another currency: it is no billed amount there.
+func ccbillAccountingMismatch(local string) string {
+	if !strings.EqualFold(local, ccbill.DataLinkAccountingCurrency) {
+		return fmt.Sprintf("CCBill DataLink reports a %s accounting amount, not a billed amount in %s", ccbill.DataLinkAccountingCurrency, local)
+	}
+	return ""
 }
