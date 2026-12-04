@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,8 +78,9 @@ const HeldLate = 24 * time.Hour
 // or a one-time fact MaxWait old (a backlog's, logged). A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination
 // decides, and direct sends none not in livemode. A withdrawal is always
-// handed on. A publication names its recipient and looks up no contact: its
-// receiver holds the customer's.
+// handed on, a customer's erasure's too (withdrawErased). A publication
+// names its recipient and looks up no contact: its receiver holds the
+// customer's.
 //
 // The publisher's failure is classified here: a refusal (notify.ErrInvalid,
 // notify.ErrConflict) cancels the job with notices.refused; an endpoint that
@@ -130,6 +132,9 @@ func heldFor(err error) (string, bool) {
 }
 
 func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNoticeFactRow) error {
+	if len(args.Erased) > 0 {
+		return s.withdrawErased(ctx, args, out)
+	}
 	mid := billing.MerchantID(args.MerchantID)
 	q := s.DB.Gen(ctx)
 	fact, err := q.GetNoticeFact(ctx, gen.GetNoticeFactParams{MerchantID: args.MerchantID, ID: args.EventID})
@@ -200,6 +205,52 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	publication.ID, publication.Sequence = id, sequence
 	err = publisher.Publish(notice.WithDelivery(ctx, delivery), []notify.Publication{publication})
 	return s.failed(ctx, args, change, customer, err)
+}
+
+// withdrawErased withdraws at the customer's destination the notices its
+// erasure names (notice.Args.Erased), in batches, each under the sequence of
+// its customer.erased fact: past every change its customer's facts made, so
+// a publication of theirs that arrives later is ignored. A withdrawal of a
+// notice never shown leaves the receiver its fence alone. Direct keeps no
+// notice and ignores them.
+func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen.GetNoticeFactRow) error {
+	mid := billing.MerchantID(args.MerchantID)
+	q := s.DB.Gen(ctx)
+	fact, err := q.GetErasureFact(ctx, gen.GetErasureFactParams{MerchantID: args.MerchantID, ID: args.EventID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	out.EventType, out.RecordedAt = string(billing.HostEventCustomerErased), fact.RecordedAt
+	customer, err := uuid.Parse(fact.CustomerID)
+	if err != nil {
+		return river.JobCancel(fmt.Errorf("erasure %s: customer: %w", args.EventID, err))
+	}
+	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: args.MerchantID, ID: customer})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	delivery := notice.Delivery{EventID: args.EventID, RecordedAt: fact.RecordedAt}
+	if row.Issuer != nil {
+		delivery.Issuer = *row.Issuer
+	}
+	publisher := s.Destinations.Publisher(s.DB, mid, s.Direct())
+	sequence := fact.RecordedAt.UnixMicro()
+	for keys := range slices.Chunk(args.Erased, notify.MaxMutations) {
+		batch := make([]notify.Withdrawal, len(keys))
+		for i, key := range keys {
+			batch[i] = notify.Withdrawal{RecipientID: customer.String(), ID: notice.ID(mid.UUID(), key), Sequence: sequence}
+		}
+		if err := publisher.Withdraw(notice.WithDelivery(ctx, delivery), batch); err != nil {
+			return s.failed(ctx, args, notice.Change{Kind: out.EventType, Withdrawn: true}, customer, err)
+		}
+	}
+	return nil
 }
 
 // failed classifies the publisher's answer to one change (Deliver).

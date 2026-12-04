@@ -67,7 +67,19 @@ const (
 	HostEventIncidentOpened   HostEventType = "incident.opened"
 	HostEventIncidentUpdated  HostEventType = "incident.updated"
 	HostEventIncidentResolved HostEventType = "incident.resolved"
+	// HostEventCustomerErased: the merchant erased the customer's personal
+	// data, once per erasure, as it ran. Erase what you keep of the
+	// customer; its billing stays.
+	HostEventCustomerErased HostEventType = "customer.erased"
 )
+
+// CustomerErasedHostEvent is customer.erased: the customer erased, as the
+// account of its issuer ("" for the host's own users). It carries nothing of
+// the person.
+type CustomerErasedHostEvent struct {
+	CustomerID    CustomerID `json:"customer_id"`
+	AccountIssuer string     `json:"account_issuer"`
+}
 
 // IncidentHostEvent is an incident.* event: the incident as the transition
 // left it.
@@ -186,4 +198,6 @@ type HostEvent struct {
 	PSP *PSPHostEvent `json:"psp"`
 	// Incident is set for the incident.* events.
 	Incident *IncidentHostEvent `json:"incident"`
+	// Customer is set for customer.erased.
+	Customer *CustomerErasedHostEvent `json:"customer"`
 }

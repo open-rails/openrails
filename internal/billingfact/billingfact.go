@@ -2,8 +2,9 @@
 // merchant's event log, with its notice job in the caller's transaction: at
 // most one openrails.customer_notice job per fact, which tells the customer
 // through the merchant's notice destination, so the job exists exactly when
-// the fact commits. It sits below the modules that write facts and the
-// packages that deliver them.
+// the fact commits; and erases a customer's facts with the job that withdraws
+// their notices (EraseCustomer). It sits below the modules that write facts
+// and the packages that deliver them.
 package billingfact
 
 import (
@@ -107,20 +108,66 @@ func job(ctx context.Context, q *gen.Queries, f Fact, eventID string) (notice.Ar
 	if !notice.IsNoticeFact(f.EventType) && !args.ReadOnly {
 		return args, true, nil
 	}
+	ok, err := publishes(ctx, q, f.MerchantID, f.CustomerID)
+	return args, ok, err
+}
+
+// publishes reports whether customer's notices may go to a publishing
+// destination: they do, or none is bound to ask (an operator command's
+// process) or its configuration is unreachable now, which the job resolves.
+func publishes(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (bool, error) {
 	destinations := db.NoticeDestinationsOf(q)
 	if destinations == nil {
-		return args, true, nil
+		return true, nil
 	}
 	issuer := ""
-	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: f.MerchantID, ID: f.CustomerID})
+	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})
 	switch {
 	case err == nil && customer.Issuer != nil:
 		issuer = *customer.Issuer
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return notice.Args{}, false, err
+		return false, err
 	}
-	publishes, err := destinations.Publishes(ctx, billing.MerchantID(f.MerchantID), issuer)
-	return args, err != nil || publishes, nil
+	ok, err := destinations.Publishes(ctx, billing.MerchantID(merchantID), issuer)
+	return err != nil || ok, nil
+}
+
+// EraseCustomer clears customer's notification facts from its merchant's log
+// in q's transaction (eventlog.EraseCustomer) and queues the notice job of
+// its erasure, the fact erasedID (customer.erased): it withdraws at the
+// customer's publishing destination every notice those facts made, shown or
+// withdrawn, since a withdrawal whose fact the erasure cleared is never told.
+// A customer whose facts made no notice, or whom no publishing destination
+// takes, queues none: the built-in notifier keeps no notice. Without a River
+// producer bound to q's transaction it is refused with db.ErrNoRiverProducer.
+func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, erasedID string) error {
+	// Looked up before the stream's lock, which the erasure holds to commit.
+	told, err := publishes(ctx, q, merchantID, customerID)
+	if err != nil {
+		return err
+	}
+	facts, err := eventlog.EraseCustomer(ctx, q, merchantID, customerID)
+	if err != nil || !told {
+		return err
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for _, f := range facts {
+		var data billing.NotificationData
+		// A fact that does not parse still names its one-time notice.
+		_ = json.Unmarshal(f.Data, &data)
+		if c, ok := notice.Told(f.Type, data, f.ID); ok && !seen[c.Key] {
+			seen[c.Key] = true
+			keys = append(keys, c.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if _, err := db.InsertRiverJobWith(ctx, q, notice.Args{MerchantID: merchantID, EventID: erasedID, Erased: keys}, nil); err != nil {
+		return fmt.Errorf("queue the withdrawal of an erased customer's notices: %w", err)
+	}
+	return nil
 }
 
 func optional(id uuid.UUID) *uuid.UUID {

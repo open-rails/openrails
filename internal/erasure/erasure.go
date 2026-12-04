@@ -6,7 +6,10 @@
 // claims are undated. So nothing goes before it runs: within the scope's
 // budget at once, otherwise once its hold is cleared and the queue drains
 // (Drain). It then takes the kept contact, notification facts, message log,
-// checkouts' attribution and usage's invoker and metadata together.
+// checkouts' attribution and usage's invoker and metadata together, records
+// customer.erased on the merchant's event log for hosts that keep the
+// customer's data, and withdraws the notices its facts made at the
+// customer's publishing destination (billingfact.EraseCustomer).
 package erasure
 
 import (
@@ -18,10 +21,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/usageerasure"
 )
@@ -96,7 +100,16 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		if err := a.FinishTx(ctx, tx, action.MerchantID, action.ID, destructive.OutcomeSucceeded, ""); err != nil {
 			return err
 		}
-		return eventlog.EraseCustomer(ctx, q, action.MerchantID, customer)
+		at, err := q.TransactionStartedAt(ctx)
+		if err != nil {
+			return err
+		}
+		erased := hostevents.Fact{MerchantID: action.MerchantID, EventType: string(billing.HostEventCustomerErased), SubjectType: "customer",
+			SubjectID: customer, OccurredAt: at, DedupeKey: "customer.erased:" + action.ID.String()}
+		if err := hostevents.Record(ctx, q, erased); err != nil {
+			return err
+		}
+		return billingfact.EraseCustomer(ctx, q, action.MerchantID, customer, hostevents.ID(erased.DedupeKey))
 	})
 	if err != nil || !eraseNow {
 		return err

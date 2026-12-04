@@ -134,5 +134,6 @@ func TestCustomerErasure(t *testing.T) {
 			require.Empty(t, next.Events, "%s: read once", name)
 		}
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "the customer's notification facts are gone; its erasure is told")
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})
 }
