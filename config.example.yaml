@@ -40,6 +40,7 @@ database:
   # verify-full off this machine; with neither, Compose's Postgres.
   url: postgres://app:app_password@localhost:5434/openrails_db?sslmode=disable
   schema: billing # every OpenRails table lives here, River's jobs in billing_river (env DATABASE_SCHEMA)
+  skip_migrations: false # true: boot only checks the migrations; run `openrails migrate up` first
 
 # The event store usage needs (ClickHouse's native protocol). Without it
 # usage, limits and admissions answer event_store_required. Unset, it is
