@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -98,7 +98,7 @@ func TestStripeWebhookDatabase(t *testing.T) {
 	t.Run("OR-J06-S177/a-restored-copy-notices-its-sources-endpoint-and-takes-it-once-the-mark-is-cleared", func(t *testing.T) {
 		source, p := newPaymentWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		url := stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e"
-		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, webhooks.HandledStripeEventTypes)
+		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, striperail.HandledStripeEventTypes)
 		fleet := hostFleet(t, source.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, source.engine.Start(t.Context()))

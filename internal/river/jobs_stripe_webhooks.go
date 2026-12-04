@@ -2,8 +2,6 @@ package riverjobs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,12 +26,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 const KindStripeWebhookReconcile = "openrails.stripe_webhook_reconcile"
@@ -92,20 +88,8 @@ func QueueStripeWebhooks(ctx context.Context, d *db.DB, tx pgx.Tx, mid billing.M
 	return nil
 }
 
-// StripeWebhookDigest is what a PSP's managed endpoint is settled at: the
-// pinned API version, the handled events, its URL, the database managing it
-// (booktag.Database) and the revision of the PSP's document. A pass whose
-// digest is no longer current runs again, and a boot whose digest differs
-// from the one a PSP was settled at, a copy's among them, reconciles it.
-func StripeWebhookDigest(cfg *billing.Config, database, accountID, environment string, revision int64) string {
-	url, _, _ := catalog.PublicStripeWebhookURL(cfg, accountID)
-	events := slices.Sorted(slices.Values(webhooks.HandledStripeEventTypes))
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%s\n%s\n%s\n%d", stripeapi.APIVersion, strings.Join(events, ","), url, database, environment, revision))
-	return hex.EncodeToString(sum[:])
-}
-
 type StripeWebhookReconcileWorker struct {
-	StripeClients *stripeapi.Factory
+	Rails *rails.Registry
 	WorkerDefaults[StripeWebhookReconcileArgs]
 	DB        *db.DB
 	Config    *billing.Config
@@ -114,6 +98,14 @@ type StripeWebhookReconcileWorker struct {
 	// Reload reads a merchant's configuration fresh before its pass.
 	Reload func(context.Context, billing.MerchantID) error
 	Log    *slog.Logger
+}
+
+func (w StripeWebhookReconcileWorker) manager() (rails.WebhookRegistrationManager, error) {
+	mgr, ok := rails.As[rails.WebhookRegistrationManager](w.Rails, models.RailStripe)
+	if !ok {
+		return nil, fmt.Errorf("stripe webhook reconcile: rail webhook registration manager not wired")
+	}
+	return mgr, nil
 }
 
 func (StripeWebhookReconcileWorker) Kind() string { return KindStripeWebhookReconcile }
@@ -185,13 +177,17 @@ func (w StripeWebhookReconcileWorker) backstop(ctx context.Context) error {
 // retires the superseded ones whose overlap ended, then settles the pass.
 func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.Job[StripeWebhookReconcileArgs], mid billing.MerchantID) error {
 	pspID := job.Args.PSPID
+	mgr, err := w.manager()
+	if err != nil {
+		return err
+	}
 	// The operator kill switch governs the one destructive act: deleting an
 	// endpoint a successor replaced. Registering and patching is additive and
 	// always runs, so Stripe can always reach us.
 	gate := destructive.New(w.DB)
 	now := w.Clock.Now()
 	var pass stripeWebhookPass
-	err := w.DB.RunInMerchantScope(ctx, mid, "stripe webhook reconcile", func(ctx context.Context) error {
+	err = w.DB.RunInMerchantScope(ctx, mid, "stripe webhook reconcile", func(ctx context.Context) error {
 		psp, found, err := w.Merchants.PSPScopeByID(ctx, mid, pspID)
 		if err != nil {
 			return fmt.Errorf("load Stripe PSP: %w", err)
@@ -207,23 +203,21 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		if pass.database, err = booktag.Database(ctx, w.DB.GenDirectory()); err != nil {
 			return err
 		}
-		publication := w.Merchants.StripeWebhookPublication(mid, pspID)
 		verdict := gate.CheckMerchant(ctx, mid.UUID())
 		replicaURLs, err := w.DB.GenDirectory().ListLivePublicURLs(ctx)
 		if err != nil {
 			return fmt.Errorf("live replicas' public URLs: %w", err)
 		}
-		res, err := catalog.ReconcileManagedStripeWebhook(ctx, w.Log, catalog.ManagedStripeWebhookParams{
-			Publication:         publication,
-			StripeClients:       w.StripeClients,
+		posture := controls.View{DB: w.DB}.Posture(ctx, mid.UUID())
+		res, err := mgr.ReconcileManagedWebhook(ctx, rails.ManagedWebhookParams{
 			Config:              w.Config,
-			SecretStore:         w.Merchants.Secrets(),
 			MerchantID:          mid,
+			PSPID:               pspID,
 			ProviderEnvironment: psp.Environment,
-			PspID:               psp.AccountID,
-			EnabledEvents:       webhooks.HandledStripeEventTypes,
+			AccountID:           psp.AccountID,
 			Database:            pass.database,
-			Posture:             controls.View{DB: w.DB}.Posture(ctx, mid.UUID()),
+			WritesLimited:       posture.Limited(),
+			WritesLimitedReason: posture.Reason,
 			Now:                 now,
 			AllowRetire:         verdict.Allowed,
 			ReplicaPublicURLs:   replicaURLs,
@@ -232,8 +226,8 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 			return err
 		}
 		// What the pass worked from: the document it loaded, or last wrote.
-		if revision, loaded := publication.Revision(); loaded {
-			pass.digest = StripeWebhookDigest(w.Config, pass.database, psp.AccountID, psp.Environment, revision)
+		if res.DocumentLoaded {
+			pass.digest = mgr.WebhookDigest(w.Config, pass.database, psp.AccountID, psp.Environment, res.DocumentRevision)
 		}
 		if res.Skipped {
 			fields = append(fields, "reason", res.SkipReason)
@@ -243,13 +237,13 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		if err := w.recordForeignDatabase(ctx, mid, psp, pass.database, res); err != nil {
 			return err
 		}
-		if foreign := res.Result.Foreign; len(foreign) > 0 {
+		if foreign := res.Foreign; len(foreign) > 0 {
 			// Unsettled: the next boot and the daily pass look again.
 			w.Log.With(fields...).ErrorContext(ctx, "StripeWebhookReconcile: another database manages endpoints on this Stripe account; nothing written", "endpoints", foreign)
 			return nil
 		}
-		fields = append(fields, "action", res.Result.Action)
-		fields = append(fields, "endpoint_id", res.Result.EndpointID)
+		fields = append(fields, "action", res.Action)
+		fields = append(fields, "endpoint_id", res.EndpointID)
 		if len(res.Retired) > 0 {
 			fields = append(fields, "retired", res.Retired)
 		}
@@ -309,11 +303,15 @@ func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job
 		}
 		changed := false
 		if err == nil && pass.digest != "" {
+			mgr, merr := w.manager()
+			if merr != nil {
+				return merr
+			}
 			revision, environment, ok, err := w.Merchants.StripeWebhookDocumentVersion(ctx, mid, pspID, key)
 			if err != nil {
 				return fmt.Errorf("read the PSP's document: %w", err)
 			}
-			changed = ok && StripeWebhookDigest(w.Config, pass.database, pass.accountID, environment, revision) != pass.digest
+			changed = ok && mgr.WebhookDigest(w.Config, pass.database, pass.accountID, environment, revision) != pass.digest
 			if ok && !changed && pass.settled {
 				if err := q.SetPSPWebhookDigest(ctx, gen.SetPSPWebhookDigestParams{MerchantID: mid.UUID(), ID: pspID, Digest: pass.digest}); err != nil {
 					return fmt.Errorf("record webhook digest: %w", err)
@@ -343,7 +341,7 @@ func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job
 // failing to file the paperwork must never fail the pass.
 func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 	ctx context.Context, mid billing.MerchantID, psp merchants.PSPScope,
-	res catalog.ManagedStripeWebhookResult, verdict destructive.Verdict,
+	res rails.ManagedWebhookResult, verdict destructive.Verdict,
 ) {
 	subject := "stripe:" + psp.ID.String()
 	err := w.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(sctx context.Context) error {
@@ -356,8 +354,8 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 			"account_id":     psp.AccountID,
 			"environment":    psp.Environment,
 			"webhook_url":    res.WebhookURL,
-			"action":         string(res.Result.Action),
-			"endpoint_id":    res.Result.EndpointID,
+			"action":         res.Action,
+			"endpoint_id":    res.EndpointID,
 			"superseded":     res.RetirePending,
 			"retired":        res.Retired,
 			"retire_allowed": verdict.Allowed,
@@ -376,10 +374,10 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 // another database manages endpoints on its Stripe account, and resolves it
 // once none does. Two deployments on one account is not paperwork: failing
 // to record it fails the pass, which runs again.
-func (w StripeWebhookReconcileWorker) recordForeignDatabase(ctx context.Context, mid billing.MerchantID, psp merchants.PSPScope, database string, res catalog.ManagedStripeWebhookResult) error {
+func (w StripeWebhookReconcileWorker) recordForeignDatabase(ctx context.Context, mid billing.MerchantID, psp merchants.PSPScope, database string, res rails.ManagedWebhookResult) error {
 	return w.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(sctx context.Context) error {
 		q := w.DB.Gen(sctx)
-		foreign := res.Result.Foreign
+		foreign := res.Foreign
 		if len(foreign) == 0 {
 			_, err := incidents.Resolve(sctx, q, mid.UUID(), incidents.ConfigForeignDatabase, &psp.ID, "")
 			return err

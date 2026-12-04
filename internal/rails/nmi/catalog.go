@@ -4,11 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
 
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/rails"
 )
+
+// decimalAmount is a plain non-negative major-unit amount.
+var decimalAmount = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// NMIPlan is an NMI plan as a catalog price: NMI keeps no active flag and
+// names no currency. A plan stating both frequencies states no interval.
+func NMIPlan(p nmiint.V5Plan) rails.CatalogPrice {
+	price := rails.CatalogPrice{Ref: strings.TrimSpace(p.ID), Name: strings.TrimSpace(p.PlanName)}
+	if amount := strings.TrimSpace(p.PlanAmount); decimalAmount.MatchString(amount) {
+		price.Amount = amount
+	}
+	days, _ := strconv.Atoi(strings.TrimSpace(p.DayFrequency))
+	months, _ := strconv.Atoi(strings.TrimSpace(p.MonthFrequency))
+	switch {
+	case days > 0 && months > 0:
+	case days > 0:
+		price.IntervalHours = days * 24
+	case months > 0:
+		price.IntervalMonths = months
+	}
+	return price
+}
 
 // NewCatalogReader constructs a read-only NMI catalog reader for target.
 func (r *Rail) NewCatalogReader(ctx context.Context, target rails.PSPTarget) (rails.CatalogReader, error) {
@@ -43,7 +67,7 @@ func (r catalogReader) Prices(ctx context.Context) ([]rails.CatalogPrice, error)
 	}
 	out := make([]rails.CatalogPrice, 0, len(plans))
 	for _, p := range plans {
-		if price := providercatalog.NMIPlan(p); price.Ref != "" {
+		if price := NMIPlan(p); price.Ref != "" {
 			out = append(out, price)
 		}
 	}
@@ -55,7 +79,7 @@ func (r catalogReader) Price(ctx context.Context, ref string) (rails.CatalogPric
 	if err != nil || !found {
 		return rails.CatalogPrice{}, found, err
 	}
-	p := providercatalog.NMIPlan(plan)
+	p := NMIPlan(plan)
 	if p.Ref == "" {
 		p.Ref = ref
 	}

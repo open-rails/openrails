@@ -227,12 +227,14 @@ func stripeAccountCheck(ctx context.Context, key, environment, accountID string,
 }
 
 var (
-	_ rails.Rail                  = (*Rail)(nil)
-	_ rails.PostureVerifier       = (*Rail)(nil)
-	_ rails.CredentialProber      = (*Rail)(nil)
-	_ rails.CatalogReaderProvider = (*Rail)(nil)
-	_ rails.ImportSourceProvider  = (*Rail)(nil)
-	_ rails.WebhookIngestor       = (*Rail)(nil)
-	_ rails.OrphanEventReplayer   = (*Rail)(nil)
-	_ rails.BillingPortalProvider = (*Rail)(nil)
+	_ rails.Rail                       = (*Rail)(nil)
+	_ rails.PostureVerifier            = (*Rail)(nil)
+	_ rails.CredentialProber           = (*Rail)(nil)
+	_ rails.CatalogReaderProvider      = (*Rail)(nil)
+	_ rails.ImportSourceProvider       = (*Rail)(nil)
+	_ rails.WebhookIngestor            = (*Rail)(nil)
+	_ rails.OrphanEventReplayer        = (*Rail)(nil)
+	_ rails.BillingPortalProvider      = (*Rail)(nil)
+	_ rails.WebhookRegistrationManager = (*Rail)(nil)
+	_ rails.SubscriptionConverger      = (*Rail)(nil)
 )

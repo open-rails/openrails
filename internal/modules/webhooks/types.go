@@ -77,6 +77,8 @@ func (s Stringish) IsEmpty() bool {
 	return strings.TrimSpace(string(s)) == ""
 }
 
+type NMIWebhookEventType = string
+
 type NMIWebhookEvent struct {
 	EventID   string              `json:"event_id" validate:"required"`
 	EventType NMIWebhookEventType `json:"event_type" validate:"required"`
@@ -193,6 +195,8 @@ type NMIMerchant struct {
 	ID   Stringish `json:"id"`
 	Name string    `json:"name"`
 }
+
+type CCBillWebhookEventType = string
 
 type CCBillWebhookEvent struct {
 	EventType CCBillWebhookEventType

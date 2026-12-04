@@ -6,11 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // maxWebhookBytes caps a delivery: NMI's JSON transaction webhooks are modest.
@@ -101,7 +106,7 @@ func (r *Rail) Prepare(_ context.Context, req rails.WebhookRequest, candidate ra
 }
 
 // Apply verifies the dispatched delivery's signature again with the secret
-// that verified it, then applies it.
+// that verified it, refuses aged replays, and applies it directly.
 func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispatchMessage) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
@@ -114,7 +119,28 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 	if err := verifySignature(secret, msg.Signature, msg.Payload); err != nil {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("nmi queued webhook signature verification failed: %w", err))
 	}
-	return d.ApplyNMIWebhook(ctx, msg)
+	if !webhooks.DispatchSignatureVerified(msg) {
+		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("nmi webhook signature was not verified before processing"))
+	}
+	var payload webhooks.NMIWebhookEvent
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		return fmt.Errorf("parse nmi webhook payload: %w", err)
+	}
+	// NMI's signature has no time, so a captured delivery verifies forever;
+	// its event_id is deduplicated only while webhook_events keeps it. One
+	// dated before that is a replay, applied never, and a person is told.
+	now := timeutil.FirstClock(d.Clock).Now()
+	if at, dated := nmiEventDate(payload.EventBody); dated && at.Before(now.Add(-webhooks.WebhookEventRetention)) {
+		logx.Or(d.Log).WarnContext(ctx, "NMI webhook refused as a replay", "event_id", payload.EventID, "event_type", payload.EventType, "dated_at", at)
+		if err := incidents.RecordWebhookReplay(ctx, d.DB, now, incidents.WebhookReplay{Provider: string(models.RailNMI), EventID: payload.EventID, EventType: string(payload.EventType), DatedAt: at}); err != nil {
+			return fmt.Errorf("record refused nmi replay %s: %w", payload.EventID, err)
+		}
+		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("nmi webhook %s is dated %s, before its replay record would be kept: refused as a replay", payload.EventID, at.Format(time.RFC3339)))
+	}
+
+	service := newWebhookService(d)
+	service.Data, service.Rail, service.Log = payload, msg.Source, d.Log
+	return service.HandleNMIWebhook(ctx)
 }
 
 func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, key string, body json.RawMessage) error {
@@ -122,7 +148,39 @@ func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, key 
 	if !ok || d == nil {
 		return fmt.Errorf("nmi webhook dispatcher is required")
 	}
-	return d.ReplayNMIOrphan(ctx, eventType, key, body)
+	service := newWebhookService(d)
+	service.Data = webhooks.NMIWebhookEvent{EventID: key, EventType: eventType, EventBody: body}
+	return service.handleWebhook(ctx)
+}
+
+func newWebhookService(d *webhooks.WebhookDispatcher) *NMIWebhookService {
+	return &NMIWebhookService{
+		DB:                           d.DB,
+		PriceService:                 d.PriceService,
+		ProductService:               d.ProductService,
+		Rail:                         string(models.RailNMI),
+		SubscriptionRepo:             d.SubscriptionRepo,
+		PaymentService:               d.PaymentService,
+		MoneyService:                 d.MoneyService,
+		DeduplicationService:         d.DeduplicationService,
+		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
+		ConvergeEnqueuer:             d.ConvergeEnqueuer,
+		NMIResolver:                  d.NMIResolver,
+		Clock:                        d.Clock,
+		Disputes:                     d.Disputes,
+		Log:                          d.Log,
+	}
+}
+
+// nmiBookID reads the book id from a webhook's merchant-defined fields, which
+// NMI sends as an object by field id; anything else reads as none.
+func nmiBookID(raw json.RawMessage) string {
+	var fields map[string]any
+	if json.Unmarshal(raw, &fields) != nil {
+		return ""
+	}
+	value, _ := fields[booktag.NMIFieldID].(string)
+	return strings.TrimSpace(value)
 }
 
 func extractAccountID(body []byte) string {

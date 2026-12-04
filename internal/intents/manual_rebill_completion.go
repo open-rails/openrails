@@ -9,22 +9,123 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/failpoint"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+const (
+	RebillSubmittedAtKey = "submitted_at"
+	rebillSubmittedAt    = RebillSubmittedAtKey
+
+	RebillPreparationKey = "rebill_preparation"
+	rebillPreparationKey = RebillPreparationKey
+)
+
+// RebillPlanSnapshot is the observed NMI plan captured during rebill
+// preparation before any setup write.
+type RebillPlanSnapshot struct {
+	Object         string `json:"object"`
+	ID             string `json:"id"`
+	PlanName       string `json:"plan_name"`
+	PlanAmount     string `json:"plan_amount"`
+	PlanPayments   string `json:"plan_payments"`
+	DayFrequency   string `json:"day_frequency"`
+	MonthFrequency string `json:"month_frequency"`
+	DayOfMonth     string `json:"day_of_month"`
+}
+
+// RebillPreparation holds observed provider preconditions captured once before
+// any manual-rebill setup write. Currency is intentionally absent: NMI's
+// subscription read has none.
+type RebillPreparation struct {
+	Binding         ReceiptBinding     `json:"binding"`
+	SubscriptionID  string             `json:"subscription_id"`
+	CustomerVaultID string             `json:"customer_vault_id"`
+	Amount          string             `json:"amount"`
+	NextBillingDate string             `json:"next_billing_date"`
+	Plan            RebillPlanSnapshot `json:"plan"`
+}
+
+// ValidateRebillPreparation verifies that facts match the accepted manual
+// rebill payload.
+func ValidateRebillPreparation(p subscriptions.ManualRebillPayload, facts RebillPreparation) error {
+	if facts.SubscriptionID != p.RailSubscriptionID || facts.CustomerVaultID != p.Instrument.RailCustomerRef || strings.TrimSpace(facts.NextBillingDate) == "" || strings.TrimSpace(facts.Plan.ID) == "" {
+		return errors.New("provider subscription does not match the accepted recurring obligation")
+	}
+	declared := strings.TrimSpace(facts.Amount)
+	if declared == "" {
+		declared = strings.TrimSpace(facts.Plan.PlanAmount)
+	}
+	if minor, err := moneyutil.DecimalToRailMinor(p.Renewal.Currency, declared); err != nil || minor <= 0 {
+		return fmt.Errorf("subscription %s has no exact positive amount in %s", facts.SubscriptionID, p.Renewal.Currency)
+	}
+	period := p.Renewal.PeriodEnd.Sub(p.Renewal.PeriodStart)
+	dayFrequency, err := strconv.Atoi(strings.TrimSpace(facts.Plan.DayFrequency))
+	if err != nil || period <= 0 || period%(24*time.Hour) != 0 || dayFrequency != int(period/(24*time.Hour)) || (facts.Plan.MonthFrequency != "" && facts.Plan.MonthFrequency != "0") {
+		return errors.New("provider recurring cadence does not match the accepted fixed-day period")
+	}
+	if facts.NextBillingDate != p.Renewal.PeriodEnd.UTC().Format("2006-01-02") {
+		return errors.New("provider next billing date does not match the accepted renewal period")
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(facts.Plan.PlanPayments))
+	if err != nil || count < 0 {
+		return errors.New("provider subscription has no qualified installment count")
+	}
+	return nil
+}
+
+// LoadRebillPreparation loads and validates the captured rebill preparation
+// snapshot from an operation's durable evidence.
+func LoadRebillPreparation(in gen.BillingProviderIntent) (RebillPreparation, bool, error) {
+	var all map[string]json.RawMessage
+	if len(in.ResultEvidence) == 0 {
+		return RebillPreparation{}, false, nil
+	}
+	if err := json.Unmarshal(in.ResultEvidence, &all); err != nil {
+		return RebillPreparation{}, false, err
+	}
+	raw, ok := all[RebillPreparationKey]
+	if !ok {
+		return RebillPreparation{}, false, nil
+	}
+	var facts RebillPreparation
+	if err := json.Unmarshal(raw, &facts); err != nil {
+		return facts, true, err
+	}
+	binding, err := collectionBinding(in)
+	if err != nil {
+		return facts, true, err
+	}
+	if facts.Binding != binding {
+		return facts, true, errors.New("provider preparation belongs to another accepted operation")
+	}
+	p, err := subscriptions.DecodeManualRebillPayload(in)
+	if err != nil {
+		return facts, true, err
+	}
+	if err := ValidateRebillPreparation(p, facts); err != nil {
+		return facts, true, err
+	}
+	return facts, true, nil
+}
+
+func loadRebillPreparation(in gen.BillingProviderIntent) (RebillPreparation, bool, error) {
+	return LoadRebillPreparation(in)
+}
+
+// nmiUncertainResponseCode mirrors nmi.UncertainResponseCode for processor
+// communication/duplicate codes that do not prove a decline.
+func nmiUncertainResponseCode(code int) bool {
+	switch code {
+	case 420, 421, 430:
+		return true
+	default:
+		return false
+	}
+}
 
 const rebillDeclineKey = "rebill_decline"
 
@@ -152,13 +253,10 @@ func loadRebillDecline(in gen.BillingProviderIntent) (rebillDecline, bool, error
 	if err != nil {
 		return fact, true, err
 	}
-	if (in.IntentType != subscriptions.TypeManualRebill && in.IntentType != subscriptions.TypeSubscriptionCollection) || fact.Binding != binding || (fact.ResponseCode <= 0 || nmi.UncertainResponseCode(fact.ResponseCode)) {
+	if (in.IntentType != subscriptions.TypeManualRebill && in.IntentType != subscriptions.TypeSubscriptionCollection) || fact.Binding != binding || (fact.ResponseCode <= 0 || nmiUncertainResponseCode(fact.ResponseCode)) {
 		return fact, true, errors.New("rebill refusal is not bound to accepted terms")
 	}
 	return fact, true, nil
-}
-func (h *ManualRebillHandler) retainDecline(ctx context.Context, in gen.BillingProviderIntent, refusal RecurringDecline) error {
-	return NewStore(h.DB).RetainRecurringDecline(ctx, in, refusal)
 }
 
 // LoadRecurringDecline exposes only bound, positive refusal facts.
@@ -172,7 +270,7 @@ func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingProvid
 	if err != nil {
 		return err
 	}
-	if refusal.ResponseCode <= 0 || nmi.UncertainResponseCode(refusal.ResponseCode) {
+	if refusal.ResponseCode <= 0 || nmiUncertainResponseCode(refusal.ResponseCode) {
 		return errors.New("ambiguous response cannot be retained as a decline")
 	}
 	fact := rebillDecline{Binding: binding, ResponseCode: refusal.ResponseCode, ProviderReference: refusal.Reference,
@@ -195,152 +293,4 @@ func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingProvid
 		return errors.New("rebill refusal custody rejected a changed or terminal operation")
 	}
 	return nil
-}
-func (h *ManualRebillHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLifecycleService {
-	lifecycle := subscriptions.NewSubscriptionLifecycleService(d, catalog.NewProductService(d), catalog.NewPriceService(d), entitlements.NewEntitlementService(d, h.Clock), payments.NewPaymentService(d, h.Clock), h.Clock)
-	lifecycle.SetConfig(h.Config)
-	lifecycle.SetProviderCancelScheduler(h.DeferDelete)
-	return lifecycle
-}
-
-func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, receipt CollectedReceipt) Outcome {
-	ctx = pinIntentAddress(ctx, in)
-	retained, err := NewStore(h.DB).RetainCollectedReceipt(ctx, in, receipt)
-	if err != nil {
-		return Ambiguous("retain rebill receipt before local completion: " + err.Error())
-	}
-	outcome := Succeeded(map[string]any{"transaction_id": retained.TransactionID(), "rail": p.Rail, "verified_existing": true})
-	if err := hitFailpoint(ctx, in, failpoint.BeforeComplete); err != nil {
-		return Ambiguous(err.Error())
-	}
-	ctx, cancel := LedgerWriteContext(ctx)
-	defer cancel()
-	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := h.DB.NewWithPgxTx(tx)
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, p.Renewal.SubscriptionID)
-		if err != nil {
-			return err
-		}
-		current, err := NewStore(d).Get(ctx, in.ID)
-		if err != nil {
-			return err
-		}
-		if current.Status == StatusSucceeded {
-			return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
-		}
-		if err := recordRebillAttempt(ctx, d, in, p, sub, payments.Attempt{Approved: true, TransactionID: retained.TransactionID()}, h.now()); err != nil {
-			return err
-		}
-		lifecycle := h.lifecycle(d)
-		params := &subscriptions.RenewMembershipParams{Prepared: &p.Renewal, PaymentMethodID: p.PaymentMethodID, Rail: models.Rail(p.Rail), RailSubscriptionID: p.RailSubscriptionID, TransactionID: retained.TransactionID(), Amount: p.Renewal.Amount, AmountProvided: true, Currency: p.Renewal.Currency}
-		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal || (sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(p.Renewal.PeriodEnd)) {
-			err = lifecycle.RecordConfirmedChargeWithoutRenewal(ctx, params)
-		} else {
-			err = lifecycle.RenewMembership(ctx, params)
-		}
-		if err != nil {
-			return err
-		}
-		return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
-	})
-	if err != nil {
-		return Ambiguous("rebill paid; local completion will resume from retained receipt: " + err.Error())
-	}
-	return outcome
-}
-func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload) Outcome {
-	ctx = pinIntentAddress(ctx, in)
-	refusal, found, err := loadRebillDecline(in)
-	if err != nil || !found {
-		return Ambiguous("rebill has no valid retained refusal")
-	}
-	if err := hitFailpoint(ctx, in, failpoint.BeforeComplete); err != nil {
-		return Ambiguous(err.Error())
-	}
-	code := fmt.Sprint(refusal.ResponseCode)
-	answer := refusal.decline().Evidence()
-	outcome := TerminalWithEvidence("rebill declined", map[string]any{"declined": true, "response_code": refusal.ResponseCode})
-	ctx, cancel := LedgerWriteContext(ctx)
-	defer cancel()
-	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := h.DB.NewWithPgxTx(tx)
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, p.Renewal.SubscriptionID)
-		if err != nil {
-			return err
-		}
-		current, err := NewStore(d).Get(ctx, in.ID)
-		if err != nil {
-			return err
-		}
-		if current.Status == StatusFailedTerminal {
-			return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
-		}
-		if err := recordRebillAttempt(ctx, d, in, p, sub, payments.Attempt{Answer: answer, TransactionID: refusal.ProviderReference}, h.now()); err != nil {
-			return err
-		}
-		c, _, err := subscriptions.LockCase(ctx, d, sub)
-		if err != nil {
-			return err
-		}
-		failures := c.Declines
-		// A stale refusal is still forensic evidence, but cannot dunn a later
-		// period or overwrite a recovery observed while this attempt ran.
-		if (sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) && failures == p.FailureCount {
-			verdict := decline.ClassifyEvidence(answer)
-			action := verdict.Action
-			certainty := ""
-			if action == decline.NonRecoverable {
-				certainty = collection.CertaintyNonRetryableDecline
-			}
-			blocked := ""
-			if gate := destructive.New(d).Check(ctx, in.MerchantID); !gate.Allowed {
-				blocked = gate.Reason
-			}
-			reason := "rebill declined"
-			err = h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: models.Rail(p.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, DeclinedAt: refusal.decline().At})
-			if err != nil {
-				return err
-			}
-		}
-		return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
-	})
-	if err != nil {
-		return Ambiguous("rebill refused; local completion will resume: " + err.Error())
-	}
-	return outcome
-}
-func (h *ManualRebillHandler) finalizeNotExecuted(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, reason string) Outcome {
-	ctx = pinIntentAddress(ctx, in)
-	outcome := TerminalWithEvidence(reason, map[string]any{"declined": false, "not_executed": true})
-	ctx, cancel := LedgerWriteContext(ctx)
-	defer cancel()
-	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := h.DB.NewWithPgxTx(tx)
-		if _, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, p.Renewal.SubscriptionID); err != nil {
-			return err
-		}
-		return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
-	})
-	if err != nil {
-		return Ambiguous("cannot release accepted rebill: " + err.Error())
-	}
-	return outcome
-}
-
-// recordRebillAttempt records an OpenRails rebill's answer for its cycle in
-// the completion transaction.
-func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, sub *models.Subscription, a payments.Attempt, at time.Time) error {
-	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, p.Rail
-	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerOf(sub.CollectionPolicy), at, "charge"
-	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
-	a.Renewal = &payments.RenewalAttempt{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
-	a.TokenType = payments.DefaultTokenType(p.Rail, p.Instrument.Custodian)
-	a.Sent = p.Instrument.Mandate
-	// Each try names the renewal invoice its case runs on.
-	if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
-		return err
-	} else if ok {
-		a.InvoiceID = &c.InvoiceID
-	}
-	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }

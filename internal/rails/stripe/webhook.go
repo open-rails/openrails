@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -150,18 +152,86 @@ func (r *Rail) Prepare(ctx context.Context, req rails.WebhookRequest, candidate 
 	}, nil
 }
 
+// Apply runs the Stripe webhook service directly. Stripe is verified at HTTP
+// ingestion (before optional thin-event hydration); re-verifying the hydrated
+// body here would reject valid thin events because the signed bytes changed,
+// so it trusts the ingestion-set SignatureValid flag.
 func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispatchMessage) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
 		return fmt.Errorf("stripe webhook dispatcher is required")
 	}
-	return d.ApplyStripeWebhook(ctx, msg)
+	if !webhooks.DispatchSignatureVerified(msg) {
+		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("stripe webhook signature was not verified before processing"))
+	}
+	var paymentState *payments.HTTPStripePaymentStateReader
+	if stripeEventNeedsPaymentState(msg.EventType) {
+		if d.RailConfigs == nil {
+			return fmt.Errorf("stripe webhook rejected: rail resolution is not configured")
+		}
+		proc, err := d.RailConfigs.RailConfig(ctx, string(models.RailStripe), msg.PspID)
+		if err != nil {
+			return fmt.Errorf("stripe webhook rejected: %w", err)
+		}
+		if proc == nil || proc.Stripe == nil || strings.TrimSpace(proc.Stripe.SecretKey) == "" {
+			return fmt.Errorf("stripe webhook rejected: routed account %q has no secret key", msg.PspID)
+		}
+		reader := payments.NewHTTPStripePaymentStateReader(proc.Stripe.SecretKey)
+		reader.HTTPClient = r.stripeClients().ReadOnlyClient(0)
+		paymentState = reader
+	}
+	service := newWebhookService(d, paymentState, d.Log)
+	return service.HandleStripeWebhook(ctx, msg.Payload)
 }
 
+// ReplayOrphan replays a kept Stripe dispute or early-fraud-warning event.
 func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ string, body json.RawMessage) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
 		return fmt.Errorf("stripe webhook dispatcher is required")
 	}
-	return d.ReplayStripeOrphan(ctx, eventType, body)
+	service := newWebhookService(d, nil, d.Log)
+	switch {
+	case strings.HasPrefix(eventType, "charge.dispute."):
+		return service.handleDispute(ctx, eventType, body)
+	case strings.HasPrefix(eventType, "radar.early_fraud_warning."):
+		return service.handleEarlyFraudWarning(ctx, body)
+	}
+	return fmt.Errorf("replay stripe %s: no such kept event", eventType)
+}
+
+func newWebhookService(d *webhooks.WebhookDispatcher, paymentState *payments.HTTPStripePaymentStateReader, log *slog.Logger) *StripeWebhookService {
+	return &StripeWebhookService{
+		DB:                           d.DB,
+		PriceService:                 d.PriceService,
+		ProductService:               d.ProductService,
+		SubscriptionRepo:             d.SubscriptionRepo,
+		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
+		PaymentService:               d.PaymentService,
+		MoneyService:                 d.MoneyService,
+		DeduplicationService:         d.DeduplicationService,
+		CollectionService:            d.CollectionService,
+		Clock:                        d.Clock,
+		ConvergeEnqueuer:             d.ConvergeEnqueuer,
+		ObserveEnqueuer:              d.ObserveEnqueuer,
+		StripePaymentState:           paymentState,
+		Disputes:                     d.Disputes,
+		Log:                          log,
+	}
+}
+
+func stripeEventNeedsPaymentState(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "charge.succeeded",
+		"payment_method.attached",
+		"payment_method.detached",
+		"payment_method.automatically_updated",
+		"payment_method.updated",
+		"customer.updated",
+		"customer.subscription.updated",
+		"customer.subscription.deleted":
+		return true
+	default:
+		return false
+	}
 }

@@ -70,8 +70,12 @@ func (s *Store) finishIntentAction(ctx context.Context, id uuid.UUID, transition
 	})
 }
 
-// startProtectedEffect is called immediately before the provider write. A
+// StartProtectedEffect is called immediately before the provider write. A
 // canonical unsent refusal retains its reservation but must face holds again.
+func StartProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingProviderIntent, clock clockwork.Clock) (context.Context, error) {
+	return startProtectedEffect(ctx, database, in, clock)
+}
+
 func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingProviderIntent, clock clockwork.Clock) (context.Context, error) {
 	if in.DestructiveActionID == nil {
 		if in.Origin == string(OriginAdmin) && staffDestructiveIntent(in.IntentType) {
@@ -117,11 +121,16 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 func cancelIntent(kind string) bool {
 	return kind == TypeProviderCancel
 }
+func ParkedBeforeEffect(reason string) Outcome { return parkedBeforeEffect(reason) }
 func parkedBeforeEffect(reason string) Outcome { return beforeEffect(Parked(reason)) }
 
-// unprovenBeforeEffect is a write its PSP's unproven credentials refused
+// UnprovenBeforeEffect is a write its PSP's unproven credentials refused
 // before the wire (providerposture.ErrDisarmed): it waits on the PSP's
 // hold.psp_credentials incident, which proving them resolves.
+func UnprovenBeforeEffect(in gen.BillingProviderIntent, reason string) Outcome {
+	return unprovenBeforeEffect(in, reason)
+}
+
 func unprovenBeforeEffect(in gen.BillingProviderIntent, reason string) Outcome {
 	if in.PspID == nil {
 		return parkedBeforeEffect(reason)
@@ -129,14 +138,20 @@ func unprovenBeforeEffect(in gen.BillingProviderIntent, reason string) Outcome {
 	return beforeEffect(Blocked(holds.PSPCredentials(in.MerchantID, *in.PspID, reason)))
 }
 
-// beforeEffect marks a park of a destructive write that sent nothing.
+// BeforeEffect marks a park of a destructive write that sent nothing.
+func BeforeEffect(out Outcome) Outcome { return beforeEffect(out) }
+
 func beforeEffect(out Outcome) Outcome {
 	out.Evidence = map[string]any{"destructive_before_effect": true}
 	return out
 }
 
-// startLocalCompletion is for a verified provider fact or a local-only detach.
+// StartLocalCompletion is for a verified provider fact or a local-only detach.
 // Recovery of an effect already sent never starts a replacement command.
+func StartLocalCompletion(ctx context.Context, in gen.BillingProviderIntent) (context.Context, error) {
+	return startLocalCompletion(ctx, in)
+}
+
 func startLocalCompletion(ctx context.Context, in gen.BillingProviderIntent) (context.Context, error) {
 	if in.DestructiveActionID == nil {
 		return ctx, nil

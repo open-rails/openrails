@@ -16,38 +16,38 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 )
 
-// unplaced is a live provider subscription converge cannot land, and what it
-// bills.
-type unplaced struct {
-	psp  uuid.UUID
-	rail string
-	// ref is the provider subscription; price and customer what it bills.
-	ref, price, customer string
-	// unheld: no row holds it, so the PSP's import may hold it instead.
-	unheld bool
-	facts  map[string]any
+// UnplacedSubscription is a live provider subscription converge cannot land,
+// and what it bills.
+type UnplacedSubscription struct {
+	PSP  uuid.UUID
+	Rail string
+	// Ref is the provider subscription; Price and Customer what it bills.
+	Ref, Price, Customer string
+	// Unheld: no row holds it, so the PSP's import may hold it instead.
+	Unheld bool
+	Facts  map[string]any
 }
 
-func (u unplaced) subject() string {
-	return blocks.OrphanSubject(blocks.OrphanSubscription, rails.SubscriptionKey(u.rail, u.ref))
+func (u UnplacedSubscription) subject() string {
+	return blocks.OrphanSubject(blocks.OrphanSubscription, rails.SubscriptionKey(u.Rail, u.Ref))
 }
 
-func (u unplaced) evidence() map[string]any {
-	out := maps.Clone(u.facts)
+func (u UnplacedSubscription) evidence() map[string]any {
+	out := maps.Clone(u.Facts)
 	if out == nil {
 		out = map[string]any{}
 	}
-	out["subscription"], out["price"], out["customer"] = u.ref, u.price, u.customer
+	out["subscription"], out["price"], out["customer"] = u.Ref, u.Price, u.Customer
 	return out
 }
 
-// keep keeps a live provider subscription converge cannot land as an orphan
+// Keep keeps a live provider subscription converge cannot land as an orphan
 // of cause; its finding alerts once per episode. The job completes: the
 // record waits for its cause, whose fix converges it again. One the PSP's
 // import holds is the import's until its Apply, failure or deletion hands it
 // over, so its orphan records leave. A cause fixed meanwhile, or an import
 // landing it meanwhile, is blocks.ErrCauseFixed: converge runs again.
-func (u unplaced) keep(ctx context.Context, database *db.DB, cause blocks.Cause) error {
+func (u UnplacedSubscription) Keep(ctx context.Context, database *db.DB, cause blocks.Cause) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -55,31 +55,31 @@ func (u unplaced) keep(ctx context.Context, database *db.DB, cause blocks.Cause)
 	held := false
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if u.unheld {
-			key := rails.SubscriptionKey(u.rail, u.ref)
-			if known, err := q.ProviderSubscriptionKnown(ctx, gen.ProviderSubscriptionKnownParams{MerchantID: mid.UUID(), PspID: u.psp, Ref: key}); err != nil {
+		if u.Unheld {
+			key := rails.SubscriptionKey(u.Rail, u.Ref)
+			if known, err := q.ProviderSubscriptionKnown(ctx, gen.ProviderSubscriptionKnownParams{MerchantID: mid.UUID(), PspID: u.PSP, Ref: key}); err != nil {
 				return err
 			} else if known {
 				return blocks.ErrCauseFixed
 			}
-			if held, err = blocks.ImportHolds(ctx, q, mid.UUID(), u.psp, u.ref); err != nil || held {
+			if held, err = blocks.ImportHolds(ctx, q, mid.UUID(), u.PSP, u.Ref); err != nil || held {
 				if err != nil {
 					return err
 				}
-				return forgetIn(ctx, q, mid.UUID(), u.psp, u.subject())
+				return forgetIn(ctx, q, mid.UUID(), u.PSP, u.subject())
 			}
 		}
 		severity := ""
 		if cause.Kind() == blocks.KindPriceUnmapped {
 			severity = string(incidents.High)
 		}
-		return blocks.Keep(ctx, q, mid.UUID(), blocks.Orphan{Cause: cause, Kind: blocks.OrphanSubscription, Ref: rails.SubscriptionKey(u.rail, u.ref),
-			Rail: u.rail, Facts: u.evidence(), Severity: severity})
+		return blocks.Keep(ctx, q, mid.UUID(), blocks.Orphan{Cause: cause, Kind: blocks.OrphanSubscription, Ref: rails.SubscriptionKey(u.Rail, u.Ref),
+			Rail: u.Rail, Facts: u.evidence(), Severity: severity})
 	})
 	if err != nil {
 		return err
 	}
-	log := database.Log.With("rail", u.rail, "subscription_reference", u.ref, "cause", cause)
+	log := database.Log.With("rail", u.Rail, "subscription_reference", u.Ref, "cause", cause)
 	if held {
 		log.InfoContext(ctx, "converge: the PSP's import holds a subscription it cannot land; the import's review lists it")
 		return nil
@@ -88,10 +88,10 @@ func (u unplaced) keep(ctx context.Context, database *db.DB, cause blocks.Cause)
 	return nil
 }
 
-// unattributed raises orphan.unattributed for an unheld
+// Unattributed raises orphan.unattributed for an unheld
 // subscription naming no plan or no customer (reason), or clears it while
 // the PSP's import holds the subscription.
-func (u unplaced) unattributed(ctx context.Context, database *db.DB, reason string) error {
+func (u UnplacedSubscription) Unattributed(ctx context.Context, database *db.DB, reason string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -104,27 +104,27 @@ func (u unplaced) unattributed(ctx context.Context, database *db.DB, reason stri
 	}
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if held, err := blocks.ImportHolds(ctx, q, mid.UUID(), u.psp, u.ref); err != nil || held {
+		if held, err := blocks.ImportHolds(ctx, q, mid.UUID(), u.PSP, u.Ref); err != nil || held {
 			if err != nil {
 				return err
 			}
-			return forgetIn(ctx, q, mid.UUID(), u.psp, u.subject())
+			return forgetIn(ctx, q, mid.UUID(), u.PSP, u.subject())
 		}
 		action := "These provider subscriptions name no plan or no customer, or bill several prices, so nothing maps or links them: give each one plan and a customer at the provider (its next event lands it), or cancel it there."
 		row, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), Type: blocks.Unattributed, Subject: reason,
-			Action: action, Evidence: raw, PSP: &u.psp}, incidents.Item{Key: u.subject(), Body: raw})
+			Action: action, Evidence: raw, PSP: &u.PSP}, incidents.Item{Key: u.subject(), Body: raw})
 		if err != nil {
 			return err
 		}
 		// One item per subscription: it leaves the orphan incidents.
-		_, err = blocks.ClearOrphan(ctx, q, mid.UUID(), u.psp, u.subject(), row.ID)
+		_, err = blocks.ClearOrphan(ctx, q, mid.UUID(), u.PSP, u.subject(), row.ID)
 		return err
 	})
 }
 
-// forget clears a provider subscription from the findings that held it
-// unplaced: converge holds it now, or the provider ended it.
-func forget(ctx context.Context, database *db.DB, rail, ref string) error {
+// ForgetUnplacedSubscription clears a provider subscription from the findings
+// that held it unplaced: converge holds it now, or the provider ended it.
+func ForgetUnplacedSubscription(ctx context.Context, database *db.DB, rail, ref string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -139,16 +139,22 @@ func forget(ctx context.Context, database *db.DB, rail, ref string) error {
 	})
 }
 
+// ForgetUnplacedInTx clears a provider subscription orphan inside an existing
+// transaction.
+func ForgetUnplacedInTx(ctx context.Context, q *gen.Queries, mid, psp uuid.UUID, subject string) error {
+	return forgetIn(ctx, q, mid, psp, subject)
+}
+
 func forgetIn(ctx context.Context, q *gen.Queries, mid, psp uuid.UUID, subject string) error {
 	_, err := blocks.ClearOrphan(ctx, q, mid, psp, subject, uuid.Nil)
 	return err
 }
 
-// heldByImport reports whether the PSP's import holds an unheld provider
+// HeldByImport reports whether the PSP's import holds an unheld provider
 // subscription, in a transaction that clears its unplaced records when it
 // does: a hand-off in flight is waited for, so its records are not cleared
 // after it keeps them.
-func heldByImport(ctx context.Context, database *db.DB, psp uuid.UUID, rail, ref string) (bool, error) {
+func HeldByImport(ctx context.Context, database *db.DB, psp uuid.UUID, rail, ref string) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
