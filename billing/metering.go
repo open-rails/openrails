@@ -8,8 +8,10 @@ import (
 
 // Meter measures events of EventType: Aggregation over the value at
 // ValueProperty (a count ignores it), by the properties Dimensions name.
-// A property is a key or a JSONPath ($.usage.tokens). PriceID, when
-// present, names the Price that charges for its usage.
+// A property is a key or a JSONPath ($.usage.tokens). PlanPriceIDs are the
+// metered prices of the plans (products in a tier group) that price it: each
+// rates its holders' usage. PriceID, when present, is its default, on a
+// product outside any tier group: it rates every other customer's usage.
 type Meter struct {
 	Key           string              `json:"key"`
 	EventType     string              `json:"event_type"`
@@ -19,8 +21,9 @@ type Meter struct {
 	Dimensions    map[string]string   `json:"dimensions"`
 	// BillingSupported is whether usage of this aggregation can be billed
 	// (sum and count).
-	BillingSupported bool     `json:"billing_supported"`
-	PriceID          *PriceID `json:"price_id"`
+	BillingSupported bool      `json:"billing_supported"`
+	PriceID          *PriceID  `json:"price_id"`
+	PlanPriceIDs     []PriceID `json:"plan_price_ids"`
 	// Revision advances when the meter definition changes.
 	Revision    int64      `json:"revision"`
 	HasActivity bool       `json:"has_activity"`

@@ -171,7 +171,6 @@ func (v *viewing) answer() error {
 		return err
 	}
 	v.usage.readHolds(ctx, keys)
-	type pricingKey struct{ currency, eventType string }
 	var priced []pricingKey
 	failed := map[viewKey]error{}
 	refuse := func(i int, err error) {
@@ -214,21 +213,45 @@ func (v *viewing) answer() error {
 			continue
 		}
 		r.result.LimitSets[i] = set
-		if p := (pricingKey{k.currency, eventType}); eventType != "" && !slices.Contains(priced, p) {
+		if p := (pricingKey{k.customer, k.currency, eventType}); eventType != "" && !slices.Contains(priced, p) {
 			priced = append(priced, p)
 		}
 	}
 	for _, k := range v.order {
 		r.result.Views = append(r.result.Views, v.builds[k].view)
 	}
+	if len(priced) == 0 {
+		return nil
+	}
+	var customers []uuid.UUID
+	var eventTypes []string
 	for _, p := range priced {
-		out, err := v.pricing(p.currency, p.eventType)
+		if !slices.Contains(customers, p.customer) {
+			customers = append(customers, p.customer)
+		}
+		if !slices.Contains(eventTypes, p.eventType) {
+			eventTypes = append(eventTypes, p.eventType)
+		}
+	}
+	prices, err := v.ledger.PricesInForce(ctx, v.q, customers, eventTypes)
+	if err != nil {
+		return err
+	}
+	for _, p := range priced {
+		out, err := v.pricing(prices, p)
 		if err != nil {
 			return err
 		}
 		r.result.Pricing = append(r.result.Pricing, out)
 	}
 	return nil
+}
+
+// pricingKey is a customer's requests of one event type in one currency: a
+// customer's plans decide its metered prices.
+type pricingKey struct {
+	customer            uuid.UUID
+	currency, eventType string
 }
 
 // rates are what the viewed customers' running charges accrue per hour, by
@@ -435,11 +458,12 @@ func (v *viewing) granted(b *viewBuild, eventType string) bool {
 	return true
 }
 
-// pricing is how a gate costs a request of eventType in currency: how each
-// named-unit limit counts it, and the money cards in force with their price
-// bounds.
-func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, error) {
-	pinned, err := v.ledger.CardsInForce(v.ctx, v.q, eventType, currency)
+// pricing is how a gate costs a customer's request of an event type in a
+// currency: how each named-unit limit counts it, and the money cards in
+// force for the customer with their price bounds.
+func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.ViewPricing, error) {
+	currency, eventType := k.currency, k.eventType
+	pinned, unpriced, err := prices.Cards(k.customer, eventType, currency)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
@@ -447,11 +471,8 @@ func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, erro
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
-	unpriced, err := v.ledger.Unpriced(v.ctx, v.q, eventType)
-	if err != nil {
-		return billing.ViewPricing{}, err
-	}
-	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Unpriced: unpriced, Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
+	out := billing.ViewPricing{CustomerID: billing.CustomerID(k.customer), Currency: catalog.Currency(currency), EventType: eventType, Unpriced: unpriced,
+		Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
 	for _, def := range v.defs {
 		if def.Restriction() || !limits.Counts(def, v.meters, eventType) {
 			continue

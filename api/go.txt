@@ -404,6 +404,7 @@ pkg openrails/billing, const CodeMerchantUnresolved ErrorCode = "merchant_unreso
 pkg openrails/billing, const CodeMeterInUse ErrorCode = "meter_in_use"
 pkg openrails/billing, const CodeMeterPriceConflict ErrorCode = "meter_price_conflict"
 pkg openrails/billing, const CodeMeterPriced ErrorCode = "meter_priced"
+pkg openrails/billing, const CodeMeteredPriceOverlap ErrorCode = "metered_price_overlap"
 pkg openrails/billing, const CodeMethodNotAllowed ErrorCode = "method_not_allowed"
 pkg openrails/billing, const CodeMetricsQueryInvalid ErrorCode = "metrics_query_invalid"
 pkg openrails/billing, const CodePSPClaimRequiresProof ErrorCode = "psp_claim_requires_proof"
@@ -2701,6 +2702,7 @@ pkg openrails/billing, type Meter struct, EventType string `json:"event_type"`
 pkg openrails/billing, type Meter struct, HasActivity bool `json:"has_activity"`
 pkg openrails/billing, type Meter struct, Key string `json:"key"`
 pkg openrails/billing, type Meter struct, LastEventAt *time.Time `json:"last_event_at"`
+pkg openrails/billing, type Meter struct, PlanPriceIDs []PriceID `json:"plan_price_ids"`
 pkg openrails/billing, type Meter struct, PriceID *PriceID `json:"price_id"`
 pkg openrails/billing, type Meter struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type Meter struct, Unit string `json:"unit"`
@@ -4246,6 +4248,7 @@ pkg openrails/billing, type ViewParams struct, Roles []uuid.UUID `json:"roles"`
 pkg openrails/billing, type ViewPricing struct
 pkg openrails/billing, type ViewPricing struct, Counts []ViewCount `json:"counts"`
 pkg openrails/billing, type ViewPricing struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type ViewPricing struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type ViewPricing struct, EventType string `json:"event_type"`
 pkg openrails/billing, type ViewPricing struct, MeteredPrices []ViewMeteredPrice `json:"metered_prices"`
 pkg openrails/billing, type ViewPricing struct, PriceBounds []PriceBound `json:"price_bounds"`

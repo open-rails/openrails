@@ -2563,7 +2563,7 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole (an omitted field is its default), and each product and price key it does not declare is archived. Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, its error's catalog_receipt naming it in Failed beside what applied. A merchant whose catalog source is the dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
+        "description": "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole (an omitted field is its default), and each product and price key it does not declare is archived. Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, its error's catalog_receipt naming it in Failed beside what applied. A catalog it would leave letting a customer hold two metered prices on one meter is refused whole (metered_price_overlap). A merchant whose catalog source is the dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2626,6 +2626,7 @@
           "idempotency_key_in_use",
           "idempotency_key_reused",
           "meter_price_conflict",
+          "metered_price_overlap",
           "resource_conflict",
           "service_unavailable"
         ],
@@ -2963,6 +2964,7 @@
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
           "currency_unsupported",
+          "metered_price_overlap",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3112,6 +3114,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3178,6 +3181,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3252,6 +3256,7 @@
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
           "currency_unsupported",
+          "metered_price_overlap",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3332,7 +3337,7 @@
           "catalog"
         ],
         "operationId": "CreatePrice",
-        "description": "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and ProductData. A fixed price defines checkout or renewal terms. A metered price defines how measured usage is charged.",
+        "description": "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -3384,6 +3389,7 @@
           "catalog_managed_by_file",
           "currency_unsupported",
           "event_store_required",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3542,6 +3548,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3612,6 +3619,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3681,6 +3689,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3756,6 +3765,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3824,6 +3834,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3923,6 +3934,7 @@
         "x-openrails-errors": [
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
+          "metered_price_overlap",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -20120,6 +20132,7 @@
               "meter_in_use",
               "meter_price_conflict",
               "meter_priced",
+              "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
               "pay_url_attempts_exhausted",
@@ -22821,6 +22834,12 @@
               }
             ]
           },
+          "plan_price_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "revision": {
             "type": "integer"
           },
@@ -22856,6 +22875,7 @@
           "dimensions",
           "billing_supported",
           "price_id",
+          "plan_price_ids",
           "revision",
           "has_activity",
           "last_event_at",
@@ -30791,6 +30811,9 @@
       "ViewPricing": {
         "type": "object",
         "properties": {
+          "customer_id": {
+            "type": "string"
+          },
           "currency": {
             "type": "string"
           },
@@ -30820,6 +30843,7 @@
           }
         },
         "required": [
+          "customer_id",
           "currency",
           "event_type",
           "unpriced",
@@ -31523,6 +31547,11 @@
       "type": "invalid_request_error",
       "meaning": "A metered price prices the meter: report its usage through a Gate."
     },
+    "metered_price_overlap": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it."
+    },
     "method_not_allowed": {
       "status": 405,
       "type": "invalid_request_error",
@@ -32041,7 +32070,7 @@
     "usage_not_priced": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."
+      "meaning": "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."
     },
     "usage_out_of_order": {
       "status": 409,

@@ -161,6 +161,52 @@ func (q *Queries) GetProductByKey(ctx context.Context, arg GetProductByKeyParams
 	return i, err
 }
 
+const listMeteredPriceOverlaps = `-- name: ListMeteredPriceOverlaps :many
+WITH metered AS MATERIALIZED (
+    SELECT p.id, p.key, p.tier_group, p.tier_rank, x.meter_key
+    FROM billing.prices x
+    JOIN billing.products p ON p.merchant_id = x.merchant_id AND p.id = x.product_id
+    WHERE x.merchant_id = $1::uuid AND x.kind = 'metered' AND NOT x.archived
+)
+SELECT a.meter_key::text AS meter_key, a.key AS first_product, b.key AS second_product
+FROM metered a
+JOIN metered b ON b.meter_key = a.meter_key AND b.id > a.id
+WHERE (a.tier_group IS NULL AND b.tier_group IS NULL)
+   OR a.tier_group <> b.tier_group
+   OR (a.tier_group = b.tier_group AND a.tier_rank = b.tier_rank)
+ORDER BY a.meter_key COLLATE "C", a.key, b.key
+LIMIT 1000
+`
+
+type ListMeteredPriceOverlapsRow struct {
+	MeterKey      string
+	FirstProduct  string
+	SecondProduct string
+}
+
+// Two live metered prices on one meter a customer could hold at once: two
+// outside any tier group (a meter has one default), in different tier groups,
+// or at one rank of a group, where holding both would not say which applies.
+func (q *Queries) ListMeteredPriceOverlaps(ctx context.Context, merchantID uuid.UUID) ([]ListMeteredPriceOverlapsRow, error) {
+	rows, err := q.db.Query(ctx, listMeteredPriceOverlaps, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMeteredPriceOverlapsRow
+	for rows.Next() {
+		var i ListMeteredPriceOverlapsRow
+		if err := rows.Scan(&i.MeterKey, &i.FirstProduct, &i.SecondProduct); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProductsByIDs = `-- name: ListProductsByIDs :many
 SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements FROM billing.products WHERE products.merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC

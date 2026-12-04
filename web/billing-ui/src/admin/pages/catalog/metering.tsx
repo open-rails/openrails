@@ -233,7 +233,9 @@ function MeterRow({ meter }: { meter: Meter }) {
         <Badge variant="secondary">{meter.aggregation}</Badge>
       </TableCell>
       <TableCell className="font-medium tabular-nums">
-        {meter.price_id ? "Metered" : "Not priced"}
+        {meter.price_id || meter.plan_price_ids.length > 0
+          ? "Metered"
+          : "Not priced"}
       </TableCell>
       <TableCell>{meter.price_id ?? "—"}</TableCell>
       <TableCell>

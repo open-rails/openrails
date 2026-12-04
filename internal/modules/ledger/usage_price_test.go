@@ -73,6 +73,36 @@ func TestCellPriceIsThePriceOfTheTotal(t *testing.T) {
 	require.Error(t, err, "a version not loaded is not priced")
 }
 
+// Each price rates its own usage from zero, with its own included units and
+// tiers, whichever was made first: a plan change prices the old plan's usage
+// on its terms and the new plan's from the change. A price's versions still
+// stack on each other.
+func TestCellPriceRatesEachPriceOnItsOwn(t *testing.T) {
+	basic, pro := uuid.New(), uuid.New()
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	p := priceVersions{
+		// Pro's row is the older one.
+		version(0): {card: ratingCard{Version: version(0), MeterKey: "work", Included: 1000, Price: perUnit(60)}, price: priceChain{pro, "work"}, order: base},
+		version(1): {card: ratingCard{Version: version(1), MeterKey: "work", Included: 100, Price: perUnit(100)}, price: priceChain{basic, "work"}, order: base.Add(time.Hour)},
+		version(2): {card: ratingCard{Version: version(2), MeterKey: "work", Included: 100, Price: perUnit(150)}, price: priceChain{basic, "work"}, order: base.Add(2 * time.Hour)},
+	}
+	amounts := func(qs ...versionQuantity) map[uuid.UUID]int64 {
+		got, err := p.cellPrice("", qs)
+		require.NoError(t, err)
+		out := map[uuid.UUID]int64{}
+		for i, q := range qs {
+			out[q.version] = got[i]
+		}
+		return out
+	}
+	require.Equal(t, map[uuid.UUID]int64{version(1): 0, version(0): 0},
+		amounts(versionQuantity{version: version(1), quantity: 100}, versionQuantity{version: version(0), quantity: 1000}),
+		"100 on Basic and 1000 on Pro are each within its own included units")
+	require.Equal(t, map[uuid.UUID]int64{version(1): 50 * 100, version(2): 30 * 150, version(0): 200 * 60},
+		amounts(versionQuantity{version: version(0), quantity: 1200}, versionQuantity{version: version(2), quantity: 30}, versionQuantity{version: version(1), quantity: 150}),
+		"Basic's second version stacks on its first, past Basic's 100 included; Pro's 200 past its own 1000")
+}
+
 // A posting takes the price less the price of what posted before, line by
 // line; a volume crossing leaves a negative remainder.
 func TestPostingDeltaTakesWhatIsLeft(t *testing.T) {

@@ -222,7 +222,7 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 }
 
 const listUsagePriceVersions = `-- name: ListUsagePriceVersions :many
-SELECT id, public_id, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
+SELECT id, public_id, product_id, key, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND kind = 'metered'
 `
 
@@ -234,14 +234,17 @@ type ListUsagePriceVersionsParams struct {
 type ListUsagePriceVersionsRow struct {
 	ID           uuid.UUID
 	PublicID     string
+	ProductID    uuid.UUID
+	Key          string
 	MeterKey     string
 	Currency     *string
 	MeteredTerms []byte
 	CreatedAt    time.Time
 }
 
-// The price versions usage was priced under: each prices its own quantity
-// with its terms, in version order.
+// The price versions usage was priced under, with the price (product and
+// key) each is a version of: a price rates its own usage, its versions each
+// their own quantity on top of the earlier ones', in version order.
 func (q *Queries) ListUsagePriceVersions(ctx context.Context, arg ListUsagePriceVersionsParams) ([]ListUsagePriceVersionsRow, error) {
 	rows, err := q.db.Query(ctx, listUsagePriceVersions, arg.MerchantID, arg.Ids)
 	if err != nil {
@@ -254,6 +257,8 @@ func (q *Queries) ListUsagePriceVersions(ctx context.Context, arg ListUsagePrice
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicID,
+			&i.ProductID,
+			&i.Key,
 			&i.MeterKey,
 			&i.Currency,
 			&i.MeteredTerms,
