@@ -182,15 +182,19 @@ products:
     prices:
       gpu: {kind: metered, currency: USD, metered: {meter: gpu, pricing: {model: per_unit, per_unit: {unit_amount: 0.40 USD}}}}
 `)
-		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, a.alpha, customer, "plan", 48)
-		fund(t, a.alpha, customer, "funds", 900_000)
-		render := func(id, hours string) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		// A cost or a count refuses on its own customer: a request past both
+		// would name either.
+		customer := func(funds int64) billing.CustomerID {
+			c := billing.CustomerID(uuid.New())
+			grantLimitProduct(t, a.alpha, c, "plan", 48)
+			fund(t, a.alpha, c, "funds", funds)
+			return c
+		}
+		render := func(c billing.CustomerID, id, hours string) billing.AdmitParams {
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 				Usage: &billing.UsageEstimate{EventType: "render", Properties: billing.UsageProperties{"hours": hours}}}
 		}
 		g := newGate(t, a.alpha, openrails.GateDeps{})
-		require.NoError(t, gateAdmit(t, g, render("first", "1.5")).Capture(t.Context(), nil))
 		refuse := func(p billing.AdmitParams, code billing.DenyCode) {
 			t.Helper()
 			ticket, err := g.Admit(t.Context(), p)
@@ -198,17 +202,25 @@ products:
 			require.False(t, ticket.Allowed(), "%s admitted", p.RequestID)
 			require.Equal(t, code, ticket.Refusal().DenyCode)
 		}
-		// 1.5 of 2.5 hours used: 1.25 more does not fit the day.
-		refuse(render("too-long", "1.25"), billing.DenyLimitReached)
-		// 0.8 hours fits the day, but costs $0.32 of the $0.30 left.
-		refuse(render("too-dear", "0.8"), billing.DenyInsufficientBalance)
-		// 0.75 hours costs $0.30 exactly.
-		require.NoError(t, gateAdmit(t, g, render("last", "0.75")).Capture(t.Context(), nil))
+
+		// 1.5 of 2.5 hours used: 1.25 more does not fit the day, 1.0 does.
+		counted := customer(10_000_000)
+		require.NoError(t, gateAdmit(t, g, render(counted, "first", "1.5")).Capture(t.Context(), nil))
+		refuse(render(counted, "too-long", "1.25"), billing.DenyLimitReached)
+		require.NoError(t, gateAdmit(t, g, render(counted, "to-the-hour", "1.0")).Capture(t.Context(), nil))
+
+		// $0.30 buys 0.75 hours at $0.40: 0.8 costs $0.32.
+		priced := customer(300_000)
+		refuse(render(priced, "too-dear", "0.8"), billing.DenyInsufficientBalance)
+		require.NoError(t, gateAdmit(t, g, render(priced, "exactly", "0.75")).Capture(t.Context(), nil))
 		gateFlush(t, g)
-		day := customerLimit(t, a.alpha, customer, "gpu-day")
+
+		day := customerLimit(t, a.alpha, counted, "gpu-day")
 		require.EqualValues(t, 2_500_000, day.Capacity)
-		require.EqualValues(t, 2_250_000, day.Used)
-		balance(t, a.alpha, customer, 0, 900_000, 900_000)
+		require.EqualValues(t, 2_500_000, day.Used)
+		require.EqualValues(t, 750_000, customerLimit(t, a.alpha, priced, "gpu-day").Used)
+		balance(t, a.alpha, counted, 9_000_000, 1_000_000, 10_000_000)
+		balance(t, a.alpha, priced, 0, 300_000, 300_000)
 	})
 
 	t.Run("OR-J24-S177/one-value-bound-refuses-above-it-and-accepts-it-on-every-path", func(t *testing.T) {
