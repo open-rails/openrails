@@ -22,15 +22,15 @@ through `host-four`; these are placeholders, not customer or repository names.
 - `web/` is the browser code, in the root module: `web/billing-ui` (the npm library
   `@openrails/billing-ui`), and the payment page `web/pay` and admin console `web/console`,
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
-- `examples/`, `adapters/authkit`, `critical/` (the end-to-end suite, test files only, so its
+- `examples/`, `critical/` (the end-to-end suite, test files only, so its
   dependencies stay out of the library's) and `tools/` (the repository's tooling: `lint`, `contracts`,
   `web`, `release`, `load`) are modules too. Check each on its own (`GOWORK=off`;
   `task check:build` builds them all).
 - `Taskfile.yaml` is the entry point: `task dev`, `build`, `test`, `lint`, `generate`, `release`; CI runs
   its `check:*` tasks with the tools `tools/pins.txt` pins (checksummed) through `.github/actions/tool`.
-- `go -C tools run ./release` releases root, server and the AuthKit adapter in lockstep: `prepare vX.Y.Z`
-  opens a PR pinning their requires of the root; once it is green, `publish vX.Y.Z` fast-forwards
-  master to it and pushes the `vX.Y.Z`, `server/vX.Y.Z` and `adapters/authkit/vX.Y.Z` tags with it.
+- `go -C tools run ./release` releases root and server in lockstep: `prepare vX.Y.Z`
+  opens a PR pinning server's require of the root; once it is green, `publish vX.Y.Z` fast-forwards
+  master to it and pushes the `vX.Y.Z` and `server/vX.Y.Z` tags with it.
 
 ## Branches
 - Open RC → master → tag. `OPEN.md` names the one open RC, `rc/X.Y.Z` for the version it becomes (cut from master, deleted once merged); work lands on it, never on master.
@@ -93,7 +93,8 @@ through `host-four`; these are placeholders, not customer or repository names.
   and metrics remain separate capabilities. There are no legacy-path aliases.
   No engine route registers a merchant or manages a team, API keys or the merchant directory: those are `server` Go methods and the `openrails` CLI; a hosted product builds its own routes on them, as the standalone console does for a root operator's New merchant (`POST /admin/merchants`, `root:merchants:create`).
 - A merchant route acts on the merchant its credential is bound to: its group, the
-  declared `Issuer`, or an OpenRails object. The request names none; anything else is
+  merchant declaring its `Issuer` (and, where merchants share one, its tenant among their
+  `Tenants`), or an OpenRails object. The request names none; anything else is
   403 `merchant_unresolved`.
 - Permissions are OpenRails' own: `billing.Permission` constants, always the full
   `persona:resource:action` (`read`/`manage`), listed by `billing.Permissions()`. Each
