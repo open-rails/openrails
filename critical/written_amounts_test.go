@@ -24,6 +24,7 @@ func TestWrittenAmounts(t *testing.T) {
 	t.Run("OR-J05-S39/an-amount-in-another-currency-than-its-price-is-refused", foreignAmountRefused)
 	t.Run("OR-J48-S21/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
 	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-own-unit-never-a-currency", creditGrantInUnit)
+	t.Run("OR-J48-S23/catalog-staff-read-the-merchants-units-without-its-configuration", catalogStaffReadUnits)
 }
 
 // callsCatalog prices each call at 0.001 USD.
@@ -204,4 +205,49 @@ products:
 	status, body := applyRaw(t, a, string(written))
 	require.Equal(t, http.StatusBadRequest, status, body)
 	require.Contains(t, body, `credit_grant.amount \"25 USD\": credits are the merchant's own unit, never a currency`)
+
+	// The top-up the refusal recommends applies; buying units by the amount
+	// paid is refused plainly until a build grants it.
+	receipt, err = declare(t, w.alpha, catalogFile(t, `schema_version: 1
+products:
+  top-up:
+    display_name: Top up
+    credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USD}
+    prices:
+      buy: {kind: fixed, fixed: {amount: 10 USD}}
+`))
+	require.NoError(t, err)
+	require.Empty(t, receipt.Failed)
+	stored := productByKey(t, w.alpha, "top-up").CreditGrant
+	require.Equal(t, &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}, stored.UnitPrice, "the unit's price is stored")
+	_, err = w.alpha.Invoices().Create(t.Context(), "top-up", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.New()),
+		Lines: []billing.LineParams{{PriceID: priceByKey(t, w.alpha, "top-up", "buy").ID}}})
+	require.ErrorContains(t, err, "Buying the merchant's units by the amount paid is not available yet")
+}
+
+// Staff who read the catalog and not the merchant's configuration read its
+// units, which its prices count, and nothing else of it.
+func catalogStaffReadUnits(t *testing.T) {
+	a := newAuthorityWorld(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}, {Code: "GOLD", Name: "Gold coins", Symbol: "G"}}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	staff := consoleStaff(t, a, "catalog-reader", billing.MerchantCatalogRead)
+	status, raw := a.request(t, http.MethodGet, "/v1/catalog/units", staff, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var units billing.ListPage[billing.MerchantCurrency]
+	require.NoError(t, json.Unmarshal(raw, &units))
+	require.Len(t, units.Items, 2)
+	declared := map[catalog.Currency]billing.MerchantCurrency{}
+	for _, u := range units.Items {
+		declared[u.Code] = u
+	}
+	require.Equal(t, "Credits", declared["CREDITS"].Name)
+	require.Equal(t, 2, declared["CREDITS"].Scale)
+	require.Equal(t, "Gold coins", declared["GOLD"].Name)
+	require.Equal(t, "G", declared["GOLD"].Symbol)
+	require.Zero(t, declared["GOLD"].Scale)
+	status, raw = a.request(t, http.MethodGet, "/v1/merchant/configuration", staff, nil)
+	require.Equal(t, http.StatusForbidden, status, string(raw))
 }

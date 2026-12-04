@@ -1,4 +1,4 @@
-package reconcile
+package nmi
 
 import (
 	"context"
@@ -19,12 +19,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -36,30 +36,17 @@ const (
 	nmiHistoryRunWindows = 12
 )
 
-const (
-	// HistoryUnplaced is a provider charge the history read placed on
-	// no subscription of its vault's customer: recorded as the customer's
-	// payment. One on a vault no customer holds is an orphan of the vault
-	// (blocks.CustomerUnlinked).
-	HistoryUnplaced = "history_unplaced"
-	// HistoryUnknownSchedule is a schedule the provider charged on a
-	// known customer's vault that OpenRails holds no subscription of and NMI's
-	// record cannot land. One whose plan is unmapped is no finding: its
-	// charges are orphans of the plan (blocks.PriceUnmapped).
-	HistoryUnknownSchedule = "history_unknown_schedule"
-)
-
 // StepNMIHistory reads the PSP's next windows of NMI history back from its
 // cursor and records them; the cursor moves only past a window read and
-// recorded. It reads back until NMI answers nothing for historyQuiet before
-// the earliest window holding a transaction, or to historyFloor.
-func StepNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
+// recorded. It reads back until NMI answers nothing for reconcile.HistoryQuiet before
+// the earliest window holding a transaction, or to reconcile.HistoryFloor.
+func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
 	q := d.Gen(ctx)
 	now = now.Truncate(time.Second)
 	setMark := func(domain string, at time.Time) error {
 		return q.UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{MerchantID: merchantID, PspID: psp, EventDomain: domain, WatermarkAt: at})
 	}
-	cursor, started, err := historyMark(ctx, q, merchantID, psp, historyCursor)
+	cursor, started, err := reconcile.HistoryMark(ctx, q, merchantID, psp, reconcile.HistoryCursor)
 	if err != nil {
 		return 0, err
 	}
@@ -67,10 +54,10 @@ func StepNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscriptio
 		// The read begins now; what changes after is the daily read's, from
 		// its transactions mark.
 		cursor = now
-		if err := setMark(historyRows, now); err != nil {
+		if err := setMark(reconcile.HistoryRows, now); err != nil {
 			return 0, err
 		}
-		if _, marked, err := transactionsMarkOf(ctx, q, merchantID, psp); err != nil {
+		if _, marked, err := reconcile.TransactionsMarkOf(ctx, q, merchantID, psp); err != nil {
 			return 0, err
 		} else if !marked {
 			if err := q.UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp, WatermarkAt: now}); err != nil {
@@ -79,18 +66,18 @@ func StepNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscriptio
 		}
 	}
 	for range nmiHistoryRunWindows {
-		answered, _, err := historyMark(ctx, q, merchantID, psp, historyRows)
+		answered, _, err := reconcile.HistoryMark(ctx, q, merchantID, psp, reconcile.HistoryRows)
 		if err != nil {
 			return 0, err
 		}
-		floor := maxTime(historyFloor, answered.Add(-historyQuiet))
+		floor := maxTime(reconcile.HistoryFloor, answered.Add(-reconcile.HistoryQuiet))
 		if !cursor.After(floor) {
 			return 0, nil
 		}
 		from := maxTime(cursor.Add(-nmiHistoryWindow), floor)
-		filter := nmi.QueryFilter{StartDate: from.Format(nmi.QueryTimeFormat), EndDate: cursor.Add(-time.Second).Format(nmi.QueryTimeFormat)}
-		var txns []nmi.QueryTransaction
-		if err := client.PageTransactions(nmi.Bulk(ctx), filter, time.Time{}, func(page []nmi.QueryTransaction) error {
+		filter := nmiint.QueryFilter{StartDate: from.Format(nmiint.QueryTimeFormat), EndDate: cursor.Add(-time.Second).Format(nmiint.QueryTimeFormat)}
+		var txns []nmiint.QueryTransaction
+		if err := client.PageTransactions(nmiint.Bulk(ctx), filter, time.Time{}, func(page []nmiint.QueryTransaction) error {
 			txns = append(txns, page...)
 			return nil
 		}); err != nil {
@@ -100,11 +87,11 @@ func StepNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscriptio
 			return 0, err
 		}
 		if len(txns) > 0 {
-			if err := setMark(historyRows, from); err != nil {
+			if err := setMark(reconcile.HistoryRows, from); err != nil {
 				return 0, err
 			}
 		}
-		if err := setMark(historyCursor, from); err != nil {
+		if err := setMark(reconcile.HistoryCursor, from); err != nil {
 			return 0, err
 		}
 		cursor = from
@@ -114,8 +101,8 @@ func StepNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscriptio
 
 // nmiCharge is one transaction of the history and where it belongs.
 type nmiCharge struct {
-	raw      nmi.QueryTransaction
-	txns     []RemoteTransaction
+	raw      nmiint.QueryTransaction
+	txns     []reconcile.RemoteTransaction
 	customer uuid.UUID
 	sub      uuid.UUID
 	// candidates are the customer's subscriptions whose lives span it.
@@ -131,7 +118,7 @@ type nmiCharge struct {
 // not hold, on a known customer's vault, is a finding naming its charges;
 // one on a vault no customer holds is recorded nowhere. A renewal charge it
 // records renews its live subscription (renewFromRecordedCharges).
-func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, raw []nmi.QueryTransaction, skipRecorded bool, now time.Time) error {
+func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, raw []nmiint.QueryTransaction, skipRecorded bool, now time.Time) error {
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
 	var order []string
@@ -173,7 +160,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	if err != nil {
 		return err
 	}
-	bySub := map[uuid.UUID][]RemoteTransaction{}
+	bySub := map[uuid.UUID][]reconcile.RemoteTransaction{}
 	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, id := range order {
 		c := byID[id]
@@ -193,7 +180,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				return err
 			}
 		default:
-			if err := noteHistory(ctx, q, merchantID, psp, HistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
+			if err := noteHistory(ctx, q, merchantID, psp, reconcile.HistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
 				"NMI holds this charge on no vault: it is recorded nowhere."); err != nil {
 				return err
 			}
@@ -204,7 +191,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	// with it; one whose plan is unmapped keeps its charges until it is
 	// mapped; one NMI's record cannot land otherwise is a finding naming them.
 	for schedule, ids := range unknown {
-		var charges []RemoteTransaction
+		var charges []reconcile.RemoteTransaction
 		for _, id := range ids {
 			charges = append(charges, byID[id].txns...)
 		}
@@ -224,7 +211,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			}
 			continue
 		}
-		if err := noteHistory(ctx, q, merchantID, psp, HistoryUnknownSchedule, "nmi_schedule:"+schedule,
+		if err := noteHistory(ctx, q, merchantID, psp, reconcile.HistoryUnknownSchedule, "nmi_schedule:"+schedule,
 			map[string]any{"rail_subscription_id": schedule, "customer_id": billing.CustomerID(unknownCustomer[schedule]).String(), "transaction_ids": ids, "provider": why},
 			"NMI charged schedule "+schedule+" on this customer's vault, and OpenRails holds no subscription of it ("+why+"): its charges are not recorded."); err != nil {
 			return err
@@ -239,14 +226,14 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if current.PriceID == uuid.Nil {
 			continue // its charges wait for its price, as its finding says
 		}
-		var unresolved *UnresolvedReceiptError
-		if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
+		var unresolved *reconcile.UnresolvedReceiptError
+		if _, err := reconcile.BackfillSubscriptionPayments(ctx, d, current, txns, now, reconcile.HistoryLookback); err != nil && !errors.As(err, &unresolved) {
 			return fmt.Errorf("record history of %s: %w", billing.SubscriptionID(sub), err)
 		}
-		if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
+		if err := reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
 			return err
 		}
-		if err := renewFromRecordedCharges(ctx, d, lc, sub, txns, now); err != nil {
+		if err := reconcile.RenewFromRecordedCharges(ctx, d, lc, sub, txns, now); err != nil {
 			return fmt.Errorf("renew %s from its charges: %w", billing.SubscriptionID(sub), err)
 		}
 		settled = append(settled, sub)
@@ -301,7 +288,7 @@ func operationOrderRef(order string) (uuid.UUID, bool) {
 // placeNMICharges identifies a charge by its stated schedule, the sole
 // subscription spanning it on its customer's vault, or a filtered report
 // that ties it to a candidate. Callers decide what to record.
-func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmi.NMIClient, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, order []string) (map[string][]string, map[string]uuid.UUID, error) {
+func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClient, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, order []string) (map[string][]string, map[string]uuid.UUID, error) {
 	var named, vaults []string
 	for _, c := range byID {
 		if s := strings.TrimSpace(c.raw.SubscriptionID); s != "" {
@@ -386,8 +373,8 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmi.NMIClient,
 // landNMISchedule lands a schedule NMI charged on a known customer's vault
 // from NMI's own record, read by id: NMI lists no deleted schedule. One it
 // cannot land answers why, and its plan when that is unmapped.
-func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, string, error) {
-	rec, live, err := client.GetSubscription(nmi.Bulk(ctx), schedule)
+func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []reconcile.RemoteTransaction, now time.Time) (uuid.UUID, string, string, error) {
+	rec, live, err := client.GetSubscription(nmiint.Bulk(ctx), schedule)
 	if err != nil {
 		return uuid.Nil, "", "", fmt.Errorf("nmi schedule %s: %w", schedule, err)
 	}
@@ -395,7 +382,7 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", "", nil
 	}
 	sub, why, err := landNMIRecord(ctx, d, merchantID, psp, customer, rec, live, charges, now)
-	if plan := strings.TrimSpace(nmiTerms(rec, live, now).PlanID); err == nil && sub == uuid.Nil && plan != "" && why == unmappedPlanReason(plan, psp) {
+	if plan := strings.TrimSpace(nmiTerms(rec, live, now).PlanID); err == nil && sub == uuid.Nil && plan != "" && why == reconcile.UnmappedPlanReason(plan, psp) {
 		return sub, why, plan, nil
 	}
 	return sub, why, "", err
@@ -404,7 +391,7 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 // keepCharge keeps an NMI charge the history cannot place as an orphan of
 // cause, whose release places it again (PlaceTransactions). A cause fixed
 // meanwhile leaves it to the next read.
-func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmi.QueryTransaction) error {
+func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmiint.QueryTransaction) error {
 	// Kept as its ids, amounts and actions: no cardholder's email.
 	raw.Email = ""
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -418,49 +405,21 @@ func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause block
 	return err
 }
 
-// PlaceTransactions places NMI charges kept as orphans (blocks.OrphanTransaction)
-// again, as the history places what it reads: their cause was released.
-func (v *Verifier) PlaceTransactions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, raw []json.RawMessage) error {
-	v.init()
-	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
-		switch {
-		case arming == PSPArmingUnavailable:
-			return fmt.Errorf("place nmi charges of %s: %w", psp, ErrPSPConfigUnavailable)
-		case arming != PSPArmed || provider != ProviderNMI:
-			return fmt.Errorf("place nmi charges of %s: the PSP is not armed", psp)
-		}
-		client, _ := NMIReader(armed)
-		if client == nil {
-			return fmt.Errorf("place nmi charges of %s: no NMI reader", psp)
-		}
-		txns := make([]nmi.QueryTransaction, 0, len(raw))
-		for _, r := range raw {
-			var t nmi.QueryTransaction
-			if err := json.Unmarshal(r, &t); err != nil {
-				return err
-			}
-			txns = append(txns, t)
-		}
-		return recordNMIHistory(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, txns, true, v.Clock.Now().Truncate(time.Second))
-	})
-}
-
 // landNMIRecord lands NMI's record of a schedule on customer: its start, the
 // PSP's price mapping its plan, its terms and state. A live one is
 // materialized with its access; a deleted one lands ended at its last
 // approved charge, why unknown. Without a mapped price it lands nowhere: the
 // reason is answered.
-func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid.UUID, rec nmi.V5Subscription, live bool, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
+func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid.UUID, rec nmiint.V5Subscription, live bool, charges []reconcile.RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
 	schedule := strings.TrimSpace(rec.ID)
 	terms := nmiTerms(rec, live, now)
-	price, why, err := providerPrice(ctx, d.Gen(ctx), &models.Subscription{MerchantID: merchantID, PspID: psp, Rail: models.RailNMI}, terms)
+	price, why, err := reconcile.ProviderPrice(ctx, d.Gen(ctx), &models.Subscription{MerchantID: merchantID, PspID: psp, Rail: models.RailNMI}, terms)
 	if err != nil || price == nil {
 		return uuid.Nil, why, err
 	}
 	var first, last *time.Time
 	for _, t := range charges {
-		if t.Success && t.Type == TransactionTypeSale {
+		if t.Success && t.Type == reconcile.TransactionTypeSale {
 			at := t.OccurredAt.UTC()
 			if first == nil || at.Before(*first) {
 				first = &at
@@ -481,10 +440,10 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 	var id uuid.UUID
 	if live {
 		status := models.StatusActive
-		if terms.Status == SubscriptionStatusPastDue {
+		if terms.Status == reconcile.SubscriptionStatusPastDue {
 			status = models.StatusPastDue
 		}
-		res, err := (&PGLocalWriter{DB: d, Now: func() time.Time { return now }}).MaterializeSubscription(ctx, MaterializeSubscriptionAction{Provider: ProviderNMI, PspID: psp,
+		res, err := (&reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}).MaterializeSubscription(ctx, reconcile.MaterializeSubscriptionAction{Provider: reconcile.ProviderNMI, PspID: psp,
 			Rail: string(models.RailNMI), RailSubscriptionID: schedule, CustomerID: customer, PriceID: price.ID, ProductID: price.ProductID, Status: status,
 			PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: terms.StartedAt != nil})
 		if err != nil {
@@ -518,11 +477,11 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		if err != nil {
 			return uuid.Nil, "", fmt.Errorf("load NMI schedule %s: %w", schedule, err)
 		}
-		if err := (&PGLocalWriter{DB: d, Now: func() time.Time { return now }}).AcceptReadSchedule(ctx, landed, terms); err != nil {
+		if err := (&reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}).AcceptReadSchedule(ctx, landed, terms); err != nil {
 			return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
 		}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return readRecurringAgreement(ctx, d.NewWithPgxTx(tx), id, charges, now)
+			return reconcile.ReadRecurringAgreement(ctx, d.NewWithPgxTx(tx), id, charges, now)
 		}); err != nil {
 			d.Log.WarnContext(ctx, "psp history: the schedule's recurring agreement was not recorded", "subscription_id", id, logx.Err(err))
 		}
@@ -533,15 +492,15 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 // spans reports whether the subscription's life spans at: from its start to
 // its end; an unknown bound spans.
 func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
-	if begin := s.StartedAt; begin != nil && at.Before(begin.Add(-boundarySlack)) {
+	if begin := s.StartedAt; begin != nil && at.Before(begin.Add(-reconcile.BoundarySlack)) {
 		return false
 	}
-	return s.EndedAt == nil || !at.After(s.EndedAt.Add(boundarySlack))
+	return s.EndedAt == nil || !at.After(s.EndedAt.Add(reconcile.BoundarySlack))
 }
 
 // tieByFilteredReport places each ambiguous charge on the candidate whose
 // schedule ties it (tieCharges).
-func tieByFilteredReport(ctx context.Context, client *nmi.NMIClient, charges []*nmiCharge) error {
+func tieByFilteredReport(ctx context.Context, client *nmiint.NMIClient, charges []*nmiCharge) error {
 	candidates := map[string][]string{}
 	byTxn := map[string]*nmiCharge{}
 	subOf := map[string]uuid.UUID{}
@@ -565,8 +524,8 @@ func tieByFilteredReport(ctx context.Context, client *nmi.NMIClient, charges []*
 // tieCharges is NMI's attachment rule for a charge that names no schedule
 // among candidate schedules (by charge): the one whose transaction report
 // filtered by it returns the charge. One report per candidate schedule,
-// nmi.MaxQueryIDs charges at a time; a charge no report returns is absent.
-func tieCharges(ctx context.Context, client *nmi.NMIClient, candidates map[string][]string) (map[string]string, error) {
+// nmiint.MaxQueryIDs charges at a time; a charge no report returns is absent.
+func tieCharges(ctx context.Context, client *nmiint.NMIClient, candidates map[string][]string) (map[string]string, error) {
 	bySchedule := map[string][]string{}
 	for charge, schedules := range candidates {
 		for _, s := range schedules {
@@ -576,8 +535,8 @@ func tieCharges(ctx context.Context, client *nmi.NMIClient, candidates map[strin
 	ties := map[string]string{}
 	for schedule, charges := range bySchedule {
 		for len(charges) > 0 {
-			n := min(len(charges), nmi.MaxQueryIDs)
-			report, err := client.TransactionReport(nmi.Bulk(ctx), nmi.QueryFilter{TransactionID: strings.Join(charges[:n], ","), SubscriptionID: schedule})
+			n := min(len(charges), nmiint.MaxQueryIDs)
+			report, err := client.TransactionReport(nmiint.Bulk(ctx), nmiint.QueryFilter{TransactionID: strings.Join(charges[:n], ","), SubscriptionID: schedule})
 			if err != nil {
 				return ties, fmt.Errorf("nmi filtered report of %s: %w", schedule, err)
 			}
@@ -602,13 +561,13 @@ func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 		txdb := d.NewWithPgxTx(tx)
 		for i := range c.txns {
 			t := &c.txns[i]
-			if t.Success && t.Type == TransactionTypeSale {
-				if err := recordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
+			if t.Success && t.Type == reconcile.TransactionTypeSale {
+				if err := reconcile.RecordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
 					return fmt.Errorf("record %s as a customer payment: %w", id, err)
 				}
 			}
 		}
-		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, HistoryUnplaced, "transaction:"+id,
+		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, reconcile.HistoryUnplaced, "transaction:"+id,
 			map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String(), "vault": c.raw.Vault()},
 			"NMI holds this charge on the customer's vault and no subscription of theirs it can be placed on: an approved one is recorded as the customer's payment.")
 	})

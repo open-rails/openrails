@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/pspimport"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/riverqueue/river"
@@ -55,7 +56,7 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	binding := reconcile.PSPBinding{ID: psp.ID.UUID(), Rail: "nmi", AccountID: psp.GatewayID}
-	var fetcher reconcile.RailFetcher = reconcile.NewNMIFetcher(client)
+	var fetcher reconcile.RailFetcher = nmirail.NewFetcher(client)
 	for _, w := range wrap {
 		fetcher = w(fetcher)
 	}
@@ -601,7 +602,7 @@ func TestProviderTime(t *testing.T) {
 		imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
 		require.NoError(t, err)
 		im := embedded.Graph(iw.engine).Runtime.PSPImporter()
-		im.WireDataLink = liveDataLink
+		im.WireClient = liveDataLink
 		pull := &riverjobs.PSPImportWorker{Importer: func() *pspimport.Importer { return im }}
 		job := &river.Job[pspimport.JobArgs]{JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: pspimport.JobAttempts},
 			Args: pspimport.JobArgs{MerchantID: iw.alpha.MerchantID().UUID(), ImportID: imp.ID.UUID(), Step: pspimport.StepPull}}

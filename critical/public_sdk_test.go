@@ -41,7 +41,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	require.NoError(t, err, "build the SDK and its critical browser bundle before the default critical suite")
 	_, price := publicSale(t, a, "sdk-purchase", 9_990_000, nil)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "critical-sdk", SourceID: "opening-balance"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "critical-sdk", SourceID: "opening-balance"}})
 	require.NoError(t, err)
 	compute, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sdk-compute", DisplayName: "SDK compute"})
 	require.NoError(t, err)
@@ -264,7 +264,7 @@ func TestPublicSDK(t *testing.T) {
 		// process and over HTTP alike.
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			var refused *billing.StatusError
-			_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{Amount: 1, Currency: "usd", Source: "probe", SourceID: "probe"}})
+			_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{Amount: 1, Currency: "usd", Source: "probe", SourceID: "probe"}})
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, billing.CodeInvalidParam, refused.Code)
 			// No URL carries an empty path segment: refused before any I/O.

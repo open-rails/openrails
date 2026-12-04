@@ -1,10 +1,10 @@
 export type {
-  CreditGrant,
-  BalanceTransaction,
+  WalletGrant,
+  WalletTransaction,
   ListPage,
 } from "#orck/client/generated/wire"
 
-export interface CreditGrantInput {
+export interface WalletGrantInput {
   currency: string
   // Native units as an exact int64 decimal string (docs/client.md#without-the-go-client).
   amount: string

@@ -110,7 +110,7 @@ func TestUsageCopies(t *testing.T) {
 			items[i].Outcome, items[i].Amount = billing.UsageFailed, ptr(int64(1))
 		}
 		settleUsage(t, w.alpha, newStream(), items...)
-		page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		var charged, legs int64
 		for _, tx := range page.Items {
@@ -119,7 +119,7 @@ func TestUsageCopies(t *testing.T) {
 			}
 		}
 		require.EqualValues(t, 200, charged, "what the grace left")
-		require.LessOrEqual(t, legs, int64(2), "one spend: its lot leg and any owed beyond it")
+		require.LessOrEqual(t, legs, int64(2), "one spend: its grant leg and any owed beyond it")
 	})
 
 	t.Run("OR-J24-S122/a-sync-reads-the-event-store-only-to-settle-a-resend", func(t *testing.T) {

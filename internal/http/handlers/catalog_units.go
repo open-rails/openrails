@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -21,8 +22,8 @@ func ListUnits(r *httprequest.Request) {
 	}
 	_, settings, err := r.State.Merchants.MerchantSettings(ctx, mid)
 	if err == nil {
-		units, err := merchantconfig.NormalizeCurrencies(settings.Currencies)
-		if err == nil {
+		var units currency.Registry
+		if units, err = merchantconfig.NormalizeCurrencies(settings.Currencies); err == nil {
 			r.JSON(http.StatusOK, billing.ListPage[billing.MerchantCurrency]{Items: merchantconfig.Currencies(units)})
 			return
 		}

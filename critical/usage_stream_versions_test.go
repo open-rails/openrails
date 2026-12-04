@@ -384,12 +384,12 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(periodEnd), "the invoice of that period: %s", invoice.Usage.PeriodEndsAt)
 	})
 
-	t.Run("OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it", func(t *testing.T) {
+	t.Run("OR-J24-S22/usage-after-a-wallet-grant-lapses-never-draws-it", func(t *testing.T) {
 		w := newWorld(t, calendarMonths, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(12 * time.Hour)) })
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		expires := w.clock.Now().Add(time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, usageInput(customer, "while-live", 2))
@@ -400,8 +400,8 @@ func TestUsageStreamVersions(t *testing.T) {
 		postDays(t, fleet)
 		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Zero(t, b.BalanceAmount, "the lot paid for the usage before it lapsed and expired with the rest")
-		require.EqualValues(t, 300, b.OwedAmount, "usage after the lapse is owed, never drawn from the lapsed lot")
+		require.Zero(t, b.BalanceAmount, "the grant paid for the usage before it lapsed and expired with the rest")
+		require.EqualValues(t, 300, b.OwedAmount, "usage after the lapse is owed, never drawn from the lapsed grant")
 	})
 
 	t.Run("OR-J24-S23/a-resend-of-a-refused-event-answers-the-same-refusal-and-the-store-keeps-it-once-with-its-code", func(t *testing.T) {

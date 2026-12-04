@@ -606,15 +606,20 @@ export function createMutations(
       })
     },
     // Merchant-config edits: a refused revision means the form is stale, so
-    // reload either way; merchant_config_read_only rereads the capabilities so
-    // the console turns read-only.
+    // reload either way, the catalog's copy of the merchant's units with it;
+    // merchant_config_read_only rereads the capabilities so the console
+    // turns read-only.
     updateMerchantConfiguration: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.settings(), "update"],
         mutationFn: (update: UpdateMerchantConfigurationParams) =>
           updateMerchantConfiguration(update),
-        onSettled: invalidateExactOnSuccess(queryClient, keys.settings()),
+        onSettled: () =>
+          Promise.all([
+            invalidateExact(queryClient, keys.settings()),
+            invalidateExact(queryClient, [...keys.catalog(), "units"]),
+          ]),
         onError: readOnlyNow(queryClient),
       })
     },

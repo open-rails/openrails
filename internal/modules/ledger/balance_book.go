@@ -1,9 +1,9 @@
-// Package ledger keeps customers' balances, credit lots, usage rating,
+// Package ledger keeps customers' balances, wallet grants, usage rating,
 // owed accounts, and revenue recognition.
 // Post is the one balance writer: in the caller's transaction it takes the customer's
 // lock, inserts the transaction once at its key and, only when it inserted,
-// draws the lot it names and moves the customer's money account. The CHECKs on
-// the lot (never below zero) and the balance (never negative) are the
+// draws the grant it names and moves the customer's money account. The CHECKs on
+// the grant (never below zero) and the balance (never negative) are the
 // backstop of every spend.
 package ledger
 
@@ -24,16 +24,16 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// Type is balance_transactions.type, the public BalanceTransactionType.
+// Type is wallet_transactions.type, the public WalletTransactionType.
 type Type string
 
 const (
-	// Deposit adds a lot's units.
+	// Deposit adds a grant's units.
 	Deposit Type = "deposit"
-	// Spend draws a lot (negative); positive, it is usage given back as a
-	// new lot.
+	// Spend draws a grant (negative); positive, it is usage given back as a
+	// new grant.
 	Spend Type = "spend"
-	// Expire lapses a lot's rest.
+	// Expire lapses a grant's rest.
 	Expire Type = "expire"
 	// Refund withdraws live units when a refund or chargeback settles.
 	Refund Type = "refund"
@@ -43,7 +43,7 @@ const (
 	OwedPayment Type = "owed_payment"
 	// OwedWriteoff cancels owed without money moving: a voided usage invoice.
 	OwedWriteoff Type = "owed_writeoff"
-	// OwedRepayment pays owed from a newly funded lot: the balance and owed
+	// OwedRepayment pays owed from a newly funded grant: the balance and owed
 	// fall together.
 	OwedRepayment Type = "owed_repayment"
 	// OwedReopened owes again what a charged-back usage payment paid.
@@ -89,7 +89,7 @@ type Coord struct {
 	SourceID  string
 }
 
-// MaxCoordBytes bounds each part of a key; balance_transactions checks it.
+// MaxCoordBytes bounds each part of a key; wallet_transactions checks it.
 const MaxCoordBytes = 512
 
 // Validate refuses a partial key: a blank part, or an operation that is only
@@ -112,17 +112,17 @@ func (c Coord) String() string {
 }
 
 var (
-	// ErrInsufficientCredits is a spend the customer's live lots cannot cover.
+	// ErrInsufficientCredits is a spend the customer's live grants cannot cover.
 	ErrInsufficientCredits = billing.ErrInsufficientCredits
 	// ErrMerchantUnitOwed refuses debt in a merchant's own unit: its units
 	// are prepaid, never owed.
 	ErrMerchantUnitOwed = errors.New("balance: nothing is owed in a merchant's unit")
-	// ErrUndeclaredUnit refuses a lot in a unit the merchant does not
+	// ErrUndeclaredUnit refuses a grant in a unit the merchant does not
 	// declare.
 	ErrUndeclaredUnit = errors.New("balance: the merchant does not declare the unit")
 )
 
-// UnitsLock is the transaction lock key a unit's first lot takes, and a
+// UnitsLock is the transaction lock key a unit's first grant takes, and a
 // catalog write or settings change that could remove or rescale a unit
 // takes, so neither sees the other half done.
 func UnitsLock(merchant uuid.UUID) string { return "merchant-units:" + merchant.String() }
@@ -133,7 +133,7 @@ type Book struct {
 	q        *gen.Queries
 	merchant uuid.UUID
 	now      func() time.Time
-	// liveAt, when set, is the instant Spend's lots must not have lapsed by,
+	// liveAt, when set, is the instant Spend's grants must not have lapsed by,
 	// in place of now.
 	liveAt *time.Time
 }
@@ -147,7 +147,7 @@ func NewBook(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Book {
 	return &Book{q: q, merchant: merchant, now: clock}
 }
 
-// DrawLiveAt makes Spend draw the lots that had not lapsed by t in place of
+// DrawLiveAt makes Spend draw the grants that had not lapsed by t in place of
 // now: a running charge's posting through the instant after t. nil restores
 // now.
 func (b *Book) DrawLiveAt(t *time.Time) { b.liveAt = t }
@@ -157,9 +157,9 @@ type Transaction struct {
 	Customer uuid.UUID
 	Currency string
 	Type     Type
-	// Lot is the lot it moves: required on lot movements, nil on owed ones.
-	Lot *uuid.UUID
-	// Amount moves the balance and the lot; Owed what the customer owes.
+	// Grant is the grant it moves: required on grant movements, nil on owed ones.
+	Grant *uuid.UUID
+	// Amount moves the balance and the grant; Owed what the customer owes.
 	Amount, Owed      int64
 	Invoice, Payment  *uuid.UUID
 	Coord             Coord
@@ -181,60 +181,60 @@ func (b *Book) LockCustomer(ctx context.Context, customer uuid.UUID) error {
 // Post is the one durable balance write. Under the customer's lock it
 // inserts the transaction at its key, dated At or on the book's clock, and
 // stored after the customer's every movement in the currency (its
-// created_at); applied is true when this call inserted it, drawing its lot by a
+// created_at); applied is true when this call inserted it, drawing its grant by a
 // negative amount and moving the customer's balance and owed. A replay moves
 // nothing and returns the transaction that landed, even if the original
 // emptied the balance.
-func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTransaction, bool, error) {
+func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingWalletTransaction, bool, error) {
 	if err := t.Coord.Validate(); err != nil {
-		return gen.BillingBalanceTransaction{}, false, err
+		return gen.BillingWalletTransaction{}, false, err
 	}
 	if t.Owed != 0 && unit.IsUnitCode(t.Currency) {
-		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("%w: %s", ErrMerchantUnitOwed, t.Currency)
+		return gen.BillingWalletTransaction{}, false, fmt.Errorf("%w: %s", ErrMerchantUnitOwed, t.Currency)
 	}
 	if err := b.LockCustomer(ctx, t.Customer); err != nil {
-		return gen.BillingBalanceTransaction{}, false, err
+		return gen.BillingWalletTransaction{}, false, err
 	}
 	at := b.now()
 	occurred := at
 	if !t.At.IsZero() {
 		occurred = t.At.UTC().Truncate(time.Microsecond)
 	}
-	row, err := b.q.InsertBalanceTransaction(ctx, gen.InsertBalanceTransactionParams{
-		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Type: string(t.Type), LotID: t.Lot,
+	row, err := b.q.InsertWalletTransaction(ctx, gen.InsertWalletTransactionParams{
+		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Type: string(t.Type), GrantID: t.Grant,
 		Amount: t.Amount, Owed: t.Owed, InvoiceID: t.Invoice, PaymentID: t.Payment,
 		Operation: string(t.Coord.Operation), Source: t.Coord.Source, SourceID: t.Coord.SourceID, Invoker: present(t.Invoker), Resource: present(t.Resource),
 		OccurredAt: occurred,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		existing, err := b.q.GetBalanceTransactionAtKey(ctx, gen.GetBalanceTransactionAtKeyParams{
+		existing, err := b.q.GetWalletTransactionAtKey(ctx, gen.GetWalletTransactionAtKeyParams{
 			MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Operation: string(t.Coord.Operation),
-			Source: t.Coord.Source, SourceID: t.Coord.SourceID, Type: string(t.Type), LotID: t.Lot,
+			Source: t.Coord.Source, SourceID: t.Coord.SourceID, Type: string(t.Type), GrantID: t.Grant,
 		})
 		if err != nil {
-			return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: %s %s conflicted but no committed movement is at its key: %w", t.Type, t.Coord, err)
+			return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: %s %s conflicted but no committed movement is at its key: %w", t.Type, t.Coord, err)
 		}
 		return existing, false, nil
 	}
 	if err != nil {
-		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: post %s %s: %w", t.Type, t.Coord, err)
+		return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: post %s %s: %w", t.Type, t.Coord, err)
 	}
-	if t.Amount < 0 && t.Lot != nil {
-		n, err := b.q.DrawCreditLot(ctx, gen.DrawCreditLotParams{MerchantID: b.merchant, ID: *t.Lot, CustomerID: t.Customer, Units: -t.Amount, At: at})
+	if t.Amount < 0 && t.Grant != nil {
+		n, err := b.q.DrawWalletGrant(ctx, gen.DrawWalletGrantParams{MerchantID: b.merchant, ID: *t.Grant, CustomerID: t.Customer, Units: -t.Amount, At: at})
 		if err != nil {
-			return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: draw lot %s: %w", *t.Lot, err)
+			return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: draw grant %s: %w", *t.Grant, err)
 		}
 		if n != 1 {
-			return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: lot %s is not the customer's", *t.Lot)
+			return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: grant %s is not the customer's", *t.Grant)
 		}
 	}
 	if err := b.move(ctx, t); err != nil {
-		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: move %s's balance: %w", t.Customer, err)
+		return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: move %s's balance: %w", t.Customer, err)
 	}
 	if err := db.RecordBalanceChange(ctx, b.q, db.BalanceChange{
 		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Expired: t.Type == Expire,
 	}); err != nil {
-		return gen.BillingBalanceTransaction{}, false, err
+		return gen.BillingWalletTransaction{}, false, err
 	}
 	return row, true, nil
 }
@@ -321,9 +321,9 @@ func (b *Book) Owed(ctx context.Context, customer uuid.UUID, currency string) (i
 
 // owedMove posts a movement of what the customer owes, refusing a
 // merchant's unit.
-func (b *Book) owedMove(ctx context.Context, t Transaction) (gen.BillingBalanceTransaction, bool, error) {
+func (b *Book) owedMove(ctx context.Context, t Transaction) (gen.BillingWalletTransaction, bool, error) {
 	if unit.IsUnitCode(t.Currency) {
-		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("%w: %s", ErrMerchantUnitOwed, t.Currency)
+		return gen.BillingWalletTransaction{}, false, fmt.Errorf("%w: %s", ErrMerchantUnitOwed, t.Currency)
 	}
 	return b.Post(ctx, t)
 }
@@ -343,7 +343,7 @@ type Billed struct {
 
 // Accrue owes postpaid usage (owed_accrual), leaving the balance untouched,
 // billed as billed says; applied is false when the key replayed.
-func (b *Book) Accrue(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, billed Billed) (gen.BillingBalanceTransaction, bool, error) {
+func (b *Book) Accrue(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, billed Billed) (gen.BillingWalletTransaction, bool, error) {
 	t := Transaction{Customer: customer, Currency: currency, Type: OwedAccrual, Owed: amount, Coord: coord, At: billed.At, Invoice: billed.Invoice}
 	if billed.Line != "" {
 		t.Resource = &billed.Line
@@ -353,36 +353,36 @@ func (b *Book) Accrue(ctx context.Context, customer uuid.UUID, currency string, 
 
 // TakeBack reduces what a usage invoice has owed by usage a period gave back
 // beyond its price (owed_accrual, negative).
-func (b *Book) TakeBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingBalanceTransaction, error) {
+func (b *Book) TakeBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingWalletTransaction, error) {
 	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedAccrual, Owed: -amount, Coord: coord, Invoice: invoice})
 	return tx, err
 }
 
 // Pay settles owed by a rail charge or a remittance (owed_payment), naming
 // the payment that paid it.
-func (b *Book) Pay(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice, payment *uuid.UUID) (gen.BillingBalanceTransaction, error) {
+func (b *Book) Pay(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice, payment *uuid.UUID) (gen.BillingWalletTransaction, error) {
 	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedPayment, Owed: -amount, Coord: coord, Invoice: invoice, Payment: payment})
 	return tx, err
 }
 
 // WriteOff cancels owed without money moving (owed_writeoff): a voided
 // usage invoice.
-func (b *Book) WriteOff(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingBalanceTransaction, error) {
+func (b *Book) WriteOff(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingWalletTransaction, error) {
 	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedWriteoff, Owed: -amount, Coord: coord, Invoice: invoice})
 	return tx, err
 }
 
 // Reopen owes again what a charged-back usage invoice payment paid
 // (owed_reopened), billed on its own line.
-func (b *Book) Reopen(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingBalanceTransaction, error) {
+func (b *Book) Reopen(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingWalletTransaction, error) {
 	line := ReopenedLine
 	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedReopened, Owed: amount, Coord: coord, Invoice: invoice, Resource: &line})
 	return tx, err
 }
 
-// Repay pays owed from a lot (owed_repayment): the balance and owed fall
+// Repay pays owed from a grant (owed_repayment): the balance and owed fall
 // together.
-func (b *Book) Repay(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, lot uuid.UUID, invoice *uuid.UUID) (gen.BillingBalanceTransaction, error) {
-	tx, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedRepayment, Lot: &lot, Amount: -amount, Owed: -amount, Coord: coord, Invoice: invoice})
+func (b *Book) Repay(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, grant uuid.UUID, invoice *uuid.UUID) (gen.BillingWalletTransaction, error) {
+	tx, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedRepayment, Grant: &grant, Amount: -amount, Owed: -amount, Coord: coord, Invoice: invoice})
 	return tx, err
 }

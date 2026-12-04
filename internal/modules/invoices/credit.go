@@ -61,7 +61,7 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 	return err
 }
 
-// fundPurchasedCredit appends one credit lot per successful payment. A DB bound
+// fundPurchasedCredit appends one wallet grant per successful payment. A DB bound
 // to the payment transaction keeps settlement, grant and funding atomic.
 func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p purchasedCreditParams) (uuid.UUID, error) {
 	if d == nil {
@@ -91,7 +91,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		book := ledger.NewBook(q, mid.UUID(), now)
-		// A unit's first lot takes the units lock before the customer's.
+		// A unit's first grant takes the units lock before the customer's.
 		if _, err := book.UnitScale(ctx, p.Currency); err != nil {
 			return err
 		}
@@ -103,7 +103,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if err != nil {
 			return fmt.Errorf("load credit funding payment: %w", err)
 		}
-		// A lot is in its payment's currency, or is a pack of a merchant's
+		// A grant is in its payment's currency, or is a pack of a merchant's
 		// unit that payment bought.
 		inUnit := payment.Currency != p.Currency
 		if payment.CustomerID != p.CustomerID.UUID() || inUnit && !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
@@ -116,7 +116,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if payment.InvoiceID == nil || line.InvoiceID != *payment.InvoiceID || line.ProductID == nil || *line.ProductID != p.ProductID || line.Amount != p.PaidAmount {
 			return fmt.Errorf("credit funding does not match its invoice line")
 		}
-		existing, err := q.GetPurchasedCreditGrant(ctx, gen.GetPurchasedCreditGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
+		existing, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
 		if err == nil {
 			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Units != p.Amount || existing.Unit != p.Currency || !existing.StartsAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || derefInt64(existing.PaidAmount) != p.PaidAmount {
 				return fmt.Errorf("payment credit terms changed: %w", billing.ErrIdempotencyKeyReused)

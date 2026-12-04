@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 const credentialProbeTimeout = 15 * time.Second
@@ -36,7 +35,7 @@ type Deps struct {
 type Rail struct {
 	rails.StaticRail
 	deps   Deps
-	vaults reconcile.NMIVaultRosters
+	vaults vaultRosters
 }
 
 // New constructs the NMI rail adapter.

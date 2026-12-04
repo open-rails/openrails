@@ -1,6 +1,6 @@
 // Revenue is computed on read from the billing record: paid
 // invoice lines with their service periods, the payments and reversals that
-// fund them, and credit lots with their balance transactions. Nothing here
+// fund them, and wallet grants with their wallet transactions. Nothing here
 // writes: the figures are a function of append-only facts, so a past month
 // reads the same every time. Amounts are int64 native units; products and
 // ratios are floored in 128 bits and spread with cumulative rounding.
@@ -60,7 +60,7 @@ func MulDiv(a, b, c int64) int64 {
 	return p.Quo(p, big.NewInt(c)).Int64()
 }
 
-// Worth is what remaining of a lot's units are worth when units were bought
+// Worth is what remaining of a grant's units are worth when units were bought
 // for paid: paid less the money of the units drawn, rounded down, so drawing
 // every unit releases exactly paid. A gift (paid 0) is worth nothing.
 func Worth(paid, units, remaining int64) int64 {

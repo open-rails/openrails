@@ -1,4 +1,4 @@
-package reconcile
+package solana
 
 import (
 	"context"
@@ -21,64 +21,53 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/logx"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// Solana on-chain subscription lifecycle events (no money movement): the
-// subscription PDA's history interleaves pulls with lifecycle instructions,
-// and classifying a subscribe/cancel as a "sale" would fabricate payment
-// evidence. The money paths (diff PS-4/PS-5, decider) ignore these
-// types by construction.
-const (
-	TransactionTypeSubscribe TransactionType = "subscribe"
-	TransactionTypeCancel    TransactionType = "cancel"
-	TransactionTypeResume    TransactionType = "resume"
-	TransactionTypeRevoke    TransactionType = "revoke"
-)
-
-// SolanaSubscriptionRef identifies one locally-known on-chain subscription:
+// SubscriptionRef identifies one locally-known on-chain subscription:
 // the subscription PDA (which is also the local
 // subscriptions.rail_subscription_id for solana memberships) and its
 // plan PDA, its price's Solana plan.
-type SolanaSubscriptionRef struct {
+type SubscriptionRef struct {
 	SubscriptionPDA  string
 	PlanPDA          string
 	SubscriberWallet string
 }
 
-// SolanaSubscriptionSource lists the locally-known solana subscriptions whose
+// SubscriptionSource lists the locally-known solana subscriptions whose
 // on-chain accounts the fetcher should read.
-type SolanaSubscriptionSource func(ctx context.Context) ([]SolanaSubscriptionRef, error)
+type SubscriptionSource func(ctx context.Context) ([]SubscriptionRef, error)
 
-// SolanaPlanSource lists our plan PDAs (locally-known subscriptions plus the
+// PlanSource lists our plan PDAs (locally-known subscriptions plus the
 // catalog's solana plan_pda links) for the permissionless-subscriber
 // enumeration. Nil disables that scan.
-type SolanaPlanSource func(ctx context.Context) ([]string, error)
+type PlanSource func(ctx context.Context) ([]string, error)
 
-// SolanaDueSubscriptionSource returns the locally-known subscription PDAs
+// DueSubscriptionSource returns the locally-known subscription PDAs
 // whose next_pull_at is at or before `before`, answered server-side so the
 // read stays due-proportional. Only the routine bulk fetch consults it; Source
 // stays exhaustive because narrowed probes and the discovery de-dup set need
 // every known ref. Nil disables due-window filtering (every ref every tick).
-type SolanaDueSubscriptionSource func(ctx context.Context, before time.Time) (map[string]struct{}, error)
+type DueSubscriptionSource func(ctx context.Context, before time.Time) (map[string]struct{}, error)
 
-// SolanaLocalKindPullIntent is the local record a pull's memo names: its
+// LocalKindPullIntent is the local record a pull's memo names: its
 // operation. A Solana Pay transfer settles through its reference ledger and
 // its collection, never a memo.
-const SolanaLocalKindPullIntent = "pull_intent"
+const LocalKindPullIntent = "pull_intent"
 
-// SolanaLocalRecord is what a memo local-id resolves to locally.
-type SolanaLocalRecord struct {
-	Kind string // SolanaLocalKindPullIntent
+// LocalRecord is what a memo local-id resolves to locally.
+type LocalRecord struct {
+	Kind string // LocalKindPullIntent
 	Rail string
 
 	SubscriptionPDA string
 }
 
-// SolanaLocalRecordResolver resolves a memo local-id against local records.
+// LocalRecordResolver resolves a memo local-id against local records.
 // (nil, nil) = no local record with that id exists.
-type SolanaLocalRecordResolver func(ctx context.Context, localID uuid.UUID) (*SolanaLocalRecord, error)
+type LocalRecordResolver func(ctx context.Context, localID uuid.UUID) (*LocalRecord, error)
 
-// SolanaFetcher reports the on-chain state of the merchant's Solana rail:
+// Fetcher reports the on-chain state of the merchant's Solana rail:
 // subscriptions and transactions only (no refunds, chargebacks or vault).
 // Three lanes:
 //
@@ -113,23 +102,23 @@ type SolanaLocalRecordResolver func(ctx context.Context, localID uuid.UUID) (*So
 //     otherwise AmountCents is 0 and base units stay in Raw. Never rounded.
 //   - These are bulk point-in-time reads, not post-tx reads, so plain reads
 //     (no *AtSlot / ReadUntilConsistent) are correct.
-type SolanaFetcher struct {
+type Fetcher struct {
 	RPC    *solanaint.RPCClient
-	Source SolanaSubscriptionSource
+	Source SubscriptionSource
 	// Plans feeds the per-plan subscription enumeration. Nil disables it.
-	Plans SolanaPlanSource
+	Plans PlanSource
 	// Due feeds the due-window filter for the routine bulk fetch. Nil reads
 	// every locally-known ref every tick; narrowed probes always bypass it.
-	Due SolanaDueSubscriptionSource
+	Due DueSubscriptionSource
 	// DueWindowLead extends the due window this far before a subscription's
 	// local next_pull_at, so a bulk read includes subscriptions that could be
 	// pulled soon (default 4h). Past-due refs stay in-window.
 	DueWindowLead time.Duration
 	// Resolve resolves memo local-ids against local records for the wallet
 	// scan. Nil parks every memo-recognized discovery (unverifiable).
-	Resolve SolanaLocalRecordResolver
+	Resolve LocalRecordResolver
 	// MerchantWallet is the PSP's account_id (the receiving wallet) the
-	// wallet scan walks. FetchParams.AccountID overrides.
+	// wallet scan walks. reconcile.FetchParams.AccountID overrides.
 	MerchantWallet string
 	// SignatureLimit bounds the per-subscription signature listing (default 50).
 	SignatureLimit int
@@ -145,16 +134,16 @@ type SolanaFetcher struct {
 	Log *slog.Logger
 }
 
-// NewSolanaFetcher builds a fetcher over the shared RPC client and a local
+// NewFetcher builds a fetcher over the shared RPC client and a local
 // subscription source.
-func NewSolanaFetcher(logger *slog.Logger, rpc *solanaint.RPCClient, source SolanaSubscriptionSource) *SolanaFetcher {
-	return &SolanaFetcher{RPC: rpc, Source: source, Log: logger}
+func NewFetcher(logger *slog.Logger, rpc *solanaint.RPCClient, source SubscriptionSource) *Fetcher {
+	return &Fetcher{RPC: rpc, Source: source, Log: logger}
 }
 
-func (f *SolanaFetcher) Name() string { return string(ProviderSolana) }
+func (f *Fetcher) Name() string { return string(reconcile.ProviderSolana) }
 
-func (f *SolanaFetcher) Capabilities() Capabilities {
-	return Capabilities{
+func (f *Fetcher) Capabilities() reconcile.Capabilities {
+	return reconcile.Capabilities{
 		Subscriptions: true,
 		Transactions:  true,
 		Refunds:       false,
@@ -163,48 +152,48 @@ func (f *SolanaFetcher) Capabilities() Capabilities {
 	}
 }
 
-func (f *SolanaFetcher) signatureLimit() int {
+func (f *Fetcher) signatureLimit() int {
 	if f.SignatureLimit > 0 {
 		return f.SignatureLimit
 	}
 	return 50
 }
 
-func (f *SolanaFetcher) walletScanPageSize() int {
+func (f *Fetcher) walletScanPageSize() int {
 	if f.WalletScanPageSize > 0 {
 		return f.WalletScanPageSize
 	}
 	return 200
 }
 
-func (f *SolanaFetcher) walletScanCap() int {
+func (f *Fetcher) walletScanCap() int {
 	if f.WalletScanCap > 0 {
 		return f.WalletScanCap
 	}
 	return 1000
 }
 
-func (f *SolanaFetcher) dueWindowLead() time.Duration {
+func (f *Fetcher) dueWindowLead() time.Duration {
 	if f.DueWindowLead > 0 {
 		return f.DueWindowLead
 	}
 	return 4 * time.Hour
 }
 
-func (f *SolanaFetcher) now() time.Time {
+func (f *Fetcher) now() time.Time {
 	if f.Now != nil {
 		return f.Now().UTC()
 	}
 	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
-func (f *SolanaFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteSnapshot, error) {
+func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
 	now := f.now()
 	if !params.ObservedAt.IsZero() {
 		now = params.ObservedAt.UTC()
 	}
-	snap := &RemoteSnapshot{
-		Provider:     ProviderSolana,
+	snap := &reconcile.RemoteSnapshot{
+		Provider:     reconcile.ProviderSolana,
 		FetchedAt:    now,
 		Capabilities: f.Capabilities(),
 	}
@@ -269,7 +258,7 @@ func (f *SolanaFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	// Discovery scans are bulk lanes; a narrowed fetch (per-subscription or
 	// per-customer probe) skips them.
 	if !narrowed {
-		if f.Plans != nil && !params.Scope.Has(FetchScopeSkipPlanDiscovery) {
+		if f.Plans != nil && !params.Scope.Has(reconcile.FetchScopeSkipPlanDiscovery) {
 			discovered, err := f.enumeratePlanSubscriptions(ctx, known, planCache, now)
 			if err != nil {
 				return nil, err
@@ -290,15 +279,15 @@ func (f *SolanaFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 // time.Duration (100 years; a corrupt value must not overflow the math).
 const maxSanePeriodHours = 24 * 366 * 100
 
-func (f *SolanaFetcher) fetchSubscription(ctx context.Context, ref SolanaSubscriptionRef, planCache map[string]*subscriptions.PlanAccount, now time.Time) (RemoteSubscription, error) {
+func (f *Fetcher) fetchSubscription(ctx context.Context, ref SubscriptionRef, planCache map[string]*subscriptions.PlanAccount, now time.Time) (reconcile.RemoteSubscription, error) {
 	subPDA, err := solanago.PublicKeyFromBase58(ref.SubscriptionPDA)
 	if err != nil {
-		return RemoteSubscription{}, fmt.Errorf("solana: invalid subscription PDA %q: %w", ref.SubscriptionPDA, err)
+		return reconcile.RemoteSubscription{}, fmt.Errorf("solana: invalid subscription PDA %q: %w", ref.SubscriptionPDA, err)
 	}
 
 	data, err := f.RPC.GetAccountData(ctx, subPDA)
 	if err != nil {
-		return RemoteSubscription{}, fmt.Errorf("solana: read subscription account %s: %w", ref.SubscriptionPDA, err)
+		return reconcile.RemoteSubscription{}, fmt.Errorf("solana: read subscription account %s: %w", ref.SubscriptionPDA, err)
 	}
 
 	raw := map[string]any{
@@ -310,7 +299,7 @@ func (f *SolanaFetcher) fetchSubscription(ctx context.Context, ref SolanaSubscri
 		"account_data_base64": base64.StdEncoding.EncodeToString(data),
 	}
 
-	sub := RemoteSubscription{
+	sub := reconcile.RemoteSubscription{
 		RailSubscriptionID: ref.SubscriptionPDA,
 		CustomerID:         ref.SubscriberWallet,
 		PlanID:             ref.PlanPDA,
@@ -318,9 +307,9 @@ func (f *SolanaFetcher) fetchSubscription(ctx context.Context, ref SolanaSubscri
 	if len(data) == 0 {
 		// The program closes the subscription account on revoke; absence of a
 		// once-known account is the on-chain canceled state.
-		sub.Status = SubscriptionStatusCanceled
+		sub.Status = reconcile.SubscriptionStatusCanceled
 		sub.RawStatus = "account_closed"
-		sub.Raw = rawJSON(raw)
+		sub.Raw = reconcile.RawJSON(raw)
 		return sub, nil
 	}
 
@@ -328,7 +317,7 @@ func (f *SolanaFetcher) fetchSubscription(ctx context.Context, ref SolanaSubscri
 	if decErr != nil {
 		// Fall back to presence inference; the base64 in Raw keeps the evidence.
 		raw["subscription_decode_error"] = decErr.Error()
-		sub.Status = SubscriptionStatusActive
+		sub.Status = reconcile.SubscriptionStatusActive
 		sub.RawStatus = "account_open"
 	} else {
 		applyDecodedSubscription(&sub, dec, raw, now)
@@ -336,15 +325,15 @@ func (f *SolanaFetcher) fetchSubscription(ctx context.Context, ref SolanaSubscri
 
 	f.applyPlanAndFiat(ctx, &sub, dec, ref.PlanPDA, raw, planCache, now)
 
-	sub.Raw = rawJSON(raw)
+	sub.Raw = reconcile.RawJSON(raw)
 	return sub, nil
 }
 
 // applyDecodedSubscription maps a decoded SubscriptionDelegation account onto
-// the normalized RemoteSubscription (status doctrine + next billing window).
+// the normalized reconcile.RemoteSubscription (status doctrine + next billing window).
 // The chain's own declarations override any local ref (drift between them is
 // exactly what the diff engine exists to surface).
-func applyDecodedSubscription(sub *RemoteSubscription, dec *subscriptions.SubscriptionAccount, raw map[string]any, now time.Time) {
+func applyDecodedSubscription(sub *reconcile.RemoteSubscription, dec *subscriptions.SubscriptionAccount, raw map[string]any, now time.Time) {
 	raw["subscription"] = map[string]any{
 		"version":                 dec.Version,
 		"delegator":               dec.Delegator.String(),
@@ -363,16 +352,16 @@ func applyDecodedSubscription(sub *RemoteSubscription, dec *subscriptions.Subscr
 
 	switch {
 	case dec.ExpiresAtTs == 0:
-		sub.Status = SubscriptionStatusActive
+		sub.Status = reconcile.SubscriptionStatusActive
 		sub.RawStatus = "active"
 	case now.Unix() < dec.ExpiresAtTs:
 		// cancel_subscription set a future valid-until boundary: the
 		// on-chain cancel-at-period-end. Normalized active for card-rail
 		// parity (Stripe cancel_at_period_end subs stay "active" too).
-		sub.Status = SubscriptionStatusActive
+		sub.Status = reconcile.SubscriptionStatusActive
 		sub.RawStatus = "cancel_at_period_end"
 	default:
-		sub.Status = SubscriptionStatusCanceled
+		sub.Status = reconcile.SubscriptionStatusCanceled
 		sub.RawStatus = "expires_at_passed"
 	}
 
@@ -388,7 +377,7 @@ func applyDecodedSubscription(sub *RemoteSubscription, dec *subscriptions.Subscr
 // declarations (plan_ended => expired) and the fiat normalization of the
 // recurring amount (the subscription's own terms snapshot, denominated in the
 // plan's mint — the subscription account does not store the mint).
-func (f *SolanaFetcher) applyPlanAndFiat(ctx context.Context, sub *RemoteSubscription, dec *subscriptions.SubscriptionAccount, planPDA string, raw map[string]any, planCache map[string]*subscriptions.PlanAccount, now time.Time) {
+func (f *Fetcher) applyPlanAndFiat(ctx context.Context, sub *reconcile.RemoteSubscription, dec *subscriptions.SubscriptionAccount, planPDA string, raw map[string]any, planCache map[string]*subscriptions.PlanAccount, now time.Time) {
 	plan, planErr := f.planFor(ctx, planPDA, planCache)
 	if planErr == nil && plan != nil {
 		raw["plan"] = map[string]any{
@@ -399,8 +388,8 @@ func (f *SolanaFetcher) applyPlanAndFiat(ctx context.Context, sub *RemoteSubscri
 			"period_hours": plan.PeriodHours,
 			"end_ts":       plan.EndTs,
 		}
-		if sub.Status == SubscriptionStatusActive && plan.EndTs > 0 && time.Unix(plan.EndTs, 0).Before(now) {
-			sub.Status = SubscriptionStatusExpired
+		if sub.Status == reconcile.SubscriptionStatusActive && plan.EndTs > 0 && time.Unix(plan.EndTs, 0).Before(now) {
+			sub.Status = reconcile.SubscriptionStatusExpired
 			sub.RawStatus = "plan_ended"
 		}
 	}
@@ -423,7 +412,7 @@ func (f *SolanaFetcher) applyPlanAndFiat(ctx context.Context, sub *RemoteSubscri
 
 // planFor decodes the plan account once per PDA, caching results (nil entries
 // cache misses/undecodable accounts so they are not refetched).
-func (f *SolanaFetcher) planFor(ctx context.Context, planPDA string, cache map[string]*subscriptions.PlanAccount) (*subscriptions.PlanAccount, error) {
+func (f *Fetcher) planFor(ctx context.Context, planPDA string, cache map[string]*subscriptions.PlanAccount) (*subscriptions.PlanAccount, error) {
 	if planPDA == "" {
 		return nil, nil
 	}
@@ -457,7 +446,7 @@ func (f *SolanaFetcher) planFor(ctx context.Context, planPDA string, cache map[s
 // account under our plans and normalizes the ones the local mirror does not
 // know, marked discovered_not_local in Raw. They surface as PS-1 findings for
 // operator triage and are never auto-materialized (makePS1 blocks them).
-func (f *SolanaFetcher) enumeratePlanSubscriptions(ctx context.Context, known map[string]struct{}, planCache map[string]*subscriptions.PlanAccount, now time.Time) ([]RemoteSubscription, error) {
+func (f *Fetcher) enumeratePlanSubscriptions(ctx context.Context, known map[string]struct{}, planCache map[string]*subscriptions.PlanAccount, now time.Time) ([]reconcile.RemoteSubscription, error) {
 	plans, err := f.Plans(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("solana plan source: %w", err)
@@ -477,7 +466,7 @@ func (f *SolanaFetcher) enumeratePlanSubscriptions(ctx context.Context, known ma
 	}
 	sort.Strings(planPDAs)
 
-	var out []RemoteSubscription
+	var out []reconcile.RemoteSubscription
 	for _, planPDA := range planPDAs {
 		pk, err := solanago.PublicKeyFromBase58(planPDA)
 		if err != nil {
@@ -506,32 +495,32 @@ func (f *SolanaFetcher) enumeratePlanSubscriptions(ctx context.Context, known ma
 				"account_exists":       len(acc.Data) > 0,
 				"account_data_base64":  base64.StdEncoding.EncodeToString(acc.Data),
 			}
-			sub := RemoteSubscription{RailSubscriptionID: pda, PlanID: planPDA}
+			sub := reconcile.RemoteSubscription{RailSubscriptionID: pda, PlanID: planPDA}
 			dec, decErr := subscriptions.DecodeSubscriptionAccount(acc.Data)
 			if decErr != nil {
 				raw["subscription_decode_error"] = decErr.Error()
-				sub.Status = SubscriptionStatusActive
+				sub.Status = reconcile.SubscriptionStatusActive
 				sub.RawStatus = "account_open"
 			} else {
 				applyDecodedSubscription(&sub, dec, raw, now)
 			}
 			f.applyPlanAndFiat(ctx, &sub, dec, planPDA, raw, planCache, now)
-			sub.Raw = rawJSON(raw)
+			sub.Raw = reconcile.RawJSON(raw)
 			out = append(out, sub)
 		}
 	}
 	return out, nil
 }
 
-func (f *SolanaFetcher) fetchSignatures(ctx context.Context, ref SolanaSubscriptionRef, params FetchParams) ([]RemoteTransaction, error) {
+func (f *Fetcher) fetchSignatures(ctx context.Context, ref SubscriptionRef, params reconcile.FetchParams) ([]reconcile.RemoteTransaction, error) {
 	sigs, err := f.RPC.GetSignaturesForAddressPage(ctx, ref.SubscriptionPDA, "", f.signatureLimit())
 	if err != nil {
 		return nil, fmt.Errorf("solana: signatures for %s: %w", ref.SubscriptionPDA, err)
 	}
 
-	var out []RemoteTransaction
+	var out []reconcile.RemoteTransaction
 	for _, sig := range sigs {
-		txn := RemoteTransaction{
+		txn := reconcile.RemoteTransaction{
 			TransactionID:  sig.Signature,
 			SubscriptionID: ref.SubscriptionPDA,
 			Success:        !sig.HasError,
@@ -564,12 +553,12 @@ func (f *SolanaFetcher) fetchSignatures(ctx context.Context, ref SolanaSubscript
 			// must survive an unfetchable/unparseable tx.
 			raw["classification"] = "signature_only"
 			raw["classification_note"] = cerr.Error()
-			txn.Type = TransactionTypeSale
+			txn.Type = reconcile.TransactionTypeSale
 			if sig.HasError {
-				txn.Type = TransactionTypeDecline
+				txn.Type = reconcile.TransactionTypeDecline
 				txn.DeclineReason = "transaction failed on-chain"
 			}
-			txn.Raw = rawJSON(raw)
+			txn.Raw = reconcile.RawJSON(raw)
 			out = append(out, txn)
 			continue
 		}
@@ -581,7 +570,7 @@ func (f *SolanaFetcher) fetchSignatures(ctx context.Context, ref SolanaSubscript
 
 		switch class.Kind {
 		case subscriptions.KindTransferSubscription:
-			txn.Type = TransactionTypeSale
+			txn.Type = reconcile.TransactionTypeSale
 			if class.Transfer != nil {
 				raw["amount_base_units"] = strconv.FormatUint(class.Transfer.Amount, 10)
 				raw["mint"] = class.Transfer.Mint.String()
@@ -593,32 +582,32 @@ func (f *SolanaFetcher) fetchSignatures(ctx context.Context, ref SolanaSubscript
 				}
 			}
 			if sig.HasError {
-				txn.Type = TransactionTypeDecline
+				txn.Type = reconcile.TransactionTypeDecline
 				txn.DeclineReason = "transaction failed on-chain"
 				if meta != nil && meta.Err != nil {
 					txn.DeclineReason = fmt.Sprintf("on-chain failure: %v", meta.Err)
 				}
 			}
 		case subscriptions.KindSubscribe:
-			txn.Type = TransactionTypeSubscribe
+			txn.Type = reconcile.TransactionTypeSubscribe
 		case subscriptions.KindCancelSubscription:
-			txn.Type = TransactionTypeCancel
+			txn.Type = reconcile.TransactionTypeCancel
 		case subscriptions.KindResumeSubscription:
-			txn.Type = TransactionTypeResume
+			txn.Type = reconcile.TransactionTypeResume
 		case subscriptions.KindRevokeDelegation:
-			txn.Type = TransactionTypeRevoke
+			txn.Type = reconcile.TransactionTypeRevoke
 		default:
 			// A recognized program instruction that is not a subscription
 			// event (create/update plan, init authority) should not appear on
 			// a subscription PDA; map it to a sale with the kind noted.
-			txn.Type = TransactionTypeSale
+			txn.Type = reconcile.TransactionTypeSale
 			if sig.HasError {
-				txn.Type = TransactionTypeDecline
+				txn.Type = reconcile.TransactionTypeDecline
 				txn.DeclineReason = "transaction failed on-chain"
 			}
 		}
 
-		txn.Raw = rawJSON(raw)
+		txn.Raw = reconcile.RawJSON(raw)
 		out = append(out, txn)
 	}
 	return out, nil
@@ -639,7 +628,7 @@ type solanaTxClass struct {
 
 // classifySignature fetches the transaction and classifies it. Any error is a
 // signal to fall back to signature-only classification, never to fail the fetch.
-func (f *SolanaFetcher) classifySignature(ctx context.Context, signature string) (solanaTxClass, *solrpc.TransactionMeta, error) {
+func (f *Fetcher) classifySignature(ctx context.Context, signature string) (solanaTxClass, *solrpc.TransactionMeta, error) {
 	tx, meta, err := f.fetchParsedTx(ctx, signature)
 	if err != nil {
 		return solanaTxClass{}, nil, err
@@ -652,14 +641,14 @@ func (f *SolanaFetcher) classifySignature(ctx context.Context, signature string)
 }
 
 // fetchParsedTx fetches and decodes one transaction.
-func (f *SolanaFetcher) fetchParsedTx(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, error) {
+func (f *Fetcher) fetchParsedTx(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, error) {
 	tx, meta, _, err := f.fetchParsedTxAt(ctx, signature)
 	return tx, meta, err
 }
 
 // fetchParsedTxAt is fetchParsedTx with the transaction's block time, nil
 // when the chain gives none.
-func (f *SolanaFetcher) fetchParsedTxAt(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, *time.Time, error) {
+func (f *Fetcher) fetchParsedTxAt(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, *time.Time, error) {
 	sig, err := solanago.SignatureFromBase58(signature)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("invalid signature: %w", err)
@@ -723,26 +712,6 @@ func isNativeSolanaMint(mint string) bool {
 	return mint == "" || mint == wrappedSOLMint
 }
 
-// Wallet-scan discovery kinds — from tx shape, never from the memo.
-const (
-	solanaDiscoveryKindOneOff = "one_off"
-	solanaDiscoveryKindPull   = "pull"
-)
-
-// solanaDiscovery is the wallet-scan verdict envelope carried in
-// RemoteTransaction.Raw under "solana_discovery"; makeSolanaDiscoveryPS4
-// routes on it (clean one-off => backfill lane; park => operator triage).
-type solanaDiscovery struct {
-	Verdict       string `json:"verdict"` // "clean" | "park"
-	ParkReason    string `json:"park_reason,omitempty"`
-	Kind          string `json:"kind"` // one_off | pull
-	MemoLocalID   string `json:"memo_local_id"`
-	LocalKind     string `json:"local_kind"` // pull_intent | none
-	CustomerID    string `json:"customer_id,omitempty"`
-	PriceID       string `json:"price_id,omitempty"`
-	PublicPriceID string `json:"public_price_id,omitempty"`
-}
-
 // walletTransfer is the single asset a transaction moved INTO the merchant
 // wallet. Mint == "" means native SOL (BaseUnits are lamports).
 type walletTransfer struct {
@@ -753,9 +722,9 @@ type walletTransfer struct {
 // walletScanCandidate is one memo-recognized wallet transaction awaiting the
 // duplicate-local-id pass.
 type walletScanCandidate struct {
-	txn       RemoteTransaction
+	txn       reconcile.RemoteTransaction
 	raw       map[string]any
-	disc      *solanaDiscovery // nil for lifecycle/failed txs (no money claim)
+	disc      *reconcile.SolanaDiscovery // nil for lifecycle/failed txs (no money claim)
 	localID   uuid.UUID
 	multiMemo bool
 	kind      string
@@ -770,7 +739,7 @@ type walletScanCandidate struct {
 // inside the Since/Until window and normalizes only the transactions carrying
 // a recognized memo. Random deposits and foreign memos produce zero findings
 // by design.
-func (f *SolanaFetcher) scanMerchantWallet(ctx context.Context, params FetchParams, emitted map[string]struct{}) ([]RemoteTransaction, error) {
+func (f *Fetcher) scanMerchantWallet(ctx context.Context, params reconcile.FetchParams, emitted map[string]struct{}) ([]reconcile.RemoteTransaction, error) {
 	wallet := strings.TrimSpace(params.AccountID)
 	if wallet == "" {
 		wallet = strings.TrimSpace(f.MerchantWallet)
@@ -860,7 +829,7 @@ pageLoop:
 			counts[c.localID]++
 		}
 	}
-	out := make([]RemoteTransaction, 0, len(candidates))
+	out := make([]reconcile.RemoteTransaction, 0, len(candidates))
 	for _, c := range candidates {
 		if c.disc != nil && !c.failed && c.hasMoney && counts[c.localID] > 1 {
 			c.disc.Verdict = "park"
@@ -870,7 +839,7 @@ pageLoop:
 		if c.disc != nil {
 			c.raw["solana_discovery"] = c.disc
 		}
-		c.txn.Raw = rawJSON(c.raw)
+		c.txn.Raw = reconcile.RawJSON(c.raw)
 		out = append(out, c.txn)
 	}
 	return out, nil
@@ -879,7 +848,7 @@ pageLoop:
 // buildWalletCandidate fetches, memo-gates, shape-classifies and verifies one
 // wallet-history signature. drop=true means the tx is deliberately invisible
 // (no recognized memo, or a valueless memo claiming nothing local).
-func (f *SolanaFetcher) buildWalletCandidate(ctx context.Context, sig solanaint.SignatureInfo, wallet string, walletPK solanago.PublicKey) (*walletScanCandidate, bool, error) {
+func (f *Fetcher) buildWalletCandidate(ctx context.Context, sig solanaint.SignatureInfo, wallet string, walletPK solanago.PublicKey) (*walletScanCandidate, bool, error) {
 	tx, meta, err := f.fetchParsedTx(ctx, sig.Signature)
 	if err != nil {
 		return nil, false, err
@@ -909,7 +878,7 @@ func (f *SolanaFetcher) buildWalletCandidate(ctx context.Context, sig solanaint.
 		raw["fee_payer"] = tx.Message.AccountKeys[0].String()
 	}
 
-	txn := RemoteTransaction{TransactionID: sig.Signature, Success: !sig.HasError}
+	txn := reconcile.RemoteTransaction{TransactionID: sig.Signature, Success: !sig.HasError}
 	if sig.BlockTime != nil {
 		txn.OccurredAt = *sig.BlockTime
 	}
@@ -924,9 +893,9 @@ func (f *SolanaFetcher) buildWalletCandidate(ctx context.Context, sig solanaint.
 	switch {
 	case hasClass && class.Kind == subscriptions.KindTransferSubscription:
 		// Pull: money truth is the instruction's transferData.
-		c.kind = solanaDiscoveryKindPull
+		c.kind = reconcile.SolanaDiscoveryKindPull
 		c.subPDA = class.SubscriptionPDA
-		txn.Type = TransactionTypeSale
+		txn.Type = reconcile.TransactionTypeSale
 		txn.SubscriptionID = class.SubscriptionPDA
 		if class.Transfer != nil {
 			c.transfer = walletTransfer{Mint: class.Transfer.Mint.String(), BaseUnits: class.Transfer.Amount}
@@ -942,26 +911,26 @@ func (f *SolanaFetcher) buildWalletCandidate(ctx context.Context, sig solanaint.
 		// merchant account): no money moved; evidence only, no verdict.
 		switch class.Kind {
 		case subscriptions.KindSubscribe:
-			txn.Type = TransactionTypeSubscribe
+			txn.Type = reconcile.TransactionTypeSubscribe
 		case subscriptions.KindCancelSubscription:
-			txn.Type = TransactionTypeCancel
+			txn.Type = reconcile.TransactionTypeCancel
 		case subscriptions.KindResumeSubscription:
-			txn.Type = TransactionTypeResume
+			txn.Type = reconcile.TransactionTypeResume
 		case subscriptions.KindRevokeDelegation:
-			txn.Type = TransactionTypeRevoke
+			txn.Type = reconcile.TransactionTypeRevoke
 		default:
 			return nil, true, nil // plan admin traffic: not a purchase claim
 		}
 		if sig.HasError {
-			txn.Type = TransactionTypeDecline
+			txn.Type = reconcile.TransactionTypeDecline
 			txn.DeclineReason = "transaction failed on-chain"
 		}
 		c.txn, c.raw = txn, raw
 		return c, false, nil
 	default:
 		// Plain transfer: money truth is the balance delta into the wallet.
-		c.kind = solanaDiscoveryKindOneOff
-		txn.Type = TransactionTypeSale
+		c.kind = reconcile.SolanaDiscoveryKindOneOff
+		txn.Type = reconcile.TransactionTypeSale
 		if t, ok, note := walletTransferMoney(meta, tx, walletPK); ok {
 			c.transfer = t
 			c.hasMoney = true
@@ -980,7 +949,7 @@ func (f *SolanaFetcher) buildWalletCandidate(ctx context.Context, sig solanaint.
 	if sig.HasError {
 		// A failed purchase attempt moved no money; keep it as decline
 		// evidence without a discovery verdict.
-		txn.Type = TransactionTypeDecline
+		txn.Type = reconcile.TransactionTypeDecline
 		txn.DeclineReason = "transaction failed on-chain"
 		if meta != nil && meta.Err != nil {
 			txn.DeclineReason = fmt.Sprintf("on-chain failure: %v", meta.Err)
@@ -1013,8 +982,8 @@ func (f *SolanaFetcher) buildWalletCandidate(ctx context.Context, sig solanaint.
 // (recipient wallet, mint, base units) must agree with the on-chain transfer;
 // any disagreement parks the finding. drop=true only for a valueless memo
 // claiming nothing local (a costless forgery must produce zero noise).
-func (f *SolanaFetcher) verifyWalletDiscovery(ctx context.Context, c *walletScanCandidate, wallet string) (bool, error) {
-	d := &solanaDiscovery{Verdict: "clean", Kind: c.kind, MemoLocalID: c.localID.String(), LocalKind: "none"}
+func (f *Fetcher) verifyWalletDiscovery(ctx context.Context, c *walletScanCandidate, wallet string) (bool, error) {
+	d := &reconcile.SolanaDiscovery{Verdict: "clean", Kind: c.kind, MemoLocalID: c.localID.String(), LocalKind: "none"}
 	c.disc = d
 	park := func(reason string) {
 		d.Verdict = "park"
@@ -1026,7 +995,7 @@ func (f *SolanaFetcher) verifyWalletDiscovery(ctx context.Context, c *walletScan
 		return false, nil
 	}
 
-	var rec *SolanaLocalRecord
+	var rec *LocalRecord
 	if f.Resolve != nil {
 		var rerr error
 		rec, rerr = f.Resolve(ctx, c.localID)
@@ -1048,12 +1017,12 @@ func (f *SolanaFetcher) verifyWalletDiscovery(ctx context.Context, c *walletScan
 	}
 
 	switch rec.Kind {
-	case SolanaLocalKindPullIntent:
+	case LocalKindPullIntent:
 		d.LocalKind = rec.Kind
 		switch {
-		case c.kind != solanaDiscoveryKindPull:
+		case c.kind != reconcile.SolanaDiscoveryKindPull:
 			park("memo resolves to a pull intent but the transaction is not a subscription pull")
-		case rec.Rail != "" && rec.Rail != string(ProviderSolana):
+		case rec.Rail != "" && rec.Rail != string(reconcile.ProviderSolana):
 			park(fmt.Sprintf("memo resolves to a %s intent, not a solana one", rec.Rail))
 		case !c.hasMoney:
 			park("memo claims a pull but the instruction carries no decodable transfer amount")
@@ -1205,7 +1174,7 @@ func distinctUUIDs(ids []uuid.UUID) []uuid.UUID {
 
 // mintDecimals reads a mint's on-chain base-unit precision, memoized for the
 // fetcher's lifetime: `decimals` is written once by InitializeMint.
-func (f *SolanaFetcher) mintDecimals(ctx context.Context, mint string) (int, bool) {
+func (f *Fetcher) mintDecimals(ctx context.Context, mint string) (int, bool) {
 	mint = strings.TrimSpace(mint)
 	if mint == "" || f.RPC == nil {
 		return 0, false
@@ -1252,7 +1221,7 @@ func solanaFiatCents(mint string, decimals int, baseUnits uint64) (int64, bool) 
 }
 
 // solanaFiatCentsForMint resolves the mint's on-chain decimals and normalizes.
-func (f *SolanaFetcher) solanaFiatCentsForMint(ctx context.Context, mint string, baseUnits uint64) (int64, bool) {
+func (f *Fetcher) solanaFiatCentsForMint(ctx context.Context, mint string, baseUnits uint64) (int64, bool) {
 	if !isUSDStablecoinMint(mint) {
 		return 0, false
 	}

@@ -23,6 +23,11 @@ import (
 // unknown when it states none, its renewal then billing the price.
 // OpenRails' own retries share these transaction ids and are recorded when
 // they complete.
+// RecordScheduleAttempts records provider-observed charge attempts on sub.
+func RecordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
+	return recordScheduleAttempts(ctx, q, sub, txns)
+}
+
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := payments.OwnerOf(sub.CollectionPolicy)
 	if (owner != payments.OwnerNMISchedule && owner != payments.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {

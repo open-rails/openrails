@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -645,7 +646,7 @@ func TestMRR(t *testing.T) {
 		// As openrails prune runs it, after the membership landed.
 		w.clock.Advance(time.Second)
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
-			run, err = reconcile.PrunePSPExcess(ctx, database, completeRoster{reconcile.NewCCBillFetcher(dl)}, reconcile.ProviderCCBill, binding,
+			run, err = reconcile.PrunePSPExcess(ctx, database, completeRoster{ccbillrail.NewFetcher(dl)}, reconcile.ProviderCCBill, binding,
 				reconcile.PruneParams{Since: rebill.Add(-24 * time.Hour), Until: w.clock.Now(), Apply: true, ExpectedRows: &one, Actor: "critical", Clock: w.clock})
 			return err
 		}))

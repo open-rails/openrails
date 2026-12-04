@@ -1,4 +1,4 @@
-package reconcile
+package nmi
 
 import (
 	"context"
@@ -16,18 +16,19 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
-// here: the transaction search by subscription_id, nmi.MaxQueryIDs schedules
+// here: the transaction search by subscription_id, nmiint.MaxQueryIDs schedules
 // a request, paged; and by transaction_id, for the schedule a book's charge
-// names, nmi.MaxQueryIDs charges a request (a charge naming none is tied to
+// names, nmiint.MaxQueryIDs charges a request (a charge naming none is tied to
 // a live schedule on its vault, from the schedule roster read once a run).
 // Three reads NMI forces one by one:
 //   - a schedule's own record (v5 GET /subscriptions/{id}): its start date,
@@ -48,18 +49,18 @@ import (
 //     is a batch's schedule with no transaction when the batch held one on a
 //     vault none of it names.
 type nmiPSPReader struct {
-	client *nmi.NMIClient
+	client *nmiint.NMIClient
 	db     *db.DB
 	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
 	// vault alone.
 	vaults func(context.Context) (map[string][]vaultCard, error)
 	// roster is NMI's live schedules, read once a run (rosterOnce).
-	roster []nmi.V5Subscription
+	roster []nmiint.V5Subscription
 	// onVault is the roster's schedules by the vault each charges.
 	onVault map[string][]string
 }
 
-func (*nmiPSPReader) Batch() int { return nmi.MaxQueryIDs }
+func (*nmiPSPReader) Batch() int { return nmiint.MaxQueryIDs }
 
 // IsOverdueCycle reports whether sub is an NMI schedule past its rebill deadline.
 func (*nmiPSPReader) IsOverdueCycle(sub *models.Subscription, now time.Time) bool {
@@ -67,17 +68,17 @@ func (*nmiPSPReader) IsOverdueCycle(sub *models.Subscription, now time.Time) boo
 }
 
 // SettleOverdueCycles settles NMI schedules read past their rebill deadline.
-func (n *nmiPSPReader) SettleOverdueCycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, overdue []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error) {
+func (n *nmiPSPReader) SettleOverdueCycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, overdue []*models.Subscription, snaps map[uuid.UUID]*reconcile.RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error) {
 	return settleNMICycles(ctx, database, lc, n.client, overdue, snaps, now)
 }
 
-var _ OverdueCycleSettler = (*nmiPSPReader)(nil)
+var _ reconcile.OverdueCycleSettler = (*nmiPSPReader)(nil)
 
-// ChargeSchedules reads the charges by transaction id, nmi.MaxQueryIDs a
+// ChargeSchedules reads the charges by transaction id, nmiint.MaxQueryIDs a
 // request. One NMI names no schedule on is tied by NMI's attachment rule
 // (tieCharges) to a live schedule on the vault it charged.
 func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error) {
-	ctx = nmi.Bulk(ctx)
+	ctx = nmiint.Bulk(ctx)
 	txns, err := n.client.TransactionsByID(ctx, charges)
 	if err != nil {
 		return nil, err
@@ -106,15 +107,15 @@ func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (m
 
 // rosterOnce is NMI's live schedules (v5 GET /subscriptions, paged whole),
 // read once a run, when needed.
-func (n *nmiPSPReader) rosterOnce(ctx context.Context) ([]nmi.V5Subscription, error) {
+func (n *nmiPSPReader) rosterOnce(ctx context.Context) ([]nmiint.V5Subscription, error) {
 	if n.roster != nil {
 		return n.roster, nil
 	}
-	roster, err := readNMIRoster(nmi.Bulk(ctx), n.client)
+	roster, err := readNMIRoster(nmiint.Bulk(ctx), n.client)
 	if err != nil {
 		return nil, fmt.Errorf("nmi schedule roster: %w", err)
 	}
-	n.roster = append([]nmi.V5Subscription{}, roster...)
+	n.roster = append([]nmiint.V5Subscription{}, roster...)
 	return n.roster, nil
 }
 
@@ -152,7 +153,7 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 	if err != nil {
 		return nil, nil, err
 	}
-	byID := make(map[string]nmi.V5Subscription, len(roster))
+	byID := make(map[string]nmiint.V5Subscription, len(roster))
 	refs := make([]string, 0, len(roster))
 	for _, s := range roster {
 		if id := strings.TrimSpace(s.ID); id != "" && s.BookID() == "" {
@@ -205,9 +206,9 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 type nmiRead struct {
 	sub    *models.Subscription
 	vault  string
-	record nmi.V5Subscription
-	txns   []nmi.QueryTransaction
-	out    *PSPRead
+	record nmiint.V5Subscription
+	txns   []nmiint.QueryTransaction
+	out    *reconcile.PSPRead
 }
 
 func (r *nmiRead) schedule() string { return strings.TrimSpace(r.sub.RailSubscriptionID) }
@@ -215,17 +216,17 @@ func (r *nmiRead) schedule() string { return strings.TrimSpace(r.sub.RailSubscri
 // nmiReadCounts are one batch's NMI requests, by kind, as the batch logs them.
 type nmiReadCounts struct{ records, searches, alone, vaultCards int }
 
-func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*PSPRead {
+func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*reconcile.PSPRead {
 	// A bootstrap's reads yield to the account's live ones.
-	ctx = nmi.Bulk(ctx)
-	out := make(map[uuid.UUID]*PSPRead, len(subs))
+	ctx = nmiint.Bulk(ctx)
+	out := make(map[uuid.UUID]*reconcile.PSPRead, len(subs))
 	if len(subs) == 0 {
 		return out
 	}
 	cards, err := vaultsOf(ctx, n.db, subs)
 	reads := make([]*nmiRead, 0, len(subs))
 	for _, sub := range subs {
-		r := &nmiRead{sub: sub, vault: cards[sub.ID], out: &PSPRead{}}
+		r := &nmiRead{sub: sub, vault: cards[sub.ID], out: &reconcile.PSPRead{}}
 		out[sub.ID] = r.out
 		if err != nil {
 			r.out.Err = err
@@ -259,10 +260,10 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 		if r.out.Err != nil {
 			continue
 		}
-		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now,
-			Coverage: SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: Capabilities{Subscriptions: true, Transactions: true}}
-		if r.out.Terms.Status != SubscriptionStatusExpired {
-			snap.Subscriptions = []RemoteSubscription{*r.out.Terms}
+		snap := &reconcile.RemoteSnapshot{Provider: reconcile.ProviderNMI, FetchedAt: now,
+			Coverage: reconcile.SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: true}}
+		if r.out.Terms.Status != reconcile.SubscriptionStatusExpired {
+			snap.Subscriptions = []reconcile.RemoteSubscription{*r.out.Terms}
 		}
 		for _, t := range r.txns {
 			if err := qualifyNMITransaction(t); err != nil {
@@ -287,8 +288,8 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 
 // nmiTerms is NMI's record of a schedule: ended when NMI deleted it (its
 // tombstone keeps its plan and start).
-func nmiTerms(rec nmi.V5Subscription, live bool, now time.Time) *RemoteSubscription {
-	t := RemoteSubscription{RailSubscriptionID: strings.TrimSpace(rec.ID), Status: SubscriptionStatusExpired, RawStatus: strings.TrimSpace(rec.DelayedCondition),
+func nmiTerms(rec nmiint.V5Subscription, live bool, now time.Time) *reconcile.RemoteSubscription {
+	t := reconcile.RemoteSubscription{RailSubscriptionID: strings.TrimSpace(rec.ID), Status: reconcile.SubscriptionStatusExpired, RawStatus: strings.TrimSpace(rec.DelayedCondition),
 		CustomerID: strings.TrimSpace(rec.CustomerVaultID), Amount: rec.DeclaredAmount(), Paused: rec.Paused()}
 	if rec.Plan != nil {
 		t.PlanID = strings.TrimSpace(rec.Plan.ID)
@@ -312,7 +313,7 @@ func (n *nmiPSPReader) readTransactions(ctx context.Context, reads []*nmiRead, c
 	for i, r := range reads {
 		refs[i] = nmiScheduleRef{ID: r.schedule(), Vault: r.vault}
 	}
-	txns, failed := searchSchedules(ctx, n.client, refs, func(string) time.Time { return historyFloor }, counts)
+	txns, failed := searchSchedules(ctx, n.client, refs, func(string) time.Time { return reconcile.HistoryFloor }, counts)
 	for _, r := range reads {
 		if err := failed[r.schedule()]; err != nil {
 			r.out.Err = fmt.Errorf("nmi transaction search: %w", err)
@@ -325,13 +326,13 @@ func (n *nmiPSPReader) readTransactions(ctx context.Context, reads []*nmiRead, c
 type nmiScheduleRef struct{ ID, Vault string }
 
 // searchSchedules reads each schedule's transactions changed since its
-// since: one search for up to nmi.MaxQueryIDs schedules whose vaults differ,
+// since: one search for up to nmiint.MaxQueryIDs schedules whose vaults differ,
 // as NMI names no schedule on a transaction and a transaction is the one's
 // whose vault it charged. A schedule with no known vault is searched alone,
 // as is a batch's schedule with no transaction when the batch held one on a
 // vault none of it names.
-func searchSchedules(ctx context.Context, client *nmi.NMIClient, refs []nmiScheduleRef, since func(string) time.Time, counts *nmiReadCounts) (map[string][]nmi.QueryTransaction, map[string]error) {
-	out := map[string][]nmi.QueryTransaction{}
+func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiScheduleRef, since func(string) time.Time, counts *nmiReadCounts) (map[string][]nmiint.QueryTransaction, map[string]error) {
+	out := map[string][]nmiint.QueryTransaction{}
 	failed := map[string]error{}
 	type batch struct {
 		ids    []string
@@ -346,7 +347,7 @@ func searchSchedules(ctx context.Context, client *nmi.NMIClient, refs []nmiSched
 		}
 		var into *batch
 		for _, b := range batches {
-			if _, taken := b.vaults[ref.Vault]; len(b.ids) < nmi.MaxQueryIDs && !taken {
+			if _, taken := b.vaults[ref.Vault]; len(b.ids) < nmiint.MaxQueryIDs && !taken {
 				into = b
 				break
 			}
@@ -416,7 +417,7 @@ type vaultCard struct {
 }
 
 // vaultCardsOf is the cards of an NMI vault customer.
-func vaultCardsOf(c nmi.V5Customer) []vaultCard {
+func vaultCardsOf(c nmiint.V5Customer) []vaultCard {
 	out := make([]vaultCard, 0, len(c.Billing))
 	for _, b := range c.Billing {
 		card, err := intents.NMIVaultCard(c, b.ID)
@@ -515,21 +516,21 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 				}
 			}
 			if held != nil && held.Complete {
-				r.out.Cards = append(r.out.Cards, PSPCard{PaymentMethodID: m.ID, Card: held.Card})
+				r.out.Cards = append(r.out.Cards, reconcile.PSPCard{PaymentMethodID: m.ID, Card: held.Card})
 			}
 		}
 		if r.sub.PaymentMethodID == nil {
 			if p := primaryCard(v.cards); p != nil && p.Complete {
-				r.out.Billed = &PSPBilledCard{CustomerRef: r.vault, MethodRef: p.BillingID, Card: p.Card}
+				r.out.Billed = &reconcile.PSPBilledCard{CustomerRef: r.vault, MethodRef: p.BillingID, Card: p.Card}
 			}
 		}
 	}
 }
 
-// NewNMIPSPReader constructs the NMI batch PSPReader for a PSP. When bootstrap
+// NewPSPReader constructs the NMI batch reconcile.PSPReader for a PSP. When bootstrap
 // is true and vaults is non-nil, vault cards are read from NMI's paged vault
 // roster cache rather than one vault per request.
-func NewNMIPSPReader(client *nmi.NMIClient, database *db.DB, vaults *NMIVaultRosters, merchantID, psp uuid.UUID, bootstrap bool, now func() time.Time) PSPReader {
+func NewPSPReader(client *nmiint.NMIClient, database *db.DB, vaults *vaultRosters, merchantID, psp uuid.UUID, bootstrap bool, now func() time.Time) reconcile.PSPReader {
 	if client == nil {
 		return nil
 	}
@@ -550,9 +551,9 @@ func NewNMIPSPReader(client *nmi.NMIClient, database *db.DB, vaults *NMIVaultRos
 // runs follow each other, and a vault NMI adds later is read alone.
 const vaultRosterTTL = 6 * time.Hour
 
-// NMIVaultRosters keeps, per merchant and PSP, the vault roster a bootstrap
+// vaultRosters keeps, per merchant and PSP, the vault roster a bootstrap
 // paged: each vault's cards only, nothing of their holders.
-type NMIVaultRosters struct {
+type vaultRosters struct {
 	mu   sync.Mutex
 	byID map[[2]uuid.UUID]*vaultRoster
 }
@@ -566,7 +567,7 @@ type vaultRoster struct {
 // page, NMI's most) when none younger than vaultRosterTTL is kept. The lock
 // guards the map only: paging holds none, so another PSP's read never waits
 // on it past its own context. One job reads a PSP, so a PSP pages alone.
-func (r *NMIVaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
+func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
 	key := [2]uuid.UUID{merchantID, psp}
 	r.mu.Lock()
 	kept := r.byID[key]
@@ -577,7 +578,7 @@ func (r *NMIVaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, mercha
 	cards := map[string][]vaultCard{}
 	cursor, seen := "", map[string]bool{}
 	for {
-		page, err := client.ListCustomersPage(nmi.Bulk(ctx), cursor, nmiV5PageLimit, "")
+		page, err := client.ListCustomersPage(nmiint.Bulk(ctx), cursor, nmiV5PageLimit, "")
 		if err != nil {
 			return nil, fmt.Errorf("nmi vault roster: %w", err)
 		}
@@ -603,22 +604,22 @@ func (r *NMIVaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, mercha
 }
 
 // NMIReader is the merchant's armed NMI client and the PSP it reads.
-func NMIReader(armed MerchantPullClients) (*nmi.NMIClient, uuid.UUID) {
-	p, ok := armed.Probers[ProviderNMI].(*NMISubscriptionProber)
+func nmiReader(armed reconcile.MerchantPullClients) (*nmiint.NMIClient, uuid.UUID) {
+	p, ok := armed.Probers[reconcile.ProviderNMI].(*SubscriptionProber)
 	if !ok || p.Client == nil {
 		return nil, uuid.Nil
 	}
-	return p.Client, armed.Coverage[ProviderNMI].Binding.ID
+	return p.Client, armed.Coverage[reconcile.ProviderNMI].Binding.ID
 }
 
-func nmiRosterEntry(id string, next time.Time, now time.Time) RemoteSubscription {
-	entry := RemoteSubscription{RailSubscriptionID: id, Status: SubscriptionStatusUnknown}
+func nmiRosterEntry(id string, next time.Time, now time.Time) reconcile.RemoteSubscription {
+	entry := reconcile.RemoteSubscription{RailSubscriptionID: id, Status: reconcile.SubscriptionStatusUnknown}
 	if !next.IsZero() {
 		n := next
 		entry.NextBillingAt = &n
-		entry.Status = SubscriptionStatusActive
+		entry.Status = reconcile.SubscriptionStatusActive
 		if next.Before(now.Truncate(24 * time.Hour)) {
-			entry.Status = SubscriptionStatusPastDue
+			entry.Status = reconcile.SubscriptionStatusPastDue
 		}
 	}
 	return entry
@@ -645,21 +646,21 @@ func vaultsOf(ctx context.Context, database *db.DB, subs []*models.Subscription)
 	return out, nil
 }
 
-func remoteSale(sale nmi.SaleAction, railSubID string) (RemoteTransaction, error) {
+func remoteSale(sale nmiint.SaleAction, railSubID string) (reconcile.RemoteTransaction, error) {
 	if err := moneyutil.RequireFiatCurrency(sale.Currency); err != nil {
-		return RemoteTransaction{}, err
+		return reconcile.RemoteTransaction{}, err
 	}
 	if sale.At.IsZero() {
-		return RemoteTransaction{}, errors.New("NMI sale has no readable action time")
+		return reconcile.RemoteTransaction{}, errors.New("NMI sale has no readable action time")
 	}
 	amount, err := moneyutil.DecimalToRailMinor(sale.Currency, sale.Amount)
 	if err != nil {
-		return RemoteTransaction{}, err
+		return reconcile.RemoteTransaction{}, err
 	}
-	t := RemoteTransaction{TransactionID: sale.TransactionID, SubscriptionID: railSubID, Type: TransactionTypeSale, Success: sale.Success,
+	t := reconcile.RemoteTransaction{TransactionID: sale.TransactionID, SubscriptionID: railSubID, Type: reconcile.TransactionTypeSale, Success: sale.Success,
 		AmountCents: int64(amount), Currency: sale.Currency, OccurredAt: sale.At, Answer: sale.Evidence, CustomerRef: sale.Vault}
 	if !sale.Success {
-		t.Type, t.DeclineReason, t.DeclineCode = TransactionTypeDecline, sale.Evidence.Text, sale.Evidence.Code
+		t.Type, t.DeclineReason, t.DeclineCode = reconcile.TransactionTypeDecline, sale.Evidence.Text, sale.Evidence.Code
 	}
 	return t, nil
 }

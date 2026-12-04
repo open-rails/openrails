@@ -25,15 +25,15 @@ func InMerchantUnit(code string) bool { return currency.IsUnitCode(code) }
 
 // payFromBalance pays a locked open invoice in a merchant's unit from its
 // customer's balance in that unit, then settles it: each line draws the live
-// lots, soonest expiry first, one spend per lot at (order, order_line, line),
-// naming the invoice; the line's revenue is its lots' money at each lot's
-// rate. The customer's usage and running charges post first, lapsed lots
-// expiring in turn, so lots are spent in time order.
+// grants, soonest expiry first, one spend per grant at (order, order_line, line),
+// naming the invoice; the line's revenue is its grants' money at each grant's
+// rate. The customer's usage and running charges post first, lapsed grants
+// expiring in turn, so grants are spent in time order.
 func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
-	lots := ledger.NewBook(q, invoice.MerchantID, s.now)
-	if _, err := lots.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
+	grants := ledger.NewBook(q, invoice.MerchantID, s.now)
+	if _, err := grants.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
 		return "", err
 	}
 	available, err := availableUnits(ctx, q, invoice, now)
@@ -49,7 +49,7 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 		}
 		coord := ledger.Coord{Operation: ledger.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
 		into := &ledger.SpendLine{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
-		if _, err := lots.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
+		if _, err := grants.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
 			if errors.Is(err, ledger.ErrInsufficientCredits) {
 				return "", ErrBalanceShort
 			}

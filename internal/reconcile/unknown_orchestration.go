@@ -27,6 +27,12 @@ import (
 // successful charges we are missing, idempotent by transaction id (ON CONFLICT
 // DO NOTHING). Declines are attempts, not payments; refunds and chargebacks
 // are never charge rows. Bounded to lookbackCap. Returns the count inserted.
+// BackfillSubscriptionPayments imports a subscription's provider-observed
+// payments within lookbackCap.
+func BackfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
+	return backfillSubscriptionPayments(ctx, database, sub, txns, now, lookbackCap)
+}
+
 func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
 	inserted := 0
 	// A receipt recorded is no unresolved bill, whichever read raised one.

@@ -59,3 +59,15 @@ func TestArmPullWireClientTypeCheck(t *testing.T) {
 		)
 	})
 }
+
+func TestRemoteTransactionKeepsAccountingCurrency(t *testing.T) {
+	row := ccbillint.DataLinkExportRow{
+		TransactionType: ccbillint.DataLinkTxnRebill,
+		Fields:          []string{"REBILL", "999999", "0001", "0123", "2026-11-28", "0425", "10.00"},
+	}
+	rebill := RemoteTransaction(row)
+	require.Equal(t, "425", rebill.TransactionID)
+	require.Equal(t, "0123", rebill.SubscriptionID)
+	require.Equal(t, "10.00", rebill.Amount)
+	require.Equal(t, "USD", rebill.AccountingCurrency)
+}

@@ -49,10 +49,10 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 	require.Equal(t, count, published)
 }
 
-func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.CreditGrantID) {
+func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.WalletGrantID) {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
 	require.NoError(t, err)
 	return customer, grants[0].ID
 }
@@ -104,17 +104,17 @@ func TestBalanceActions(t *testing.T) {
 			balance(t, m.a.alpha, m.customer, 300, 0, 300)
 			checkLowActions(t, m.a.world, m.customer, 1)
 		})
-		t.Run("expiry-commits-its-alert-at-the-lot-deadline", func(t *testing.T) {
+		t.Run("expiry-commits-its-alert-at-the-grant-deadline", func(t *testing.T) {
 			w := newWorld(t, futureNoon, lowAt600)
 			fleet := quietFleet(t, w)
 			lapse := w.clock.Now().Add(time.Hour)
-			customer, lot := fundForBalance(t, w, 1000, &lapse)
+			customer, grant := fundForBalance(t, w, 1000, &lapse)
 			fund(t, w.alpha, customer, "kept", 300)
 			job := balanceDeadline(t, fleet, customer, lapse)
 			require.True(t, lapse.Equal(job.ScheduledAt))
 			w.clock.advanceTo(lapse)
 			runBalanceDeadline(t, fleet, job)
-			require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
+			require.EqualValues(t, 1000, grantExpired(t, w.alpha, grant))
 			checkLowActions(t, w, customer, 1)
 		})
 		t.Run("a-deduction-before-the-expiry-post-does-not-tell-an-unposted-balance", func(t *testing.T) {
@@ -168,12 +168,12 @@ func TestBalanceActions(t *testing.T) {
 		})
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(time.Hour)
-		customer, lot := fundForBalance(t, w, 1000, &lapse)
+		customer, grant := fundForBalance(t, w, 1000, &lapse)
 		fund(t, w.alpha, customer, "kept", 300)
 		conn.down.Store(true)
 		w.clock.advanceTo(lapse.Add(time.Minute))
 		require.False(t, runPass(t, fleet))
-		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
+		require.EqualValues(t, 1000, grantExpired(t, w.alpha, grant))
 		balance(t, w.alpha, customer, 300, 0, 300)
 	})
 	t.Run("OR-J25-S44/depletion-tells-the-host-and-the-customer-and-expiry-has-a-reason", func(t *testing.T) {
@@ -193,16 +193,16 @@ func TestBalanceActions(t *testing.T) {
 		balance(t, m.a.alpha, m.customer, 0, 0, 0)
 		requireDepletedNotice(t, m.a.world, m.customer, "")
 	})
-	t.Run("OR-J25-S50/a-lapsing-lot-with-a-running-charge-tells-the-host", func(t *testing.T) {
+	t.Run("OR-J25-S50/a-lapsing-grant-with-a-running-charge-tells-the-host", func(t *testing.T) {
 		w := newWorld(t, futureNoon)
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(100 * time.Second)
-		customer, lot := fundForBalance(t, w, 1000, &lapse)
+		customer, grant := fundForBalance(t, w, 1000, &lapse)
 		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 		require.NoError(t, err)
 		w.clock.advanceTo(lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))
-		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
+		require.EqualValues(t, 900, grantExpired(t, w.alpha, grant))
 		requireDepletedNotice(t, w, customer, "expired")
 	})
 	t.Run("OR-J25-S52/an-alert-is-told-once-a-crossing-and-re-arms-above-its-line-or-at-a-new-line", func(t *testing.T) {

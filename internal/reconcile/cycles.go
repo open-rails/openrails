@@ -16,7 +16,11 @@ import (
 
 // boundarySlack is how far apart two providers' day boundaries may fall and
 // still name the same instant.
-const boundarySlack = 24 * time.Hour
+// BoundarySlack is the tolerance around subscription start/end boundaries when
+// matching provider transactions.
+const BoundarySlack = 24 * time.Hour
+
+const boundarySlack = BoundarySlack
 
 // cycleOf is the subscription's billing cycle and whether it is calendar
 // months.
@@ -61,7 +65,10 @@ func cycleHours(ctx context.Context, database *db.DB, sub *models.Subscription) 
 // historyFloor is where a read of a schedule's whole record starts: the
 // earliest date NMI's Query API documentation names (its sample query's
 // start_date=20060913), which states no earlier bound.
-var historyFloor = time.Date(2006, time.September, 13, 0, 0, 0, 0, time.UTC)
+// HistoryFloor is the earliest timestamp bounded history scans read back to.
+var HistoryFloor = time.Date(2006, time.September, 13, 0, 0, 0, 0, time.UTC)
+
+var historyFloor = HistoryFloor
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

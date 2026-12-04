@@ -30,24 +30,24 @@ import (
 
 // A merchant's own units are bought with money at each pack's own rate, given
 // as plan allowances and gifts, and spent on usage and on products priced in
-// them; every lot keeps its units, what was paid and in what currency.
+// them; every grant keeps its units, what was paid and in what currency.
 func TestMerchantUnits(t *testing.T) {
 	t.Run("OR-J48-S01/packs-buy-units-at-their-own-rates", unitPacks)
 	t.Run("OR-J48-S02/the-same-units-bought-in-another-currency", unitPackInEUR)
 	t.Run("OR-J48-S03/a-plan-allowance-and-a-gift-give-units", unitAllowanceAndGift)
 	t.Run("OR-J48-S04/a-unit-priced-product-is-paid-from-the-balance", unitPricedProduct)
-	t.Run("OR-J48-S05/usage-priced-in-units-draws-lots-soonest-expiry-first", unitUsage)
+	t.Run("OR-J48-S05/usage-priced-in-units-draws-grants-soonest-expiry-first", unitUsage)
 	t.Run("OR-J48-S06/an-unspent-pack-expires-in-its-unit", unitExpiry)
-	t.Run("OR-J48-S07/a-refund-claws-back-its-lots-units-first", unitRefundByLot)
+	t.Run("OR-J48-S07/a-refund-claws-back-its-grants-units-first", unitRefundByGrant)
 	t.Run("OR-J48-S08/a-gate-decides-on-the-unit-balance-and-an-overrun-is-forgiven-usage", unitOverrun)
 	t.Run("OR-J48-S09/a-packs-reversals-take-what-they-took-as-they-settled", unitReversalsAsSettled)
 	t.Run("OR-J48-S10/a-period-whose-price-falls-takes-back-forgiveness-first", unitPriceFalls)
 	t.Run("OR-J48-S11/a-usage-sync-takes-usage-in-a-declared-unit-only", unitLeaseUsage)
 	t.Run("OR-J48-S12/the-first-balance-in-a-unit-takes-the-units-lock", unitFirstBalance)
-	t.Run("OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-per-currency", unitInvoiceRevenue)
+	t.Run("OR-J48-S13/a-unit-priced-invoices-revenue-is-its-grants-money-per-currency", unitInvoiceRevenue)
 	t.Run("OR-J48-S14/a-packs-chargeback-takes-its-spent-units-money-as-contra-and-the-line-keeps-its-revenue", unitPackChargeback)
 	t.Run("OR-J48-S15/a-line-paid-with-given-units-books-no-revenue", unitGiftInvoice)
-	t.Run("OR-J48-S16/a-unit-lines-revenue-is-its-spends-lot-money-and-a-packs-chargeback-takes-the-consumed-share-as-contra", unitLineReleases)
+	t.Run("OR-J48-S16/a-unit-lines-revenue-is-its-spends-grant-money-and-a-packs-chargeback-takes-the-consumed-share-as-contra", unitLineReleases)
 	t.Run("OR-J48-S17/a-packs-refund-at-the-provider-takes-its-spent-units-money-as-refunds", unitPackRefund)
 	t.Run("OR-J48-S18/a-packs-chargeback-takes-what-its-usage-and-lines-earned-as-contra", unitChargebackSplit)
 	t.Run("OR-J48-S19/a-chargeback-of-one-currencys-pack-is-contra-in-that-currency-alone", unitChargebackOneCurrency)
@@ -137,12 +137,12 @@ func unitBalance(t *testing.T, client *openrails.Client, customer billing.Custom
 	return b
 }
 
-// lots are the customer's lots in unit, oldest first.
-func lots(t *testing.T, client *openrails.Client, customer billing.CustomerID, unit catalog.Currency) []billing.CreditGrant {
+// grants are the customer's grants in unit, oldest first.
+func grants(t *testing.T, client *openrails.Client, customer billing.CustomerID, unit catalog.Currency) []billing.WalletGrant {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: unit})
+	page, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: unit})
 	require.NoError(t, err)
-	out := make([]billing.CreditGrant, 0, len(page.Items))
+	out := make([]billing.WalletGrant, 0, len(page.Items))
 	for i := len(page.Items) - 1; i >= 0; i-- {
 		out = append(out, page.Items[i])
 	}
@@ -152,22 +152,22 @@ func lots(t *testing.T, client *openrails.Client, customer billing.CustomerID, u
 type unitMove struct {
 	Type, Funding, Source, SourceID string
 	Amount                          int64
-	Lot, Invoice                    *uuid.UUID
+	Grant, Invoice                  *uuid.UUID
 }
 
 // unitMoves are the merchant's balance movements in unit, in posting order,
-// with the funding of the lot each names.
+// with the funding of the grant each names.
 func unitMoves(t *testing.T, a *authorityWorld, unit catalog.Currency) []unitMove {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT x.type, COALESCE(l.funding_source, ''), x.source, x.source_id, x.amount, x.lot_id, x.invoice_id FROM "+booksTable(a.world, "balance_transactions")+" x"+
-		" LEFT JOIN "+booksTable(a.world, "credit_lots")+" l ON l.merchant_id = x.merchant_id AND l.id = x.lot_id"+
+	rows, err := a.pool.Query(t.Context(), "SELECT x.type, COALESCE(l.funding_source, ''), x.source, x.source_id, x.amount, x.grant_id, x.invoice_id FROM "+booksTable(a.world, "wallet_transactions")+" x"+
+		" LEFT JOIN "+booksTable(a.world, "wallet_grants")+" l ON l.merchant_id = x.merchant_id AND l.id = x.grant_id"+
 		" WHERE x.merchant_id = $1 AND x.currency = $2 ORDER BY x.created_at, x.id", a.alpha.MerchantID().UUID(), string(unit))
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []unitMove
 	for rows.Next() {
 		var m unitMove
-		require.NoError(t, rows.Scan(&m.Type, &m.Funding, &m.Source, &m.SourceID, &m.Amount, &m.Lot, &m.Invoice))
+		require.NoError(t, rows.Scan(&m.Type, &m.Funding, &m.Source, &m.SourceID, &m.Amount, &m.Grant, &m.Invoice))
 		out = append(out, m)
 	}
 	require.NoError(t, rows.Err())
@@ -186,7 +186,7 @@ func unitMoved(t *testing.T, a *authorityWorld, unit catalog.Currency, typ strin
 	return n
 }
 
-// unitDeposited is what the merchant's lots in unit of each funding source
+// unitDeposited is what the merchant's grants in unit of each funding source
 // deposited.
 func unitDeposited(t *testing.T, a *authorityWorld, unit catalog.Currency) map[string]int64 {
 	t.Helper()
@@ -224,34 +224,34 @@ func unitPacks(t *testing.T) {
 	require.Zero(t, usd.BalanceAmount, "buying units credits no dollars")
 	require.Nil(t, usd.Unit)
 
-	goldLots := lots(t, a.alpha, s.alice, "GOLD")
-	require.Len(t, goldLots, 1)
-	require.EqualValues(t, 400, goldLots[0].Amount)
-	require.Equal(t, billing.CreditFundingPurchase, goldLots[0].FundingSource)
-	require.EqualValues(t, 20_000_000, *goldLots[0].PaidAmount)
-	require.Equal(t, catalog.Currency("USD"), *goldLots[0].PaidCurrency)
-	creditLots := lots(t, a.alpha, s.alice, "CREDITS")
-	require.Len(t, creditLots, 2)
-	require.EqualValues(t, 2000, creditLots[0].Amount)
-	require.EqualValues(t, 20_000_000, *creditLots[0].PaidAmount)
-	require.EqualValues(t, 5500, creditLots[1].Amount, "the $50 pack's bonus is part of its lot: its rate is $0.909 a credit")
-	require.EqualValues(t, 50_000_000, *creditLots[1].PaidAmount)
-	require.Equal(t, catalog.Currency("USD"), *creditLots[1].PaidCurrency)
+	goldGrants := grants(t, a.alpha, s.alice, "GOLD")
+	require.Len(t, goldGrants, 1)
+	require.EqualValues(t, 400, goldGrants[0].Amount)
+	require.Equal(t, billing.WalletFundingPurchase, goldGrants[0].FundingSource)
+	require.EqualValues(t, 20_000_000, *goldGrants[0].PaidAmount)
+	require.Equal(t, catalog.Currency("USD"), *goldGrants[0].PaidCurrency)
+	walletGrants := grants(t, a.alpha, s.alice, "CREDITS")
+	require.Len(t, walletGrants, 2)
+	require.EqualValues(t, 2000, walletGrants[0].Amount)
+	require.EqualValues(t, 20_000_000, *walletGrants[0].PaidAmount)
+	require.EqualValues(t, 5500, walletGrants[1].Amount, "the $50 pack's bonus is part of its grant: its rate is $0.909 a credit")
+	require.EqualValues(t, 50_000_000, *walletGrants[1].PaidAmount)
+	require.Equal(t, catalog.Currency("USD"), *walletGrants[1].PaidCurrency)
 
-	// Each lot is one deposit of all its units, bought: no bonus from
+	// Each grant is one deposit of all its units, bought: no bonus from
 	// promotional funding, no cash in the unit.
 	for unit, want := range map[catalog.Currency][]int64{"GOLD": {400}, "CREDITS": {2000, 5500}} {
 		var deposits []int64
 		for _, m := range unitMoves(t, a, unit) {
 			require.Equal(t, "deposit", m.Type, "%+v", m)
 			require.Equal(t, "purchase", m.Funding)
-			require.NotNil(t, m.Lot)
+			require.NotNil(t, m.Grant)
 			deposits = append(deposits, m.Amount)
 		}
 		require.Equal(t, want, deposits, unit)
 	}
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 7500}, balanceMoves(t, a.alpha, s.alice, "CREDITS"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 400}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 7500}, balanceMoves(t, a.alpha, s.alice, "CREDITS"))
 	require.EqualValues(t, 90_000_000, creditsSoldIn(t, a.alpha, window(a.world), "USD"), "packs of units are sold in dollars")
 	require.EqualValues(t, 90_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	require.EqualValues(t, 400, held(t, a.alpha, "customer_units", "GOLD", window(a.world)))
@@ -268,7 +268,7 @@ func unitPacks(t *testing.T) {
 	require.Equal(t, 2, units["CREDITS"].Scale)
 	status, raw = a.request(t, http.MethodGet, "/v1/me/balance/transactions?currency=CREDITS", a.aliceToken, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
-	var statement billing.ListPage[billing.BalanceTransaction]
+	var statement billing.ListPage[billing.WalletTransaction]
 	require.NoError(t, json.Unmarshal(raw, &statement))
 	require.Len(t, statement.Items, 2, "the statement lists each pack's deposit")
 
@@ -277,9 +277,9 @@ func unitPacks(t *testing.T) {
 	_, restored := archiveTarget(t, a.world)
 	_, err = importArchive(t.Context(), restored, bytes.NewReader(archive))
 	require.NoError(t, err)
-	moved, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), restored, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: s.alice})
+	moved, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), restored, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: s.alice})
 	require.NoError(t, err)
-	require.Len(t, moved.Items, 3, "every lot moves with what paid for it")
+	require.Len(t, moved.Items, 3, "every grant moves with what paid for it")
 }
 
 func unitPackInEUR(t *testing.T) {
@@ -298,12 +298,12 @@ func unitPackInEUR(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"usd", "eur"}, currencies)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 800, 0, 800)
-	goldLots := lots(t, a.alpha, s.alice, "GOLD")
-	require.Len(t, goldLots, 2, "one GOLD balance, whatever currency bought it")
-	require.Equal(t, catalog.Currency("USD"), *goldLots[0].PaidCurrency)
-	require.Equal(t, catalog.Currency("EUR"), *goldLots[1].PaidCurrency)
-	require.EqualValues(t, 18_000_000, *goldLots[1].PaidAmount)
-	require.EqualValues(t, 400, goldLots[1].Amount)
+	goldGrants := grants(t, a.alpha, s.alice, "GOLD")
+	require.Len(t, goldGrants, 2, "one GOLD balance, whatever currency bought it")
+	require.Equal(t, catalog.Currency("USD"), *goldGrants[0].PaidCurrency)
+	require.Equal(t, catalog.Currency("EUR"), *goldGrants[1].PaidCurrency)
+	require.EqualValues(t, 18_000_000, *goldGrants[1].PaidAmount)
+	require.EqualValues(t, 400, goldGrants[1].Amount)
 	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 18_000_000},
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: window(a.world)}), "currency", "credits_sold"),
 		"each pack is sold in the money it is priced in; a merchant's unit is never money")
@@ -341,29 +341,29 @@ func unitAllowanceAndGift(t *testing.T) {
 	}, 20*time.Second, 20*time.Millisecond)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
 
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 25, Source: "critical", SourceID: "goodwill",
-		FundingSource: billing.CreditGrantFundingPromotion}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 25, Source: "critical", SourceID: "goodwill",
+		FundingSource: billing.WalletGrantFundingPromotion}})
 	require.NoError(t, err)
 	require.Nil(t, gift[0].PaidAmount, "a gift is paid for by nobody")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 225, 0, 225)
 
-	goldLots := lots(t, a.alpha, s.alice, "GOLD")
-	require.Len(t, goldLots, 3)
-	for _, lot := range goldLots[:2] {
-		require.Equal(t, billing.CreditFundingRecurring, lot.FundingSource, "each paid cycle delivers its allowance")
-		require.EqualValues(t, 100, lot.Amount)
-		require.EqualValues(t, 10_000_000, *lot.PaidAmount)
-		require.Equal(t, catalog.Currency("USD"), *lot.PaidCurrency)
-		sameInstant(t, lot.StartsAt.AddDate(0, 0, 90), *lot.ExpiresAt)
+	goldGrants := grants(t, a.alpha, s.alice, "GOLD")
+	require.Len(t, goldGrants, 3)
+	for _, grant := range goldGrants[:2] {
+		require.Equal(t, billing.WalletFundingRecurring, grant.FundingSource, "each paid cycle delivers its allowance")
+		require.EqualValues(t, 100, grant.Amount)
+		require.EqualValues(t, 10_000_000, *grant.PaidAmount)
+		require.Equal(t, catalog.Currency("USD"), *grant.PaidCurrency)
+		sameInstant(t, grant.StartsAt.AddDate(0, 0, 90), *grant.ExpiresAt)
 	}
-	require.Equal(t, billing.CreditFundingPromotion, goldLots[2].FundingSource)
+	require.Equal(t, billing.WalletFundingPromotion, goldGrants[2].FundingSource)
 	moves := unitMoves(t, a, "GOLD")
 	require.Len(t, moves, 3)
 	require.Equal(t, "recurring", moves[0].Funding, "a bought allowance is sold")
 	require.Equal(t, "recurring", moves[1].Funding)
 	require.Equal(t, "promotion", moves[2].Funding, "a gift of units is given, not sold")
 	require.Equal(t, map[string]int64{"recurring": 200, "promotion": 25}, unitDeposited(t, a, "GOLD"))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 225}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 225}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
 }
 
 func unitPricedProduct(t *testing.T) {
@@ -413,7 +413,7 @@ func unitPricedProduct(t *testing.T) {
 	require.Equal(t, "order_line", spends[0].Source)
 	require.Equal(t, invoice.Lines[0].ID.UUID().String(), spends[0].SourceID, "and its line")
 	require.Equal(t, map[string]int64{"one_time_revenue": 2_500_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "50 GOLD of $20 for 400")
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400, billing.BalanceTransactionSpend: -50}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 400, billing.WalletTransactionSpend: -50}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
 
 	status, raw = s.spend(t, sword, "sword")
 	require.Equal(t, http.StatusOK, status, "a retry answers the invoice the balance paid: %s", raw)
@@ -502,7 +502,7 @@ func unitUsage(t *testing.T) {
 	require.NoError(t, err)
 
 	customer := billing.CustomerID(uuid.New())
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
 		{CustomerID: customer, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "lasting"},
 		{CustomerID: customer, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "soon", ExpiresAt: ptr(a.clock.Now().Add(60 * 24 * time.Hour))},
 		{CustomerID: customer, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "credits"},
@@ -528,14 +528,14 @@ func unitUsage(t *testing.T) {
 	unitBalance(t, a.alpha, customer, "CREDITS", 250, 250, 500)
 	// Admitted usage the units cannot cover is pending past them.
 	thin := billing.CustomerID(uuid.New())
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "thin"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "thin"}})
 	require.NoError(t, err)
 	over := admitImages(t, a, thin, "over", 2)
 	require.True(t, over.Allowed())
 	over.capture(t, imageUse(4))
 	unitBalance(t, a.alpha, thin, "GOLD", -6, 16, 10)
 
-	// The period's end posting takes the usage: the lot expiring soonest
+	// The period's end posting takes the usage: the grant expiring soonest
 	// pays. The clock first passes the gates' own.
 	fleet := quietFleet(t, a.world)
 	a.clock.Advance(time.Since(a.clock.Now()) + time.Second)
@@ -544,19 +544,19 @@ func unitUsage(t *testing.T) {
 	unitBalance(t, a.alpha, customer, "GOLD", 98, 0, 98)
 	unitBalance(t, a.alpha, customer, "CREDITS", 250, 0, 250)
 	drawn := map[int64]int64{}
-	for _, lot := range lots(t, a.alpha, customer, "GOLD") {
-		drawn[lot.Amount] = lot.SpentAmount
+	for _, grant := range grants(t, a.alpha, customer, "GOLD") {
+		drawn[grant.Amount] = grant.SpentAmount
 	}
-	require.Equal(t, map[int64]int64{100: 2, 10: 10}, drawn, "soonest expiry first, one spend per lot")
+	require.Equal(t, map[int64]int64{100: 2, 10: 10}, drawn, "soonest expiry first, one spend per grant")
 
 	// The overrun takes what the units hold and leaves nothing owed: a unit
 	// is never owed.
 	unitBalance(t, a.alpha, thin, "GOLD", 0, 0, 0)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 5, Source: "critical", SourceID: "after"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 5, Source: "critical", SourceID: "after"}})
 	require.NoError(t, err)
 	unitBalance(t, a.alpha, thin, "GOLD", 5, 0, 5)
 	var arrears int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "balance_transactions")+
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "wallet_transactions")+
 		" WHERE merchant_id = $1 AND owed <> 0 AND currency IN ('GOLD', 'CREDITS')", a.alpha.MerchantID().UUID()).Scan(&arrears))
 	require.Zero(t, arrears, "nothing is owed in a unit")
 	requireDenied(t, admitImages(t, a, thin, "beyond", 2), billing.DenyInsufficientBalance)
@@ -569,7 +569,7 @@ func unitOverrun(t *testing.T) {
 	})
 	a := s.a
 	imageMeter(t, a)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
 
 	// What a gate holds is taken from the unit balance it decides on: a
@@ -595,7 +595,7 @@ func unitOverrun(t *testing.T) {
 	require.True(t, phone.Allowed())
 
 	// The first request overruns its estimate: 5 images cost 20 and the
-	// second 8, against 20 in the lots. The period's end posting takes the
+	// second 8, against 20 in the grants. The period's end posting takes the
 	// 20 and forgives 8: nothing is owed in a unit.
 	used := a.clock.Now()
 	first.capture(t, imageUse(5))
@@ -613,15 +613,15 @@ func unitOverrun(t *testing.T) {
 	nextMonth(a.world)
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 1, Source: "critical", SourceID: "after"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 1, Source: "critical", SourceID: "after"}})
 	require.NoError(t, err)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	invoices := periodUsageInvoices(t, a.alpha, s.alice)
 	require.Len(t, invoices, 1)
-	require.Equal(t, [2]any{int64(20), billing.InvoicePaid}, [2]any{invoices[0].Total, invoices[0].Status}, "the invoice totals what the lots paid")
+	require.Equal(t, [2]any{int64(20), billing.InvoicePaid}, [2]any{invoices[0].Total, invoices[0].Status}, "the invoice totals what the grants paid")
 	require.Equal(t, [][]lineForgiveness{{{"images", 28, 8}}}, invoiceForgiveness(t, a, s.alice), "and its line what it forgave")
 	var owed int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "balance_transactions")+
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "wallet_transactions")+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'owed_accrual'", a.alpha.MerchantID().UUID(), s.alice.UUID()).Scan(&owed))
 	require.Zero(t, owed, "nothing is owed in a unit")
 
@@ -652,19 +652,19 @@ func unitExpiry(t *testing.T) {
 	s.buy(t, gold["usd"], 20_000_000, "buy-gold")
 	status, raw := s.spend(t, potion, "potion")
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
-	sameInstant(t, lot.StartsAt.AddDate(0, 0, 30), *lot.ExpiresAt)
+	grant := grants(t, a.alpha, s.alice, "GOLD")[0]
+	sameInstant(t, grant.StartsAt.AddDate(0, 0, 30), *grant.ExpiresAt)
 
-	a.clock.advanceTo(*lot.ExpiresAt)
+	a.clock.advanceTo(*grant.ExpiresAt)
 	status, raw = s.spend(t, potion, "potion-at-expiry")
-	require.Equal(t, http.StatusPaymentRequired, status, "a lapsed lot is never drawn: %s", raw)
+	require.Equal(t, http.StatusPaymentRequired, status, "a lapsed grant is never drawn: %s", raw)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	lot = lots(t, a.alpha, s.alice, "GOLD")[0]
-	require.Equal(t, billing.CreditGrantExpired, lot.State)
-	require.EqualValues(t, 350, lot.ExpiredAmount)
-	require.EqualValues(t, 50, lot.SpentAmount)
+	grant = grants(t, a.alpha, s.alice, "GOLD")[0]
+	require.Equal(t, billing.WalletGrantExpired, grant.State)
+	require.EqualValues(t, 350, grant.ExpiredAmount)
+	require.EqualValues(t, 50, grant.SpentAmount)
 	var expired []unitMove
 	for _, m := range unitMoves(t, a, "GOLD") {
 		if m.Type == "expire" {
@@ -673,29 +673,29 @@ func unitExpiry(t *testing.T) {
 	}
 	require.Len(t, expired, 1)
 	require.EqualValues(t, -350, expired[0].Amount, "what was left expires in the unit, once")
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400, billing.BalanceTransactionSpend: -50, billing.BalanceTransactionExpire: -350},
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 400, billing.WalletTransactionSpend: -50, billing.WalletTransactionExpire: -350},
 		balanceMoves(t, a.alpha, s.alice, "GOLD"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 2_500_000, "breakage_revenue": 17_500_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 		"the potion's 50 GOLD, and the 350 lapsed at the pack's rate")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
-	// Usage captured while a lot lived posts before it lapses: the lot pays
+	// Usage captured while a grant lived posts before it lapses: the grant pays
 	// it, and only what is left expires.
 	u, _ := unitPaymentWorld(t)
 	b := u.a
 	imageMeter(t, b)
 	lapsing := billing.CustomerID(uuid.New())
-	_, err := b.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: lapsing, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "lapsing",
+	_, err := b.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: lapsing, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "lapsing",
 		ExpiresAt: ptr(b.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 	captured := b.clock.Now()
 	useImages(t, b, lapsing, "before-lapse", 2)
 	b.clock.Advance(26 * time.Hour)
 	runRegistered(t, startFleet(t, b.world), "openrails.billing_pass", 1)
-	lot = lots(t, b.alpha, lapsing, "GOLD")[0]
-	require.Equal(t, billing.CreditGrantExpired, lot.State)
-	require.EqualValues(t, 8, lot.SpentAmount, "the lot pays the usage of its life")
-	require.EqualValues(t, 2, lot.ExpiredAmount)
+	grant = grants(t, b.alpha, lapsing, "GOLD")[0]
+	require.Equal(t, billing.WalletGrantExpired, grant.State)
+	require.EqualValues(t, 8, grant.SpentAmount, "the grant pays the usage of its life")
+	require.EqualValues(t, 2, grant.ExpiredAmount)
 	require.Equal(t, map[string]int64{"charged": 8}, usageByCharge(t, b, lapsing, captured), "nothing forgiven")
 }
 
@@ -743,7 +743,7 @@ func usageChargedBetween(t *testing.T, a *authorityWorld, customer billing.Custo
 	return out
 }
 
-func unitRefundByLot(t *testing.T) {
+func unitRefundByGrant(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
@@ -759,8 +759,8 @@ func unitRefundByLot(t *testing.T) {
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.EqualValues(t, -5_000_000, refund.Amount, "the refund is dollars")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
-	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
-	require.EqualValues(t, 200, lot.RemainingAmount, "a quarter of the price takes a quarter of the units, from those left")
+	grant := grants(t, a.alpha, s.alice, "GOLD")[0]
+	require.EqualValues(t, 200, grant.RemainingAmount, "a quarter of the price takes a quarter of the units, from those left")
 
 	// The other $15 is charged back. The 100 spent units stay spent.
 	var charge, intent string
@@ -778,11 +778,11 @@ func unitRefundByLot(t *testing.T) {
 	dispute := stripemock.Object{"id": "dp_gold", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	notice("evt_gold_dispute", "charge.dispute.created", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	lot = lots(t, a.alpha, s.alice, "GOLD")[0]
-	require.Zero(t, lot.RemainingAmount)
+	grant = grants(t, a.alpha, s.alice, "GOLD")[0]
+	require.Zero(t, grant.RemainingAmount)
 	sources := map[string]int64{}
 	for _, m := range unitMoves(t, a, "GOLD") {
-		if m.Lot != nil && *m.Lot == lot.ID.UUID() && m.Type != "deposit" && m.Type != "spend" {
+		if m.Grant != nil && *m.Grant == grant.ID.UUID() && m.Type != "deposit" && m.Type != "spend" {
 			sources[m.Source] -= m.Amount
 			require.Equal(t, "refund", m.Type, "a reversal withdraws its units")
 		}
@@ -797,14 +797,14 @@ func unitRefundByLot(t *testing.T) {
 	require.Equal(t, map[string]int64{"purchase": 400}, unitDeposited(t, a, "GOLD"))
 	require.ElementsMatch(t, []int64{5_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, payment))
 
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 		CustomerID: s.alice, Currency: "GOLD", Amount: 200, Source: "critical", SourceID: "compensation",
 	}})
 	require.NoError(t, err)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
 	notice("evt_gold_dispute_won_replay", "charge.dispute.closed", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 600, billing.BalanceTransactionSpend: -100, billing.BalanceTransactionRefund: -300},
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 600, billing.WalletTransactionSpend: -100, billing.WalletTransactionRefund: -300},
 		balanceMoves(t, a.alpha, s.alice, "GOLD"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 5_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the potion's $5; the won chargeback's contra came back")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
@@ -871,10 +871,10 @@ func unitReversalsAsSettled(t *testing.T) {
 		return err == nil && read.AmountRefunded == 30_000_000
 	}, 20*time.Second, 20*time.Millisecond, "R2's $15 and R1's")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
+	grant := grants(t, a.alpha, s.alice, "GOLD")[0]
 	var refunded int64
 	for _, m := range unitMoves(t, a, "GOLD") {
-		if m.Lot == nil || *m.Lot != lot.ID.UUID() {
+		if m.Grant == nil || *m.Grant != grant.ID.UUID() {
 			continue
 		}
 		require.NotEqual(t, "consumed_credit", m.Source, "none of it consumed")
@@ -891,7 +891,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	require.ElementsMatch(t, []int64{15_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, payment))
 	require.EqualValues(t, 400, unitMoved(t, a, "GOLD", "refund"))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400, billing.BalanceTransactionRefund: -400}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 400, billing.WalletTransactionRefund: -400}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 30_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 		"R1 took the pack's last $5 and $10 of the toolkit")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
@@ -921,7 +921,7 @@ func unitPriceFalls(t *testing.T) {
 	require.NoError(t, err)
 	grant := func(id string, amount int64) {
 		t.Helper()
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: amount, Source: "critical", SourceID: id}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: amount, Source: "critical", SourceID: id}})
 		require.NoError(t, err)
 	}
 	grant("ten", 10)
@@ -952,7 +952,7 @@ func unitPriceFalls(t *testing.T) {
 	}
 	// The next period's invoice credits the 14 the period's invoice took
 	// beyond its price: the 10 forgiven are taken back first, and only the 4
-	// the lots paid beyond it comes back.
+	// the grants paid beyond it comes back.
 	require.Equal(t, []int64{10, -4}, totals(), "the fall is credited on the invoice that takes it")
 	require.Equal(t, [][]lineForgiveness{{{"images", 20, 10}}, {{"images", -14, -10}}}, invoiceForgiveness(t, a, s.alice),
 		"the falling line takes back what its period forgave")
@@ -968,7 +968,7 @@ func unitLeaseUsage(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
 	imageMeter(t, a)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
 	item := billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
 		Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "gate"}
@@ -994,13 +994,13 @@ func unitFirstBalance(t *testing.T) {
 	give := func(id string) chan error {
 		done := make(chan error, 1)
 		go func() {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: id}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: id}})
 			done <- err
 		}()
 		return done
 	}
 	// Alice is a customer already.
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "dollar"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "dollar"}})
 	require.NoError(t, err)
 	// A settings change removing GOLD holds the units lock: the gift that
 	// opens the first GOLD balance waits for it, before it locks alice, so
@@ -1026,11 +1026,11 @@ func unitFirstBalance(t *testing.T) {
 		t.Fatal("the gift did not finish once the lock was free")
 	}
 	var scale int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "credit_lots"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
 		a.alpha.MerchantID().UUID()).Scan(&scale))
-	require.Zero(t, scale, "the lot records GOLD at the scale it was declared")
+	require.Zero(t, scale, "the grant records GOLD at the scale it was declared")
 
-	// Once GOLD has a lot, a gift takes no lock.
+	// Once GOLD has a grant, a gift takes no lock.
 	hold()
 	select {
 	case err := <-give("second"):
@@ -1095,7 +1095,7 @@ func unitInvoiceRevenue(t *testing.T) {
 	}
 
 	// 600 GOLD: the 400 bought for $20, then 200 of the 400 bought for €18.
-	// The statue earns, in each currency, the money its lots released, at
+	// The statue earns, in each currency, the money its grants released, at
 	// once.
 	bought := invoice(statue, "statue")
 	statueRevenue := func() map[string]int64 {
@@ -1106,7 +1106,7 @@ func unitInvoiceRevenue(t *testing.T) {
 	reapplyInvoice(t, a, bought.ID)
 	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
 
-	// A 30-day pass of 100 GOLD is €4.50 of the euro lot, recognised over
+	// A 30-day pass of 100 GOLD is €4.50 of the euro grant, recognised over
 	// its 30 days.
 	invoice(pass.ID, "pass")
 	require.Positive(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "recognised as the pass runs")
@@ -1116,16 +1116,16 @@ func unitInvoiceRevenue(t *testing.T) {
 	require.Zero(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "all of it once the pass ends")
 	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 13_500_000}, revenueIn(t, a.alpha, window(a.world), "EUR"), "the statue's €9 and the pass's €4.50")
-	require.EqualValues(t, 4_500_000, held(t, a.alpha, "deferred_revenue_credit", "EUR", window(a.world)), "100 GOLD left of the euro lot")
+	require.EqualValues(t, 4_500_000, held(t, a.alpha, "deferred_revenue_credit", "EUR", window(a.world)), "100 GOLD left of the euro grant")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
-	// The lots, their movements and the lines' service move with a billing
+	// The grants, their movements and the lines' service move with a billing
 	// archive.
 	archive := archiveBytes(t, a.alpha)
 	_, restored := archiveTarget(t, a.world)
 	_, err = importArchive(t.Context(), restored, bytes.NewReader(archive))
 	require.NoError(t, err)
-	moved, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), restored, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: s.alice, Currency: "GOLD"})
+	moved, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), restored, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: s.alice, Currency: "GOLD"})
 	require.NoError(t, err)
 	require.Len(t, moved.Items, 2)
 }
@@ -1181,8 +1181,8 @@ func unitPackChargeback(t *testing.T) {
 	require.Positive(t, held(t, a.alpha, "deferred_revenue", "USD", window(a.world)))
 
 	// Halfway through, a $15 chargeback of the pack: the 200 GOLD left are
-	// $10 of it, returned out of the lot's deferral; the other $5 is what the
-	// lot's spent units earned, taken as chargebacks. The pass keeps its $10.
+	// $10 of it, returned out of the grant's deferral; the other $5 is what the
+	// grant's spent units earned, taken as chargebacks. The pass keeps its $10.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
 	dispute := stripemock.Object{"id": "dp_pass", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
@@ -1215,7 +1215,7 @@ func unitPackRefund(t *testing.T) {
 	unitPass(t, s, 200)
 
 	// Halfway through, $15 is refunded at Stripe's dashboard: it takes the
-	// 200 GOLD left and $5 of what the lot's spent units earned, as a refund.
+	// 200 GOLD left and $5 of what the grant's spent units earned, as a refund.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_pass_refund", "refund.created", stripemock.Object{"id": "re_pass", "object": "refund", "amount": int64(1500), "currency": "usd",
@@ -1245,8 +1245,8 @@ func unitChargebackSplit(t *testing.T) {
 	unitPass(t, s, 200)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
 
-	// The whole $20 charged back: $5 for the 100 GOLD left, out of the lot's
-	// deferral, and $15 for what the lot spent, contra at the chargeback: the
+	// The whole $20 charged back: $5 for the 100 GOLD left, out of the grant's
+	// deferral, and $15 for what the grant spent, contra at the chargeback: the
 	// images' $5 and the pass's $10 alike.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
@@ -1285,7 +1285,7 @@ func unitChargebackOneCurrency(t *testing.T) {
 	stripeEvent(t, a, "evt_euro_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_euro", "object": "dispute", "amount": 1800, "currency": "eur",
 		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the dollar lot's money stands")
+	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the dollar grant's money stands")
 	require.Equal(t, map[string]int64{"one_time_revenue": 9_000_000, "chargebacks": -9_000_000}, revenueIn(t, a.alpha, window(a.world), "EUR"))
 }
 
@@ -1293,7 +1293,7 @@ func unitGiftInvoice(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 100, "GOLD", "statue:owned")
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "gift"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "gift"}})
 	require.NoError(t, err)
 	status, raw := s.spend(t, statue, "statue")
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1317,7 +1317,7 @@ func unitLineReleases(t *testing.T) {
 	require.EqualValues(t, 15_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
 	// A $16 chargeback of the pack withdraws the 300 GOLD left, $15 out of
-	// the lot's deferral; the other $1 is the statue's money, contra at the
+	// the grant's deferral; the other $1 is the statue's money, contra at the
 	// chargeback. The statue's own revenue stands.
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_statue_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_statue", "object": "dispute", "amount": 1600, "currency": "usd",

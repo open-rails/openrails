@@ -61,13 +61,13 @@ type Family string
 
 const (
 	FamPayments       Family = "payments"        // flow over billing.payments (occurred_at)
-	FamGrants         Family = "grants"          // flow over credit-purchase grant lots (created_at)
+	FamGrants         Family = "grants"          // flow over credit-purchase wallet grants (created_at)
 	FamUsage          Family = "usage"           // flow over the event store's usage history (day)
 	FamUsageCharged   Family = "usage_charged"   // flow over usage history, one row per charge (day)
 	FamSubsSnapshot   Family = "subs_snapshot"   // interval reconstruction over subscriptions
 	FamEntitlSnapshot Family = "entitl_snapshot" // interval reconstruction over product access and product keys
 	FamRevenue        Family = "revenue"         // recognised revenue, folded in Go from the billing record (revenue.go)
-	FamCreditsSold    Family = "credits_sold"    // flow over credit_lots (created_at): what paid lots cost
+	FamCreditsSold    Family = "credits_sold"    // flow over wallet_grants (created_at): what paid grants cost
 	FamBalances       Family = "balances"        // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
 	FamRunoff         Family = "runoff"          // what paid lines will still recognise, folded in Go (revenue.go)
 	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
@@ -264,7 +264,7 @@ var Dimensions = []Dimension{
 	{Name: "currency", Description: "currency code; added implicitly when a money measure is grouped without a single-currency filter"},
 	{Name: "rail", Description: "payment rail: nmi, ccbill, stripe or solana"},
 	{Name: "psp", Description: "the PSP's id (psp_…), empty when none"},
-	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its lot's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only)", Values: accountValues},
+	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its grant's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only)", Values: accountValues},
 	{Name: "product_id", Description: "product id (prod_<uuid>, the catalog's spelling)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseProductID(s) })},
 	{Name: "product_group", Description: "what a customer holds as one product: a tier group, whose tiers are one product (tier_group:<name>), else the product (prod_<uuid>)"},
 	{Name: "price_id", Description: "immutable price id (product:price:v1)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParsePriceID(s) })},
@@ -762,7 +762,7 @@ var families = map[Family]familySpec{
 	},
 	FamGrants: {
 		Kind:     "flow",
-		From:     `billing.credit_lots g`,
+		From:     `billing.wallet_grants g`,
 		TimeExpr: `g.created_at`,
 		DimExprs: map[string]string{
 			"currency":   `g.unit`,
@@ -831,11 +831,11 @@ var families = map[Family]familySpec{
 		Kind:      "revenue",
 		DimValues: map[string][]string{"account": incomeAccounts},
 	},
-	// What a paid credit lot cost (or an import declared it paid), as it was
+	// What a paid wallet grant cost (or an import declared it paid), as it was
 	// made.
 	FamCreditsSold: {
 		Kind:      "flow",
-		From:      `billing.credit_lots cl`,
+		From:      `billing.wallet_grants cl`,
 		TimeExpr:  `cl.created_at`,
 		BaseWhere: `cl.paid_amount IS NOT NULL`,
 		DimExprs: map[string]string{
@@ -1642,8 +1642,8 @@ var declared = []Measure{
 		Formula:     "rebills(recovered) / rebills(recovered, lost with first_outcome declined, refused, error or missed)",
 		Dims:        cycleDims},
 	{Name: "credits_sold", Class: ClassAdditive, Family: FamCreditsSold, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "money paid for prepaid credit lots (cash in, in the currency paid), deferred until spent or lapsed; NOT recognized revenue until then",
-		Formula:     "SUM(paid_amount) of paid credit lots, as each was made",
+		Description: "money paid for prepaid wallet grants (cash in, in the currency paid), deferred until spent or lapsed; NOT recognized revenue until then",
+		Formula:     "SUM(paid_amount) of paid wallet grants, as each was made",
 		Expr:        `COALESCE(SUM(cl.paid_amount), 0)::bigint`,
 		Dims:        creditsSoldDims},
 	{Name: "credit_topups", Class: ClassAdditive, Family: FamGrants, Unit: "count", Internal: true,
@@ -1651,7 +1651,7 @@ var declared = []Measure{
 		Dims: creditDims},
 	{Name: "repeat_topups", Class: ClassAdditive, Family: FamGrants, Unit: "count", Internal: true,
 		Expr: `COALESCE(SUM(CASE WHEN EXISTS (
-			SELECT 1 FROM billing.credit_lots g2
+			SELECT 1 FROM billing.wallet_grants g2
 			WHERE g2.merchant_id = g.merchant_id AND g2.customer_id = g.customer_id
 			  AND g2.funding_source IN ('purchase', 'recurring')
 			  AND g2.created_at < g.created_at
@@ -1662,7 +1662,7 @@ var declared = []Measure{
 		Formula:     "repeat top-ups / all top-ups",
 		Dims:        []string{"currency", "product_id"}},
 	{Name: "usage_charged", Class: ClassAdditive, Family: FamUsageCharged, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "priced usage from usage history, by charge: charged (the price intake took less volume-tier discounts, and failed usage charged) or forgiven (failed usage the customer's grace absorbed, or usage in a merchant's unit its lots could not take when it posted, moved out of charged); cash-in is credits_sold",
+		Description: "priced usage from usage history, by charge: charged (the price intake took less volume-tier discounts, and failed usage charged) or forgiven (failed usage the customer's grace absorbed, or usage in a merchant's unit its grants could not take when it posted, moved out of charged); cash-in is credits_sold",
 		Formula:     "SUM(charged amount) + SUM(forgiven amount) of usage history",
 		Agg:         sum(`uc.amount`, ""),
 		Dims:        with(usageDims, "charge")},
@@ -1678,16 +1678,16 @@ var declared = []Measure{
 		Dims:        []string{"currency", "rate_card"}},
 	// --- revenue on the accrual basis, and balances, computed on read ----------------
 	{Name: "recognized_revenue", Class: ClassAdditive, Family: FamRevenue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "revenue on the accrual basis, signed by account: subscription, one-time, usage and breakage revenue add; refunds, chargebacks and revenue adjustments subtract; the total is net revenue. A paid line's service earns its money as each accounting month ends, at each change to its money and at its end; usage as it accrues; credit as it is spent or lapses, at its lot's rate. cash is the cash basis",
-		Formula:     "SUM(recognitions of paid lines, credit lots and usage owed dated in the range)",
+		Description: "revenue on the accrual basis, signed by account: subscription, one-time, usage and breakage revenue add; refunds, chargebacks and revenue adjustments subtract; the total is net revenue. A paid line's service earns its money as each accounting month ends, at each change to its money and at its end; usage as it accrues; credit as it is spent or lapses, at its grant's rate. cash is the cash basis",
+		Formula:     "SUM(recognitions of paid lines, wallet grants and usage owed dated in the range)",
 		Dims:        []string{"currency", "account", "product_id"}},
 	{Name: "scheduled_revenue", Class: ClassAdditive, Family: FamRunoff, Money: true, Unit: UnitMoney, Direction: Neutral,
 		Description: "what paid lines will still recognise, dated as each recognition will be (a month's on its last instant, the rest at the service's end), if nothing reverses it: the forward waterfall of balance's deferred_revenue, read with range.next. Prepaid credit has none: it is recognised as it is spent",
 		Formula:     "SUM(recognitions still to come of paid lines)",
 		Dims:        []string{"currency", "account", "product_id"}},
 	{Name: "balance", Class: ClassSnapshot, Family: FamBalances, Money: true, Unit: UnitMoney, Direction: Neutral, Per: "account",
-		Description: "a balance at t, by account: deferred_revenue (paid service not yet delivered), deferred_revenue_credit (prepaid credit, in money at each lot's rate), usage_receivable (usage owed) and customer_units (credit held, per unit at face); group or filter it by account",
-		Formula:     "deferred_revenue: paid lines' money less what they recognised by t; deferred_revenue_credit: open lots' remaining units at their rate; usage_receivable and customer_units: the balances less what moved from t",
+		Description: "a balance at t, by account: deferred_revenue (paid service not yet delivered), deferred_revenue_credit (prepaid credit, in money at each grant's rate), usage_receivable (usage owed) and customer_units (credit held, per unit at face); group or filter it by account",
+		Formula:     "deferred_revenue: paid lines' money less what they recognised by t; deferred_revenue_credit: open grants' remaining units at their rate; usage_receivable and customer_units: the balances less what moved from t",
 		Dims:        []string{"currency", "account"}},
 	{Name: "customers_at_depletion_risk", Class: ClassSnapshot, Family: FamDepletion, Unit: "count", Direction: DownIsGood,
 		Description: "customers whose prepaid balance at t covers <= 7 days of their trailing-7d burn (in any currency)",
@@ -1748,7 +1748,7 @@ var Deferred = []string{
 // Caveats are documented limitations surfaced verbatim in /schema.
 var Caveats = []string{
 	"money is gross of processor fees on every rail: OpenRails records no fees",
-	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, credit lots and their balance transactions; a past month reads the same once later activity lands. A balance movement is dated when it happened, usage owed as it accrued",
+	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, wallet grants and their wallet transactions; a past month reads the same once later activity lands. A balance movement is dated when it happened, usage owed as it accrued",
 	"money never sums across currencies; when a money measure is grouped without a single-currency filter, 'currency' is added as an implicit group-by dimension",
 	"cash is signed: refunds and chargebacks are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",

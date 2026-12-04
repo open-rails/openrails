@@ -16,7 +16,7 @@ type MoneyBalance struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	CustomerID uuid.UUID `json:"customer_id"`
 	Currency   string    `json:"currency"`
-	// Balance is what the customer's live and lapsed-unposted lots hold.
+	// Balance is what the customer's live and lapsed-unposted grants hold.
 	Balance int64 `json:"balance"`
 	// Pending is usage not yet posted, at its provisional prices.
 	Pending int64 `json:"pending"`

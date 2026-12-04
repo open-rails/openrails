@@ -42,17 +42,17 @@ func GetMe(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// ListMyBalanceTransactions lists the customer's own ledger in one currency.
-func ListMyBalanceTransactions(r *httprequest.Request) {
+// ListMyWalletTransactions lists the customer's own ledger in one currency.
+func ListMyWalletTransactions(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
-	var query MyBalanceTransactionListQuery
+	var query MyWalletTransactionListQuery
 	if !bindList(r, &query, &query.PageRequest) {
 		return
 	}
-	listBalanceTransactions(r, customer, billing.BalanceTransactionListParams{PageRequest: query.PageRequest, Currency: catalog.Currency(query.Currency)})
+	listWalletTransactions(r, customer, billing.WalletTransactionListParams{PageRequest: query.PageRequest, Currency: catalog.Currency(query.Currency)})
 }
 
 // SetMyLowBalanceLine sets the customer's own low-balance line in one
