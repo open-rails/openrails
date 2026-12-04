@@ -39,13 +39,14 @@ type viewPending struct {
 
 	mu       sync.Mutex
 	accounts map[pendingKey]*pendingEntry
-	// reading are the accounts a read is in flight for, and the add each
-	// started after; adds are what committed meanwhile.
-	reading  map[pendingKey]uint64
+	// reading counts the reads in flight of each account; adds are what
+	// committed meanwhile, numbered so a read applies those after it began.
+	reading  map[pendingKey]int
 	adds     map[pendingKey][]pendingAdd
 	seq      uint64
 	versions priceVersions
 	running  bool
+	closed   bool
 }
 
 type pendingKey struct {
@@ -67,7 +68,7 @@ type pendingAdd struct {
 }
 
 func newViewPending(root *MoneyService) *viewPending {
-	return &viewPending{root: root, accounts: map[pendingKey]*pendingEntry{}, reading: map[pendingKey]uint64{},
+	return &viewPending{root: root, accounts: map[pendingKey]*pendingEntry{}, reading: map[pendingKey]int{},
 		adds: map[pendingKey][]pendingAdd{}, versions: priceVersions{}}
 }
 
@@ -101,7 +102,7 @@ func (s *MoneyService) viewPendingUsage(ctx context.Context, q *gen.Queries, mer
 				usages[c] = vp.install(pendingKey{merchantID, c, currency}, u, seq, now, now).clone()
 			}
 		}
-		vp.stopReading(merchantID, currency, cold, seq)
+		vp.stopReading(merchantID, currency, cold)
 		vp.mu.Unlock()
 		if err != nil {
 			return nil, err
@@ -122,21 +123,18 @@ func (s *MoneyService) viewPendingUsage(ctx context.Context, q *gen.Queries, mer
 }
 
 // startReading marks a read of customers' accounts in flight: the adds
-// after it apply to what it reads.
+// after the number it answers apply to what it reads.
 func (vp *viewPending) startReading(merchantID uuid.UUID, currency string, customers []uuid.UUID) uint64 {
 	for _, c := range customers {
-		k := pendingKey{merchantID, c, currency}
-		if _, ok := vp.reading[k]; !ok {
-			vp.reading[k] = vp.seq
-		}
+		vp.reading[pendingKey{merchantID, c, currency}]++
 	}
 	return vp.seq
 }
 
-func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, customers []uuid.UUID, seq uint64) {
+func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, customers []uuid.UUID) {
 	for _, c := range customers {
 		k := pendingKey{merchantID, c, currency}
-		if vp.reading[k] == seq {
+		if vp.reading[k]--; vp.reading[k] <= 0 {
 			delete(vp.reading, k)
 			delete(vp.adds, k)
 		}
@@ -232,7 +230,7 @@ func (vp *viewPending) load(ctx context.Context, q *gen.Queries, merchantID uuid
 func (vp *viewPending) start() {
 	vp.mu.Lock()
 	defer vp.mu.Unlock()
-	if vp.running || len(vp.accounts) == 0 {
+	if vp.running || vp.closed || len(vp.accounts) == 0 {
 		return
 	}
 	vp.running = true
@@ -256,7 +254,7 @@ func (vp *viewPending) run() {
 				due[g] = append(due[g], k.customer)
 			}
 		}
-		if len(vp.accounts) == 0 {
+		if len(vp.accounts) == 0 || vp.closed {
 			vp.running = false
 			vp.mu.Unlock()
 			return
@@ -287,10 +285,19 @@ func (vp *viewPending) refresh(merchantID uuid.UUID, currency string, customers 
 			}
 		}
 	}
-	vp.stopReading(merchantID, currency, customers, seq)
+	vp.stopReading(merchantID, currency, customers)
 	vp.mu.Unlock()
 	if err != nil && s.db != nil && s.db.Log != nil {
 		s.db.Log.WarnContext(ctx, "views' pending usage: a background read failed; views keep what they knew", "merchant_id", merchantID, logx.Err(err))
+	}
+}
+
+// CloseViews ends the replica's background reads of views' pending usage.
+func (s *MoneyService) CloseViews() {
+	if vp := s.views; vp != nil {
+		vp.mu.Lock()
+		vp.closed = true
+		vp.mu.Unlock()
 	}
 }
 
