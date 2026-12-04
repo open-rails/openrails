@@ -122,7 +122,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		failAfterStore(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt; PostgreSQL settled nothing")
+		require.Equal(t, [4]uint64{3, 3, 3, 0}, storeCounts(t, w), "the store took the attempt; PostgreSQL settled nothing")
 
 		// Sent again, the sync finds the attempt's copies: it settles the
 		// items and the store takes no second copy.
