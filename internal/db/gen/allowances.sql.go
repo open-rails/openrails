@@ -205,6 +205,41 @@ func (q *Queries) ListAllowanceBalances(ctx context.Context, arg ListAllowanceBa
 	return items, nil
 }
 
+const listAllowanceFoldMerchants = `-- name: ListAllowanceFoldMerchants :many
+SELECT m.id, m.allowances_folded_through
+FROM billing.merchants m
+WHERE m.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM billing.catalog_allowances a WHERE a.merchant_id = m.id AND a.meter_key IS NOT NULL)
+ORDER BY m.id
+`
+
+type ListAllowanceFoldMerchantsRow struct {
+	ID                      uuid.UUID
+	AllowancesFoldedThrough *time.Time
+}
+
+// Merchants declaring an allowance on a named meter, with where the fold
+// job read their ended windows through.
+func (q *Queries) ListAllowanceFoldMerchants(ctx context.Context) ([]ListAllowanceFoldMerchantsRow, error) {
+	rows, err := q.db.Query(ctx, listAllowanceFoldMerchants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllowanceFoldMerchantsRow
+	for rows.Next() {
+		var i ListAllowanceFoldMerchantsRow
+		if err := rows.Scan(&i.ID, &i.AllowancesFoldedThrough); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConsumedByKey = `-- name: ListConsumedByKey :many
 SELECT id, meter_key, units, created_at
 FROM billing.allowance_log
@@ -252,33 +287,6 @@ func (q *Queries) ListConsumedByKey(ctx context.Context, arg ListConsumedByKeyPa
 	return items, nil
 }
 
-const listMerchantsWithMeterAllowances = `-- name: ListMerchantsWithMeterAllowances :many
-SELECT DISTINCT merchant_id FROM billing.catalog_allowances
-WHERE meter_key IS NOT NULL
-ORDER BY merchant_id
-`
-
-// Merchants declaring an allowance on a named meter: the fold job's.
-func (q *Queries) ListMerchantsWithMeterAllowances(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listMerchantsWithMeterAllowances)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
-			return nil, err
-		}
-		items = append(items, merchant_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const saveAllowanceBalances = `-- name: SaveAllowanceBalances :exec
 INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at)
 SELECT $1::uuid, x.customer_id, x.meter_key, x.allowance_key, x.remaining, x.issue_after_reset_amount, x.window_starts_at,
@@ -314,5 +322,21 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 		arg.WindowStartsAts,
 		arg.WindowEndsAts,
 	)
+	return err
+}
+
+const setAllowancesFoldedThrough = `-- name: SetAllowancesFoldedThrough :exec
+UPDATE billing.merchants SET allowances_folded_through = $1::timestamptz
+WHERE id = $2::uuid
+  AND (allowances_folded_through IS NULL OR allowances_folded_through < $1::timestamptz)
+`
+
+type SetAllowancesFoldedThroughParams struct {
+	FoldedThrough time.Time
+	MerchantID    uuid.UUID
+}
+
+func (q *Queries) SetAllowancesFoldedThrough(ctx context.Context, arg SetAllowancesFoldedThroughParams) error {
+	_, err := q.db.Exec(ctx, setAllowancesFoldedThrough, arg.FoldedThrough, arg.MerchantID)
 	return err
 }

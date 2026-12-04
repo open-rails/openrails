@@ -82,9 +82,11 @@ type UsageStore interface {
 }
 
 // LoadUses reads the customers' unfolded allowance usage from store, by
-// customer and meter, in one read: each from the earliest of its stored
-// grants' windows when it has one on every meter of meters, else as far back
-// as the store keeps it. A nil store has none.
+// customer and meter, in one read: the rows of windows ending after the
+// earliest of a customer's stored grants' windows when it has one on every
+// meter of meters, else of every window the store still keeps (it keeps a
+// window's rows eventstore.AllowanceRowsKept past its end). Settle drops what
+// a grant has folded. A nil store has none.
 func LoadUses(ctx context.Context, store UsageStore, stored map[uuid.UUID]map[string]Stored, customers []uuid.UUID, meters []string, now time.Time) (map[uuid.UUID]map[string][]Use, error) {
 	out := make(map[uuid.UUID]map[string][]Use, len(customers))
 	floors := make(map[billing.CustomerID]time.Time, len(customers))
@@ -538,7 +540,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	window, used := s.Window, s.Used
 	if opened(applied) {
 		width := time.Duration(applied.UsagePeriod.WindowSeconds) * time.Second
-		window, used = span(BucketAt(applied.UsagePeriod.WindowSeconds, c.Now).StartsAt, width), 0
+		window, used = span(useBucket(applied, c.Now), width), 0
 		for _, u := range c.Uses[applied.Meter] {
 			if !u.Start.Before(window.StartsAt) {
 				used = addSat(used, u.Units)

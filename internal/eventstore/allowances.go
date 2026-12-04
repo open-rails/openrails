@@ -29,9 +29,9 @@ const AllowanceRowsKept = 40 * 24 * time.Hour
 // named four times in its raw tail's query, with its floor.
 const allowanceChunk = 400
 
-// AllowanceUsage are the customers' allowance rows of windows that start at
-// or after each one's floor, and of every window without an end: what their
-// grants have not folded.
+// AllowanceUsage are the customers' allowance rows of windows that end after
+// each one's floor, and of every window without an end: a superset of what
+// their grants have not folded, which the reader narrows.
 func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerID]time.Time) ([]LimitRow, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
@@ -51,7 +51,7 @@ func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerI
 			micros[i] = "toInt64(" + strconv.FormatInt(floors[c].UTC().UnixMicro(), 10) + ")"
 		}
 		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
-		filter := fmt.Sprintf("%s AND startsWith(limit_key, %s) AND (window_ends_at IS NULL OR toUnixTimestamp64Micro(window_starts_at) >= transform(toString(customer_id), [%s], [%s], toInt64(0)))",
+		filter := fmt.Sprintf("%s AND startsWith(limit_key, %s) AND (window_ends_at IS NULL OR toUnixTimestamp64Micro(window_ends_at) > transform(toString(customer_id), [%s], [%s], toInt64(0)))",
 			who, stringLiteral(AllowancePrefix), strings.Join(ids, ", "), strings.Join(micros, ", "))
 		rows, err := s.limitRows(ctx, who, filter)
 		if err != nil {

@@ -20,11 +20,19 @@ ON CONFLICT (merchant_id, customer_id, meter_key) DO UPDATE SET
     allowance_key = EXCLUDED.allowance_key, remaining = EXCLUDED.remaining, issue_after_reset_amount = EXCLUDED.issue_after_reset_amount,
     window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now();
 
--- Merchants declaring an allowance on a named meter: the fold job's.
--- name: ListMerchantsWithMeterAllowances :many
-SELECT DISTINCT merchant_id FROM billing.catalog_allowances
-WHERE meter_key IS NOT NULL
-ORDER BY merchant_id;
+-- Merchants declaring an allowance on a named meter, with where the fold
+-- job read their ended windows through.
+-- name: ListAllowanceFoldMerchants :many
+SELECT m.id, m.allowances_folded_through
+FROM billing.merchants m
+WHERE m.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM billing.catalog_allowances a WHERE a.merchant_id = m.id AND a.meter_key IS NOT NULL)
+ORDER BY m.id;
+
+-- name: SetAllowancesFoldedThrough :exec
+UPDATE billing.merchants SET allowances_folded_through = sqlc.arg(folded_through)::timestamptz
+WHERE id = sqlc.arg(merchant_id)::uuid
+  AND (allowances_folded_through IS NULL OR allowances_folded_through < sqlc.arg(folded_through)::timestamptz);
 
 -- name: InsertAllowanceLog :exec
 INSERT INTO billing.allowance_log (merchant_id, id, customer_id, meter_key, type, allowance_key, units, idempotency_key, source_id, created_at)

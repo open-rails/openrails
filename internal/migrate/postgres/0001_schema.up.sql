@@ -94,6 +94,7 @@ CREATE TABLE billing.merchants (
     manifest_bound_at timestamptz,
     cancel_window_started_at timestamptz,
     cancels_in_window integer NOT NULL DEFAULT 0 CHECK (cancels_in_window >= 0),
+    allowances_folded_through timestamptz,
     PRIMARY KEY (id),
     CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
 );
@@ -111,6 +112,7 @@ COMMENT ON COLUMN billing.merchants.destructive_armed IS 'Destructive convergenc
 COMMENT ON COLUMN billing.merchants.catalog_source IS 'The catalog''s one writer: file (catalog documents apply, the dashboard''s catalog writes are refused) or dashboard (the reverse).';
 COMMENT ON COLUMN billing.merchants.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
 COMMENT ON COLUMN billing.merchants.cancel_window_started_at IS 'When the hour began that the merchant''s convergence cancellations are counted in; NULL before its first.';
+COMMENT ON COLUMN billing.merchants.allowances_folded_through IS 'Where the allowance fold job read ended allowance windows through: its next pass reads those that ended since. NULL before its first pass.';
 COMMENT ON COLUMN billing.merchants.cancels_in_window IS 'The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant''s book applies none.';
 
 CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (permission_group_id)

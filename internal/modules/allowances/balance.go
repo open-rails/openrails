@@ -74,14 +74,25 @@ func LimitKey(d Definition) string { return eventstore.AllowancePrefix + d.Meter
 
 // Stamp is where usage admitted at at counts toward d in the event store:
 // its usage period's window, or for a window its first use opens the bucket
-// at falls in, ending where a window opened there would.
+// at falls in (useBucket), ending where a window opened there would.
 func Stamp(d Definition, anchors Anchors, at time.Time) (Window, error) {
 	if opened(d) {
-		width := time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
-		start := BucketAt(d.UsagePeriod.WindowSeconds, at).StartsAt
-		return span(start, width), nil
+		return span(useBucket(d, at), time.Duration(d.UsagePeriod.WindowSeconds)*time.Second), nil
 	}
 	return Locate(d.UsagePeriod, anchors, at)
+}
+
+// useBucket is the start of the bucket at falls in for a window its first
+// use opens: tiles from the epoch of the largest width that divides the
+// window and is at most a sixtieth of it, so a window opened at one ends at
+// one and a bucket never straddles a window's end.
+func useBucket(d Definition, at time.Time) time.Time {
+	seconds := max(d.UsagePeriod.WindowSeconds, 1)
+	width := max(seconds/RollingBuckets, 1)
+	for seconds%width != 0 {
+		width--
+	}
+	return tile(Epoch, at.UTC(), time.Duration(width)*time.Second)
 }
 
 // opened reports an allowance whose windows its uses open: a session, or
@@ -156,7 +167,7 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 		w.win = Window{StartsAt: now.Add(-width)}
 		switch first, ok := firstUse(uses); {
 		case from != nil:
-			w.win.StartsAt = BucketAt(d.UsagePeriod.WindowSeconds, from.Add(-width)).StartsAt
+			w.win.StartsAt = useBucket(d, from.Add(-width))
 		case ok:
 			w.win.StartsAt = first
 		}
@@ -283,6 +294,14 @@ func (w *walk) to(at time.Time) error {
 	end := *w.win.EndsAt
 	w.bal = w.t.Refresh(subSat(w.bal, w.used), 1)
 	w.used, w.closed, w.moved = 0, true, true
+	defer func() {
+		// A window never reaches back over the one that closed: anchors that
+		// moved since (a first subscription, a renewal's) place the next one
+		// from its end, so usage stamped under either counts once.
+		if w.win.Open && w.win.StartsAt.Before(end) {
+			w.win.StartsAt = end
+		}
+	}()
 	switch {
 	case w.d.UsagePeriod.Kind == catalog.PeriodSession:
 		w.win = Window{StartsAt: end}
@@ -358,8 +377,7 @@ func clockWindow(d Definition, anchors Anchors, now time.Time) (*Window, error) 
 // window opens at the bucket now falls in when none was open.
 func (s Settled) Spent(d Definition, units int64, now time.Time) Settled {
 	if !s.Window.Open {
-		width := time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
-		s.Window = span(BucketAt(d.UsagePeriod.WindowSeconds, now).StartsAt, width)
+		s.Window = span(useBucket(d, now), time.Duration(d.UsagePeriod.WindowSeconds)*time.Second)
 	}
 	s.Start = subSat(s.Start, units)
 	s.Balance = subSat(s.Balance, units)

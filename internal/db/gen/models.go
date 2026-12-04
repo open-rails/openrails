@@ -766,6 +766,8 @@ type BillingMerchant struct {
 	CancelWindowStartedAt *time.Time
 	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
 	CancelsInWindow int32
+	// Where the allowance fold job read ended allowance windows through: its next pass reads those that ended since. NULL before its first pass.
+	AllowancesFoldedThrough *time.Time
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 )
 
@@ -142,7 +143,7 @@ func TestAllowanceFolds(t *testing.T) {
 		// The week closes: the fold job burns it into the grant, which the
 		// next week starts full, once; the idle customer writes nothing.
 		monday := mondayAfter(start)
-		w.clock.advanceTo(monday.Add(time.Minute))
+		w.clock.advanceTo(monday.Add(ledger.AllowanceFoldDelay + time.Minute))
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "weekly").Used, "read before the fold, the new week")
 		fleet := startFleet(t, w)
 		for range 2 {

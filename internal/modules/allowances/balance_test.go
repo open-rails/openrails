@@ -179,6 +179,30 @@ func TestSettleUsage(t *testing.T) {
 	require.True(t, later.Window.StartsAt.Equal(first.Add(2*time.Hour)))
 	require.EqualValues(t, 2, later.Balance)
 
+	// A window never reaches back over the one that closed: a subscription
+	// taken ten days into a 30-day epoch tile moves the next tile's start,
+	// and the use stamped under it counts once, in the window it fell in.
+	month := Definition{Key: "month", Meter: "ai", Amount: 100, UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodFixed, WindowSeconds: 30 * 86400, Anchor: catalog.AnchorSubscription}}
+	tileStart := Epoch.Add(time.Duration(monday.Sub(Epoch)/(30*24*time.Hour)) * 30 * 24 * time.Hour)
+	subscribed := tileStart.AddDate(0, 0, 10)
+	moved := Anchors{Subscription: &subscribed}
+	closed := tileStart.AddDate(0, 0, 30).Add(time.Minute)
+	closing, err := Settle(month, &Stored{Key: "month", Amount: 100, Balance: 100, Window: span(tileStart, 30*24*time.Hour)}, nil, moved, closed, nil, []Use{{Start: subscribed, Units: 50}})
+	require.NoError(t, err)
+	require.EqualValues(t, 100, closing.Balance)
+	require.True(t, closing.Window.StartsAt.Equal(tileStart.AddDate(0, 0, 30)), "the next window starts where the closed one ended")
+	folded, err := Settle(month, &Stored{Key: "month", Amount: 100, Balance: closing.Start, Window: closing.Window}, nil, moved, closed, nil, []Use{{Start: subscribed, Units: 50}})
+	require.NoError(t, err)
+	require.EqualValues(t, 100, folded.Balance, "folded, the use is not counted again")
+
+	// A session that is not a whole number of minutes opens on buckets that
+	// divide it, so none straddles its end.
+	odd := Definition{Key: "odd", Meter: "odd", Amount: 3, UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodSession, WindowSeconds: 3601}}
+	opening := useBucket(odd, monday.Add(1234*time.Second))
+	end := opening.Add(3601 * time.Second)
+	require.True(t, useBucket(odd, end).Equal(end), "a window opened on a bucket ends on one")
+	require.True(t, useBucket(odd, end.Add(-time.Second)).Before(end))
+
 	// A lifetime allowance counts every use, whatever its stored window.
 	ever := Definition{Key: "ever", Meter: "compute", Amount: 100, UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodLifetime}}
 	require.EqualValues(t, 60, settle(ever, &Stored{Key: "ever", Amount: 100, Balance: 90, Window: Window{StartsAt: Epoch, Open: true}}, next, Use{Start: Epoch, Units: 30}).Balance)
