@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -307,7 +308,58 @@ products:
 
 	t.Run("OR-J24-S199/a-period-total-past-int64-raises-its-incident-on-a-grants-lapse-and-other-customers-still-expire-and-post", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, `schema_version: 1
+		applyLimits(t, w.alpha, uploadDocument)
+		lapse := w.clock.Now().Add(time.Hour)
+		grant := func(c billing.CustomerID) billing.WalletGrantID {
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
+			require.NoError(t, err)
+			return grants[0].ID
+		}
+		overflowed, other := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		overflowedGrant, otherGrant := grant(overflowed), grant(other)
+		require.Empty(t, createEvents(t, w.alpha, overflowingUploads(overflowed)...).Refused)
+		require.Empty(t, createEvents(t, w.alpha, uploadEvent(other, "small", "2")).Refused)
+
+		// The grants lapse: each posts its customer's usage before it first.
+		w.clock.Advance(2 * time.Hour)
+		fleet := startFleet(t, w)
+		for range 2 {
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			overflowIncident(t, w.alpha, overflowed)
+		}
+		require.Zero(t, grantExpired(t, w.alpha, overflowedGrant), "its lapse waits on a usage nothing can price")
+		require.Empty(t, usageDeductions(t, w.alpha, overflowed))
+		require.EqualValues(t, 998, grantExpired(t, w.alpha, otherGrant), "the other lapse posted its 2 MB first")
+		require.Len(t, usageDeductions(t, w.alpha, other), 1)
+	})
+	t.Run("OR-J24-S209/an-overflowed-account-due-for-usage-billing-raises-its-incident-and-the-pass-bills-the-others", func(t *testing.T) {
+		a, _, alice := usageBillingAccount(t, false)
+		applyLimits(t, a.alpha, uploadDocument)
+		overflowed := billing.CustomerID(uuid.New())
+		fund(t, a.alpha, overflowed, "funds", 1000)
+		require.Empty(t, createEvents(t, a.alpha, overflowingUploads(overflowed)...).Refused)
+		// 5,000,000 MB at $0.000001 is $5, billed at the bill date.
+		oneUsage(t, a.alpha, uploadEvent(alice, "alice", "5000000"))
+		// The overflowed account is due first, as a crossing makes it.
+		_, err := a.pool.Exec(t.Context(), `INSERT INTO `+pgx.Identifier{a.schema, "money_accounts"}.Sanitize()+` (merchant_id, customer_id, billing_mode, currency, usage_due_at)
+			VALUES ($1, $2, 'arrears', 'USD', to_timestamp(0)) ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET usage_due_at = to_timestamp(0)`,
+			a.alpha.MerchantID().UUID(), overflowed.UUID())
+		require.NoError(t, err)
+
+		fleet := startFleet(t, a.world)
+		a.clock.Advance(12 * time.Hour)
+		runUsageDue(t, fleet)
+		overflowIncident(t, a.alpha, overflowed)
+		eventually(t, func() bool {
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: alice})
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[0].Total == 5_000_000
+		}, 15*time.Second, 20*time.Millisecond, "alice is billed past the overflowed account")
+		require.Empty(t, usageInvoices(t, a.alpha, overflowed))
+	})
+}
+
+// uploadDocument is an upload meter priced at $0.000001 a MB.
+const uploadDocument = `schema_version: 1
 meters:
   upload: {event_type: upload, value_property: mb, aggregation: sum}
 products:
@@ -315,41 +367,29 @@ products:
     display_name: Metered
     prices:
       upload: {kind: metered, currency: USD, metered: {meter: upload, pricing: {model: per_unit, per_unit: {unit_amount: 0.000001 USD}}}}
-`)
-		lapse := w.clock.Now().Add(time.Hour)
-		grant := func(c billing.CustomerID) billing.WalletGrantID {
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
-			require.NoError(t, err)
-			return grants[0].ID
-		}
-		upload := func(c billing.CustomerID, id, mb string) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "upload",
-				Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
-		}
-		overflowed, other := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		overflowedGrant, otherGrant := grant(overflowed), grant(other)
-		// 1,025 events at the bound sum past what an int64 counts: 2^63
-		// micro-units and more.
-		events := make([]billing.UsageEvent, 1025)
-		for i := range events {
-			events[i] = upload(overflowed, fmt.Sprintf("bulk-%d", i), "9007199254.740992")
-		}
-		require.Empty(t, createEvents(t, w.alpha, events...).Refused)
-		require.Empty(t, createEvents(t, w.alpha, upload(other, "small", "2")).Refused)
+`
 
-		// The grants lapse: each posts its customer's usage before it first.
-		w.clock.Advance(2 * time.Hour)
-		fleet := startFleet(t, w)
-		for range 2 {
-			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			subject := overflowed.String() + ":USD:"
-			found := incidentsOf(t, w.alpha, "usage.total_overflow", subject, "")
-			require.Len(t, found, 1, "one incident for the period, however many passes")
-			require.Equal(t, "high", found[0].Severity)
-		}
-		require.Zero(t, grantExpired(t, w.alpha, overflowedGrant), "its lapse waits on a usage nothing can price")
-		require.Empty(t, usageDeductions(t, w.alpha, overflowed))
-		require.EqualValues(t, 998, grantExpired(t, w.alpha, otherGrant), "the other lapse posted its 2 MB first")
-		require.Len(t, usageDeductions(t, w.alpha, other), 1)
-	})
+// uploadEvent is one upload of the customer's, mb as the sender wrote it.
+func uploadEvent(c billing.CustomerID, id, mb string) billing.UsageEvent {
+	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "upload",
+		Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
+}
+
+// overflowingUploads are 1,025 uploads at the bound: together past what an
+// int64 counts, 2^63 micro-units and more.
+func overflowingUploads(c billing.CustomerID) []billing.UsageEvent {
+	events := make([]billing.UsageEvent, 1025)
+	for i := range events {
+		events[i] = uploadEvent(c, fmt.Sprintf("bulk-%d", i), "9007199254.740992")
+	}
+	return events
+}
+
+// overflowIncident requires the customer's one usage.total_overflow
+// incident, for its period in USD.
+func overflowIncident(t *testing.T, client *openrails.Client, c billing.CustomerID) {
+	t.Helper()
+	found := incidentsOf(t, client, "usage.total_overflow", c.String()+":USD:", "")
+	require.Len(t, found, 1, "one incident for the period, however many passes")
+	require.Equal(t, "high", found[0].Severity)
 }
