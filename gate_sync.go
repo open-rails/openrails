@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/gateview"
 	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
@@ -25,6 +28,8 @@ type gateState struct {
 	c      *Client
 	outbox UsageOutbox
 	stream billing.UsageStreamID
+	// shared is the view the app's replicas share; nil without one.
+	shared *gateview.Store
 
 	// vmu guards views, sets and prices. Lock order: mu, vmu, a customer.
 	vmu    sync.RWMutex
@@ -104,6 +109,9 @@ func (g *gateState) ensureStarted() {
 		go g.run()
 		if g.outbox != nil {
 			go g.writer()
+		}
+		if g.shared != nil {
+			go g.shared.Run(g.stop)
 		}
 	})
 }
@@ -189,7 +197,19 @@ func (g *gateState) waitLocked(attrs string) *viewWait {
 
 // tryAdmit looks up and decides an admission while holding g.vmu.RLock so
 // evict cannot drop the view before v.decide records its open hold.
-func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (*billing.LimitSet, *custView, decision, error) {
+func (g *gateState) tryAdmit(ctx context.Context, attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (*billing.LimitSet, *custView, decision, error) {
+	// While OpenRails is out of reach a gate spends its own share. A request
+	// whose context ended is not decided: the shared view could not be asked.
+	var sh *sharedDecide
+	if g.shared != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, decision{}, err
+		}
+		sh = &sharedDecide{sv: g.shared, customer: p.CustomerID, claim: !down.on() && g.shared.Up(ctx)}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, decision{}, err
+		}
+	}
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
 	set, v, pr := g.lookupLocked(attrs, p)
@@ -210,7 +230,52 @@ func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now
 	if err != nil {
 		return nil, nil, decision{}, err
 	}
-	return set, v, v.decide(*set, costs, now, down), nil
+	return set, v, v.decide(*set, costs, now, down, sh), nil
+}
+
+// decideShared asks the shared view for a decision's shared lines. A line
+// that does not fit refuses the request; with Redis out of reach the
+// request is decided again on the gate's own view, and a request whose
+// context ended is admitted by neither.
+func (g *gateState) decideShared(ctx context.Context, set *billing.LimitSet, v *custView, d decision, attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (decision, error) {
+	if len(d.shared) == 0 || d.verdict != verdictLocal {
+		return d, nil
+	}
+	claims := make([]gateview.Claim, len(d.shared))
+	for i, c := range d.shared {
+		claims[i] = c.Claim
+	}
+	refused, err := g.shared.Admit(ctx, claims)
+	if err == nil && refused < 0 {
+		return d, nil
+	}
+	v.untake(d.takes)
+	if err == nil {
+		c := d.shared[refused]
+		v.mu.Lock()
+		refusal := refusalOf(*set, c.line, c.span, now)
+		v.mu.Unlock()
+		return decision{verdict: verdictRefuse, refusal: refusal}, nil
+	}
+	if ctx.Err() != nil {
+		return decision{}, ctx.Err()
+	}
+	_, _, d, err = g.tryAdmit(ctx, attrs, p, r, now, down)
+	if err == nil && d.verdict == verdictLocal && len(d.shared) > 0 {
+		// Nothing is admitted that no view decided.
+		v.untake(d.takes)
+		return decision{}, unavailable(gateview.ErrDown)
+	}
+	return d, err
+}
+
+// untake gives back what a decision took of the view.
+func (v *custView) untake(takes []take) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, t := range takes {
+		t.span.open = satAdd(t.span.open, -t.cost)
+	}
 }
 
 func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams) (*Ticket, error) {
@@ -223,7 +288,10 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 	for round := 0; ; round++ {
 		now := time.Now()
 		down := g.offline()
-		set, v, d, err := g.tryAdmit(attrs, p, r, now, down)
+		set, v, d, err := g.tryAdmit(ctx, attrs, p, r, now, down)
+		if err == nil && v != nil {
+			d, err = g.decideShared(ctx, set, v, d, attrs, p, r, now, down)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -355,7 +423,17 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 		t.view.mu.Unlock()
 		return err
 	}
+	for i, tk := range t.takes {
+		g.moveShared(tk.key, costs[i]-tk.cost)
+	}
 	return nil
+}
+
+// moveShared changes the gate's hold on a shared line.
+func (g *gateState) moveShared(key string, delta int64) {
+	if g.shared != nil {
+		g.shared.Move(key, delta)
+	}
 }
 
 func (g *gateState) release(t *Ticket) {
@@ -369,6 +447,9 @@ func (g *gateState) release(t *Ticket) {
 			tk.span.open = satAdd(tk.span.open, -tk.cost)
 		}
 		t.view.mu.Unlock()
+		for _, tk := range t.takes {
+			g.moveShared(tk.key, -tk.cost)
+		}
 	}
 	g.poke()
 }
@@ -389,6 +470,9 @@ func (g *gateState) record(ctx context.Context, item billing.UsageItem) error {
 			v.mu.Unlock()
 		}
 		return err
+	}
+	for _, t := range takes {
+		g.moveShared(t.key, t.cost)
 	}
 	return nil
 }
@@ -413,7 +497,11 @@ func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing
 	v.mu.Lock()
 	for i, l := range lines {
 		if s, ok := l.spanAt(now); ok {
-			takes = append(takes, takeOf(l, s, costs[i]))
+			t := takeOf(l, s, costs[i])
+			if g.shared != nil && s == l.cur {
+				t.key = sharedKey(g.shared, item.CustomerID, l, s)
+			}
+			takes = append(takes, t)
 			s.unsent = satAdd(s.unsent, costs[i])
 		}
 	}
@@ -796,6 +884,14 @@ func (g *gateState) syncOnce() {
 	g.mu.Unlock()
 
 	params := billing.SyncUsageParams{StreamID: g.stream, Usage: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
+	if g.shared != nil {
+		// The app's other gates count their holds in the shared view.
+		for _, p := range g.shared.Peers() {
+			if id, err := uuid.Parse(p); err == nil && len(params.Peers) < billing.MaxSyncPeers {
+				params.Peers = append(params.Peers, billing.UsageStreamID(id))
+			}
+		}
+	}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.c.syncUsage(ctx, params)
@@ -842,6 +938,8 @@ func partial(usage []billing.UsageItem, res *billing.SyncUsageResult, err error)
 // apply takes in the answer of sync number build, or its failure: settled
 // usage leaves the views it was counted in at the moment the same views are
 // replaced, and the requests waiting for a view are answered.
+//
+// With a shared view it publishes the sync there.
 func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) []billing.UsageItemRef {
 	if err == nil && len(res.LimitSets) != len(params.Views) {
 		err = fmt.Errorf("%w: a sync answered %d limit sets for %d views", billing.ErrUnreachable, len(res.LimitSets), len(params.Views))
@@ -863,6 +961,9 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 		g.applied = build
 		g.writing++
 		g.mu.Unlock()
+		if g.shared != nil {
+			g.shared.Publish(context.Background(), nil, nil)
+		}
 		return nil
 	}
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
@@ -905,16 +1006,28 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 		u := customerUpdate(c)
 		u.answers = append(u.answers, answer{view: v, data: data})
 	}
+	answered, moved := map[string]gateview.Answer{}, map[string]int64{}
 	for c, u := range updates {
 		c.mu.Lock()
 		for _, item := range u.settled {
 			for _, t := range item.takes {
 				t.span.unsent = satAdd(t.span.unsent, -t.cost)
 				t.span.remaining = satAdd(t.span.remaining, -t.cost)
+				if t.key != "" {
+					moved[t.key] = satAdd(moved[t.key], t.cost)
+				}
 			}
 		}
 		for _, a := range u.answers {
 			a.view.apply(a.data, sent)
+			if g.shared == nil {
+				continue
+			}
+			for _, nl := range a.data.Limits {
+				if l := a.view.lines[nl.Limit]; l != nil && l.cur != nil {
+					answered[sharedKey(g.shared, a.data.CustomerID, l, l.cur)] = sharedAnswer(l, l.cur.remaining)
+				}
+			}
 		}
 		c.mu.Unlock()
 	}
@@ -946,6 +1059,9 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 	}
 	g.vmu.Unlock()
 	g.evict()
+	if g.shared != nil {
+		g.shared.Publish(context.Background(), answered, moved)
+	}
 
 	g.mu.Lock()
 	var setKeys, deferred []string
@@ -1287,6 +1403,10 @@ func (g *gateState) close(ctx context.Context) error {
 	err := g.flush(ctx, true)
 	if err == nil {
 		err = g.closeStream(ctx)
+	}
+	if g.shared != nil && g.shared.Up(ctx) {
+		// The stream leaves the shared view.
+		_ = g.shared.Rewrite(ctx, true)
 	}
 	g.mu.Lock()
 	g.stopped = true

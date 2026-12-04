@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/gateview"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -50,6 +52,15 @@ type GateDeps struct {
 	// restarted process resends it; without it a crash loses unsent usage,
 	// which is never billed.
 	Outbox UsageOutbox
+	// Redis, the host's own, lets the app's replicas share one view: each
+	// decision on a line a sync answered is one call there, exact across
+	// them, and each sync publishes its answers. Without it each process
+	// keeps its view alone. While it does not answer a gate decides on its
+	// own view and rewrites what it holds there once it answers.
+	Redis redis.UniversalClient
+	// RedisPrefix prefixes the shared view's keys; "openrails:gate:" when
+	// empty.
+	RedisPrefix string
 }
 
 // UsageOutbox stores a gate's captured usage until OpenRails settles it. It
@@ -93,6 +104,9 @@ func NewGate(c *Client, deps GateDeps) (*Gate, error) {
 		return nil, fmt.Errorf("openrails: NewGate needs the merchant's own handle, not one made with WithTx")
 	}
 	g := &Gate{c: c, g: newGateState(c, deps.Outbox)}
+	if deps.Redis != nil {
+		g.g.shared = gateview.New(deps.Redis, deps.RedisPrefix, c.merchantID.String(), g.g.stream.String())
+	}
 	if deps.Outbox != nil {
 		// A restarted process resends its outbox at once.
 		g.g.ensureStarted()

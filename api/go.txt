@@ -158,6 +158,8 @@ pkg openrails, type EntitlementCheckCacheOptions struct, Redis redis.UniversalCl
 pkg openrails, type Gate struct
 pkg openrails, type GateDeps struct
 pkg openrails, type GateDeps struct, Outbox UsageOutbox
+pkg openrails, type GateDeps struct, Redis redis.UniversalClient
+pkg openrails, type GateDeps struct, RedisPrefix string
 pkg openrails, type Invoices struct
 pkg openrails, type Merchant struct
 pkg openrails, type NMIPSP struct

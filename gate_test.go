@@ -1339,7 +1339,7 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.decide(set, costs, now, outage{})
+		return v.decide(set, costs, now, outage{}, nil)
 	}
 	dollars := admit(usd, 50, nil)
 	if dollars.verdict != verdictLocal {
@@ -1406,10 +1406,10 @@ func TestGateOfflineShare(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			costs := func(n int64) []int64 { return slices.Repeat([]int64{n}, len(c.set.Limits)) }
-			if d := c.v.decide(c.set, costs(c.refused), c.at, down(c.gates)); d.verdict != verdictShort {
+			if d := c.v.decide(c.set, costs(c.refused), c.at, down(c.gates), nil); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
-			if d := c.v.decide(c.set, costs(c.fits), c.at, down(c.gates)); d.verdict != verdictLocal {
+			if d := c.v.decide(c.set, costs(c.fits), c.at, down(c.gates), nil); d.verdict != verdictLocal {
 				t.Fatalf("%d within the share: verdict %d", c.fits, d.verdict)
 			}
 		})
@@ -1418,7 +1418,7 @@ func TestGateOfflineShare(t *testing.T) {
 		v := viewOf(balance(100, 0))
 		set := billing.LimitSet{Limits: []string{catalog.BalanceLimit}}
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
-		if d := v.decide(set, []int64{1}, t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
+		if d := v.decide(set, []int64{1}, t0.Add(8*time.Minute+time.Second), late, nil); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)
 		}
 	})

@@ -75,6 +75,10 @@ func summarize(r *Results) string {
 		if name == "scale" {
 			scaleWorkload(p, plan.Scale)
 		}
+		if plan.GateRedis {
+			p("The gate processes share their views in Redis.")
+			p("")
+		}
 		if len(w.Errors) > 0 {
 			p("Errors: %s", strings.Join(w.Errors, "; "))
 			p("")
