@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 
 	"github.com/open-rails/openrails/internal/incidents"
 
@@ -32,7 +32,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -49,9 +48,9 @@ type StripeWebhookService struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *money.MoneyService
+	MoneyService                 *checkout.MoneyService
 	DeduplicationService         *DeduplicationService
-	CollectionService            *payment.CollectionService
+	CollectionService            *checkout.CollectionService
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -793,15 +792,15 @@ func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess s
 		transaction = sess.ID
 	}
 	if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
-		Provider: string(models.RailStripe), Operation: payment.StripeCheckoutUnhonored, TransactionID: transaction,
-		IdempotencyKey: payment.StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
+		Provider: string(models.RailStripe), Operation: checkout.StripeCheckoutUnhonored, TransactionID: transaction,
+		IdempotencyKey: checkout.StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
 		Action:   fmt.Sprintf("Stripe Checkout Session %s was paid, but OpenRails has no collection for it, so nothing was granted. Refund payment %s in Stripe.", sess.ID, transaction),
 		Metadata: map[string]any{"checkout_session_id": sess.ID, "order_attempt_id": named, "payable_id": strings.TrimSpace(sess.Metadata["order_id"])},
 	}); err != nil {
 		return fmt.Errorf("record unhonored Stripe checkout repair alert: %w", err)
 	}
 	s.Log.ErrorContext(ctx, "Paid Stripe Checkout Session names no collection: refund it in Stripe", "checkout_session_id", sess.ID, "payment_intent", sess.PaymentIntent)
-	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: payment.StripeCheckoutUnhonored, Err: refused})
+	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: checkout.StripeCheckoutUnhonored, Err: refused})
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx context.Context, obj json.RawMessage) error {

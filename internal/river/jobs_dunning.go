@@ -23,9 +23,9 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -82,7 +82,7 @@ type DunningWorker struct {
 	NMIResolver railresolve.NMIClientResolver
 	// EngineCollections admits stored engine obligations; the existing
 	// provider-intent fleet performs the accepted charge and receipt recovery.
-	EngineCollections *money.MoneyService
+	EngineCollections *checkout.MoneyService
 	Lifecycle         *subscriptions.SubscriptionLifecycleService
 	// Readers arms a PSP's reader: an overdue renewal is asked about only
 	// where its PSP can be read. Zero arms nothing and asks anyway.
@@ -775,7 +775,7 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 	if errors.Is(err, subscriptions.ErrRenewalHeldByUpgrade) {
 		return dunningOutcomeRefused, nil
 	}
-	if errors.Is(err, money.ErrEngineMethodUnusable) {
+	if errors.Is(err, checkout.ErrEngineMethodUnusable) {
 		// Only the member can fix this: their renewal is an open invoice
 		// they pay with a usable card, on the dunning clock, under the
 		// merchant's dunning access policy.
@@ -786,7 +786,7 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 		}
 		return w.awaitCard(ctx, sub, lifecycle, code)
 	}
-	if errors.Is(err, money.ErrEngineCollectionNotDue) || errors.Is(err, controls.ErrRebillsHeld) {
+	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, controls.ErrRebillsHeld) {
 		// Settled by another writer after this pass read it, or the
 		// merchant's rebills were held since: nothing to do now.
 		return dunningOutcomeSettled, nil

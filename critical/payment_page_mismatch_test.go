@@ -14,7 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -67,7 +67,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 		}
 		mismatched := func() []billing.Incident {
 			t.Helper()
-			return incidentsOf(t, a.alpha, incidents.ChargeUnexpected, payment.PageMismatch, "")
+			return incidentsOf(t, a.alpha, incidents.ChargeUnexpected, checkout.PageMismatch, "")
 		}
 		items := func() []billing.IncidentItem {
 			t.Helper()

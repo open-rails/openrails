@@ -17,9 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -38,51 +37,51 @@ var (
 
 // payRenewal pays the open renewal invoice. replayed: key's collection already
 // existed.
-func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *invoices.Invoice, pay invoicePayment, key string) (payment.InvoiceCharge, bool, error) {
+func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *invoices.Invoice, pay invoicePayment, key string) (checkout.InvoiceCharge, bool, error) {
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
-		return payment.InvoiceCharge{}, false, invoices.ErrNotPayable
+		return checkout.InvoiceCharge{}, false, invoices.ErrNotPayable
 	}
 	if pay.method == uuid.Nil {
-		return payment.InvoiceCharge{}, false, errRenewalSavedCard
+		return checkout.InvoiceCharge{}, false, errRenewalSavedCard
 	}
 	if invoice.SubscriptionID == nil {
-		return payment.InvoiceCharge{}, false, errors.New("renewal invoice has no subscription")
+		return checkout.InvoiceCharge{}, false, errors.New("renewal invoice has no subscription")
 	}
 	switch {
 	case invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.AwaitsCustomer():
-		return payment.InvoiceCharge{}, false, invoices.ErrInProgress
+		return checkout.InvoiceCharge{}, false, invoices.ErrInProgress
 	case invoice.Status != string(billing.InvoiceOpen):
-		return payment.InvoiceCharge{}, false, invoices.ErrNotPayable
+		return checkout.InvoiceCharge{}, false, invoices.ErrNotPayable
 	}
 	rt, err := s.runtime()
 	if err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
-	user := &payment.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
+	user := &checkout.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
 	if err := rt.CollectionService.GuardCardAttempt(ctx, user, true); err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
 	customer := actor.Customer.UUID()
 	admitKey := invoicePayKey(invoice.ID, key)
 	if err := s.reconsentPaying(ctx, customer, pay.method, admitKey); err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
 	sub, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, *invoice.SubscriptionID)
 	if err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
 	charged, err := subscriptions.PaymentMethodOf(ctx, rt.DB.Gen(ctx), sub)
 	if err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
 	if charged == nil || *charged != pay.method {
 		if err := s.useForRenewal(ctx, rt, sub, customer, pay); err != nil {
-			return payment.InvoiceCharge{}, false, err
+			return checkout.InvoiceCharge{}, false, err
 		}
 	}
 	accepted, replayed, err := s.moneyService().AdmitCustomerSubscriptionCollection(ctx, sub.ID, customer, admitKey, &pay.method, actor.Principal)
 	if err != nil {
-		return payment.InvoiceCharge{}, false, renewalRefusal(err)
+		return checkout.InvoiceCharge{}, false, renewalRefusal(err)
 	}
 	var result gen.BillingProviderIntent
 	if accepted.Status == intents.StatusUnknownNeedsVerify {
@@ -91,10 +90,10 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		result, err = rt.IntentRunner().ExecuteFirstByID(ctx, accepted.ID)
 	}
 	if err != nil {
-		return payment.InvoiceCharge{}, replayed, err
+		return checkout.InvoiceCharge{}, replayed, err
 	}
 	if result.Status != intents.StatusFailedTerminal {
-		return payment.InvoiceCharge{}, replayed, nil
+		return checkout.InvoiceCharge{}, replayed, nil
 	}
 	var evidence struct {
 		Declined bool `json:"declined"`
@@ -103,7 +102,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 	if evidence.Declined && !replayed {
 		rt.CollectionService.NoteCardAttempt(ctx, user)
 	}
-	return payment.InvoiceCharge{Failed: true, Declined: evidence.Declined}, replayed, nil
+	return checkout.InvoiceCharge{Failed: true, Declined: evidence.Declined}, replayed, nil
 }
 
 // useForRenewal makes the card a renewal is paid with what its subscription
@@ -133,7 +132,7 @@ func invoicePayKey(invoice uuid.UUID, key string) string {
 // renewalRefusal answers a collection the renewal's admission refused.
 func renewalRefusal(err error) error {
 	switch {
-	case errors.Is(err, money.ErrCustomerSessionRequired):
+	case errors.Is(err, checkout.ErrCustomerSessionRequired):
 		return errInvoiceSessionNeeded
 	case errors.Is(err, intents.ErrRebillInProgress), errors.Is(err, subscriptions.ErrRenewalHeldByUpgrade):
 		return invoices.ErrInProgress
@@ -141,9 +140,9 @@ func renewalRefusal(err error) error {
 		return errInvoiceKeyReused
 	case errors.Is(err, intents.ErrRetryNeedsNewMethod):
 		return apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "This card is not charged again for this renewal: pay it with another card.")
-	case errors.Is(err, money.ErrEngineMethodUnusable):
-		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
-	case errors.Is(err, money.ErrEngineCollectionNotDue), errors.Is(err, intents.ErrRebillNotRetryable), errors.Is(err, intents.ErrRebillUnsupported):
+	case errors.Is(err, checkout.ErrEngineMethodUnusable):
+		return fmt.Errorf("%w: %w", checkout.ErrPaymentMethodStale, err)
+	case errors.Is(err, checkout.ErrEngineCollectionNotDue), errors.Is(err, intents.ErrRebillNotRetryable), errors.Is(err, intents.ErrRebillUnsupported):
 		return apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The renewal takes no payment now: "+err.Error())
 	}
 	return err

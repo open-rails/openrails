@@ -24,7 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -840,7 +840,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
 			require.Equal(t, "active", cardStatus)
 			subscriptionState(t, a, sub.ID, "active")
-			missing := incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, "")
+			missing := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, "")
 			require.Len(t, missing, 1)
 			incident := missing[0]
 			if run == 0 {
@@ -862,8 +862,8 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return err
 		}))
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, ""))
-		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, billing.IncidentResolved)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, ""))
+		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, billing.IncidentResolved)
 		require.Len(t, resolved, 1)
 		require.Equal(t, incidentID, resolved[0].ID)
 	})
@@ -893,7 +893,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
 				require.Equal(t, "active", cardStatus)
 				var raised int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, money.RenewalVaultMissing).Scan(&raised))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, checkout.RenewalVaultMissing).Scan(&raised))
 				require.Zero(t, raised)
 			})
 		}

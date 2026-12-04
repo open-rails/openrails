@@ -17,8 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -37,7 +37,7 @@ type UsageInvoiceWorker struct {
 	WorkerDefaults[ledger.UsageInvoiceArgs]
 	DB     *db.DB
 	Ledger *ledger.Service
-	Money  *money.MoneyService
+	Money  *checkout.MoneyService
 	Config *billing.Config
 	Clock  clockwork.Clock
 	Log    *slog.Logger
