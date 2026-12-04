@@ -101,8 +101,6 @@ type UsageItem struct {
 	// FailedWindows are the windows a failed item counts toward: its grace,
 	// or its delegated invoker's cutoff.
 	FailedWindows []FailedUsageWindow
-	// FailedKey is where a charged failure posts.
-	FailedKey IdempotencyKey
 	// metadata is Metadata as stored, set by PrepareUsageTx.
 	metadata string
 }
@@ -706,9 +704,7 @@ func failedLimitKey(currency, window string, delegated bool, invoker string) str
 // chargeFailures charges each failed item what its grace does not forgive:
 // the grace its windows have left in the event store, less what the
 // transaction's earlier batches and the batch's earlier items took (the
-// store takes the transaction's usage last, before it commits). An item an
-// earlier attempt of the sync already stored is charged what its copy says,
-// and that copy is not counted against the batch's grace. A delegated
+// store takes the transaction's usage last, before it commits). A delegated
 // invoker's failure, or one with no grace windows, is not charged.
 func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now time.Time) error {
 	var customers []billing.CustomerID
@@ -744,15 +740,6 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 			}
 		}
 	}
-	stored := b.settled.Stored()
-	for _, it := range b.items {
-		for _, l := range stored[it.EventID].Limits {
-			if strings.HasPrefix(l.Key, "failed:") {
-				w := window{it.Customer.UUID(), l.Key, l.WindowStartsAt}
-				used[w] = satAdd(used[w], -l.Units)
-			}
-		}
-	}
 	for i, it := range b.items {
 		res := &b.Results[i]
 		if res.Err != nil || !it.Failed {
@@ -773,18 +760,12 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 				}
 			}
 			charge = max(stated-left, 0)
-			if copy, ok := stored[it.EventID]; ok {
-				charge = min(max(copy.Charged, 0), stated)
-			}
 			for _, p := range periods {
 				w := window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}
 				used[w] = satAdd(used[w], stated)
 			}
 		}
 		if charge > 0 {
-			if it.FailedKey.IsZero() {
-				return fmt.Errorf("a charged failure needs its ledger key")
-			}
 			b.failed = append(b.failed, failedCharge{item: i, amount: charge})
 		}
 		b.charged[i], b.forgiven[i] = charge, stated-charge
@@ -846,14 +827,14 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 			}
 		}
 	}
+	failed := make([]FailedCharge, 0, len(b.failed))
 	for _, f := range b.failed {
 		it := b.items[f.item]
-		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, it.Customer, it.Invoker, it.Currency, it.FailedKey, f.amount, true); err != nil {
-			return err
-		}
-		if c := (UsageAccount{Customer: it.Customer.UUID(), Currency: it.Currency}); !slices.Contains(b.settled.changed, c) {
-			b.settled.changed = append(b.settled.changed, c)
-		}
+		failed = append(failed, FailedCharge{Customer: it.Customer, Currency: it.Currency, Invoker: it.Invoker, EventType: it.EventType,
+			StreamID: it.StreamID, N: it.N, Amount: f.amount})
+	}
+	if err := s.ChargeFailedUsage(ctx, q, b.settled, failed, ""); err != nil {
+		return err
 	}
 	for _, e := range b.events {
 		if e != nil {
@@ -1038,4 +1019,91 @@ func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 	}
 	_, ok := u.units.Unit(code)
 	return ok
+}
+
+// FailedCharge is what a failed item's grace did not forgive, charged to its
+// customer's balance.
+type FailedCharge struct {
+	Customer  billing.CustomerID
+	Currency  string
+	Invoker   string
+	EventType string
+	StreamID  uuid.UUID
+	N         int64
+	Amount    int64
+}
+
+// ChargeFailedUsage charges a sync's failed items in one spend per customer,
+// currency, invoker and event type, keyed by the sync's stream and range
+// (and tag, which tells two sets of one sync apart): the work grows with
+// those, not with the items. A sync's charges commit with its stream's
+// progress, so the key is never met again.
+func (s *MoneyService) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, charges []FailedCharge, tag string) error {
+	type spend struct {
+		customer                     billing.CustomerID
+		currency, invoker, eventType string
+	}
+	sums := map[spend]int64{}
+	var spends []spend
+	first, last := int64(math.MaxInt64), int64(math.MinInt64)
+	var stream uuid.UUID
+	for _, c := range charges {
+		if c.Amount <= 0 {
+			continue
+		}
+		k := spend{c.Customer, c.Currency, c.Invoker, c.EventType}
+		if _, ok := sums[k]; !ok {
+			spends = append(spends, k)
+		}
+		sums[k] = addSat(sums[k], c.Amount)
+		first, last, stream = min(first, c.N), max(last, c.N), c.StreamID
+	}
+	slices.SortFunc(spends, func(x, y spend) int {
+		return cmp.Or(compareUUID(x.customer.UUID(), y.customer.UUID()), strings.Compare(x.currency, y.currency),
+			strings.Compare(x.invoker, y.invoker), strings.Compare(x.eventType, y.eventType))
+	})
+	for _, k := range spends {
+		sourceID := fmt.Sprintf("%d-%d:%s", first, last, k.invoker)
+		if tag != "" {
+			sourceID += ":" + tag
+		}
+		key, err := NewIdempotencyKey(UsageOperation(k.eventType), stream.String(), sourceID)
+		if err != nil {
+			return err
+		}
+		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, k.customer, k.invoker, k.currency, key, sums[k], true); err != nil {
+			return err
+		}
+		if c := (UsageAccount{Customer: k.customer.UUID(), Currency: k.currency}); !slices.Contains(settled.changed, c) {
+			settled.changed = append(settled.changed, c)
+		}
+	}
+	return nil
+}
+
+// StoredUsage settles a sync's items an earlier attempt already stored, as
+// their copies hold them (the first copy wins): their failed charges, and
+// the copies whose postings the sync queues, each dated by its period's end.
+func (s *MoneyService) StoredUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, merchantID uuid.UUID, copies []eventstore.UsageEvent) ([]eventstore.UsageEvent, error) {
+	var charges []FailedCharge
+	var queued []eventstore.UsageEvent
+	for _, e := range copies {
+		if e.Outcome == eventstore.UsageRefused {
+			continue
+		}
+		if e.Outcome == eventstore.UsageFailed && e.Charged > 0 {
+			charges = append(charges, FailedCharge{Customer: e.CustomerID, Currency: e.Currency, Invoker: e.Invoker, EventType: e.EventType,
+				StreamID: e.StreamID, N: int64(e.N), Amount: e.Charged})
+		}
+		if len(e.Charges) == 0 {
+			continue
+		}
+		_, end, err := s.PricingPeriod(ctx, q, merchantID, e.CustomerID.UUID(), e.Currency, e.PeriodStartsAt)
+		if err != nil {
+			return nil, err
+		}
+		e.PeriodEndsAt = end
+		queued = append(queued, e)
+	}
+	return queued, s.ChargeFailedUsage(ctx, q, settled, charges, "stored")
 }

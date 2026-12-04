@@ -126,12 +126,12 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	return s.fail(ctx, "insert usage", batch.Send())
 }
 
-// StoredSince are those of the events the store took at or after since, as
-// their earliest copy holds them (EventID, Charged, Forgiven, Limits): a
-// sync's earlier attempt that reached the store before its commit failed.
-// since is the earliest such an attempt could have been, so the read stays
-// on recent rows. The events are asked for storedChunk at a time, so no
-// query outgrows ClickHouse's max_query_size.
+// StoredSince are those of the events the store took at or after since, each
+// as its earliest copy holds it: a sync's earlier attempt that reached the
+// store before its commit failed. The first copy wins: the sync settles such
+// an item as stored. since is the earliest such an attempt could have been,
+// so the read stays on recent rows. The events are asked for storedChunk at
+// a time, so no query outgrows ClickHouse's max_query_size.
 func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]UsageEvent, error) {
 	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
@@ -148,19 +148,32 @@ func (s *Store) StoredSince(ctx context.Context, since time.Time, events []Usage
 		for c := range customers {
 			who = append(who, uuidLiteral(c))
 		}
-		sql := fmt.Sprintf(`SELECT event_id, charged, forgiven, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
+		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), stream_id, n, occurred_at,
+       period_starts_at, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
+       limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events
 WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)
 ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 			mid, strings.Join(who, ", "), timeLiteral(since), strings.Join(ids, ", "))
 		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
 			var e UsageEvent
+			var customer uuid.UUID
+			var outcome, refusal string
+			var meter, cell []string
+			var price []uuid.UUID
+			var quantity, stated []int64
 			var keys []string
 			var starts []time.Time
 			var ends []*time.Time
 			var units []int64
-			if err := rows.Scan(&e.EventID, &e.Charged, &e.Forgiven, &keys, &starts, &ends, &units); err != nil {
+			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.StreamID, &e.N, &e.OccurredAt,
+				&e.PeriodStartsAt, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
 				return err
+			}
+			e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
+			e.OccurredAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.PeriodStartsAt.UTC()
+			for i := range meter {
+				e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
 			}
 			for i := range keys {
 				e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})

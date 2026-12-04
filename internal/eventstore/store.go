@@ -140,14 +140,14 @@ func (s *Store) markDown() {
 const DefaultEventsKeptDays = 7
 
 // Usage is counted by ingest window: RollupWindow of the time the store took
-// each copy of an event (ingested_at, ClickHouse's clock). A window is rolled
-// up once IngestMargin has passed after its end, and checked again from raw
-// events once RecheckAfter has: a copy whose insert committed late is counted
-// then. Copies of one event are stored within IngestMargin of each other (a
-// sync checks for an earlier copy under its stream's lock, and an insert
-// attempt gives up well within it), so the job reaches that far back to find
-// the earliest. A window's own rows are kept LedgerKept: it can be rolled up
-// again, and is only changed by the difference, while they are.
+// each copy of an event (ingested_at, ClickHouse's clock). An event counts in
+// the window of its earliest copy, wherever and however late its others
+// land. A window is rolled up once IngestMargin has passed after its end, and
+// checked again from raw events once RecheckAfter has: a copy whose insert
+// committed late is counted then, and a later copy it precedes is taken back
+// from its own window's recheck. A window's own rows are kept LedgerKept: it
+// can be rolled up again, and is only changed by the difference, while they
+// are.
 const (
 	RollupWindow  = time.Minute
 	IngestMargin  = time.Minute

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -268,11 +269,10 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 	// again is taken whole, not dropped as a repeat of the failed attempt.
 	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"deduplicate_insert": "disable"}))
 	if table == ArchiveEvents {
-		now, err := s.serverNow(ctx)
+		latest, err := s.restoredBefore(ctx)
 		if err != nil {
 			return err
 		}
-		latest := now.Add(-LedgerKept - RollupWindow)
 		batch, err := s.conn.PrepareBatch(ctx, s.resolve("INSERT INTO {database}.usage_events (merchant_id, "+eventColumns+")"))
 		if err != nil {
 			return fail("restore usage", err)
@@ -325,6 +325,39 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 		return fail("restore "+t.table, batch.Send())
 	}
 	return fmt.Errorf("eventstore: no archive table %q", table)
+}
+
+// restoredBefore is the instant restored raw events are dated no later than:
+// before any window the rollup job passes over again (LedgerKept) and before
+// every rollup's mark, so neither the job nor a read's raw tail counts them on
+// top of the restored totals. A rollup with no mark is marked there.
+func (s *Store) restoredBefore(ctx context.Context) (time.Time, error) {
+	now, err := s.serverNow(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	latest := now.Add(-LedgerKept - RollupWindow)
+	var unmarked []rollup
+	for _, r := range rollups {
+		rolled, _, err := s.marks(ctx, r)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if rolled == 0 {
+			unmarked = append(unmarked, r)
+		} else if at := rolled.start().Add(-RollupWindow); at.Before(latest) {
+			latest = at
+		}
+	}
+	w := windowOf(latest)
+	for _, r := range unmarked {
+		mark := fmt.Sprintf("INSERT INTO {database}.%s (ingest_window, %s, rolled_through, checked_through) SELECT toUInt32(0), %s, toUInt32(%d), toUInt32(%d)",
+			r.table, strings.Join(r.columns(), ", "), r.mark, w, w)
+		if err := s.conn.Exec(ctx, s.resolve(mark)); err != nil {
+			return time.Time{}, fail("mark "+r.table, err)
+		}
+	}
+	return w.start().Add(-time.Microsecond), nil
 }
 
 // archived parses an archived rollup row into the values its insert takes.

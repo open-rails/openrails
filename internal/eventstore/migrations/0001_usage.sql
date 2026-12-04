@@ -9,9 +9,10 @@
 -- that count it. A refused item is kept with its error code and counts
 -- nowhere. ingested_at is when the store took this copy, stamped by
 -- ClickHouse as it writes it: the rollup job's clock. A copy taken again
--- (a sync retried after its insert landed) collapses on the sort key, and
--- the earliest copy wins (version), so an event stays in the window that
--- first took it. Kept the deployment's Config.ClickHouse.EventsKeptDays after
+-- (a sync retried after its insert landed) collapses on the event's identity
+-- (the sort key, whatever else an attempt stamped, such as the occurred_at
+-- intake dates an item with none), and the earliest copy wins (version), so
+-- an event stays in the window that first took it. Kept the deployment's Config.ClickHouse.EventsKeptDays after
 -- ingestion (Open sets the TTL; 7 days here), whole days at a time: usage
 -- dated back to the late window still reaches the rollups. by_ingest indexes
 -- the rows by ingested_at for the rollup job and the reads of the tail it has
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     PROJECTION by_ingest (SELECT _part_offset ORDER BY ingested_at)
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
-ORDER BY (merchant_id, customer_id, occurred_at, event_id)
+ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 7 DAY
 SETTINGS ttl_only_drop_parts = 1, deduplicate_merge_projection_mode = 'rebuild';
 

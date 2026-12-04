@@ -34,17 +34,22 @@ func (w window) start() time.Time {
 func (w window) end() time.Time { return (w + 1).start() }
 
 // dedupedEvents are the usage events of where whose earliest copy was stored
-// at or after from, and before to unless it is zero, refused ones left out.
-// A copy is stored within IngestMargin of the earliest, so that much before
-// from is read to find it.
+// at or after from, and before to unless it is zero, refused ones left out:
+// an event with a copy stored before from, however long before and in
+// whichever partition, counts in that copy's window, not here. The earlier
+// copies are looked up by the sort key of the copies in range, so the read
+// stays on their keys.
 func dedupedEvents(where string, from, to time.Time) string {
-	upper := ""
+	in := where + ` AND ingested_at >= ` + timeLiteral(from)
 	if !to.IsZero() {
-		upper = " AND ingested_at < " + timeLiteral(to)
+		in += " AND ingested_at < " + timeLiteral(to)
 	}
-	return `SELECT * FROM (SELECT * FROM {database}.usage_events WHERE ` + where + ` AND ingested_at >= ` + timeLiteral(from.Add(-IngestMargin)) + upper + `
-ORDER BY merchant_id, customer_id, occurred_at, event_id, ingested_at LIMIT 1 BY merchant_id, customer_id, occurred_at, event_id)
-WHERE ingested_at >= ` + timeLiteral(from) + ` AND outcome != 'refused'`
+	return `SELECT * FROM (SELECT * FROM {database}.usage_events WHERE ` + in + `
+ORDER BY merchant_id, customer_id, event_id, ingested_at LIMIT 1 BY merchant_id, customer_id, event_id)
+WHERE outcome != 'refused' AND (merchant_id, customer_id, event_id) NOT IN (
+    SELECT merchant_id, customer_id, event_id FROM {database}.usage_events
+    WHERE ingested_at < ` + timeLiteral(from) + ` AND (merchant_id, customer_id, event_id) IN (
+        SELECT merchant_id, customer_id, event_id FROM {database}.usage_events WHERE ` + in + `))`
 }
 
 // derivePeriods are events' usage_periods rows: one counting each event, one per

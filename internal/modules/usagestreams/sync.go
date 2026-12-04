@@ -257,6 +257,9 @@ type syncRun struct {
 	// settled is the usage it settled, which the store takes before it
 	// commits.
 	settled *money.UsageSettlement
+	// storedQueued are the items an earlier attempt stored whose postings
+	// the sync queues.
+	storedQueued []eventstore.UsageEvent
 	// viewable are the currencies and units the views may be asked in.
 	viewable map[string]bool
 }
@@ -479,8 +482,9 @@ func (r *syncRun) settle() (int64, error) {
 		return r.p.Usage[end-1].N, nil
 	}
 	// An earlier attempt of these items may have reached the store before
-	// its commit failed: what it stored is read once, for intake (a failed
-	// item's grace) and for the insert, which leaves it out.
+	// its commit failed. The first copy wins: an item it stored is settled as
+	// stored (answered, charged and queued as its copy says) and not taken
+	// again, whatever intake would decide now.
 	if store := r.DB.EventStore(); store != nil {
 		probe := make([]eventstore.UsageEvent, 0, end-first)
 		for i := first; i < end; i++ {
@@ -493,10 +497,20 @@ func (r *syncRun) settle() (int64, error) {
 		}
 		r.settled.SetStored(stored)
 	}
+	stored := r.settled.Stored()
+	var copies []eventstore.UsageEvent
 	var items []money.UsageItem
 	var index []int
 	for i := first; i < end; i++ {
 		u := r.p.Usage[i]
+		if copy, ok := stored[eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N)]; ok {
+			if copy.Outcome == eventstore.UsageRefused {
+				r.refuseWire(u.N, storedRefusal(copy.Refusal, i))
+			} else {
+				copies = append(copies, copy)
+			}
+			continue
+		}
 		item, err := r.usageItem(u)
 		if err != nil {
 			if _, coded := asCoded(err); !coded {
@@ -508,6 +522,13 @@ func (r *syncRun) settle() (int64, error) {
 		r.identify(&item, u)
 		items = append(items, item)
 		index = append(index, i)
+	}
+	if len(copies) > 0 {
+		queued, err := r.money.StoredUsage(r.ctx, r.q, r.settled, r.merchant, copies)
+		if err != nil {
+			return 0, err
+		}
+		r.storedQueued = queued
 	}
 	if len(items) > 0 {
 		results, err := r.intake(items)
@@ -531,20 +552,35 @@ func (r *syncRun) settle() (int64, error) {
 // attemptedSince is the earliest any attempt of the new items first to end
 // could have reached the store: after the stream last settled further and
 // after the earliest of them occurred, less clockSkew.
-// An item that names no instant occurred at intake; none counts as later
-// than the real clock.
+// An item that names no instant bounds nothing (intake dates it at each
+// attempt), and none counts as later than the real clock.
 func (r *syncRun) attemptedSince(first, end int) time.Time {
-	earliest := time.Now() //openrails:clock compared with the store's stamps, which are real time
+	var earliest time.Time
 	for i := first; i < end; i++ {
-		if at := r.p.Usage[i].OccurredAt; !at.IsZero() && at.Before(earliest) {
+		if at := r.p.Usage[i].OccurredAt; !at.IsZero() && (earliest.IsZero() || at.Before(earliest)) {
 			earliest = at
 		}
+	}
+	if now := time.Now(); earliest.After(now) { //openrails:clock compared with the store's stamps, which are real time
+		earliest = now
 	}
 	since := r.stream.SettledAt
 	if earliest.After(since) {
 		since = earliest
 	}
 	return since.UTC().Add(-clockSkew)
+}
+
+// storedRefusal answers an item whose stored copy was refused with code.
+func storedRefusal(code billing.ErrorCode, i int) error {
+	status, meaning := http.StatusUnprocessableEntity, "the usage item was refused when an earlier attempt stored it"
+	if info, ok := billing.LookupErrorCode(code); ok {
+		status = info.Status
+		if info.Meaning != "" {
+			meaning = info.Meaning
+		}
+	}
+	return apperr.New(status, code, meaning).WithParam(fmt.Sprintf("usage[%d]", i))
 }
 
 // refuseWire answers an item refused without settling it.
@@ -559,9 +595,12 @@ func (r *syncRun) refuse(i int, err error) {
 	u := r.p.Usage[i]
 	r.refuseWire(u.N, err)
 	_, details := Details(err)
+	// An item that names no instant is kept at its stream's: the same on
+	// every attempt, so its copies collapse.
 	occurred := u.OccurredAt.UTC()
-	if occurred.IsZero() {
-		occurred = r.now
+	if u.OccurredAt.IsZero() {
+		sec, nsec := r.stream.ID.Time().UnixTime()
+		occurred = time.Unix(sec, nsec).UTC()
 	}
 	admitted := occurred
 	if u.AdmittedAt != nil {
@@ -602,7 +641,7 @@ func (r *syncRun) raiseExpired(first, end int) error {
 // settled event's posting is queued, those too.
 func (r *syncRun) store() error {
 	events := r.settled.Events()
-	if len(events) == 0 {
+	if len(events) == 0 && len(r.storedQueued) == 0 {
 		return nil
 	}
 	store := r.DB.EventStore()
@@ -610,7 +649,8 @@ func (r *syncRun) store() error {
 		return eventstore.Required("usage")
 	}
 	held := r.settled.Stored()
-	var queued, fresh []eventstore.UsageEvent
+	queued := slices.Clone(r.storedQueued)
+	var fresh []eventstore.UsageEvent
 	for _, e := range events {
 		if e.Outcome != eventstore.UsageRefused {
 			queued = append(queued, e)
@@ -656,13 +696,6 @@ func (r *syncRun) usageItem(u billing.UsageItem) (money.UsageItem, error) {
 		Failed: u.Outcome == billing.UsageFailed, OccurredAt: u.OccurredAt, AdmittedAt: u.AdmittedAt, Source: u.Source, SourceID: u.SourceID}
 	if item.Failed {
 		item.FailedWindows = r.failed(u)
-		if strings.TrimSpace(u.EventType) != "" {
-			key, err := money.NewIdempotencyKey(money.UsageOperation(u.EventType), r.p.StreamID.String(), strconv.FormatInt(u.N, 10))
-			if err != nil {
-				return money.UsageItem{}, invalid("event_type", "%s", err.Error())
-			}
-			item.FailedKey = key
-		}
 	}
 	return item, nil
 }

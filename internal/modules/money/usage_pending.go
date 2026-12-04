@@ -28,10 +28,11 @@ import (
 // back, and the posting raises usage.store_behind_postings.
 
 // UsageReadLag is how long a read of the event store may miss an insert it
-// acknowledged (a replica catching up): a posting that found nothing to post
-// dequeues its account only when a check this long after finds nothing
-// either.
-const UsageReadLag = 10 * time.Minute
+// acknowledged (a replica catching up, a copy committed late into a window
+// the rollup job rechecks only eventstore.RecheckAfter later): a posting
+// that found nothing to post dequeues its account only when a check this
+// long after finds nothing either.
+const UsageReadLag = eventstore.RecheckAfter + 10*time.Minute
 
 // UsageInvoiceGrace is how long after a pricing period's end the period-end
 // posting takes its usage and issues its invoice: late usage dated in the
