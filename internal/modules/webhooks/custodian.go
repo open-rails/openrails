@@ -14,19 +14,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // CardGone is the card.missing subject of cards their vault reported it no
 // longer holds.
 const CardGone = "card_gone"
-
-// DispatchSignatureVerified reports whether HTTP ingestion verified the
-// webhook delivery signature before queueing dispatch.
-func DispatchSignatureVerified(msg rails.WebhookDispatchMessage) bool {
-	return dispatchSignatureVerified(msg)
-}
 
 // Now returns the dispatcher's current clock time.
 func (d *WebhookDispatcher) Now() time.Time {

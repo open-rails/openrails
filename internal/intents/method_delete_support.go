@@ -6,9 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -81,14 +79,6 @@ func MarkMethodRemovalPending(ctx context.Context, q *gen.Queries, merchantID, m
 
 func MarkMethodRemovalErased(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
 	return removalErased(ctx, q, merchantID, methodID, now)
-}
-
-func StartProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingProviderIntent, clock clockwork.Clock) (context.Context, error) {
-	return startProtectedEffect(ctx, database, in, clock)
-}
-
-func ParkedBeforeEffect(reason string) Outcome {
-	return parkedBeforeEffect(reason)
 }
 
 func FinishIntentActionTx(ctx context.Context, tx pgx.Tx, in gen.BillingProviderIntent, outcome destructive.Outcome) error {
