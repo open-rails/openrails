@@ -50,7 +50,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- The erased customer's imported records keep only their refs, their
 -- provider copies lose its contact and raw record, and their evidence goes:
 -- the records linked to it, and any naming its kept email (an unmatched or
--- conflicting one names no customer), so it runs before the contact goes.
+-- conflicting one names no customer; a fact holds a list of values), so it
+-- runs before the contact goes.
 WITH erased AS (
   SELECT c.id, lower(c.contact_email) AS email FROM billing.customers c
   WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
@@ -65,7 +66,9 @@ WITH erased AS (
       ELSE r.data - 'evidence' END AS data
   FROM billing.import_records r, erased
   WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR lower(r.facts->>'email') = erased.email)
+    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
+        WHERE lower(e.v) = erased.email))
 )
 UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
 FROM scrubbed s

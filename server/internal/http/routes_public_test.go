@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/open-rails/openrails/billing"
@@ -27,14 +28,17 @@ func TestStandaloneMetaRoutesLogThroughTheServer(t *testing.T) {
 			t.Fatalf("GET %s = %d, want %d: %s", path, rec.Code, status, rec.Body)
 		}
 	}
-	s.draining.Store(true)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"service_unavailable"`) || out.Len() != 0 {
-		t.Fatalf("draining /health/ready = %d, body %s, logged %q", rec.Code, rec.Body.String(), out.String())
+	// Starting and draining fail readiness quietly.
+	for state, flag := range map[string]*atomic.Bool{"starting": &s.starting, "draining": &s.draining} {
+		flag.Store(true)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"service_unavailable"`) || out.Len() != 0 {
+			t.Fatalf("%s /health/ready = %d, body %s, logged %q", state, rec.Code, rec.Body.String(), out.String())
+		}
+		flag.Store(false)
 	}
-	s.draining.Store(false)
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(out.String(), `"msg":"not ready"`) {
 		t.Fatalf("not ready /health/ready = %d, logged %q", rec.Code, out.String())

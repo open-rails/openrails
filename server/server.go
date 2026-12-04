@@ -370,8 +370,9 @@ func (s *Server) Routes() ([]openrails.Route, error) {
 // Start starts the background work: the engine's own River, the queue every
 // replica on the billing database shares, then AuthKit's, on its own River in
 // its own schema: while no account holds a root role it logs the first
-// owner's setup link. Close stops it.
+// owner's setup link. /health/ready fails until it succeeds. Close stops it.
 func (s *Server) Start(ctx context.Context) error {
+	s.surface.Starting()
 	if err := s.engine.Start(ctx); err != nil {
 		return err
 	}
@@ -379,12 +380,13 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("server: start AuthKit: %w", err)
 	}
 	s.log.InfoContext(ctx, "OpenRails background work running")
+	s.surface.Started()
 	return nil
 }
 
 // Run serves Handler at Config's Host and Port and runs the background work until ctx
 // ends or serving fails, then drains for 5s, finishes in-flight requests and
-// closes the server within 20s.
+// closes the server within 20s. It is ready once the background work runs.
 func (s *Server) Run(ctx context.Context) error { return s.run(ctx, true) }
 
 // Serve is Run without the background work, which another process runs.
@@ -415,6 +417,10 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
+	}
+	if workers {
+		// Ready once Start returns.
+		s.surface.Starting()
 	}
 	served := make(chan error, 2)
 	go func() { served <- hs.Serve(ln) }()
