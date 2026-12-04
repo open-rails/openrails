@@ -118,10 +118,11 @@ func TestUsageRollup(t *testing.T) {
 		computeQuota(t, w.alpha)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "template", 1))
-		// The window whose recheck falls due 20 to 80 seconds from now, the
-		// store's first.
+		// The window whose recheck falls due 5 to 65 seconds from now, the
+		// store's first: past the three inserts before the first roll-up
+		// reads the store's clock.
 		now := storeNow(t, w)
-		end := now.Add(20*time.Second - eventstore.RecheckAfter).Truncate(eventstore.RollupWindow).Add(eventstore.RollupWindow)
+		end := now.Add(5*time.Second - eventstore.RecheckAfter).Truncate(eventstore.RollupWindow).Add(eventstore.RollupWindow)
 		start := end.Add(-eventstore.RollupWindow)
 		for i := range 3 {
 			seedUsage(t, w, "template", start.Add(time.Duration(10+i)*time.Second), fmt.Sprintf("on-time-%d", i))
@@ -138,7 +139,7 @@ func TestUsageRollup(t *testing.T) {
 		seedUsage(t, w, "template", start.Add(40*time.Second), "late")
 		all := rawSums(t, w, everything)
 		require.Equal(t, all.Requests-1, readUsage(t, w, w.alpha.MerchantID()).Requests, "the late copy waits for its window's recheck")
-		eventually(t, func() bool { return !storeNow(t, w).Before(end.Add(eventstore.RecheckAfter)) }, 3*time.Minute, time.Second, "the window's recheck falls due")
+		eventually(t, func() bool { return !storeNow(t, w).Before(end.Add(eventstore.RecheckAfter)) }, 3*time.Minute, 100*time.Millisecond, "the window's recheck falls due")
 		rollUp(t, w)
 		mark = rollupMark(t, w)
 		require.Equal(t, rawSums(t, w, mark), rolledSums(t, w), "the recheck added the late copy to the running totals")
