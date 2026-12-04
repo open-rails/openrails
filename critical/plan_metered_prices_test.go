@@ -21,9 +21,9 @@ import (
 // default) rates every other customer's. The catalog refuses prices a
 // customer could hold two of on one meter.
 func TestPlanMeteredPrices(t *testing.T) {
-	t.Run("OR-J24-S127/basic-and-pro-on-one-meter-bill-their-own-rates", planRates)
-	t.Run("OR-J24-S128/a-mid-period-upgrade-splits-the-period-at-the-change", planUpgradeSplit)
-	t.Run("OR-J24-S129/a-customer-with-no-plan-price-uses-the-meters-default", planDefault)
+	t.Run("OR-J24-S135/basic-and-pro-on-one-meter-bill-their-own-rates", planRates)
+	t.Run("OR-J24-S136/a-mid-period-upgrade-splits-the-period-at-the-change", planUpgradeSplit)
+	t.Run("OR-J24-S137/a-customer-with-no-plan-price-uses-the-meters-default", planDefault)
 	t.Run("OR-J05-S35/a-declaration-a-customer-could-hold-two-prices-of-one-meter-under-is-refused", planOverlapRefused)
 }
 
