@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"math/big"
 	"strings"
 	"time"
 
@@ -42,10 +43,11 @@ func (s *CreditGrantSnapshot) Validate() error {
 }
 
 // AcceptCreditGrant is what a product's credit policy promises for one unit
-// of a price in priceCurrency at priceAmount: credit in the price's currency,
-// its amount or the payment itself, or a pack of a merchant's unit, which the
-// policy counts and any currency buys.
-func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64) (*CreditGrantSnapshot, error) {
+// of a price in priceCurrency at priceAmount: an amount of a merchant's unit,
+// which any currency buys as a pack, or which a top-up grants as the payment
+// divided by its unit price (in the price's currency, rounded down), at the
+// unit's scale unitScale. Credit is never a real currency.
+func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64, unitScale int) (*CreditGrantSnapshot, error) {
 	if policy == nil {
 		return nil, nil
 	}
@@ -54,15 +56,28 @@ func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, pr
 	switch {
 	case currency.IsUnitCode(priceCurrency):
 		return nil, errors.New("credit is bought with money, never with a merchant's unit")
-	case code != priceCurrency && !currency.IsUnitCode(code):
-		return nil, errors.New("purchased credit currency must match payment currency")
-	case code != priceCurrency && policy.Amount == nil:
-		return nil, errors.New("a pack of a merchant's unit names its amount")
+	case !currency.IsUnitCode(code):
+		return nil, errors.New("credit is a merchant's unit, never a real currency")
 	}
-	amount := priceAmount
-	if policy.Amount != nil {
+	var amount int64
+	switch {
+	case policy.Amount != nil:
 		amount = *policy.Amount
-	} else if !policy.FromPayment {
+	case policy.FromPayment:
+		unitPrice, unitCurrency, err := policy.UnitPriceAmount()
+		if err != nil {
+			return nil, err
+		}
+		if string(unitCurrency) != priceCurrency || unitPrice <= 0 || unitScale < 0 || unitScale > currency.MaxUnitScale {
+			return nil, errors.New("a top-up is paid in its unit price's currency")
+		}
+		units := new(big.Int).Mul(big.NewInt(priceAmount), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(unitScale)), nil))
+		units.Quo(units, big.NewInt(unitPrice))
+		if !units.IsInt64() {
+			return nil, errors.New("a top-up's credit overflows")
+		}
+		amount = units.Int64()
+	default:
 		return nil, errors.New("credit benefit requires an amount or from_payment")
 	}
 	days := 365

@@ -31,7 +31,7 @@ func (q *Queries) CreditExpiryDueBy(ctx context.Context, now time.Time) (bool, e
 const getPurchasedWalletGrant = `-- name: GetPurchasedWalletGrant :one
 SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
-  AND funding_source IN ('purchase', 'recurring')
+  AND funding_source = 'purchase'
 `
 
 type GetPurchasedWalletGrantParams struct {

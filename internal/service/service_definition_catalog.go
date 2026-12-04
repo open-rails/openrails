@@ -70,6 +70,9 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		if err := s.ownUnit(ctx, "credit_grant.currency", string(credit.Currency)); err != nil {
 			return nil, err
 		}
+		if err := s.checkListPrice(ctx, req.Key, credit); err != nil {
+			return nil, err
+		}
 	}
 	req.CreditGrant = credit
 	req.Entitlements, err = syntax.NormalizeProductEntitlements(req.Entitlements)
@@ -268,6 +271,9 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		current, err := products.GetByID(ctx, id.UUID())
 		if err != nil {
 			return nil, productLookup(err)
+		}
+		if err := s.checkListPrice(ctx, current.Key, credit); err != nil {
+			return nil, err
 		}
 		if (current.CreditGrant == nil) != (credit == nil) {
 			prices, err := s.ListPricesByProduct(ctx, id, false)

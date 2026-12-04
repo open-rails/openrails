@@ -34,7 +34,7 @@ import (
 func TestMerchantUnits(t *testing.T) {
 	t.Run("OR-J48-S01/packs-buy-units-at-their-own-rates", unitPacks)
 	t.Run("OR-J48-S02/the-same-units-bought-in-another-currency", unitPackInEUR)
-	t.Run("OR-J48-S03/a-plan-allowance-and-a-gift-give-units", unitAllowanceAndGift)
+	t.Run("OR-J48-S03/a-gift-gives-units-paid-for-by-nobody", unitGift)
 	t.Run("OR-J48-S04/a-unit-priced-product-is-paid-from-the-balance", unitPricedProduct)
 	t.Run("OR-J48-S05/usage-priced-in-units-draws-grants-soonest-expiry-first", unitUsage)
 	t.Run("OR-J48-S06/an-unspent-pack-expires-in-its-unit", unitExpiry)
@@ -314,56 +314,24 @@ func unitPackInEUR(t *testing.T) {
 	}
 }
 
-func unitAllowanceAndGift(t *testing.T) {
+// A gift of 25 GOLD: units nobody paid for, given, not sold. A plan's units
+// each period are an allowance, never a recurring price's credit.
+func unitGift(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "Pro", Entitlements: []string{"pro:member"},
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(int64(100)), ExpiresAfterDays: ptr(90)}})
-	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
-	require.NoError(t, err)
-	invoice := s.buy(t, price.ID, 10_000_000, "pro-plan")
-	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: s.alice, Entitlements: []string{"pro:member"}})
-	require.NoError(t, err)
-	require.True(t, access.Entitlements["pro:member"])
-	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
-
-	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
-	require.NoError(t, err)
-	due := *sub.CurrentPeriodEndsAt
-	a.clock.advanceTo(due)
-	fleet := startFleet(t, a.world)
-	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	eventually(t, func() bool {
-		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
-	}, 20*time.Second, 20*time.Millisecond)
-	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
-
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 25, Source: "critical", SourceID: "goodwill",
 		FundingSource: billing.WalletGrantFundingPromotion}})
 	require.NoError(t, err)
 	require.Zero(t, gift[0].PaidAmount, "a gift is paid for by nobody")
-	unitBalance(t, a.alpha, s.alice, "GOLD", 225, 0, 225)
-
+	unitBalance(t, a.alpha, s.alice, "GOLD", 25, 0, 25)
 	goldGrants := grants(t, a.alpha, s.alice, "GOLD")
-	require.Len(t, goldGrants, 3)
-	for _, grant := range goldGrants[:2] {
-		require.Equal(t, billing.WalletFundingRecurring, grant.FundingSource, "each paid cycle delivers its allowance")
-		require.EqualValues(t, 100, grant.Amount)
-		require.EqualValues(t, 10_000_000, grant.PaidAmount)
-		require.Equal(t, catalog.Currency("USD"), *grant.PaidCurrency)
-		sameInstant(t, grant.EffectiveAt.AddDate(0, 0, 90), *grant.ExpiresAt)
-	}
-	require.Equal(t, billing.WalletFundingPromotion, goldGrants[2].FundingSource)
+	require.Len(t, goldGrants, 1)
+	require.Equal(t, billing.WalletFundingPromotion, goldGrants[0].FundingSource)
 	moves := unitMoves(t, a, "GOLD")
-	require.Len(t, moves, 3)
-	require.Equal(t, "recurring", moves[0].Funding, "a bought allowance is sold")
-	require.Equal(t, "recurring", moves[1].Funding)
-	require.Equal(t, "promotion", moves[2].Funding, "a gift of units is given, not sold")
-	require.Equal(t, map[string]int64{"recurring": 200, "promotion": 25}, unitDeposited(t, a, "GOLD"))
-	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 225}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Len(t, moves, 1)
+	require.Equal(t, "promotion", moves[0].Funding, "a gift of units is given, not sold")
+	require.Equal(t, map[string]int64{"promotion": 25}, unitDeposited(t, a, "GOLD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
 }
 
 func unitPricedProduct(t *testing.T) {

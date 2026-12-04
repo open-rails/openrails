@@ -1,4 +1,5 @@
 {
+  "TestUnitWallets": 60,
   "meaning": "Seconds each top-level critical test's longest measured pass took. They balance the CI shards and set each test's watchdog limit, three times them and at least 2m. Refresh with go -C tools run ./critical durations -run RUN",
   "seconds": {
     "TestAccountNotificationChannel": 156,

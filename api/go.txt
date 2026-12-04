@@ -995,7 +995,6 @@ pkg openrails/billing, const WalletFundingGrant WalletFundingSource = "grant"
 pkg openrails/billing, const WalletFundingImport WalletFundingSource = "import"
 pkg openrails/billing, const WalletFundingPromotion WalletFundingSource = "promotion"
 pkg openrails/billing, const WalletFundingPurchase WalletFundingSource = "purchase"
-pkg openrails/billing, const WalletFundingRecurring WalletFundingSource = "recurring"
 pkg openrails/billing, const WalletGrantActive WalletGrantState = "active"
 pkg openrails/billing, const WalletGrantExpired WalletGrantState = "expired"
 pkg openrails/billing, const WalletGrantFundingGrant WalletGrantFunding = "grant"
@@ -4386,6 +4385,7 @@ pkg openrails/catalog, method (ApplyProviderPrice) DeclaresTerms() bool
 pkg openrails/catalog, method (ApplyProviderPrice) References() map[string]string
 pkg openrails/catalog, method (ApplyProviderPrice) Validate() error
 pkg openrails/catalog, method (Capacity) MarshalJSON() ([]byte, error)
+pkg openrails/catalog, method (CreditGrantSpec) UnitPriceAmount() (int64, Currency, error)
 pkg openrails/catalog, method (Currency) Units() (CurrencyUnits, bool)
 pkg openrails/catalog, method (CurrencyUnits) NativeShift() int
 pkg openrails/catalog, method (Field[T]) IsZero() bool
@@ -4465,6 +4465,7 @@ pkg openrails/catalog, type CreditGrantSpec struct, Amount *int64 `json:"amount,
 pkg openrails/catalog, type CreditGrantSpec struct, Currency Currency `json:"currency"`
 pkg openrails/catalog, type CreditGrantSpec struct, ExpiresAfterDays *int `json:"expires_after_days,omitempty"`
 pkg openrails/catalog, type CreditGrantSpec struct, FromPayment bool `json:"from_payment,omitempty"`
+pkg openrails/catalog, type CreditGrantSpec struct, UnitPrice string `json:"unit_price,omitempty"`
 pkg openrails/catalog, type Currency string
 pkg openrails/catalog, type CurrencyUnits struct
 pkg openrails/catalog, type CurrencyUnits struct, Code Currency `json:"code"`

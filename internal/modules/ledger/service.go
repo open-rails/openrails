@@ -503,7 +503,7 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 	}
 
 	funding := params.funding()
-	if !funding.Valid() || funding == Recurring {
+	if !funding.Valid() {
 		return nil, fmt.Errorf("a deposit is a grant, a promotion, an import or a purchase at face")
 	}
 	invoker := params.Invoker

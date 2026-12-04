@@ -86,13 +86,12 @@ const (
 )
 
 // WalletFundingSource is where a wallet grant's amount came from: bought
-// (purchase, or recurring for a recurring price's cycle), given (grant,
-// promotion) or brought from another system (import).
+// (purchase), given (grant, promotion) or brought from another system
+// (import).
 type WalletFundingSource string
 
 const (
 	WalletFundingPurchase  WalletFundingSource = "purchase"
-	WalletFundingRecurring WalletFundingSource = "recurring"
 	WalletFundingGrant     WalletFundingSource = "grant"
 	WalletFundingPromotion WalletFundingSource = "promotion"
 	WalletFundingImport    WalletFundingSource = "import"

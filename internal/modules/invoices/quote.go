@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -217,7 +218,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		}
 		line.Amount = line.UnitAmount * units
 		if product.CreditGrant != nil {
-			credit, err := creditSnapshot(product, price)
+			credit, err := creditSnapshot(ctx, q, merchantID, product, price)
 			if err != nil || price.Amount <= 0 || credits > 0 {
 				line.Refusal = refusal(RefusalUnavailable, "An invoice buys at most one credit product, at a price.")
 				continue
@@ -315,10 +316,15 @@ func SeatBounds(price *models.Price) (low, high int, ok bool) {
 	return price.Quantity.Min, price.Quantity.Max, true
 }
 
-// creditSnapshot is a credit product's frozen benefit for one unit.
-func creditSnapshot(product *models.Product, price *models.Price) (*models.CreditGrantSnapshot, error) {
-	if price.IsRecurring() && price.ProviderOwned {
-		return nil, fmt.Errorf("recurring credit benefits require an engine-owned price")
+// creditSnapshot is a credit product's frozen benefit for one unit of
+// price: credit is bought once, never by a recurring price.
+func creditSnapshot(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, product *models.Product, price *models.Price) (*models.CreditGrantSnapshot, error) {
+	if price.IsRecurring() {
+		return nil, fmt.Errorf("a recurring price grants no credit")
 	}
-	return models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount)
+	scale, err := ledger.UnitScaleOf(ctx, q, merchantID, string(product.CreditGrant.Currency))
+	if err != nil {
+		return nil, err
+	}
+	return models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount, scale)
 }

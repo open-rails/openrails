@@ -32,7 +32,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- The grant a payment bought.
 SELECT * FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-  AND funding_source IN ('purchase', 'recurring');
+  AND funding_source = 'purchase';
 
 -- name: ListSpendableWalletGrants :many
 -- Live grants (effective, unexpired, not voided) with an amount left, in

@@ -20,11 +20,11 @@ A customer holds a wallet per currency or merchant unit and owes through a recei
 ### Funding
 
 - **Staff**: `Service.CreateWalletGrants` validates 1 to `billing.MaxBatchItems` items and calls `MoneyService.DepositBatch`: one transaction, wallets locked in (customer, currency) order. An item's `funding_source` (`billing.WalletGrantFunding`) is `grant` (the default), `promotion` or `import`; its invoker is at most 512 bytes. `depositTx` takes the customer lock and answers a known `source_id` (`wallet_grants_customer_id_source_id_key`) with the same amount, currency, expiry and, when the retry names them, funding source and priority as `Replayed`; other terms are `idempotency_key_reused`. Otherwise `ledger.Book.Issue` records the grant with its `deposit` at (`deposit`, `grant`, grant id), and `ledger.RepayOwed` pays what is due from it.
-- **Purchase**: a paid invoice line carrying its product's `credit_grant` reaches `fundPurchasedCredit` in the settlement transaction (`fundCreditLine`). It checks the payment succeeded in the grant's currency and matches its line, keeps one grant per payment (`wallet_grants_payment_id_key`) and records it `purchase` or, for a recurring price's line, `recurring`. Only the paid part repays what is due. An invoice buys at most one credit product.
+- **Purchase**: a paid invoice line carrying its product's `credit_grant` reaches `fundPurchasedCredit` in the settlement transaction (`fundCreditLine`). It checks the payment succeeded in the grant's currency and matches its line, keeps one grant per payment (`wallet_grants_payment_id_key`) and records it `purchase`. Only the paid part repays what is due. An invoice buys at most one credit product.
 - **Overpayment**: a settlement larger than what a usage invoice has due never takes `amount_due` below zero, and what it brings beyond is never credit: grants expire and are deferred revenue, cash overpaid is the payer's. It is refunded through the payment's rail (`intents.RefundOverpayment`, refund reason `overpayment`, once per payment); a payment no rail refunds (a recorded remittance, Solana) is a `charge.unexpected` incident item for staff to refund. The sites: a remittance past what is due (`RecordUsageRemittance`) and what a won dispute of a usage payment brings beyond the debt and the chargeback's loss (`ledger.SyncUsageReversals`). A card collection and a payment observed at NMI charge what is due rounded up to the rail's minor unit: that rounding, below what any rail refunds, stays with the charge. Each usage payment records what it settled (`payments.receivable_change`).
 - **Deposit**: every grant is inserted with one `deposit` of its whole amount, in the same transaction; a unit's first grant reads its scale from the merchant's declaration under `ledger.UnitsLock`. Credits sold are what paid grants cost as each was made.
 - **Merchant units**: a `credit_grant` in one of the merchant's units names its amount, and any price of the product buys it (`models.AcceptCreditGrant`); `Fund` takes a payment in another currency for it. Its money is in that currency; nothing is owed in a unit, so it repays nothing.
-- **Recurring**: each paid renewal of an engine-owned recurring credit price funds the invoice line's frozen promise (`internal/modules/invoices/renewal.go`), with its own expiry from delivery ([recurring credits](../client.md#credits)).
+- **Catalog**: a product's `credit_grant` is in one of the merchant's units, never a real currency (refused with a hint to declare one). A pack names its `amount`; a top-up (`from_payment`) names `unit_price`, one unit's price in a real currency, and grants what was paid divided by it, rounded down at the unit's scale (`models.AcceptCreditGrant`, `ledger.UnitScaleOf`). A unit has one top-up product per real currency, its list price there (`ListUnitListPrices`; a second is refused at apply and on create). A recurring price never carries a `credit_grant`: credits a plan delivers each period are an allowance (OR-J05-S40, OR-J05-S41, OR-J22-S305, OR-J22-S306).
 
 ### Spending and what is owed
 
@@ -68,7 +68,7 @@ What is owed is stored, so its alert is judged in the transaction that moves it 
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`), `receivable.high` (`billing.ReceivableHostEvent`).
 - Error codes: `wallet_grant_not_found`, `currency_unsupported`, `idempotency_key_reused`,
   `invalid_param`.
-- Docs: [credits](../client.md#credits), [recurring credits](../client.md#credits),
+- Docs: [credits](../client.md#credits),
   [merchant operations](../client.md#credits).
 
 ## Guarantees
@@ -95,7 +95,6 @@ quantity.
 
 Checks:
 - `adjustPurchasedUnits` uses the difference of the cumulative rounded credit amounts after and before settlement.
-- OR-J22-S05: $20 a cycle delivers 25 credits; refunds return only cash.
 - A grant's money is read as `ledger.Worth` of its units left, never by a per-spend rate, so rounding never drifts and the last unit releases the remainder (OR-J40-S10); `balance-audit` compares each grant's `remaining` and each wallet with their transactions and their last ending balance, and each receivable with its usage invoices.
 
 ### 4. Access control and tenant isolation
@@ -147,7 +146,7 @@ Staff refunds run through `destructive.Refund`. A settled cash debit posts the m
 - J22: OR-J22-S01 pending usage posted at the day's end (`TestCredits`); OR-J22-S03, OR-J22-S06,
   OR-J22-S50 usage before a lapse, the lapse and a view after it (`TestCreditExpiry`);
   OR-J22-S04 atomic batches (`TestCreditAtomicity`) and OR-J22-S302 replay
-  (`TestLedgerMaintenance`); OR-J22-S05 recurring credits (`TestRecurringCredits`);
+  (`TestLedgerMaintenance`);
   OR-J22-S07 to S09 and S51 refunds, chargebacks and won disputes of a mixed
   invoice, S52 a refund refused after the lapse, S55 a refused arrears refund
   still lapses, S56 a refund after expiry settles entirely in cash, and S57 a partial arrears refund leaves the remaining units to expire (`TestMixedInvoiceCreditRefunds`);

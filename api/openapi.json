@@ -18016,6 +18016,9 @@
           "from_payment": {
             "type": "boolean"
           },
+          "unit_price": {
+            "type": "string"
+          },
           "expires_after_days": {
             "type": "integer"
           }
@@ -30798,8 +30801,7 @@
               "grant",
               "import",
               "promotion",
-              "purchase",
-              "recurring"
+              "purchase"
             ]
           },
           "paid_amount": {

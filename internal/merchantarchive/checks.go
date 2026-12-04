@@ -178,7 +178,7 @@ var referenceChecks = []rowCheck{
 
 	// A bought grant keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"wallet_grants", `payment_id IS NOT NULL AND funding_source IN ('purchase', 'recurring') AND NOT EXISTS (
+	{"wallet_grants", `payment_id IS NOT NULL AND funding_source = 'purchase' AND NOT EXISTS (
   SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=wallet_grants.payment_id
     AND p.reversal_kind IS NULL AND p.customer_id=wallet_grants.customer_id AND p.currency=wallet_grants.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id

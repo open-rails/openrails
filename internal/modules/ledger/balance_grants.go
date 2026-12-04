@@ -23,8 +23,6 @@ type FundingSource string
 const (
 	// Purchase was paid by a one-off invoice line.
 	Purchase FundingSource = "purchase"
-	// Recurring was paid by a cycle of a recurring price.
-	Recurring FundingSource = "recurring"
 	// Grant and Promotion were given by the merchant.
 	Grant     FundingSource = "grant"
 	Promotion FundingSource = "promotion"
@@ -33,12 +31,12 @@ const (
 )
 
 // Paid reports whether grants of the source were paid for.
-func (f FundingSource) Paid() bool { return f == Purchase || f == Recurring }
+func (f FundingSource) Paid() bool { return f == Purchase }
 
 // Valid reports whether f is a funding source.
 func (f FundingSource) Valid() bool {
 	switch f {
-	case Purchase, Recurring, Grant, Promotion, Import:
+	case Purchase, Grant, Promotion, Import:
 		return true
 	}
 	return false
@@ -136,6 +134,23 @@ func (b *Book) UnitScale(ctx context.Context, code string) (int, error) {
 	if scale, found, err := b.grantScale(ctx, code); err != nil || found {
 		return scale, err
 	}
+	return b.declaredScale(ctx, code)
+}
+
+// UnitScaleOf is the scale the merchant's unit code is counted at, read
+// without the units lock: its grants' scale once it has one, else the
+// merchant's declaration. A quote reads it; the grant it promises takes the
+// lock when it is issued.
+func UnitScaleOf(ctx context.Context, q *gen.Queries, merchant uuid.UUID, code string) (int, error) {
+	b := NewBook(q, merchant, nil)
+	if scale, found, err := b.grantScale(ctx, code); err != nil || found {
+		return scale, err
+	}
+	return b.declaredScale(ctx, code)
+}
+
+// declaredScale is the scale the merchant's configuration declares for code.
+func (b *Book) declaredScale(ctx context.Context, code string) (int, error) {
 	config := db.MerchantConfigOf(b.q)
 	if config == nil {
 		return 0, fmt.Errorf("%w: %s (no merchant configuration is bound)", ErrUndeclaredUnit, code)

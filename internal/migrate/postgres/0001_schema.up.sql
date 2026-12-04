@@ -2126,7 +2126,7 @@ CREATE TABLE billing.wallet_grants (
     amount bigint NOT NULL CHECK (amount > 0),
     remaining bigint NOT NULL,
     priority smallint NOT NULL CHECK (priority BETWEEN 0 AND 255),
-    funding_source text NOT NULL CHECK (funding_source IN ('purchase', 'recurring', 'grant', 'promotion', 'import')),
+    funding_source text NOT NULL CHECK (funding_source IN ('purchase', 'grant', 'promotion', 'import')),
     paid_amount bigint NOT NULL CHECK (paid_amount >= 0),
     paid_currency text CHECK (paid_currency ~ '^[A-Z0-9]{3,12}$'),
     source text NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 512),
@@ -2148,7 +2148,7 @@ CREATE TABLE billing.wallet_grants (
     CONSTRAINT wallet_grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
     CONSTRAINT wallet_grants_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines (merchant_id, id),
     CONSTRAINT wallet_grants_paid_check CHECK ((paid_amount > 0) = (paid_currency IS NOT NULL)),
-    CONSTRAINT wallet_grants_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount > 0) OR funding_source = 'import'),
+    CONSTRAINT wallet_grants_funding_check CHECK ((funding_source = 'purchase') = (paid_amount > 0) OR funding_source = 'import'),
     CONSTRAINT wallet_grants_remaining_check CHECK (remaining BETWEEN 0 AND amount),
     CONSTRAINT wallet_grants_emptied_check CHECK ((remaining = 0) = (emptied_at IS NOT NULL)),
     CONSTRAINT wallet_grants_valid_window_check CHECK (expires_at IS NULL OR effective_at < expires_at),
@@ -2162,7 +2162,7 @@ COMMENT ON COLUMN billing.wallet_grants.amount IS 'The face value the grant deli
 COMMENT ON COLUMN billing.wallet_grants.remaining IS 'What is left: amount plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.';
 COMMENT ON COLUMN billing.wallet_grants.priority IS 'Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.';
 COMMENT ON COLUMN billing.wallet_grants.emptied_at IS 'When remaining reached zero; NULL while any is left.';
-COMMENT ON COLUMN billing.wallet_grants.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle); grant and promotion were given; import came from another system and may declare what was paid.';
+COMMENT ON COLUMN billing.wallet_grants.funding_source IS 'purchase was paid by a one-off invoice line; grant and promotion were given; import came from another system and may declare what was paid.';
 COMMENT ON COLUMN billing.wallet_grants.paid_amount IS 'What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). A grant of usage given back (source usage_reversal) is worth its amount at face.';
 COMMENT ON COLUMN billing.wallet_grants.source IS 'The label the funding named, part of its once-only key; usage_reversal for usage given back.';
 COMMENT ON COLUMN billing.wallet_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the grant. Unique per customer.';
