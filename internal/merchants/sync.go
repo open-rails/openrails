@@ -2,6 +2,7 @@ package merchants
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -191,7 +192,8 @@ func oneLabelPerAccount(rows []gen.BillingPsp, candidates map[pspIdentity][]stri
 // moveLabels frees each label the documents now give another account. A
 // current PSP its documents declare under another label steps aside for it;
 // one no document declares any more is superseded: it keeps every record and
-// has no credentials until a document declares its account again.
+// has no credentials until a document declares its account again. Each move
+// is told (keyMoved).
 func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string) error {
 	taken := map[string]pspIdentity{}
 	for identity, key := range labels {
@@ -206,6 +208,13 @@ func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id bil
 				if _, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: row.ID, MerchantID: id.UUID(), Key: "~" + row.ID.String(), Rail: row.Rail, Environment: row.Environment, AccountID: row.AccountID}); err != nil {
 					return err
 				}
+				// A "~" key stepped aside before, and was told then.
+				if !strings.HasPrefix(row.Key, "~") {
+					moved := fmt.Sprintf("%s account %s is now PSP key %s, no longer %s", row.Rail, row.AccountID, key, row.Key)
+					if err := keyMoved(ctx, logger, q, id, row, moved, "declared_key", key); err != nil {
+						return err
+					}
+				}
 			}
 			continue
 		}
@@ -216,9 +225,28 @@ func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id bil
 		if err := q.SupersedePSP(ctx, gen.SupersedePSPParams{MerchantID: id.UUID(), ID: row.ID}); err != nil {
 			return err
 		}
-		logger.WarnContext(ctx, "merchant config: a PSP's label names another account; the account it named keeps its records and has no declared credentials until a document declares it again", "merchant_id", id.String(), "psp", row.Key, "rail", row.Rail, "account_id", row.AccountID, "declared_account_id", next.account)
+		moved := fmt.Sprintf("PSP key %s now names %s account %s, no longer %s, which keeps its records and has no declared credentials until a document declares it again", row.Key, row.Rail, next.account, row.AccountID)
+		if err := keyMoved(ctx, logger, q, id, row, moved, "declared_account_id", next.account); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// keyMoved tells of a load moving row's key: a warning, and an item for the
+// key in the merchant's one config.psp_key_moved incident, its evidence the
+// latest move. Replicas declaring different accounts under a key move it on
+// each load; until a person resolves it, that stays the one open incident.
+func keyMoved(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, row gen.BillingPsp, moved, field, declared string) error {
+	logger.WarnContext(ctx, "merchant config: a load moved a PSP key", "merchant_id", id.String(), "psp", row.Key, "rail", row.Rail, "account_id", row.AccountID, field, declared)
+	evidence, err := json.Marshal(map[string]string{"key": row.Key, "rail": row.Rail, "account_id": row.AccountID, field: declared})
+	if err != nil {
+		return err
+	}
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigPSPKeyMoved, Evidence: evidence,
+		Action: moved + ". Check that every process sharing this database declares it, then resolve this."},
+		incidents.Item{Key: merchantdocs.PSPDoc(strings.ToLower(row.Key)), Body: evidence})
+	return err
 }
 
 // undeclaredBilling names each account of the merchant no document declares
@@ -331,7 +359,8 @@ func keepServed(previous, set merchantdocs.Set) merchantdocs.Set {
 }
 
 // registerCustodian records a custodian document's identity; why says why it
-// cannot be served.
+// cannot be served. A replica declaring it at the same time may register it
+// first.
 func registerCustodian(ctx context.Context, tx pgx.Tx, id billing.MerchantID, key string, c merchantdocs.Custodian) (string, error) {
 	err := inSavepoint(ctx, tx, func(q *gen.Queries) error {
 		_, err := q.RegisterCustodian(ctx, gen.RegisterCustodianParams{
@@ -344,6 +373,15 @@ func registerCustodian(ctx context.Context, tx pgx.Tx, id billing.MerchantID, ke
 	case errors.Is(err, pgx.ErrNoRows):
 		return "the custodian account belongs to another merchant", nil
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":
+		// As in registerPSP: what a replica declaring it at the same time
+		// registered serves when it is this declaration.
+		row, err := gen.New(tx).GetCustodianByKey(ctx, gen.GetCustodianByKeyParams{MerchantID: id.UUID(), Key: key})
+		switch {
+		case err == nil && row.Kind == custodians.Normalize(c.Kind) && models.DerefStr(row.Environment) == c.Environment && models.DerefStr(row.AccountID) == strings.TrimSpace(c.AccountID):
+			return "", nil
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return "", err
+		}
 		return "another custodian account of this merchant holds the key", nil
 	}
 	return "", err
