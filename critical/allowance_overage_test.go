@@ -256,5 +256,9 @@ func TestAllowanceOverage(t *testing.T) {
 		status, raw := a.request(t, http.MethodGet, "/v1/catalog/allowances/hourly", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"overage":"charge"`)
+
+		// A metered price includes nothing: the field is gone.
+		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  p: {display_name: P, prices: {u: {kind: metered, currency: USD, metered: {meter: tokens, included: 5, pricing: {model: dynamic}}}}}\n"))
+		require.ErrorContains(t, err, "included is gone")
 	})
 }

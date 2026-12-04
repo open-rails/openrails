@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/http"
 	"slices"
 	"strings"
@@ -44,7 +43,6 @@ type ratingCard struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Dimensions    map[string]string   `json:"dimensions,omitempty"`
 	Filter        map[string][]string `json:"filter,omitempty"`
-	Included      int64               `json:"included,omitempty"`
 	Price         catalog.RatePrice   `json:"price"`
 }
 
@@ -116,7 +114,7 @@ func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
 			return nil, fmt.Errorf("meter %q price: %w", r.MeterKey, err)
 		}
-		card.Filter, card.Included, card.Price = terms.Filter, terms.Included, terms.Pricing
+		card.Filter, card.Price = terms.Filter, terms.Pricing
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}
@@ -253,9 +251,8 @@ func (c ratingCard) quantity(ev eventFields) (int64, error) {
 }
 
 // periodPrice is R(quantity): what a card charges one cell for a whole
-// period's quantity. An allowance's included units are in the price's units
-// (divide_by units for per_unit) and are taken before the price applies. A
-// volume tier's price falls when the total reaches a cheaper band.
+// period's quantity. A volume tier's price falls when the total reaches a
+// cheaper band.
 func periodPrice(card ratingCard, cell string, quantity int64) (int64, error) {
 	cm := catalogrules.Of(card.Price)
 	if card.matrix() != nil {
@@ -263,17 +260,6 @@ func periodPrice(card ratingCard, cell string, quantity int64) (int64, error) {
 		if cm, ok = catalogrules.ForCell(card.Price, cell); !ok {
 			return 0, fmt.Errorf("meter %q has no matrix cell %q", card.MeterKey, cell)
 		}
-	}
-	if card.Included > 0 {
-		included := big.NewInt(card.Included)
-		if cm.Kind == catalog.ModelPerUnit && cm.DivideBy > 1 {
-			included.Mul(included, big.NewInt(cm.DivideBy))
-		}
-		billable := new(big.Int).Sub(big.NewInt(quantity), included)
-		if billable.Sign() <= 0 {
-			return 0, nil
-		}
-		quantity = billable.Int64()
 	}
 	return cm.Rate(quantity)
 }

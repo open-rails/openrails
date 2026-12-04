@@ -220,19 +220,6 @@ func ValidateMeterPrice(where string, aggregation catalog.Aggregation, price cat
 	return nil
 }
 
-// ValidateIncluded refuses negative included usage, and any on an
-// event-stated price: its amount is not a cumulative quantity price from
-// which included units deduct.
-func ValidateIncluded(where string, price catalog.RatePrice, included int64) error {
-	if included < 0 {
-		return fmt.Errorf("%s: included must be >= 0", where)
-	}
-	if price.Model == catalog.ModelDynamic && included != 0 {
-		return fmt.Errorf("%s: a dynamic price cannot include usage", where)
-	}
-	return nil
-}
-
 // ValidateFilter normalizes a meter filter and rejects ambiguous or empty
 // dimensions and values.
 func ValidateFilter(where string, filter *map[string][]string) error {

@@ -1460,7 +1460,6 @@ export type Meter = {
 export type MeteredPrice = {
   meter: string
   filter?: Record<string, string[]>
-  included?: number
   pricing: RatePrice
 }
 
@@ -2999,7 +2998,6 @@ export type ViewMeteredPrice = {
   aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
   dimensions: Record<string, string> | null
   filter: Record<string, string[]> | null
-  included: number
   price: RatePrice
 }
 

@@ -316,11 +316,6 @@ export function MeteredPriceEditor({
             </form.Subscribe>
 
             <FilterFields form={form} meter={meter} />
-            <form.Subscribe selector={(state) => state.values.model}>
-              {(model) =>
-                model !== "dynamic" && <AllowanceFields form={form} />
-              }
-            </form.Subscribe>
 
             <form.Subscribe selector={(state) => state.values}>
               {(values) => <RateSummary values={values} />}
@@ -933,62 +928,6 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
   )
 }
 
-function AllowanceFields({ form }: { form: MeteringForm }) {
-  const { id: adminId, text: adminText } = useAdminUI()
-  return (
-    <section className="grid gap-4 border-t pt-5">
-      <h3 className="text-sm font-medium">
-        <AdminMessage id={"Allowance"} />
-      </h3>
-      <form.Field name="allowanceMode">
-        {(field) => (
-          <div className="grid gap-1.5">
-            <Label htmlFor={adminId("allowance-mode")}>
-              <AdminMessage id={"Included usage"} />
-            </Label>
-            <Select
-              value={field.state.value}
-              onValueChange={(value) =>
-                field.handleChange(value as "none" | "included")
-              }
-            >
-              <SelectTrigger id={adminId("allowance-mode")} className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">
-                  <AdminMessage id="No allowance" />
-                </SelectItem>
-                <SelectItem value="included">
-                  <AdminMessage id="Fixed included units" />
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-      </form.Field>
-      <form.Subscribe selector={(state) => state.values.allowanceMode}>
-        {(mode) =>
-          mode === "included" ? (
-            <form.Field name="allowanceIncluded">
-              {(field) => (
-                <TextField
-                  id={"allowance-included"}
-                  label={adminText("Included units per period")}
-                  value={field.state.value}
-                  onChange={field.handleChange}
-                  inputMode="numeric"
-                  placeholder="1000"
-                />
-              )}
-            </form.Field>
-          ) : null
-        }
-      </form.Subscribe>
-    </section>
-  )
-}
-
 function RateSummary({ values }: { values: EditorValues }) {
   let summary = "Complete the required fields to preview this rate."
   try {
@@ -997,9 +936,6 @@ function RateSummary({ values }: { values: EditorValues }) {
       currency: request.currency,
       metered: { meter: "", ...request.terms },
     })
-    if (request.terms.included !== undefined) {
-      summary += ` · ${request.terms.included.toLocaleString()} included`
-    }
   } catch {
     // Incomplete form state is expected while editing.
   }

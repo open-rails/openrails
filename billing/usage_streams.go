@@ -226,7 +226,6 @@ type ViewMeteredPrice struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Dimensions    map[string]string   `json:"dimensions"`
 	Filter        map[string][]string `json:"filter"`
-	Included      int64               `json:"included"`
 	Price         catalog.RatePrice   `json:"price"`
 }
 

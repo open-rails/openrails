@@ -47,9 +47,6 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 	if err := catalogrules.ValidateUsagePrice("metered price", &terms.Pricing); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}
-	if err := catalogrules.ValidateIncluded("metered price", terms.Pricing, terms.Included); err != nil {
-		return nil, apperr.Invalidf("%v", err)
-	}
 	if err := catalogrules.ValidateFilter("metered price", &terms.Filter); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}

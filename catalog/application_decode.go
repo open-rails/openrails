@@ -79,6 +79,7 @@ var keyedCollections = map[reflect.Type]string{
 var retiredFields = map[reflect.Type]map[string]string{
 	reflect.TypeFor[ApplyAllowance](): retiredAllowanceFields,
 	reflect.TypeFor[UsagePeriod]():    retiredUsagePeriodFields,
+	reflect.TypeFor[MeteredPrice]():   {"included": `included is gone: declare an allowance on the meter with overage: charge, its amount the usage included each usage_period (billing_period for each billing period)`},
 }
 
 // renamedFields are the fields a catalog record took a new name for: the old

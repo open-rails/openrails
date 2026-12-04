@@ -15,9 +15,8 @@ schema_version: 1
 #   • Powered-off droplets still bill; the host emits runtime until destroy.
 #   • ONE meter per resource kind; SKUs are priced by a `matrix` on size_slug
 #     — not one product per size.
-#   • Bandwidth: ingress free; each running droplet contributes its plan's
-#     included egress (the matrix cell's `included`), accrued per-second,
-#     pooled per team; $0.01/GiB over.
+#   • Bandwidth: ingress free; included egress is an allowance with
+#     overage: charge (below), pooled per team; $0.01/GiB over.
 #   • These are usage-metered resources, NOT tier subscriptions: no
 #     tier_group, and no billing cadence on the product — the cap/allowance
 #     window is the invoice period (set the merchant invoice boundary to
@@ -62,6 +61,27 @@ meters:
     aggregation: sum
     dimensions: { size_slug: $.size_slug, resource_id: $.db_id }
 
+# Included usage: each is free in a billing period, and the meter's price
+# rates what is past it (overage: charge). Amounts are in the meter's units.
+allowances:
+  public-egress-included: # 1 GiB
+    meter: public-egress
+    overage: charge
+    usage_period: { interval: billing_period }
+    amount: '1073741824'
+  spaces-storage-included: # 250 GiB-months, with Spaces
+    meter: spaces-storage
+    overage: charge
+    usage_period: { interval: billing_period }
+    amount: '0'
+    levels: [{ entitlement: spaces, amount: '648000000' }]
+  spaces-egress-included: # 1 TiB, with Spaces
+    meter: spaces-egress
+    overage: charge
+    usage_period: { interval: billing_period }
+    amount: '0'
+    levels: [{ entitlement: spaces, amount: '1099511627776' }]
+
 products:
   # Droplets — one meter, priced per SKU by matrix. Per-second (divide_by
   # 3600), each SKU capped at its monthly price (maximum_amount). No floor:
@@ -99,7 +119,6 @@ products:
         currency: usd
         metered:
           meter: public-egress
-          included: 1
           pricing:
             model: per_unit
             per_unit:
@@ -122,6 +141,7 @@ products:
               round: down
   spaces:
     display_name: Spaces Object Storage
+    entitlements: [spaces]
     prices:
       base:
         kind: fixed
@@ -134,7 +154,6 @@ products:
         currency: usd
         metered:
           meter: spaces-storage
-          included: 250
           pricing:
             model: per_unit
             per_unit:
@@ -146,7 +165,6 @@ products:
         currency: usd
         metered:
           meter: spaces-egress
-          included: 1024
           pricing:
             model: per_unit
             per_unit:

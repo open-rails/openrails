@@ -40,8 +40,6 @@ export interface MeterFormValues {
   dimensions: KeyValueRow[]
 }
 
-export type AllowanceMode = "none" | "included"
-
 export interface MeteredPriceFormValues {
   productId: string
   model: "per_unit" | "tiered" | "package" | "dynamic"
@@ -59,8 +57,6 @@ export interface MeteredPriceFormValues {
   packageSize: string
   freeUnits: string
   filters: KeyValueRow[]
-  allowanceMode: AllowanceMode
-  allowanceIncluded: string
 }
 
 export class MeteredPriceFormError extends Error {
@@ -137,9 +133,6 @@ export function meteredPriceFormValues(
   const card = price?.metered
   const pricing = card?.pricing
   const matrix = pricing?.per_unit?.matrix
-  const included = card?.included
-  const allowanceMode: AllowanceMode =
-    included !== undefined ? "included" : "none"
   const currency = price ? (price.currency ?? "") : "USD"
   return {
     productId: price?.product_id ?? "",
@@ -173,8 +166,6 @@ export function meteredPriceFormValues(
       key,
       value: values.join(", "),
     })),
-    allowanceMode,
-    allowanceIncluded: integerToInput(included),
   }
 }
 
@@ -201,15 +192,12 @@ export function buildMeteredPriceRequest(
   }
 
   const price = buildPrice(values, currency)
-  const included =
-    values.model === "dynamic" ? undefined : buildIncluded(values)
   return {
     product_id: values.productId,
     currency: currency || undefined,
     terms: {
       filter: filterRowsToMap(values.filters),
       pricing: price,
-      ...(included !== undefined ? { included } : {}),
     },
   }
 }
@@ -379,15 +367,6 @@ function buildPrice(
       free_units: optionalWhole(values.freeUnits, "Free units", "package-free"),
     },
   }
-}
-
-function buildIncluded(values: MeteredPriceFormValues): number | undefined {
-  if (values.allowanceMode === "none") return undefined
-  return optionalWhole(
-    values.allowanceIncluded,
-    "Included allowance",
-    "allowance-included"
-  )
 }
 
 function rowsToMap(rows: KeyValueRow[], name: string): Record<string, string> {

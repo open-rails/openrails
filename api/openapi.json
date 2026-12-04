@@ -22836,9 +22836,6 @@
               }
             }
           },
-          "included": {
-            "type": "integer"
-          },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -30657,9 +30654,6 @@
               }
             ]
           },
-          "included": {
-            "type": "integer"
-          },
           "price": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -30671,7 +30665,6 @@
           "aggregation",
           "dimensions",
           "filter",
-          "included",
           "price"
         ]
       },
