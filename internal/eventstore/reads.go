@@ -630,4 +630,3 @@ WHERE merchant_id = %[1]s AND event_type IN (%[2]s) AND outcome != 'refused' GRO
 	})
 	return out, err
 }
-

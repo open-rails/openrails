@@ -39,24 +39,61 @@ SELECT l.key FROM billing.catalog_limits l
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.meter_key = ANY(sqlc.arg(meter_keys)::text[])
 ORDER BY l.key;
 
--- The declared limits the customer holds at at, one row per grant: every
--- customer's (tier ''), a live window's product (tier ''), or one of tiers.
--- name: ListCustomerHeldLimits :many
-WITH grants AS (
-    SELECT g.tier, g.entitlements FROM billing.catalog_grants g
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND (g.tier = '' OR g.tier = ANY(sqlc.arg(tiers)::text[]))
+-- The declared limits customers hold at at, one row per customer, limit
+-- and grant: every customer's (tier ''), a live window's product (tier ''),
+-- or one of the customer's tiers (tier_customer_ids, tiers). granted_at is
+-- when it began: a product's earliest live window's start; a catalog
+-- grant's, the later of the customer's record and the limit's declaration;
+-- the epoch when unknown (no customer record).
+-- name: ListCustomersHeldLimits :many
+WITH c AS (
+    SELECT DISTINCT x.id FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS x(id)
+), ct AS (
+    SELECT x.customer_id, x.tier FROM unnest(sqlc.arg(tier_customer_ids)::uuid[], sqlc.arg(tiers)::text[]) AS x(customer_id, tier)
+), grants AS (
+    SELECT c.id AS customer_id, g.tier, g.entitlements, cu.created_at AS granted_at, true AS catalog
+    FROM c
+    JOIN billing.catalog_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid
+        AND (g.tier = '' OR EXISTS (SELECT 1 FROM ct WHERE ct.customer_id = c.id AND ct.tier = g.tier))
+    LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = c.id
     UNION ALL
-    SELECT ''::text, p.entitlements FROM billing.product_access pa
+    SELECT pa.customer_id, ''::text, p.entitlements, pa.starts_at, false
+    FROM billing.product_access pa
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
       AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= sqlc.arg(at)::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz)
 )
-SELECT DISTINCT l.key AS limit_key, g.tier::text AS tier
+SELECT g.customer_id::uuid AS customer_id, l.key AS limit_key, g.tier::text AS tier,
+       COALESCE(MIN(CASE WHEN g.granted_at IS NULL THEN NULL WHEN g.catalog THEN GREATEST(g.granted_at, l.created_at) ELSE g.granted_at END),
+           'epoch'::timestamptz)::timestamptz AS granted_at
 FROM billing.catalog_limits l
 JOIN grants g ON g.entitlements @> ARRAY[l.key]::text[]
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
-ORDER BY l.key, tier;
+GROUP BY g.customer_id, l.key, g.tier
+ORDER BY g.customer_id, l.key, tier;
+
+-- When the customer's product access granting each limit last ended, among
+-- the access that started and ended by at.
+-- name: ListLimitGrantEnds :many
+SELECT l.key AS limit_key, MAX(LEAST(pa.ends_at, pa.revoked_at))::timestamptz AS ended_at
+FROM billing.product_access pa
+JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+JOIN billing.catalog_limits l ON l.merchant_id = pa.merchant_id AND p.entitlements @> ARRAY[l.key]::text[]
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.deleted_at IS NULL AND pa.starts_at <= sqlc.arg(at)::timestamptz
+  AND LEAST(pa.ends_at, pa.revoked_at) <= sqlc.arg(at)::timestamptz
+GROUP BY l.key;
+
+-- Whether a metered entitlement has a customer's balance or log row.
+-- name: LimitHasBalances :one
+SELECT (EXISTS (
+    SELECT 1 FROM billing.allowance_balances
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND limit_key = sqlc.arg(limit_key)::text
+) OR EXISTS (
+    SELECT 1 FROM billing.allowance_log
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND limit_key = sqlc.arg(limit_key)::text
+))::boolean AS used;
 
 -- The start of the customer's earliest live subscription to a product that
 -- grants one of limit_keys: what a subscription-anchored window tiles from.

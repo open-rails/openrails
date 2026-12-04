@@ -766,6 +766,31 @@ func TestUsageStreamVersions(t *testing.T) {
 		same(t, storedBalance{Key: "week", Balance: 92, RefilledAt: monday}, stored["work-week"])
 	})
 
+	t.Run("OR-J24-S121/a-sync-locks-only-customers-whose-metered-entitlements-take-their-usage", func(t *testing.T) {
+		w := newWorld(t)
+		applyLimits(t, w.alpha, crossingQuota)
+		customer := billing.CustomerID(uuid.New())
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, numbered(1, workReport(customer, "first", 5))...)
+		// Another transaction holds the customer's lock. The customer holds
+		// no plan and stores no balance: its sync waits on no lock.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var locked uuid.UUID
+		require.NoError(t, tx.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&locked))
+		settleUsage(t, w.alpha, stream, numbered(2, workReport(customer, "second", 5))...)
+		require.Empty(t, storedBalances(t, w, customer), "no entitlement took it")
+		require.NoError(t, tx.Rollback(t.Context()))
+
+		// A customer holding the plan is locked, and its use taken.
+		holder := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, w.alpha, holder, "plan", 24)
+		settleUsage(t, w.alpha, stream, numbered(3, workReport(holder, "held", 4))...)
+		require.EqualValues(t, 6, storedBalances(t, w, holder)["work"].Balance)
+	})
+
 	t.Run("OR-J24-S92/a-grant-that-lapsed-unused-takes-nothing-of-the-use-after-it", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Monday)

@@ -148,6 +148,10 @@ type Customer struct {
 	Admission *admissionstate.Store
 	// Holds are the synced holds by limit, when already read.
 	Holds map[string]int64
+	// Grants are the customer's grants, when already read (LoadGrants).
+	Grants []Grant
+	// granted are the grants an operation read once for its reads.
+	granted *grants
 	// Balances are the customer's stored allowance balances by meter, when
 	// already read.
 	Balances map[string]Stored
@@ -179,12 +183,49 @@ func (d Definition) applies(o Definition) bool {
 	return d.Capacity > o.Capacity || d.Capacity == o.Capacity && d.Key < o.Key
 }
 
-// grants is what the customer holds: every limit granted it, and its lines,
-// the limits that bind: in each group the one that applies (an allowance's
-// largest, a rate limit's largest capacity; ties the lowest key), and every
-// restriction held.
+// grants is what the customer holds: every limit granted it, since when
+// (nil: unknown), and its lines, the limits that bind: in each group the one
+// that applies (an allowance's largest, a rate limit's largest capacity;
+// ties the lowest key), and every restriction held.
 type grants struct {
 	held, lines map[string]bool
+	since       map[string]*time.Time
+}
+
+// Grant is one grant of a limit to a customer: the trust tier a catalog
+// grant names ("" for none) and when it began (nil: unknown).
+type Grant struct {
+	Key       string
+	Tier      string
+	GrantedAt *time.Time
+}
+
+// LoadGrants reads, in one statement, the grants customers hold at at;
+// tiers are each customer's trust tiers.
+func LoadGrants(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID, tiers map[uuid.UUID][]string) (map[uuid.UUID][]Grant, error) {
+	p := gen.ListCustomersHeldLimitsParams{MerchantID: merchant, CustomerIds: customers, At: at, TierCustomerIds: []uuid.UUID{}, Tiers: []string{}}
+	for _, c := range customers {
+		for _, t := range tiers[c] {
+			p.TierCustomerIds, p.Tiers = append(p.TierCustomerIds, c), append(p.Tiers, t)
+		}
+	}
+	rows, err := q.ListCustomersHeldLimits(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID][]Grant, len(customers))
+	for _, c := range customers {
+		out[c] = []Grant{}
+	}
+	for _, r := range rows {
+		g := Grant{Key: r.LimitKey, Tier: r.Tier}
+		if r.GrantedAt.After(Epoch) {
+			at := r.GrantedAt.UTC()
+			g.GrantedAt = &at
+		}
+		out[r.CustomerID] = append(out[r.CustomerID], g)
+	}
+	return out, nil
 }
 
 // grants reads which of defs the customer holds now: granted every
@@ -192,26 +233,41 @@ type grants struct {
 // the tier in its own currency, a named-meter limit, which has none, its
 // tier in any).
 func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error) {
-	out := grants{held: map[string]bool{}, lines: map[string]bool{}}
+	if c.granted != nil {
+		return *c.granted, nil
+	}
+	out := grants{held: map[string]bool{}, lines: map[string]bool{}, since: map[string]*time.Time{}}
 	if len(defs) == 0 {
 		return out, nil
 	}
-	tiers := c.Tiers
-	if tiers == nil {
-		tiers = []string{}
-	}
-	rows, err := c.Q.ListCustomerHeldLimits(ctx, gen.ListCustomerHeldLimitsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now, Tiers: tiers})
-	if err != nil {
-		return out, err
+	rows := c.Grants
+	if rows == nil {
+		all, err := LoadGrants(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID}, map[uuid.UUID][]string{c.CustomerID: c.Tiers})
+		if err != nil {
+			return out, err
+		}
+		rows = all[c.CustomerID]
 	}
 	byKey := make(map[string]Definition, len(defs))
 	for _, d := range defs {
 		byKey[d.Key] = d
 	}
+	unknown := map[string]bool{}
 	for _, r := range rows {
-		if def, ok := byKey[r.LimitKey]; ok && (r.Tier == "" || c.tierHolds(def, r.Tier)) {
-			out.held[r.LimitKey] = true
+		def, ok := byKey[r.Key]
+		if !ok || r.Tier != "" && !c.tierHolds(def, r.Tier) {
+			continue
 		}
+		out.held[r.Key] = true
+		switch since := out.since[r.Key]; {
+		case r.GrantedAt == nil:
+			unknown[r.Key] = true
+		case since == nil || r.GrantedAt.Before(*since):
+			out.since[r.Key] = r.GrantedAt
+		}
+	}
+	for key := range unknown {
+		delete(out.since, key)
 	}
 	best := map[group]Definition{}
 	for _, def := range defs {
@@ -226,6 +282,16 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 		out.lines[def.Key] = true
 	}
 	return out, nil
+}
+
+// once is c with its grants among defs read, for the reads of one
+// operation.
+func (c Customer) once(ctx context.Context, defs []Definition) (Customer, grants, error) {
+	g, err := c.grants(ctx, defs)
+	if err == nil {
+		c.granted = &g
+	}
+	return c, g, err
 }
 
 // tierHolds reports a tier grant of def the customer's tier meets: for
@@ -256,7 +322,7 @@ func (c Customer) LineKeys(ctx context.Context, defs []Definition) (map[string]b
 // its stored balance there, for synced usage and reversals after the grant
 // lapsed.
 func (c Customer) Applying(ctx context.Context, defs []Definition) (applying map[string]Definition, held map[string]bool, err error) {
-	g, err := c.grants(ctx, defs)
+	c, g, err := c.once(ctx, defs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -315,7 +381,7 @@ func (c Customer) Lines(ctx context.Context, defs []Definition) ([]billing.Custo
 // Standings is the customer's standing on each of its lines among defs, by
 // key.
 func (c Customer) Standings(ctx context.Context, defs []Definition) ([]Line, error) {
-	g, err := c.grants(ctx, defs)
+	c, g, err := c.once(ctx, defs)
 	if err != nil {
 		return nil, err
 	}
@@ -335,11 +401,11 @@ func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerLimi
 	if err != nil {
 		return billing.CustomerLimit{}, err
 	}
-	held, err := c.Held(ctx, defs)
+	c, g, err := c.once(ctx, defs)
 	if err != nil {
 		return billing.CustomerLimit{}, err
 	}
-	if !held[def.Key] {
+	if !g.held[def.Key] {
 		def.Capacity, def.MaxBalance = 0, 0
 	}
 	out, err := c.read(ctx, defs, []Definition{def})

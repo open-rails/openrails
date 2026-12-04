@@ -144,7 +144,7 @@ Checks:
   `critical/client.spec.ts` in Chromium against an OpenRails engine over real HTTP
   and PostgreSQL.
 - `TestMerchantConsole` (OR-J38-S30, OR-J38-S33, OR-J38-S34, OR-J38-S41, OR-J38-S53 to
-  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126, OR-J38-S128, OR-J38-S129) runs
+  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126, OR-J38-S128, OR-J38-S129, OR-J38-S160: a limit edit keeps its rollover) runs
   `critical/admin/console.spec.ts` against the built admin. `TestConsoleRefresh`
   (OR-J38-S49, OR-J38-S50, OR-J42-S49, OR-J42-S50, OR-J42-S53, OR-J42-S55, OR-J42-S56),
   `TestDashboardReports` (OR-J38-S62 to OR-J38-S64), `TestKnownThroughMetrics`

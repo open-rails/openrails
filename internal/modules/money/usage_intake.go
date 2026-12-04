@@ -36,9 +36,9 @@ import (
 )
 
 // Usage is taken in, not priced: intake stamps each item with its meter
-// cells and quantities under the price version in force, its pricing period
-// and the limit windows that count it (located when it was admitted), and
-// makes it one event in the event store. The event store's running totals
+// cells and quantities under the price version in force, its pricing period,
+// the rate limits it counts in and, failed, its grace windows, and makes it
+// one event in the event store. The event store's running totals
 // (usage_periods) are the record: pending usage is their price less what
 // postings took, and a posting takes the total less that. A failed item is
 // not priced either: what its grace leaves is charged at once, with its own
@@ -49,9 +49,9 @@ import (
 // nothing; then CommitUsageTx writes what PostgreSQL keeps. The sync has the
 // event store take the settlement's events last before it commits, and
 // queues their posting (QueueUsage). Intake takes no customer's lock,
-// except to change what that lock guards: to open a session or first-use
-// window (two first uses in different seconds would open two), or to charge
-// a failed item's grace (a balance movement).
+// except to change what that lock guards: to take usage from a metered
+// entitlement's balance, or to charge a failed item's grace (a balance
+// movement); it takes those locks at once, in one statement.
 
 // ErrUsageOutsideIngestWindow refuses usage dated before the ingest window or
 // ahead of the clock.
@@ -128,7 +128,12 @@ type UsageIntake struct {
 	// entitlements, by meter and admission second; defs the limits declared.
 	allowance map[uuid.UUID][]limits.Use
 	defs      []limits.Definition
-	failed    []failedCharge
+	// grants are the batch's customers' grants, read at once; taking are
+	// the customers whose uses an allowance they hold or a stored balance
+	// takes, locked with the failed items' customers.
+	grants map[uuid.UUID][]limits.Grant
+	taking []uuid.UUID
+	failed []failedCharge
 	// charged and forgiven split each failed item's stated amount.
 	charged, forgiven []int64
 	now               time.Time
@@ -257,12 +262,16 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	// What the customers hold decides whether a measurement error refuses
 	// an item.
 	granted := map[uuid.UUID]map[string]bool{}
-	if len(defs) > 0 {
-		for _, a := range accounts {
-			if _, ok := granted[a.customer]; ok {
-				continue
-			}
-			if granted[a.customer], err = b.reader(q, a.customer, now).Held(ctx, defs); err != nil {
+	if len(defs) > 0 && len(customers) > 0 {
+		tiers := make(map[uuid.UUID][]string, len(customers))
+		for _, c := range customers {
+			tiers[c] = b.reader(q, c, now).Tiers
+		}
+		if b.grants, err = limits.LoadGrants(ctx, q, merchantID, now, customers, tiers); err != nil {
+			return nil, err
+		}
+		for _, c := range customers {
+			if granted[c], err = b.reader(q, c, now).Held(ctx, defs); err != nil {
 				return nil, err
 			}
 		}
@@ -276,10 +285,10 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err := s.locateItems(ctx, q, b, defs, stamped); err != nil {
 		return nil, err
 	}
-	if err := s.lockWhereGuarded(ctx, q, b); err != nil {
+	if err := s.lockWhereGuarded(ctx, q, b, defs); err != nil {
 		return nil, err
 	}
-	// Counted once, after any relocation under the lock.
+	// Counted once.
 	throttled := map[uuid.UUID][]admissionstate.Count{}
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && len(stamped[i].throttles) > 0 {
@@ -308,7 +317,7 @@ func (b *UsageIntake) reader(q *gen.Queries, customer uuid.UUID, at time.Time) l
 	}
 	tiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
 	return limits.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Tiers: tiers, CurrencyTiers: currencyTiers}
+		Tiers: tiers, CurrencyTiers: currencyTiers, Grants: b.grants[customer]}
 }
 
 // readLimitTiers reads the batch's customers' trust tiers in every currency
@@ -439,25 +448,50 @@ func (s *MoneyService) stampItems(ctx context.Context, q *gen.Queries, b *UsageI
 	return stamped, nil
 }
 
-// lockWhereGuarded takes the customer lock, in id order, for a failed
-// charge or usage a metered entitlement takes.
-func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
+// lockWhereGuarded takes, in one statement in id order, the customer lock
+// of each failed item's customer and of each customer whose uses an
+// allowance it holds, or its stored balance, takes; others' uses take
+// nothing.
+func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition) error {
 	guarded := map[uuid.UUID]bool{}
-	for customer := range b.allowance {
-		guarded[customer] = true
+	var unheld []uuid.UUID
+	for customer, uses := range b.allowance {
+		lines, err := b.reader(q, customer, b.now).LineKeys(ctx, defs)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(uses, func(u limits.Use) bool { return heldOn(defs, lines, u.Meter) }) {
+			guarded[customer] = true
+			continue
+		}
+		unheld = append(unheld, customer)
 	}
+	if len(unheld) > 0 {
+		stored, err := limits.LoadBalances(ctx, q, b.merchant, unheld)
+		if err != nil {
+			return err
+		}
+		for _, customer := range unheld {
+			if slices.ContainsFunc(b.allowance[customer], func(u limits.Use) bool { _, ok := stored[customer][u.Meter]; return ok }) {
+				guarded[customer] = true
+			}
+		}
+	}
+	b.taking = slices.SortedFunc(maps.Keys(guarded), compareUUID)
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
 			guarded[it.Customer.UUID()] = true
 		}
 	}
-	ids := slices.SortedFunc(maps.Keys(guarded), compareUUID)
-	for _, c := range ids {
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: b.merchant, ID: c}); err != nil {
-			return err
-		}
+	if len(guarded) == 0 {
+		return nil
 	}
-	return nil
+	return q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: b.merchant, CustomerIds: slices.SortedFunc(maps.Keys(guarded), compareUUID)})
+}
+
+// heldOn reports whether lines hold an allowance on meter.
+func heldOn(defs []limits.Definition, lines map[string]bool, meter string) bool {
+	return slices.ContainsFunc(defs, func(d limits.Definition) bool { return d.Allowance() && d.Meter == meter && lines[d.Key] })
 }
 
 // locateItems places each failed item in its grace or cutoff windows, adds
@@ -531,13 +565,13 @@ func addUse(uses []limits.Use, u limits.Use) []limits.Use {
 	return append(uses, u)
 }
 
-// takeAllowances takes each customer's synced units from its metered
-// entitlements, in id order, and stores the balances in one statement.
+// takeAllowances takes the locked customers' synced uses from their
+// metered entitlements and stores the balances in one statement.
 func (s *MoneyService) takeAllowances(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
-	if len(b.allowance) == 0 {
+	if len(b.taking) == 0 {
 		return nil
 	}
-	customers := slices.SortedFunc(maps.Keys(b.allowance), compareUUID)
+	customers := b.taking
 	balances, err := limits.LoadBalances(ctx, q, b.merchant, customers)
 	if err != nil {
 		return err

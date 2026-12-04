@@ -68,13 +68,16 @@ type Settled struct {
 	Window  Window
 }
 
-// Settle is where allowance d stands at now: prior is the customer's stored
-// balance on its meter (nil: none), and was the definition that refilled it
-// when another (nil: no longer declared). Refills since prior are applied
-// under the allowance that held it; then, without rollover, the balance
-// moves by the difference between d's capacity and the one it was counted
-// against, so what was used this window stays used.
-func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now time.Time) (Settled, error) {
+// Settle is where allowance d stands at now. from is when d began to apply
+// to the customer (nil: unknown); prior is the customer's stored balance on
+// its meter (nil: none), and was the definition that refilled it when
+// another (nil: no longer declared). A balance never stored counts d's
+// refills from the window from falls in. A stored one settles under was up
+// to from, then under d: without rollover it moves by the difference
+// between d's capacity and the one it was counted against (so what was used
+// this window stays used), at most to d's capacity. A clock behind prior's
+// never moves it back.
+func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now time.Time, from *time.Time) (Settled, error) {
 	now = now.UTC()
 	out := Settled{Key: d.Key, Balance: d.Capacity}
 	if prior == nil {
@@ -83,40 +86,64 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 			return out, err
 		}
 		out.Window = *w
-		return out, nil
+		if from == nil || !from.Before(w.StartsAt) {
+			return out, nil
+		}
+		first, err := clockWindow(d, anchors, from.UTC())
+		if err != nil {
+			return out, err
+		}
+		s, _, err := advance(d, d.Capacity, first.StartsAt, anchors, now)
+		s.Key = d.Key
+		return s, err
 	}
-	rule := d
-	if prior.Key != d.Key && was != nil && was.Allowance() {
-		rule = *was
+	at := prior.RefilledAt.UTC()
+	if now.Before(at) {
+		now = at
 	}
-	s, n, err := advance(rule, prior.Balance, prior.RefilledAt.UTC(), anchors, now)
-	if err != nil {
-		return out, err
-	}
-	base := prior.Capacity
-	if n > 0 {
-		base = rule.Capacity
-	}
-	if !d.Rollover && base != d.Capacity {
-		s.Balance = addSat(s.Balance, subSat(d.Capacity, base))
-	}
-	s.Key = d.Key
-	if rule.Key == d.Key {
+	if prior.Key == d.Key {
+		s, n, err := advance(d, prior.Balance, at, anchors, now)
+		if err != nil {
+			return out, err
+		}
+		if !d.Rollover && n == 0 && prior.Capacity != d.Capacity {
+			s.Balance = addSat(s.Balance, subSat(d.Capacity, prior.Capacity))
+		}
+		s.Key = d.Key
 		return s, nil
 	}
-	// Another allowance applies: its windows from here.
-	at := s.Window.StartsAt
-	if !s.Window.Open {
-		at = now
+	// Another allowance applies since change: settle under the old one until
+	// then (one no longer declared: d's reset at its stored capacity).
+	old := d
+	old.Key, old.Capacity, old.Rollover, old.MaxBalance = prior.Key, prior.Capacity, false, 0
+	if was != nil && was.Allowance() {
+		old = *was
 	}
-	w, err := clockWindow(d, anchors, now)
+	change := at
+	if from != nil && from.After(at) {
+		change = from.UTC()
+	}
+	if change.After(now) {
+		change = now
+	}
+	s, n, err := advance(old, prior.Balance, at, anchors, change)
 	if err != nil {
 		return out, err
 	}
-	if w != nil {
-		at = w.StartsAt
+	balance, base := s.Balance, prior.Capacity
+	if n > 0 {
+		base = old.Capacity
 	}
-	s, _, err = advance(d, s.Balance, at, anchors, now)
+	if !d.Rollover {
+		balance = min(addSat(balance, subSat(d.Capacity, base)), d.Capacity)
+	}
+	start := change.Truncate(time.Second)
+	if w, err := clockWindow(d, anchors, change); err != nil {
+		return out, err
+	} else if w != nil {
+		start = w.StartsAt
+	}
+	s, _, err = advance(d, balance, start, anchors, now)
 	s.Key = d.Key
 	return s, err
 }

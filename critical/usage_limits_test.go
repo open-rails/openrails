@@ -445,6 +445,24 @@ func TestCalendarProductLimits(t *testing.T) {
 		monday := today.AddDate(0, 0, (int(time.Monday)-int(today.Weekday())+7)%7)
 		start := monday.Add(14*time.Hour + 100*time.Millisecond)
 		a.clock.advanceTo(start)
+		// A month and a week on one meter cannot say which is larger: the
+		// document is refused.
+		mixed, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+limits:
+  free_month: {meter: work, unit: units, capacity: 100, reset: {kind: month}}
+  pro_week: {meter: work, unit: units, capacity: 60, reset: {kind: week}}
+`))
+		require.NoError(t, err)
+		refused, err := declare(t, a.alphaRemote, mixed)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		var failed []string
+		for _, f := range refused.Failed {
+			require.Contains(t, f.Message, "share a reset")
+			failed = append(failed, f.Key)
+		}
+		require.Equal(t, []string{"free_month", "pro_week"}, failed)
 		applyLimits(t, a.alphaRemote, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -459,6 +477,9 @@ limits:
   pro_week: {meter: work, unit: units, capacity: 60, reset: {kind: week}}
   proplus_week: {meter: work, unit: units, capacity: 100, reset: {kind: week}}
 `)
+		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "free_month", billing.SetLimitParams{Meter: "work", Unit: "units", Capacity: 100,
+			Reset: catalog.LimitReset{Kind: catalog.ResetMonth}})
+		requireCode(t, err, billing.CodeAllowanceResetMismatch)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, a.alphaRemote, customer, "free", 24*30)
 		grantLimitProduct(t, a.alphaRemote, customer, "pro", 24*30)
@@ -485,6 +506,8 @@ limits:
 			"the larger weekly grant replaces the smaller")
 		upgraded := customerLimit(t, a.alpha, customer, "proplus_week")
 		require.EqualValues(t, 60, upgraded.Used, "what the week used stays used: the balance moved by the capacities' difference")
+		same(t, storedBalance{Key: "pro_week", Balance: 0, RefilledAt: monday}, storedBalances(t, a.world, customer)["work"],
+			"the upgrade is read, never written: the stored balance is pro's")
 		require.EqualValues(t, 40, upgraded.Remaining)
 		same(t, ptr(monday), upgraded.WindowStartsAt)
 		same(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)
@@ -503,7 +526,7 @@ limits:
 			return result
 		}
 		// Staff say why: a refill without a reason is refused and fills nothing.
-		_, err := invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "no-reason"})
+		_, err = invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "no-reason"})
 		require.Equal(t, ptr("reason"), requireCode(t, err, billing.CodeInvalidParam).Param)
 		require.EqualValues(t, 60, customerLimit(t, a.alpha, customer, "proplus_week").Used)
 		// A refill fills the week's balance and keeps the calendar week; a

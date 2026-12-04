@@ -2925,6 +2925,9 @@ COMMENT ON COLUMN billing.allowance_balances.balance IS 'Units held at refilled_
 COMMENT ON COLUMN billing.allowance_balances.capacity IS 'The capacity balance was counted against: a changed capacity moves an unrefilled balance by the difference.';
 COMMENT ON COLUMN billing.allowance_balances.refilled_at IS 'The start of the window it was last refilled for: a calendar or billing period''s start, a first-use tile''s or a session''s first use.';
 
+CREATE INDEX allowance_balances_limit_key_idx ON billing.allowance_balances (merchant_id, limit_key);
+COMMENT ON INDEX billing.allowance_balances_limit_key_idx IS 'Whether a limit has balances, before its meter or reset may change.';
+
 CREATE TABLE billing.allowance_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL,
@@ -2958,6 +2961,7 @@ CREATE UNIQUE INDEX allowance_log_source_id_key ON billing.allowance_log (mercha
     WHERE type = 'refill';
 CREATE INDEX allowance_log_created_at_idx ON billing.allowance_log (merchant_id, created_at);
 CREATE INDEX allowance_log_meter_key_idx ON billing.allowance_log (merchant_id, meter_key);
+CREATE INDEX allowance_log_limit_key_idx ON billing.allowance_log (merchant_id, limit_key);
 
 CREATE TABLE billing.usage_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

@@ -17,11 +17,15 @@ func TestSettleRefills(t *testing.T) {
 	credits := Definition{Key: "credits", Meter: "ai", Capacity: 10, Reset: week, Rollover: true, MaxBalance: 30}
 	monday := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	wednesday := monday.AddDate(0, 0, 2)
-	settle := func(d Definition, prior *Stored, was *Definition, now time.Time) Settled {
+	settleFrom := func(d Definition, prior *Stored, was *Definition, now time.Time, from *time.Time) Settled {
 		t.Helper()
-		s, err := Settle(d, prior, was, Anchors{}, now)
+		s, err := Settle(d, prior, was, Anchors{}, now, from)
 		require.NoError(t, err)
 		return s
+	}
+	settle := func(d Definition, prior *Stored, was *Definition, now time.Time) Settled {
+		t.Helper()
+		return settleFrom(d, prior, was, now, nil)
 	}
 
 	// Never spent: a full allowance in the clock's window.
@@ -56,6 +60,33 @@ func TestSettleRefills(t *testing.T) {
 	require.EqualValues(t, 30, settle(credits, six, nil, monday.AddDate(0, 0, 21)).Balance)
 	require.EqualValues(t, 40, settle(credits, &Stored{Key: "credits", Capacity: 10, Balance: 40, RefilledAt: monday}, nil, monday.AddDate(0, 0, 7)).Balance)
 	require.EqualValues(t, 5, settle(credits, &Stored{Key: "credits", Capacity: 10, Balance: -5, RefilledAt: monday}, nil, monday.AddDate(0, 0, 7)).Balance, "an overrun is carried")
+
+	// A rollover balance never stored counts its refills from its grant: an
+	// idle three weeks holds thirty, as a week-0 spend of one would.
+	tuesday := monday.AddDate(0, 0, 1)
+	require.EqualValues(t, 30, settleFrom(credits, nil, nil, monday.AddDate(0, 0, 21), &tuesday).Balance)
+	require.EqualValues(t, 10, settleFrom(credits, nil, nil, monday.AddDate(0, 0, 21), nil).Balance, "unknown grant: this week's")
+	require.EqualValues(t, 30, settle(credits, &Stored{Key: "credits", Capacity: 10, Balance: 9, RefilledAt: monday}, nil, monday.AddDate(0, 0, 21)).Balance)
+
+	// A change of allowance settles under the old one only until it began:
+	// twenty-five banked, then pro (twenty a week, no rollover) from Tuesday
+	// holds twenty, never forty.
+	pro := Definition{Key: "pro", Meter: "ai", Capacity: 20, Reset: week}
+	banked := &Stored{Key: "credits", Capacity: 10, Balance: 25, RefilledAt: monday}
+	require.EqualValues(t, 20, settleFrom(pro, banked, &credits, wednesday, &tuesday).Balance)
+	require.EqualValues(t, 20, settleFrom(pro, banked, &credits, monday.AddDate(0, 0, 14), &tuesday).Balance)
+	// And premium to credits from Tuesday rolls over from then: thirty.
+	seven := &Stored{Key: "premium", Capacity: 10, Balance: 7, RefilledAt: monday}
+	require.EqualValues(t, 30, settleFrom(credits, seven, &premium, monday.AddDate(0, 0, 21), &tuesday).Balance)
+	// Premium revoked mid-week, three of ten used: free reads them against
+	// its one.
+	require.EqualValues(t, -2, settleFrom(free, seven, &premium, wednesday.Add(time.Hour), &wednesday).Balance)
+	require.EqualValues(t, 1, settleFrom(free, seven, &premium, monday.AddDate(0, 0, 7), &wednesday).Balance)
+
+	// A clock behind the stored refill never moves it back.
+	behind := settle(free, &Stored{Key: "free", Capacity: 1, Balance: 0, RefilledAt: monday.AddDate(0, 0, 7)}, nil, wednesday)
+	require.True(t, behind.Window.StartsAt.Equal(monday.AddDate(0, 0, 7)))
+	require.EqualValues(t, 0, behind.Balance)
 
 	// A month counts the months between.
 	month := Definition{Key: "month", Capacity: 10, Reset: catalog.LimitReset{Kind: catalog.ResetMonth}, Rollover: true, MaxBalance: 100}

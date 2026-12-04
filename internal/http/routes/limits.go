@@ -7,7 +7,7 @@ import (
 )
 
 // limitErrors are the codes of a limit declaration.
-var limitErrors = []billing.ErrorCode{billing.CodeLimitNotFound, "catalog_managed_by_file", "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
+var limitErrors = []billing.ErrorCode{billing.CodeLimitNotFound, billing.CodeAllowanceResetMismatch, "catalog_managed_by_file", "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
 
 // limitsRoutes is usage limits: the catalog's declarations, where a customer
 // stands on each, exact consumptions of metered entitlements, a gate's usage
@@ -22,8 +22,9 @@ var limitsRoutes = []Route{
 		Doc:       "GetLimit reads one metered limit.",
 		Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(billing.CodeLimitNotFound), Handler: h(handlers.GetLimit)},
 	{Method: PUT, Path: "/v1/catalog/limits/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetLimit", Level: LevelUpdate,
-		Doc: "SetLimit declares the limit under key whole, creating it or changing it. A metered entitlement's " +
-			"balances settle under a change at their next read or spend.",
+		Doc: "SetLimit declares the limit under key whole, creating it or changing it. Metered entitlements on one " +
+			"meter share a reset (allowance_reset_mismatch); one with balances keeps its meter, unit and reset, a " +
+			"session's length aside (resource_conflict), and its balances settle under a new capacity at their next read or spend.",
 		Request: billing.SetLimitParams{}, Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(limitErrors...), Handler: h(handlers.SetLimit)},
 
 	{Method: GET, Path: "/v1/app/limits", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerLimits",

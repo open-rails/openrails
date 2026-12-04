@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -72,9 +74,38 @@ func validateLimit(d limits.Definition) error {
 	return nil
 }
 
-func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *limits.Definition, next limits.Definition) error {
+// writeLimit stores next over current; declared are the other limits a
+// document declares with it, which count as they will be.
+func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *limits.Definition, next limits.Definition, declared map[string]limits.Definition) error {
 	if current != nil && bytes.Equal(catalogJSON(catalogLimitValues(*current)), catalogJSON(catalogLimitValues(next))) {
 		return nil
+	}
+	if next.Allowance() {
+		stored, err := limits.Definitions(ctx, q, merchantID)
+		if err != nil {
+			return err
+		}
+		for _, other := range stored {
+			if d, ok := declared[other.Key]; ok {
+				other = d
+			}
+			if other.Key != next.Key && other.Allowance() && other.Meter == next.Meter && other.Reset != next.Reset {
+				return apperr.New(http.StatusConflict, billing.CodeAllowanceResetMismatch,
+					fmt.Sprintf("limit %q resets unlike %q on meter %q: metered entitlements on one meter share a reset", next.Key, other.Key, next.Meter)).WithParam("reset")
+			}
+		}
+	}
+	// A metered entitlement with balances keeps its measurement and window;
+	// a session may change its length.
+	resized := current != nil && current.Reset.Kind == catalogwire.ResetSession && next.Reset.Kind == catalogwire.ResetSession
+	if current != nil && current.Allowance() && (current.Meter != next.Meter || current.Unit != next.Unit || current.Reset != next.Reset && !resized) {
+		used, err := q.LimitHasBalances(ctx, gen.LimitHasBalancesParams{MerchantID: merchantID, LimitKey: current.Key})
+		if err != nil {
+			return err
+		}
+		if used {
+			return apperr.Conflictf("limit %q already counts usage and keeps its measurement and window", next.Key).WithParam("key")
+		}
 	}
 	var meterKey *string
 	if next.Meter != catalogwire.RatedSpendMeter {
@@ -113,6 +144,12 @@ func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Applic
 	if err != nil {
 		return err
 	}
+	declared := map[string]limits.Definition{}
+	for key, decl := range doc.Limits {
+		if d, err := declaredLimit(key, decl); err == nil {
+			declared[key] = d
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(doc.Limits)) {
 		if _, err := s.applyCatalogObject(ctx, receipt, limitObject(key), func(ctx context.Context, s *Service) error {
 			q := s.catalogDatabase().Gen(ctx)
@@ -128,7 +165,7 @@ func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Applic
 			if err != nil {
 				return err
 			}
-			return writeLimit(ctx, q, mid.UUID(), prior, next)
+			return writeLimit(ctx, q, mid.UUID(), prior, next, declared)
 		}); err != nil {
 			return err
 		}
@@ -196,11 +233,11 @@ func (s *Service) SetLimit(ctx context.Context, key string, params billing.SetLi
 			current, err := limits.Get(ctx, q, mid.UUID(), key)
 			switch {
 			case errors.Is(err, limits.ErrNotFound):
-				return struct{}{}, writeLimit(ctx, q, mid.UUID(), nil, next)
+				return struct{}{}, writeLimit(ctx, q, mid.UUID(), nil, next, nil)
 			case err != nil:
 				return struct{}{}, err
 			}
-			return struct{}{}, writeLimit(ctx, q, mid.UUID(), &current, next)
+			return struct{}{}, writeLimit(ctx, q, mid.UUID(), &current, next, nil)
 		})
 	})
 	if err != nil {

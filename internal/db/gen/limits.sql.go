@@ -108,6 +108,29 @@ func (q *Queries) GetLimitSubscriptionAnchor(ctx context.Context, arg GetLimitSu
 	return anchor_at, err
 }
 
+const limitHasBalances = `-- name: LimitHasBalances :one
+SELECT (EXISTS (
+    SELECT 1 FROM billing.allowance_balances
+    WHERE merchant_id = $1::uuid AND limit_key = $2::text
+) OR EXISTS (
+    SELECT 1 FROM billing.allowance_log
+    WHERE merchant_id = $1::uuid AND limit_key = $2::text
+))::boolean AS used
+`
+
+type LimitHasBalancesParams struct {
+	MerchantID uuid.UUID
+	LimitKey   string
+}
+
+// Whether a metered entitlement has a customer's balance or log row.
+func (q *Queries) LimitHasBalances(ctx context.Context, arg LimitHasBalancesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, limitHasBalances, arg.MerchantID, arg.LimitKey)
+	var used bool
+	err := row.Scan(&used)
+	return used, err
+}
+
 const listCatalogGrants = `-- name: ListCatalogGrants :many
 SELECT tier, entitlements, revision, created_at, updated_at
 FROM billing.catalog_grants
@@ -238,53 +261,121 @@ func (q *Queries) ListCatalogLimitsUsingMeters(ctx context.Context, arg ListCata
 	return items, nil
 }
 
-const listCustomerHeldLimits = `-- name: ListCustomerHeldLimits :many
-WITH grants AS (
-    SELECT g.tier, g.entitlements FROM billing.catalog_grants g
-    WHERE g.merchant_id = $1::uuid AND (g.tier = '' OR g.tier = ANY($2::text[]))
+const listCustomersHeldLimits = `-- name: ListCustomersHeldLimits :many
+WITH c AS (
+    SELECT DISTINCT x.id FROM unnest($2::uuid[]) AS x(id)
+), ct AS (
+    SELECT x.customer_id, x.tier FROM unnest($3::uuid[], $4::text[]) AS x(customer_id, tier)
+), grants AS (
+    SELECT c.id AS customer_id, g.tier, g.entitlements, cu.created_at AS granted_at, true AS catalog
+    FROM c
+    JOIN billing.catalog_grants g ON g.merchant_id = $1::uuid
+        AND (g.tier = '' OR EXISTS (SELECT 1 FROM ct WHERE ct.customer_id = c.id AND ct.tier = g.tier))
+    LEFT JOIN billing.customers cu ON cu.merchant_id = $1::uuid AND cu.id = c.id
     UNION ALL
-    SELECT ''::text, p.entitlements FROM billing.product_access pa
+    SELECT pa.customer_id, ''::text, p.entitlements, pa.starts_at, false
+    FROM billing.product_access pa
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-    WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $3::uuid
-      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= $4::timestamptz
-      AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
+    WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY($2::uuid[])
+      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= $5::timestamptz
+      AND (pa.ends_at IS NULL OR pa.ends_at > $5::timestamptz)
 )
-SELECT DISTINCT l.key AS limit_key, g.tier::text AS tier
+SELECT g.customer_id::uuid AS customer_id, l.key AS limit_key, g.tier::text AS tier,
+       COALESCE(MIN(CASE WHEN g.granted_at IS NULL THEN NULL WHEN g.catalog THEN GREATEST(g.granted_at, l.created_at) ELSE g.granted_at END),
+           'epoch'::timestamptz)::timestamptz AS granted_at
 FROM billing.catalog_limits l
 JOIN grants g ON g.entitlements @> ARRAY[l.key]::text[]
 WHERE l.merchant_id = $1::uuid
-ORDER BY l.key, tier
+GROUP BY g.customer_id, l.key, g.tier
+ORDER BY g.customer_id, l.key, tier
 `
 
-type ListCustomerHeldLimitsParams struct {
-	MerchantID uuid.UUID
-	Tiers      []string
+type ListCustomersHeldLimitsParams struct {
+	MerchantID      uuid.UUID
+	CustomerIds     []uuid.UUID
+	TierCustomerIds []uuid.UUID
+	Tiers           []string
+	At              time.Time
+}
+
+type ListCustomersHeldLimitsRow struct {
 	CustomerID uuid.UUID
-	At         time.Time
+	LimitKey   string
+	Tier       string
+	GrantedAt  time.Time
 }
 
-type ListCustomerHeldLimitsRow struct {
-	LimitKey string
-	Tier     string
-}
-
-// The declared limits the customer holds at at, one row per grant: every
-// customer's (tier ”), a live window's product (tier ”), or one of tiers.
-func (q *Queries) ListCustomerHeldLimits(ctx context.Context, arg ListCustomerHeldLimitsParams) ([]ListCustomerHeldLimitsRow, error) {
-	rows, err := q.db.Query(ctx, listCustomerHeldLimits,
+// The declared limits customers hold at at, one row per customer, limit
+// and grant: every customer's (tier ”), a live window's product (tier ”),
+// or one of the customer's tiers (tier_customer_ids, tiers). granted_at is
+// when it began: a product's earliest live window's start; a catalog
+// grant's, the later of the customer's record and the limit's declaration;
+// the epoch when unknown (no customer record).
+func (q *Queries) ListCustomersHeldLimits(ctx context.Context, arg ListCustomersHeldLimitsParams) ([]ListCustomersHeldLimitsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersHeldLimits,
 		arg.MerchantID,
+		arg.CustomerIds,
+		arg.TierCustomerIds,
 		arg.Tiers,
-		arg.CustomerID,
 		arg.At,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCustomerHeldLimitsRow
+	var items []ListCustomersHeldLimitsRow
 	for rows.Next() {
-		var i ListCustomerHeldLimitsRow
-		if err := rows.Scan(&i.LimitKey, &i.Tier); err != nil {
+		var i ListCustomersHeldLimitsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.LimitKey,
+			&i.Tier,
+			&i.GrantedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLimitGrantEnds = `-- name: ListLimitGrantEnds :many
+SELECT l.key AS limit_key, MAX(LEAST(pa.ends_at, pa.revoked_at))::timestamptz AS ended_at
+FROM billing.product_access pa
+JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+JOIN billing.catalog_limits l ON l.merchant_id = pa.merchant_id AND p.entitlements @> ARRAY[l.key]::text[]
+WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
+  AND pa.deleted_at IS NULL AND pa.starts_at <= $3::timestamptz
+  AND LEAST(pa.ends_at, pa.revoked_at) <= $3::timestamptz
+GROUP BY l.key
+`
+
+type ListLimitGrantEndsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	At         time.Time
+}
+
+type ListLimitGrantEndsRow struct {
+	LimitKey string
+	EndedAt  time.Time
+}
+
+// When the customer's product access granting each limit last ended, among
+// the access that started and ended by at.
+func (q *Queries) ListLimitGrantEnds(ctx context.Context, arg ListLimitGrantEndsParams) ([]ListLimitGrantEndsRow, error) {
+	rows, err := q.db.Query(ctx, listLimitGrantEnds, arg.MerchantID, arg.CustomerID, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLimitGrantEndsRow
+	for rows.Next() {
+		var i ListLimitGrantEndsRow
+		if err := rows.Scan(&i.LimitKey, &i.EndedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

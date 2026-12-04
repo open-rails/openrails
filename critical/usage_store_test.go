@@ -153,7 +153,9 @@ UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND m
 	limits, err := store.LimitUsage(ctx, customers, time.Unix(0, 0).UTC())
 	require.NoError(t, err)
 	for _, l := range limits {
-		out.Units += l.Units
+		if !strings.HasPrefix(l.Key, "failed:") {
+			out.Units += l.Units
+		}
 	}
 	return out
 }

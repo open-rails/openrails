@@ -84,8 +84,37 @@ func (c Customer) settle(ctx context.Context, defs []Definition, def Definition,
 			was = &defs[i]
 		}
 	}
-	s, err := Settle(def, prior, was, anchors, c.Now)
+	from, err := c.appliesFrom(ctx, defs, def, prior)
+	if err != nil {
+		return Settled{}, anchors, err
+	}
+	s, err := Settle(def, prior, was, anchors, c.Now, from)
 	return s, anchors, err
+}
+
+// appliesFrom is when allowance def began to apply to the customer: its
+// grant's start, or, when it replaced a stored balance's allowance the
+// customer no longer holds, that grant's end if later. Nil when unknown.
+func (c Customer) appliesFrom(ctx context.Context, defs []Definition, def Definition, prior *Stored) (*time.Time, error) {
+	g, err := c.grants(ctx, defs)
+	if err != nil {
+		return nil, err
+	}
+	from := g.since[def.Key]
+	if prior == nil || prior.Key == def.Key || g.held[prior.Key] {
+		return from, nil
+	}
+	ends, err := c.Q.ListLimitGrantEnds(ctx, gen.ListLimitGrantEndsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range ends {
+		if e.LimitKey == prior.Key && (from == nil || e.EndedAt.After(*from)) {
+			end := e.EndedAt.UTC()
+			from = &end
+		}
+	}
+	return from, nil
 }
 
 // allowanceLine is where the customer stands on allowance def: Capacity is
@@ -148,6 +177,9 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{}, err
 	}
 	c.Balances = stored
+	if c, _, err = c.once(ctx, defs); err != nil {
+		return Consumed{}, err
+	}
 	lines, err := c.Standings(ctx, counting)
 	if err != nil {
 		return Consumed{}, err
@@ -234,7 +266,8 @@ type Taken struct {
 
 // Reverse gives back a consumption's units, logged under its id: each
 // meter's units return to the balance they were taken from while its window
-// lasts, and none once it has refilled since. The caller holds the
+// lasts, never past what a refill leaves it, and none once it has refilled
+// since. The caller holds the
 // customer's lock and has found no reversal yet.
 func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, taken []Taken) error {
 	c.Now = c.Now.UTC()
@@ -243,6 +276,9 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 		return err
 	}
 	c.Balances = stored
+	if c, _, err = c.once(ctx, defs); err != nil {
+		return err
+	}
 	applying, _, err := c.Applying(ctx, defs)
 	if err != nil {
 		return err
@@ -260,7 +296,9 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 				return err
 			}
 			if s.Window.Open && !t.At.Before(s.Window.StartsAt) {
-				back = t.Units
+				// Never past what a refill leaves it: a staff refill since
+				// gave the units back already.
+				back = min(t.Units, max(subSat(def.Most(), s.Balance), 0))
 				saved = append(saved, Saved{Customer: c.CustomerID, Meter: t.Meter, Stored: Stored{Key: def.Key, Balance: addSat(s.Balance, back), Capacity: def.Capacity, RefilledAt: s.Window.StartsAt}})
 			}
 		} else if s, ok := stored[t.Meter]; ok {
@@ -293,7 +331,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 		return def, false, err
 	}
 	c.Balances = stored
-	g, err := c.grants(ctx, defs)
+	c, g, err := c.once(ctx, defs)
 	if err != nil {
 		return def, false, err
 	}
@@ -344,6 +382,9 @@ func (c Customer) Take(ctx context.Context, defs []Definition, uses []Use) ([]Sa
 		return nil, err
 	}
 	c.Balances = stored
+	if c, _, err = c.once(ctx, defs); err != nil {
+		return nil, err
+	}
 	applying, held, err := c.Applying(ctx, defs)
 	if err != nil {
 		return nil, err
