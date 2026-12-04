@@ -130,16 +130,25 @@ type LimitRow struct {
 // LimitUsage are the customers' limit rows of windows that end after since or
 // never: every current window, and the buckets back to since.
 func (s *Store) LimitUsage(ctx context.Context, customers []billing.CustomerID, since time.Time) ([]LimitRow, error) {
-	if len(customers) == 0 {
-		return nil, nil
-	}
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(customers))
-	return s.limitRows(ctx, who, fmt.Sprintf("%s AND (window_ends_at IS NULL OR window_ends_at > %s)", who, timeLiteral(since)))
+	var out []LimitRow
+	for chunk := range slices.Chunk(customers, customerChunk) {
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		rows, err := s.limitRows(ctx, who, fmt.Sprintf("%s AND (window_ends_at IS NULL OR window_ends_at > %s)", who, timeLiteral(since)))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
 }
+
+// customerChunk bounds the customers one read names, twice in its raw tail's
+// query: well inside ClickHouse's max_query_size.
+const customerChunk = 1000
 
 // LimitUnits are one customer's rows of one limit whose windows start within
 // [from, to].
@@ -402,19 +411,24 @@ type PeriodUsage struct {
 // pricing periods that start at or after startedFrom, by meter cell and
 // price version: what postings price, less what they took.
 func (s *Store) UsagePeriods(ctx context.Context, customers []billing.CustomerID, currency string, startedFrom time.Time) ([]PeriodUsage, error) {
-	if len(customers) == 0 {
-		return nil, nil
-	}
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(customers))
-	filter := fmt.Sprintf("%s AND currency = %s AND meter != '' AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(startedFrom))
-	return s.periodTotals(ctx, "read usage periods", rollupOf("usage_periods"), who, func(src string) string {
-		return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
+	var out []PeriodUsage
+	for chunk := range slices.Chunk(customers, customerChunk) {
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		filter := fmt.Sprintf("%s AND currency = %s AND meter != '' AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(startedFrom))
+		rows, err := s.periodTotals(ctx, "read usage periods", rollupOf("usage_periods"), who, func(src string) string {
+			return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
 FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
-	})
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
 }
 
 // periodTotals reads per-period quantities from rollup r through read,
