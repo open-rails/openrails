@@ -903,6 +903,45 @@ products:
 		walletBalance(t, a.alpha, customer, 700, 300, 1000)
 	})
 
+	t.Run("OR-J24-S233/a-copy-erased-before-its-resend-counts-what-it-measured-in-every-allowance", func(t *testing.T) {
+		// An event is measured once, when the store takes it: its rate
+		// allowances count then, and its other allowances read the windows
+		// stamped on it. The erasure clears the copy's properties, which
+		// carry the units the meter reads; its resend still counts them.
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		applyAllowances(t, a.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+  work-ever: {event_type: work, value_property: units, aggregation: sum}
+allowances:
+  rolling: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
+  ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "100"}]}
+products:
+  plan: {display_name: Plan, entitlements: [plan]}
+`)
+		customer := keptCustomer(t, a, "erased-work")
+		grantAllowanceProduct(t, a.alpha, customer, "plan", 24*90)
+		w := a.world
+		stream := newStream()
+		queued := []billing.UsageEvent{workReport(customer, "erased-work", 10)}
+		failAfterStore(t, stream)
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: queued})
+		require.Error(t, err)
+
+		events := erasureEvents(t, w)
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		for kind := awaitErasure(t, events); kind != river.EventKindJobCompleted; kind = awaitErasure(t, events) {
+			require.Equal(t, river.EventKindJobSnoozed, kind)
+			w.clock.Advance(time.Minute)
+		}
+		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND properties != ''"), "the copy keeps no units to measure")
+
+		resendUsage(t, a.alpha, stream, queued...)
+		for _, key := range []string{"rolling", "ever"} {
+			require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, a.alpha, customer, key).Used, "%s counts the erased copy's units", key)
+		}
+	})
+
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
 		source := newWorld(t, meteredPolicy)
 		product, _ := walletMeter(t, source.alpha, 100)
