@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -41,7 +42,7 @@ const (
 
 // ErrProviderReadOnly is returned by every CCBill mutation in readonly mode,
 // before any bytes hit the wire.
-var ErrProviderReadOnly = errors.New("ccbill: provider writes are blocked (readonly write posture)")
+var ErrProviderReadOnly = rails.Sentinel("ccbill: provider writes are blocked (readonly write posture)", rails.ErrProviderReadOnly)
 
 // ErrDataLinkAuth identifies explicit HTTP/authentication rejections, of an
 // SMS action or a DataLink export. A numeric -7 response is deliberately
@@ -65,7 +66,7 @@ var ErrRefundRejected = errors.New("ccbill datalink: refundTransaction rejected"
 // ErrRefundUnsupported: DataLink refunds a subscription, never one of its
 // charges, and cancels it, so OpenRails refunds through it only a
 // subscription's one charge, whole (see the package doc).
-var ErrRefundUnsupported = errors.New("CCBill refunds a subscription's one charge, whole, and cancels the subscription")
+var ErrRefundUnsupported = rails.Sentinel("CCBill refunds a subscription's one charge, whole, and cancels the subscription", rails.ErrRefundUnsupported)
 
 // maxSubscriptionManagementResponseBytes bounds one SMS response (tiny XML).
 const maxSubscriptionManagementResponseBytes = 1 << 20

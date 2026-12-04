@@ -6,6 +6,7 @@
 package merchantdocs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -30,6 +31,42 @@ type Merchant struct {
 	// EventNotices is where its host is told its event log moved; its signing
 	// secret is a credential.
 	EventNotices *billing.EventNoticesConfig `json:"event_notices,omitempty"`
+}
+
+// readMerchantAmounts is a merchant document as Vault holds it, its amounts
+// written with their currency, with native amounts in their place
+// (config.ReadMerchantAmounts): a tree transform before the walker and the
+// strict decode, so the walker sees the document's own types.
+func readMerchantAmounts(data []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var tree map[string]any
+	if err := decoder.Decode(&tree); err != nil {
+		return nil, err
+	}
+	if err := config.ReadMerchantAmounts(tree); err != nil {
+		return nil, err
+	}
+	return json.Marshal(tree)
+}
+
+// writtenMerchant is the merchant document as Vault holds it: its amounts
+// written with their currency (config.WriteMerchantAmounts).
+func writtenMerchant(m Merchant) ([]byte, error) {
+	native, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(native))
+	decoder.UseNumber()
+	var tree map[string]any
+	if err := decoder.Decode(&tree); err != nil {
+		return nil, err
+	}
+	if err := config.WriteMerchantAmounts(tree); err != nil {
+		return nil, err
+	}
+	return json.Marshal(tree)
 }
 
 // PSP is one PSP document: the merchant's account on a rail. Its JSON is

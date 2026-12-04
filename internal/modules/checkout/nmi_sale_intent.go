@@ -21,12 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -47,6 +46,24 @@ func (h *NMISaleIntentHandler) Type() string                         { return pa
 func (h *NMISaleIntentHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 func (h *NMISaleIntentHandler) PrunePolicy() (bool, bool)            { return true, true }
 func (h *NMISaleIntentHandler) CommitsTerminalOutcome() bool         { return true }
+func (h *NMISaleIntentHandler) cardCheckout(in gen.BillingProviderIntent) (rails.CardCheckoutAdapter, rails.PSPTarget, error) {
+	if h.Sale == nil || h.Sale.RailsRegistry == nil {
+		return nil, rails.PSPTarget{}, errors.New("accepted NMI account cannot be armed")
+	}
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return nil, rails.PSPTarget{}, errors.New("accepted NMI account cannot be armed")
+	}
+	adapter, ok := rails.As[rails.CardCheckoutAdapter](h.Sale.RailsRegistry, models.Rail(in.Rail))
+	if !ok {
+		return nil, rails.PSPTarget{}, errors.New("accepted NMI account cannot be armed")
+	}
+	return adapter, rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.Rail(in.Rail),
+	}, nil
+}
+
 func (h *NMISaleIntentHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
@@ -88,22 +105,21 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 	if in.Rail == string(models.RailStripe) {
 		return h.executeStripeSale(ctx, in, p)
 	}
-	client, err := h.Sale.nmiClient(db.WithPSPID(ctx, *in.PspID), nmiIntentClientName(p.PSP, in.Rail))
-	if err != nil || client == nil {
+	checkoutRail, target, err := h.cardCheckout(in)
+	if err != nil {
 		return intents.Parked("accepted NMI account cannot be armed")
 	}
-	owner, account := client.AccountIdentity()
-	if owner != in.MerchantID || account != *in.PspID {
-		return intents.Parked("NMI client does not identify the accepted account")
-	}
-	if client.ReadOnly {
-		return intents.Parked("nmi client is read-only")
+	if err := checkoutRail.CheckWritable(ctx, target); err != nil {
+		if errors.Is(err, rails.ErrProviderReadOnly) {
+			return intents.Parked("nmi client is read-only")
+		}
+		return intents.Parked("accepted NMI account cannot be armed")
 	}
 	// A one-off buy on a saved card is a one-click use of its card-on-file
 	// lineage, or stores it; an invoice with a recurring line opens a recurring
 	// agreement.
-	credential, err := nmidirect.StoredCredentialFor(p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement()))
-	if err != nil {
+	chargeCtx := p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())
+	if err := charge.ValidateContext(chargeCtx); err != nil {
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true}))
 	}
 	desc, _ := custodians.DescriptorOf(p.Instrument.Custodian)
@@ -113,7 +129,11 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 		if h.Sale != nil && h.Sale.Custody != nil {
 			transports = h.Sale.Custody.CustodianTransports
 		}
-		if sessionProxy, err = armCustodianProxyFromInstrument(ctx, h.Sale.Custodians, h.Sale.Config, h.database(), transports, p.CustodianBinding, p.Instrument, client, true, true); err != nil {
+		proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
+		if err != nil {
+			return intents.Parked(err.Error())
+		}
+		if sessionProxy, err = armCustodianProxyFromInstrument(ctx, h.Sale.Custodians, h.Sale.Config, h.database(), transports, p.CustodianBinding, p.Instrument, proxyTarget, true, true); err != nil {
 			return intents.Parked(err.Error())
 		}
 	}
@@ -167,27 +187,36 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 		return intents.Ambiguous(err.Error())
 	}
 	if sessionProxy != nil {
-		return h.submitSessionProxySale(ctx, in, p, sessionProxy, client, minor)
+		return h.submitSessionProxySale(ctx, in, p, sessionProxy, minor)
 	}
 	if tokenProxy != nil {
-		return h.submitTokenProxySale(ctx, in, p, tokenProxy, client, minor)
+		return h.submitTokenProxySale(ctx, in, p, tokenProxy, minor)
 	}
-	params := nmi.SaleParams{CustomerVaultID: p.Instrument.RailCustomerRef, BillingID: p.Instrument.RailMethodRef, Amount: minor, Currency: p.Currency, OrderDescription: p.Description, OrderID: payments.NMISaleOrderReference(in.ID, p.E2ERunID), StoredCredential: credential}
+	saleParams := rails.CardSaleParams{
+		CustomerRef:      p.Instrument.RailCustomerRef,
+		MethodRef:        p.Instrument.RailMethodRef,
+		AmountMinor:      minor,
+		Currency:         p.Currency,
+		OrderDescription: p.Description,
+		OrderRef:         payments.NMISaleOrderReference(in.ID, p.E2ERunID),
+		ChargeContext:    chargeCtx,
+	}
 	if p.Token != "" {
 		// An invoice's new card: one sale charges it and, unless it is kept for
 		// this purchase only, saves it in a new vault.
-		params.PaymentToken = p.Token
+		saleParams.PaymentToken = p.Token
 		if p.SavesCard() {
-			params.SaveCard = newCardVault(p.Billing)
+			saleParams.SaveCard = true
+			saleParams.Billing = newCardVault(p.Billing)
 		}
 	}
-	response, callErr := client.RunSale(ctx, params)
+	response, callErr := checkoutRail.SubmitCardSale(ctx, target, saleParams)
 	if callErr != nil {
-		duplicate := errors.Is(callErr, nmi.ErrDuplicateTransaction)
-		if !duplicate && !errors.Is(callErr, nmi.ErrSaleRefused) && nmi.RequiresVerification(callErr) {
+		duplicate := errors.Is(callErr, rails.ErrDuplicateTransaction)
+		if !duplicate && !errors.Is(callErr, rails.ErrSaleRefused) && rails.RequiresVerification(callErr) {
 			return intents.Ambiguous("sale outcome requires provider verification")
 		}
-		var refusal *nmi.CustomerVaultError
+		var refusal *rails.CardRefusal
 		evidence := map[string]any{"request_refused": true}
 		reason := "provider refused the sale request"
 		if duplicate {
@@ -196,12 +225,12 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			evidence["failure_code"] = string(billing.CodePaymentDuplicateRefused)
 			reason = "the payment provider refused the charge as a duplicate of an identical charge just made on this card; nothing was charged"
 		} else if errors.As(callErr, &refusal) {
-			evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID, "avs_response": refusal.AVSResponse, "cvv_response": refusal.CVVResponse, "decline_transaction_id": refusal.TransactionID}
+			evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code, "avs_response": refusal.AVS, "cvv_response": refusal.CVV, "decline_transaction_id": refusal.TransactionID}
 			reason = "sale declined"
-			if errors.Is(callErr, nmi.ErrSaleRefused) {
-				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID}
+			if errors.Is(callErr, rails.ErrSaleRefused) {
+				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
 				reason = "provider refused the sale request"
-				if p.Token == "" && client.VaultGone(ctx, refusal, p.Instrument.RailCustomerRef) {
+				if p.Token == "" && checkoutRail.VaultGone(ctx, target, refusal, p.Instrument.RailCustomerRef) {
 					raw, _ := json.Marshal(map[string]any{"operation_id": in.ID, "payment_method_id": p.PaymentMethodID, "psp_id": in.PspID})
 					action := fmt.Sprintf("NMI answers the saved card %s missing under this PSP's current key, so the customer's payment with it was refused; check the PSP credentials, then ask the customer to add a new card. This closes when a payment with the card succeeds", p.PaymentMethodID)
 					if _, err := incidents.Raise(ctx, h.database().Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.CardMissing, PSP: in.PspID,
@@ -212,7 +241,7 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			}
 			// A new card is known only to NMI: its report names the card tried.
 			if p.Token != "" && refusal.TransactionID != "" {
-				if brand, last4, err := client.TransactionCard(ctx, refusal.TransactionID); err != nil {
+				if brand, last4, err := checkoutRail.ReadTransactionCard(ctx, target, refusal.TransactionID); err != nil {
 					h.Log.WarnContext(ctx, "read the declined new card", logx.Err(err), "transaction_id", refusal.TransactionID)
 				} else {
 					evidence["card_brand"], evidence["card_last4"] = brand, last4
@@ -220,7 +249,7 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			}
 			// A declined card is no stored credential: drop a vault the
 			// sale asked for and the gateway made anyway.
-			if params.SaveCard != nil && refusal.CustomerVaultID != "" {
+			if saleParams.SaveCard && refusal.CustomerVaultID != "" {
 				if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, h.Sale.now()); err != nil {
 					h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 				}
@@ -231,52 +260,52 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason, evidence))
 	}
-	if response == nil || response.TransactionID == "" {
+	if response.TransactionID == "" {
 		return intents.Ambiguous("sale response has no transaction candidate")
 	}
-	return h.collect(ctx, in, client, response.TransactionID)
+	return h.collect(ctx, in, response.TransactionID)
 }
 
 // submitSessionProxySale charges an invoice's session-captured custodian card
 // through the custodian's NMI proxy: the customer-present storing charge of the
 // subscription the invoice opens.
-func (h *NMISaleIntentHandler) submitSessionProxySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *proxyChargeBridge, client *nmi.NMIClient, minor moneyutil.Cents) intents.Outcome {
+func (h *NMISaleIntentHandler) submitSessionProxySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *proxyChargeBridge, minor moneyutil.Cents) intents.Outcome {
 	result, refusal, err := proxy.ChargeInitialRecurring(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
-	return h.proxyOutcome(ctx, in, client, result, refusal, err)
+	return h.proxyOutcome(ctx, in, result, refusal, err)
 }
 
 // submitTokenProxySale charges a collected or saved token-vault card through
 // the custodian's proxy, in the customer's presence.
-func (h *NMISaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *proxyChargeBridge, client *nmi.NMIClient, minor moneyutil.Cents) intents.Outcome {
+func (h *NMISaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *proxyChargeBridge, minor moneyutil.Cents) intents.Outcome {
 	source := custodians.ProxyChargeSource{TokenIntentID: p.Token}
 	if p.Token == "" {
 		source.MethodRef = p.Instrument.RailMethodRef
 	}
 	result, refusal, err := proxy.WithSource(source).Sale(ctx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
-	return h.proxyOutcome(ctx, in, client, result, refusal, err)
+	return h.proxyOutcome(ctx, in, result, refusal, err)
 }
 
 // proxyOutcome is a custodian proxy's answer to a sale: refused before it
 // reached the gateway, declined there, or charged.
-func (h *NMISaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingProviderIntent, client *nmi.NMIClient, result charge.Result, refusal *nmi.CustomerVaultError, err error) intents.Outcome {
+func (h *NMISaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingProviderIntent, result charge.Result, refusal *rails.CardRefusal, err error) intents.Outcome {
 	var evidence map[string]any
 	reason := "sale declined"
 	switch {
 	case errors.Is(err, charge.ErrNotDispatched):
 		evidence, reason = map[string]any{"request_refused": true}, "the custodian refused the sale before sending it"
-	case errors.Is(err, nmi.ErrDuplicateTransaction):
+	case errors.Is(err, rails.ErrDuplicateTransaction):
 		// The gateway refused this unique order without processing it.
 		evidence = map[string]any{"request_refused": true, "duplicate_refused": true, "failure_code": string(billing.CodePaymentDuplicateRefused)}
 		reason = "the payment provider refused the charge as a duplicate of an identical charge just made on this card; nothing was charged"
-	case errors.Is(err, nmi.ErrSaleRefused):
+	case errors.Is(err, rails.ErrSaleRefused):
 		errors.As(err, &refusal)
 		fallthrough
 	case err == nil && refusal != nil:
-		evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID, "avs_response": refusal.AVSResponse, "cvv_response": refusal.CVVResponse, "decline_transaction_id": refusal.TransactionID}
-		if errors.Is(err, nmi.ErrSaleRefused) {
-			evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID}
+		evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code, "avs_response": refusal.AVS, "cvv_response": refusal.CVV, "decline_transaction_id": refusal.TransactionID}
+		if errors.Is(err, rails.ErrSaleRefused) {
+			evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
 			reason = "provider refused the sale request"
 		}
 		p, decodeErr := payments.DecodeNMISalePayload(in)
@@ -293,7 +322,7 @@ func (h *NMISaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingP
 	case result.TransactionID == "" || result.Declined:
 		return intents.Ambiguous("sale response has no transaction candidate")
 	default:
-		return h.collect(ctx, in, client, result.TransactionID)
+		return h.collect(ctx, in, result.TransactionID)
 	}
 	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); err != nil {
 		return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
@@ -353,7 +382,7 @@ func (h *NMISaleIntentHandler) executeStripeSale(ctx context.Context, in gen.Bil
 	if posture := (controls.View{DB: h.database()}).Posture(ctx, in.MerchantID); posture.ReadOnly() {
 		return intents.Parked("Stripe sale writes unavailable: " + posture.Reason)
 	}
-	if _, err := h.stripeService(ctx, in); err != nil {
+	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Parked(err.Error())
 	}
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
@@ -384,8 +413,7 @@ func (h *NMISaleIntentHandler) Verify(ctx context.Context, in gen.BillingProvide
 	if evidence["declined"] == true || evidence["not_executed"] == true || evidence["request_refused"] == true || evidence["released_unconfirmed"] == true {
 		return h.complete(ctx, current, nil, intents.TerminalWithEvidence("sale refused", evidence))
 	}
-	p, err := payments.DecodeNMISalePayload(current)
-	if err != nil {
+	if _, err := payments.DecodeNMISalePayload(current); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if evidence["sale_submitted"] != true {
@@ -396,17 +424,16 @@ func (h *NMISaleIntentHandler) Verify(ctx context.Context, in gen.BillingProvide
 	if current.Rail == string(models.RailStripe) {
 		return h.verifyStripeSale(ctx, current)
 	}
-	client, err := h.Sale.nmiClient(db.WithPSPID(ctx, *current.PspID), nmiIntentClientName(p.PSP, current.Rail))
-	if err != nil || client == nil {
+	if _, _, err := h.cardCheckout(current); err != nil {
 		return intents.Ambiguous("accepted NMI account cannot be read")
 	}
-	return h.collect(ctx, current, client, intents.EvidenceString(current, "transaction_id"))
+	return h.collect(ctx, current, intents.EvidenceString(current, "transaction_id"))
 }
 
-func (h *NMISaleIntentHandler) collect(ctx context.Context, in gen.BillingProviderIntent, client *nmi.NMIClient, reference string) intents.Outcome {
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, reference)
+func (h *NMISaleIntentHandler) collect(ctx context.Context, in gen.BillingProviderIntent, reference string) intents.Outcome {
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Sale.RailsRegistry, reference)
 	if err != nil || !found {
-		return h.absentSale(ctx, in, client, err)
+		return h.absentSale(ctx, in, err)
 	}
 	receipt, err = intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt)
 	if err != nil {
@@ -437,7 +464,7 @@ const SaleVaultMissing = "sale_vault"
 // absentSale settles a submitted sale without a qualified receipt. After the
 // observation delay, NMI's definitive decline ends it. An empty order search
 // releases it after the unconfirmed window, without proof of nonexecution.
-func (h *NMISaleIntentHandler) absentSale(ctx context.Context, in gen.BillingProviderIntent, client *nmi.NMIClient, receiptErr error) intents.Outcome {
+func (h *NMISaleIntentHandler) absentSale(ctx context.Context, in gen.BillingProviderIntent, receiptErr error) intents.Outcome {
 	// The row as stored: a sale just sent holds the submission time its
 	// caller's copy predates.
 	in, err := intents.NewStore(h.database()).Get(ctx, in.ID)
@@ -454,7 +481,11 @@ func (h *NMISaleIntentHandler) absentSale(ctx context.Context, in gen.BillingPro
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	order, err := client.ReadOrderAttempts(ctx, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
+	checkoutRail, target, err := h.cardCheckout(in)
+	if err != nil {
+		return h.unresolvedSale(ctx, in, p, "NMI's transaction search failed: "+err.Error())
+	}
+	order, err := checkoutRail.ReadOrderAttempts(ctx, target, payments.NMISaleOrderReference(in.ID, p.E2ERunID), "", 0, "", "", "", false)
 	switch {
 	case err != nil:
 		return h.unresolvedSale(ctx, in, p, "NMI's transaction search failed: "+err.Error())
@@ -528,7 +559,7 @@ func (h *NMISaleIntentHandler) Resolve(ctx context.Context, in gen.BillingProvid
 		}
 		return h.resolveStripeSale(ctx, in, resolution.ProviderReference)
 	}
-	client, err := h.Sale.nmiClient(db.WithPSPID(ctx, *in.PspID), nmiIntentClientName(p.PSP, in.Rail))
+	checkoutRail, target, err := h.cardCheckout(in)
 	if err != nil {
 		return intents.Outcome{}, err
 	}
@@ -538,7 +569,7 @@ func (h *NMISaleIntentHandler) Resolve(ctx context.Context, in gen.BillingProvid
 		} else if paid {
 			return intents.Outcome{}, intents.RejectResolution("paid sale cannot be released")
 		}
-		order, err := client.ReadOrderAttempts(ctx, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
+		order, err := checkoutRail.ReadOrderAttempts(ctx, target, payments.NMISaleOrderReference(in.ID, p.E2ERunID), "", 0, "", "", "", false)
 		if err != nil {
 			return intents.Outcome{}, intents.RejectResolution("NMI transaction search is unavailable: %v", err)
 		}
@@ -554,7 +585,7 @@ func (h *NMISaleIntentHandler) Resolve(ctx context.Context, in gen.BillingProvid
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("NMI declined this sale; nothing was charged", evidence)), nil
 	}
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, resolution.ProviderReference)
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Sale.RailsRegistry, resolution.ProviderReference)
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("exact sale receipt is unavailable or contradicts accepted terms")
 	}
@@ -718,8 +749,8 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 }
 
 // newCardVault is a new NMI card's vault details.
-func newCardVault(b *payments.NewCardBilling) *nmi.CreateCustomerVaultData {
-	out := &nmi.CreateCustomerVaultData{}
+func newCardVault(b *payments.NewCardBilling) *rails.CardVaultBilling {
+	out := &rails.CardVaultBilling{}
 	if b != nil {
 		out.FirstName, out.LastName, out.Address1, out.Address2, out.City = b.FirstName, b.LastName, b.Address1, b.Address2, b.City
 		out.State, out.Zip, out.Country, out.Phone, out.Email = b.State, b.Zip, b.Country, b.Phone, b.Email
@@ -728,8 +759,8 @@ func newCardVault(b *payments.NewCardBilling) *nmi.CreateCustomerVaultData {
 }
 
 // nmiSaleDeclineEvidence is a sale's refusal as NMI's order search shows it.
-func nmiSaleDeclineEvidence(order nmi.OrderAttempts) map[string]any {
-	if nmi.IsSaleRefusalCode(order.DeclineCode) {
+func nmiSaleDeclineEvidence(order rails.OrderAttempts) map[string]any {
+	if order.DeclineIsSaleRefusal {
 		return map[string]any{"request_refused": true, "gateway_refused": true, "response_code": order.DeclineCode, "localization_id": decline.NMILocalizationID(order.DeclineCode)}
 	}
 	return map[string]any{"declined": true, "response_code": order.DeclineCode, "localization_id": decline.NMILocalizationID(order.DeclineCode), "decline_transaction_id": order.DeclineTransactionID, "card_brand": order.DeclineCardBrand, "card_last4": order.DeclineCardLast4}

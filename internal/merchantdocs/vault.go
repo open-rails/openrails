@@ -69,7 +69,11 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	}
 	if doc.Found {
 		var m Merchant
-		if err := set.decode(merchantDoc, merchantWalker, doc.Data, &m); err != nil {
+		data, err := readMerchantAmounts(doc.Data)
+		if err == nil {
+			err = set.decode(merchantDoc, merchantWalker, data, &m)
+		}
+		if err != nil {
 			set.Rejected[merchantDoc] = err.Error()
 			set.RefusedRevisions[merchantDoc] = doc.Version
 		} else {
@@ -185,7 +189,13 @@ func (v *VaultSource) PutCustodian(ctx context.Context, id billing.MerchantID, k
 }
 
 func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (vault.Document, error) {
-	data, err := json.Marshal(doc)
+	var data []byte
+	var err error
+	if m, ok := doc.(Merchant); ok {
+		data, err = writtenMerchant(m)
+	} else {
+		data, err = json.Marshal(doc)
+	}
 	if err != nil {
 		return vault.Document{}, err
 	}
@@ -269,7 +279,7 @@ func unavailable(err error) error {
 // merchantWalker and documentWalker find the fields a document does not
 // take; the merchant document's retired keys name what replaced them.
 var (
-	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Guarded: config.GuardedTypes}
+	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Guarded: config.GuardedTypes}
 	documentWalker = configdocument.Walker{Tag: "json", Flat: flatDocument}
 )
 

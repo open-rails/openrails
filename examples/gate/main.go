@@ -118,7 +118,7 @@ func work(w http.ResponseWriter, r *http.Request, gate *openrails.Gate) {
 	}
 	// guide:gate-admit
 	ticket, err := gate.Admit(r.Context(), billing.AdmitParams{
-		RequestID: uuid.Must(uuid.NewV7()).String(), CustomerID: customer, Invoker: customer.String(), Currency: "USD",
+		RequestID: uuid.Must(uuid.NewV7()).String(), CustomerID: customer, Invoker: customer.String(), Currency: "CREDITS",
 		Usage: &billing.UsageEstimate{EventType: "work", Properties: billing.UsageProperties{"units": estimate}},
 	})
 	if err != nil {

@@ -20,9 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -33,13 +31,13 @@ var errRebillSuperseded = errors.New("accepted rebill is no longer applicable")
 type ManualRebillHandler struct {
 	DB          *db.DB
 	Config      *billing.Config
-	Resolver    railresolve.NMIClientResolver
+	Resolver    NMIClientResolver
 	Clock       clockwork.Clock
 	Policy      intents.BackoffPolicy
 	DeferDelete subscriptions.ProviderCancelScheduler
 }
 
-func NewManualRebillHandler(d *db.DB, cfg *billing.Config, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *ManualRebillHandler {
+func NewManualRebillHandler(d *db.DB, cfg *billing.Config, resolver NMIClientResolver, clock clockwork.Clock) *ManualRebillHandler {
 	return &ManualRebillHandler{DB: d, Config: cfg, Resolver: resolver, Clock: timeutil.FirstClock(clock), Policy: intents.DefaultBackoff}
 }
 func (h *ManualRebillHandler) Type() string                         { return subscriptions.TypeManualRebill }
@@ -122,7 +120,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	if err := hitFailpoint(ctx, in, failpoint.AfterFence); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	credential, err := nmidirect.StoredCredentialFor(p.Instrument.Cites(p.Initiator, charge.AgreementRecurring))
+	credential, err := StoredCredentialFor(p.Instrument.Cites(p.Initiator, charge.AgreementRecurring))
 	if err != nil {
 		return h.finalizeNotExecuted(ctx, in, p, err.Error())
 	}
@@ -157,7 +155,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 			return intents.Ambiguous("rebill response requires provider verification")
 		}
 		refusal := intents.RecurringDecline{ResponseCode: response.ResponseCode, Text: response.ResponseText, Reference: response.TransactionID, At: h.now()}
-		refusal.Issuer = intents.ReadIssuerAnswer(ctx, h.DB.Log, client, response.TransactionID, p.Initiator == charge.InitiatorCustomer)
+		refusal.Issuer = readNMIIssuerAnswer(ctx, h.DB.Log, client, response.TransactionID, p.Initiator == charge.InitiatorCustomer)
 		if err := h.retainDecline(ctx, in, refusal); err != nil {
 			return intents.Ambiguous("retain rebill refusal: " + err.Error())
 		}
@@ -265,6 +263,22 @@ func (h *ManualRebillHandler) Verify(ctx context.Context, in gen.BillingProvider
 	return h.qualifyRebill(ctx, current, p, reference)
 }
 
+func (h *ManualRebillHandler) readReceipt(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, reference string) (intents.CollectedReceipt, bool, error) {
+	client, ok, err := resolveIntentClient(ctx, h.Resolver, in)
+	if err != nil {
+		return intents.CollectedReceipt{}, false, err
+	}
+	if !ok || client == nil {
+		return intents.CollectedReceipt{}, false, fmt.Errorf("nmi rail is not armed for provider %q", in.Rail)
+	}
+	facts, found, err := client.ReadSaleEvidence(ctx, p.OrderReference, reference)
+	if err != nil || !found {
+		return intents.CollectedReceipt{}, found, err
+	}
+	receipt, err := intents.QualifyNMICollectionReceipt(in, facts)
+	return receipt, true, err
+}
+
 // obligationPaid reads the period's shared order before a later attempt is
 // fenced: an earlier attempt's charge, found late, pays the period and
 // nothing is sent.
@@ -272,7 +286,7 @@ func (h *ManualRebillHandler) obligationPaid(ctx context.Context, in gen.Billing
 	if p.Attempt == 0 {
 		return intents.Outcome{}, false
 	}
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, "")
+	receipt, found, err := h.readReceipt(ctx, in, p, "")
 	if err != nil {
 		return intents.Ambiguous("the period's order cannot be read before a new attempt: " + err.Error()), true
 	}
@@ -292,7 +306,7 @@ func hitFailpoint(ctx context.Context, in gen.BillingProviderIntent, point failp
 }
 
 func (h *ManualRebillHandler) qualifyRebill(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, reference string) intents.Outcome {
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, reference)
+	receipt, found, err := h.readReceipt(ctx, in, p, reference)
 	if err != nil {
 		return intents.Ambiguous("rebill receipt did not qualify: " + err.Error())
 	}

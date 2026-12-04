@@ -212,8 +212,7 @@ func TestUsageContracts(t *testing.T) {
 	t.Run("OR-J24-S05/charged-failure-replayed-past-raw-retention-is-refused-expired-and-charges-once", func(t *testing.T) {
 		w := newWorld(t, behindWall(36*24*time.Hour, "the event store keeps raw events, and dates a stream's stores, by real time"), func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "grace", BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "grace"}}
+			m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		customer := billing.CustomerID(uuid.New())

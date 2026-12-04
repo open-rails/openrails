@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -32,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -227,7 +227,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 // refusal is terminal, a receipt settles, every error is a possible
 // submission.
 func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, res ChargeResult, err error) intents.Outcome {
-	if errors.Is(err, subscriptions.ErrStripeReceiptMismatch) {
+	if errors.Is(err, rails.ErrReceiptMismatch) {
 		return contradicted(err)
 	}
 	if err != nil {
@@ -242,7 +242,7 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 		if rail == string(models.RailNMI) && answer.IssuerCode == "" && h.Verifier != nil {
 			// Direct Post names no issuer code: NMI's 200 can hide a try-again
 			// or a never-retry. Renewals read it the same way.
-			issuer := intents.ReadNMIIssuerAnswer(ctx, h.Log, intent, h.Verifier, res.TransactionID, p.Initiator == charge.InitiatorCustomer)
+			issuer := intents.ReadNMIIssuerAnswer(ctx, h.Log, intent, h.Verifier.Rails, res.TransactionID, p.Initiator == charge.InitiatorCustomer)
 			answer.IssuerCode, answer.IssuerText, answer.CardBIN = issuer.IssuerCode, issuer.IssuerText, issuer.CardBIN
 		}
 		return h.finalizeRefusal(ctx, intent, p, answer, res.TransactionID)
@@ -790,7 +790,7 @@ func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.
 		return intents.Ambiguous("no collection receipt reader wired")
 	}
 	receipt, found, err := h.Verifier.ReadCollectionReceipt(ctx, in, reference)
-	if errors.Is(err, nmi.ErrReceiptMismatch) || errors.Is(err, subscriptions.ErrStripeReceiptMismatch) {
+	if errors.Is(err, rails.ErrReceiptMismatch) {
 		return contradicted(err)
 	}
 	if err != nil {

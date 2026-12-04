@@ -42,16 +42,16 @@ func withCardVaultBilling(ctx context.Context, billing nmiint.CreateCustomerVaul
 }
 
 type NMICardVaultHandler struct {
-	DB      *db.DB
-	Posture intents.ModeView
-	Clients *payments.RailPaymentMethodService
-	Store   *intents.Store
-	Clock   clockwork.Clock
-	Policy  intents.BackoffPolicy
+	DB       *db.DB
+	Posture  intents.ModeView
+	Resolver NMIClientResolver
+	Store    *intents.Store
+	Clock    clockwork.Clock
+	Policy   intents.BackoffPolicy
 }
 
-func NewNMICardVaultHandler(d *db.DB, clients *payments.RailPaymentMethodService, store *intents.Store, posture intents.ModeView, clock clockwork.Clock) *NMICardVaultHandler {
-	return &NMICardVaultHandler{DB: d, Clients: clients, Store: store, Posture: posture, Clock: clock, Policy: intents.DefaultBackoff}
+func NewNMICardVaultHandler(d *db.DB, resolver NMIClientResolver, store *intents.Store, posture intents.ModeView, clock clockwork.Clock) *NMICardVaultHandler {
+	return &NMICardVaultHandler{DB: d, Resolver: resolver, Store: store, Posture: posture, Clock: clock, Policy: intents.DefaultBackoff}
 }
 
 func (h *NMICardVaultHandler) Type() string                         { return intents.TypeNMICardVault }
@@ -87,12 +87,15 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 			return intents.Terminal("decode nmi card vault progress: " + err.Error())
 		}
 	}
-	if h.Clients == nil || intent.PspID == nil {
+	if h.Resolver == nil || intent.PspID == nil {
 		return intents.Parked("card vault client resolver not wired")
 	}
-	client, err := h.Clients.ResolveClientForPSP(ctx, intent.Rail, *intent.PspID)
+	client, ok, err := h.Resolver.ResolveNMIClient(ctx, intent.MerchantID, intent.PspID)
 	if err != nil {
 		return intents.ParkedOn(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err), err)
+	}
+	if !ok || client == nil {
+		return intents.Parked(fmt.Sprintf("nmi client not configured for provider %q", intent.Rail))
 	}
 	vault, billingEntry := intents.CardVaultID(intent.ID), intents.CardBillingID(intent.ID)
 
@@ -197,7 +200,7 @@ func (t *CardVaultThrough) ExecuteCardVault(ctx context.Context, req payments.Ca
 		req.Card.Zero()
 		return out, err
 	}
-	row, err := t.Runner.EnqueueAndExecute(withCardVaultBilling(cardguard.WithCard(ctx, req.Card), req.Billing), intents.EnqueueParams{
+	row, err := t.Runner.EnqueueAndExecute(withCardVaultBilling(cardguard.WithCard(ctx, req.Card), nmiVaultDataFromBilling(req.Billing, true)), intents.EnqueueParams{
 		MerchantID: tid.UUID(),
 		Provider:   strings.ToLower(req.Rail),
 		IntentType: intents.TypeNMICardVault,

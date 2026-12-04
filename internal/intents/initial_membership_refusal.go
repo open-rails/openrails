@@ -9,8 +9,8 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 const qualifiedInitialRefusalKey = "qualified_initial_refusal"
@@ -136,7 +136,7 @@ func LoadInitialMembershipRefusal(in gen.BillingProviderIntent) (InitialMembersh
 // RetainInitialMembershipDecline is called only with the account-bound native
 // submission's structured rejection. Generic progress cannot create this key.
 // response=3 errors are not promoted to proof of no provider-side effects.
-func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.BillingProviderIntent, rejection *nmi.CustomerVaultError) error {
+func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, rejection *rails.CardRefusal) error {
 	if rejection == nil {
 		return errors.New("initial decline requires a provider rejection")
 	}
@@ -144,9 +144,16 @@ func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.Billi
 	if err != nil {
 		return err
 	}
-	_, err = nmi.ParseSaleResponse(rejection.RawResponse, terms.AmountMinor, terms.Currency)
-	var parsed *nmi.CustomerVaultError
-	if !errors.As(err, &parsed) || nmi.RequiresVerification(err) || parsed.ResponseCode != rejection.ResponseCode {
+	target, err := intentPSPTarget(in)
+	if err != nil {
+		return err
+	}
+	checkout, ok := rails.As[rails.CardCheckoutAdapter](railReg, target.Rail)
+	if !ok {
+		return errors.New("card checkout adapter is not configured")
+	}
+	parsed, err := checkout.ValidateNativeDecline(rejection, terms.AmountMinor, terms.Currency)
+	if err != nil || parsed == nil {
 		return errors.New("initial rejection is not a qualified provider decline")
 	}
 	code := parsed.ResponseCode
@@ -165,8 +172,8 @@ func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.Billi
 	if binding != expected {
 		return errors.New("initial decline envelope differs from canonical accepted operation")
 	}
-	fact := InitialMembershipRefusal{initialMembershipRefusal{Binding: binding, Kind: "provider_declined", ResponseCode: code, LocalizationID: parsed.LocalizationID,
-		TransactionID: parsed.TransactionID, AVS: parsed.AVSResponse, CVV: parsed.CVVResponse, Text: parsed.ResponseText}}
+	fact := InitialMembershipRefusal{initialMembershipRefusal{Binding: binding, Kind: "provider_declined", ResponseCode: code, LocalizationID: parsed.Code,
+		TransactionID: parsed.TransactionID, AVS: parsed.AVS, CVV: parsed.CVV, Text: parsed.ResponseText}}
 	if err := fact.Validate(current); err != nil {
 		return err
 	}
@@ -192,7 +199,7 @@ func (s *Store) RetainUnsubmittedInitialMembership(ctx context.Context, in gen.B
 // RetainInitialStripeDecline reads the canceled exact accepted PI before sealing
 // terminal refusal. A recoverable PI with a client secret cannot release the
 // enrollment duplicate fence until Stripe confirms it can no longer be paid.
-func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingProviderIntent, service *subscriptions.StripeService, reference string) error {
+func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) error {
 	if in.IntentType != subscriptions.TypeInitialMembership {
 		return errors.New("not initial Stripe enrollment")
 	}
@@ -200,11 +207,19 @@ func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingPr
 	if err != nil {
 		return err
 	}
-	result, found, err := service.ReadEnginePayment(ctx, params, reference)
+	target, err := intentPSPTarget(in)
 	if err != nil {
 		return err
 	}
-	if !found || result.State != subscriptions.StripeEngineDeclined || result.FailureCode != "canceled" {
+	engine, ok := rails.As[rails.CardEngineAdapter](railReg, target.Rail)
+	if !ok {
+		return errors.New("Stripe engine adapter unavailable")
+	}
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
+	if err != nil {
+		return err
+	}
+	if !found || result.State != rails.EnginePaymentDeclined || result.FailureCode != "canceled" {
 		return errors.New("Stripe decline is still executable")
 	}
 	if result.DeclineCode == "" {

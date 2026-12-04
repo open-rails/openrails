@@ -33,7 +33,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 
@@ -59,7 +58,7 @@ type NMIWebhookService struct {
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	// NMIResolver arms the account's NMI client for the reads a notice needs
 	// (a refund's original sale).
-	NMIResolver railresolve.NMIClientResolver
+	NMIResolver NMIClientResolver
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
 	// provider truth and converges it.

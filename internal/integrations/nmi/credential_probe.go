@@ -3,15 +3,16 @@ package nmi
 import (
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // ErrCredentialsRejected: the gateway answered and refused the security key
 // (a v5 401 or 403, or a Query API authentication error_response).
-var ErrCredentialsRejected = errors.New("provider rejected credentials")
+var ErrCredentialsRejected = rails.Sentinel("provider rejected credentials", rails.ErrCredentialsRejected)
 
 // queryError is a Query API error_response as an error: one naming
 // authentication is the gateway refusing the security key.

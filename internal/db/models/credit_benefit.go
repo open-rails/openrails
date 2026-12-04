@@ -41,6 +41,10 @@ func (s *CreditGrantSnapshot) Validate() error {
 	return nil
 }
 
+// ErrUnitByPaymentUnavailable refuses buying a merchant's unit by what was
+// paid (from_payment at its unit_price), which no build grants yet.
+var ErrUnitByPaymentUnavailable = errors.New("buying a merchant's units by the amount paid is not available yet")
+
 // AcceptCreditGrant is what a product's credit policy promises for one unit
 // of a price in priceCurrency at priceAmount: credit in the price's currency,
 // its amount or the payment itself, or a pack of a merchant's unit, which the
@@ -56,6 +60,8 @@ func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, pr
 		return nil, errors.New("credit is bought with money, never with a merchant's unit")
 	case code != priceCurrency && !currency.IsUnitCode(code):
 		return nil, errors.New("purchased credit currency must match payment currency")
+	case currency.IsUnitCode(code) && policy.Amount == nil:
+		return nil, ErrUnitByPaymentUnavailable
 	case code != priceCurrency && policy.Amount == nil:
 		return nil, errors.New("a pack of a merchant's unit names its amount")
 	}

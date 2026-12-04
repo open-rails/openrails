@@ -32,7 +32,7 @@ func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg Acti
 }
 
 const getErasureFact = `-- name: GetErasureFact :one
-SELECT recorded_at, subject_id::text AS customer_id FROM billing.eventlog_events
+SELECT recorded_at, clock_timestamp()::timestamptz AS read_at, subject_id::text AS customer_id FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND id = $2::text
   AND source = 'host' AND event_type = 'customer.erased' AND subject_type = 'customer'
 `
@@ -44,22 +44,27 @@ type GetErasureFactParams struct {
 
 type GetErasureFactRow struct {
 	RecordedAt time.Time
+	ReadAt     time.Time
 	CustomerID string
 }
 
 // A customer's erasure as its notice job withdraws the customer's notices:
-// recorded_at is their withdrawals' sequence, past every notice its facts made.
+// recorded_at is their withdrawals' sequence, past every notice its facts made;
+// read_at less recorded_at its age.
 func (q *Queries) GetErasureFact(ctx context.Context, arg GetErasureFactParams) (GetErasureFactRow, error) {
 	row := q.db.QueryRow(ctx, getErasureFact, arg.MerchantID, arg.ID)
 	var i GetErasureFactRow
-	err := row.Scan(&i.RecordedAt, &i.CustomerID)
+	err := row.Scan(&i.RecordedAt, &i.ReadAt, &i.CustomerID)
 	return i, err
 }
 
 const getNoticeFact = `-- name: GetNoticeFact :one
-SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, data FROM billing.eventlog_events
-WHERE merchant_id = $1::uuid AND id = $2::text
-  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+SELECT e.event_type, e.occurred_at, e.recorded_at, clock_timestamp()::timestamptz AS read_at, e.subject_id::text AS customer_id, e.data,
+  EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = e.merchant_id AND x.subject_id = e.subject_id
+    AND x.event_type = 'customer.erased' AND x.source = 'host' AND x.subject_type = 'customer')::boolean AS customer_erased
+FROM billing.eventlog_events e
+WHERE e.merchant_id = $1::uuid AND e.id = $2::text
+  AND e.source = 'notification' AND e.subject_type = 'customer' AND e.erased_at IS NULL
 `
 
 type GetNoticeFactParams struct {
@@ -68,15 +73,20 @@ type GetNoticeFactParams struct {
 }
 
 type GetNoticeFactRow struct {
-	EventType  string
-	OccurredAt time.Time
-	RecordedAt time.Time
-	CustomerID string
-	Data       []byte
+	EventType      string
+	OccurredAt     time.Time
+	RecordedAt     time.Time
+	ReadAt         time.Time
+	CustomerID     string
+	Data           []byte
+	CustomerErased bool
 }
 
 // A customer fact as its notice and message jobs deliver it: recorded_at is
-// the notice's sequence. An erased or pruned fact delivers nothing.
+// the notice's sequence, and read_at less recorded_at its age, both on the
+// database's clock; customer_erased, that its customer's erasure is on the
+// log, which erased every fact before it. An erased or pruned fact delivers
+// nothing.
 func (q *Queries) GetNoticeFact(ctx context.Context, arg GetNoticeFactParams) (GetNoticeFactRow, error) {
 	row := q.db.QueryRow(ctx, getNoticeFact, arg.MerchantID, arg.ID)
 	var i GetNoticeFactRow
@@ -84,8 +94,10 @@ func (q *Queries) GetNoticeFact(ctx context.Context, arg GetNoticeFactParams) (G
 		&i.EventType,
 		&i.OccurredAt,
 		&i.RecordedAt,
+		&i.ReadAt,
 		&i.CustomerID,
 		&i.Data,
+		&i.CustomerErased,
 	)
 	return i, err
 }

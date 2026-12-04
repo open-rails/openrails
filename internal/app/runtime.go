@@ -66,6 +66,7 @@ import (
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/signals"
@@ -96,7 +97,7 @@ type Runtime struct {
 	Custodians *custodians.Registry
 
 	// NMIClients is the single PSP-scoped NMI client factory.
-	NMIClients *railresolve.NMIFactory
+	NMIClients *nmirail.NMIFactory
 
 	StripeClients *stripeapi.Factory
 	DB            *db.DB

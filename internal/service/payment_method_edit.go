@@ -13,14 +13,12 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/shared/cardholdername"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -115,35 +113,22 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 // NMI vault entry, or the Stripe payment method. A custodian's card takes
 // billing details here only.
 func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMethod, expMonth, expYear int, details *billing.BillingDetails) error {
-	rt := s.rt
 	switch {
-	case method.Custodian == models.CustodianNMI:
-		client, ok, err := rt.CollectionResolver.ResolveNMIClient(ctx, method.MerchantID, method.PspID)
-		if err != nil || !ok {
-			return fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
+	case method.Custodian == models.CustodianNMI, method.Custodian == models.CustodianStripe:
+		rail := models.RailNMI
+		if method.Custodian == models.CustodianStripe {
+			rail = models.RailStripe
 		}
-		update := nmi.UpdateCustomerVaultData{CustomerVaultID: models.DerefStr(method.RailCustomerRef), BillingID: models.DerefStr(method.RailMethodRef)}
-		if expMonth > 0 {
-			update.CardExp = fmt.Sprintf("%02d%02d", expMonth, expYear%100)
+		vault, ok := rails.As[rails.CardVaultAdapter](s.rt.Rails, rail)
+		if !ok {
+			return payments.ErrPaymentMethodProviderUnavailable
 		}
-		if d := details; d != nil {
-			update.FirstName, update.LastName = cardholdername.Parts(trimmedValue(d.Name), "", "")
-			update.Email, update.Phone = trimmedValue(d.Email), trimmedValue(d.Phone)
-			if a := d.Address; a != nil {
-				update.Address1, update.Address2, update.City = trimmedValue(a.Line1), trimmedValue(a.Line2), trimmedValue(a.City)
-				update.State, update.Zip, update.Country = trimmedValue(a.State), trimmedValue(a.PostalCode), trimmedValue(a.Country)
+		target := methodPSPTarget(method, rail)
+		key := "pmedit:" + uuidutil.NewV7().String()
+		if err := vault.EditVaultedCard(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), expMonth, expYear, details, key); err != nil {
+			if errors.Is(err, rails.ErrAccountNotArmed) {
+				return fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
 			}
-		}
-		if err := client.UpdateCustomerVault(ctx, update); err != nil {
-			return fmt.Errorf("%w: %v", ErrPaymentMethodEditRefused, err)
-		}
-		return nil
-	case method.Custodian == models.CustodianStripe:
-		service, err := s.stripeAccount(ctx, method)
-		if err != nil {
-			return err
-		}
-		if err := service.EditPaymentMethodCard(ctx, models.DerefStr(method.RailMethodRef), expMonth, expYear, details, "pmedit:"+uuidutil.NewV7().String()); err != nil {
 			return fmt.Errorf("%w: %v", ErrPaymentMethodEditRefused, err)
 		}
 		return nil
@@ -241,15 +226,19 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 	out := map[charge.Agreement]charge.Mandate{}
 	switch {
 	case method.Custodian == models.CustodianNMI:
-		client, ok, err := s.rt.CollectionResolver.ResolveNMIClient(ctx, method.MerchantID, method.PspID)
-		if err != nil || !ok {
-			return nil, fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
+		vault, ok := rails.As[rails.CardVaultAdapter](s.rt.Rails, models.RailNMI)
+		if !ok {
+			return nil, payments.ErrPaymentMethodProviderUnavailable
 		}
+		target := methodPSPTarget(method, models.RailNMI)
 		verify := func(declareRecurring bool) (string, error) {
-			ref, err := client.VerifyStoredCredential(ctx, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), "pmv-"+uuidutil.NewV7().String(), declareRecurring)
-			var refusal *nmi.CustomerVaultError
-			if errors.As(err, &refusal) && !nmi.UncertainResponseCode(refusal.ResponseCode) {
-				return "", &payments.PaymentMethodError{Err: err, LocalizationID: nmidirect.FailureCode(refusal), Rail: "nmi"}
+			ref, err := vault.VerifyStoredCredential(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), "pmv-"+uuidutil.NewV7().String(), declareRecurring)
+			if errors.Is(err, rails.ErrAccountNotArmed) {
+				return "", fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
+			}
+			var refusal *rails.CardRefusal
+			if errors.As(err, &refusal) && refusal.HardDecline {
+				return "", &payments.PaymentMethodError{Err: err, LocalizationID: refusal.Code, Rail: "nmi"}
 			}
 			return ref, err
 		}
@@ -269,16 +258,21 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 		}
 		return out, nil
 	case method.Custodian == models.CustodianStripe:
-		service, err := s.stripeAccount(ctx, method)
-		if err != nil {
-			return nil, err
+		engine, ok := rails.As[rails.CardEngineAdapter](s.rt.Rails, models.RailStripe)
+		vault, vaultOK := rails.As[rails.CardVaultAdapter](s.rt.Rails, models.RailStripe)
+		if !ok || !vaultOK {
+			return nil, payments.ErrPaymentMethodProviderUnavailable
 		}
+		target := methodPSPTarget(method, models.RailStripe)
 		key := "pmverify:" + method.ID.String() + ":" + strings.TrimSpace(requestKey)
 		if strings.TrimSpace(requestKey) == "" {
 			key = "pmverify:" + uuidutil.NewV7().String()
 		}
-		verified, err := service.VerifyPaymentMethod(ctx, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), key)
-		var refusal *subscriptions.StripeAPIError
+		verified, err := engine.VerifyPaymentMethod(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), key)
+		if errors.Is(err, rails.ErrAccountNotArmed) {
+			return nil, fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
+		}
+		var refusal *rails.CardRefusal
 		if errors.As(err, &refusal) && refusal.StatusCode == 402 {
 			code := refusal.DeclineCode
 			if code == "" {
@@ -292,7 +286,7 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 		if verified.Status != "succeeded" {
 			// The issuer asked for authentication, which this route cannot
 			// run; the setup is canceled so nothing is left waiting.
-			_ = service.CancelSetup(ctx, verified.ID, key+":cancel")
+			_ = vault.CancelCardSetup(ctx, target, verified.ID, key+":cancel")
 			return nil, &payments.PaymentMethodError{Err: fmt.Errorf("stripe setup %s is %s", verified.ID, verified.Status), Rail: "stripe", Reason: billing.DeclineAuthenticationRequired}
 		}
 		lineage := charge.Mandate{Kind: charge.AgreementUnscheduled, InitialTransactionID: verified.ID}
@@ -317,15 +311,12 @@ func (s *Service) liveMethod(ctx context.Context, merchantID, customerID, method
 	return method, nil
 }
 
-func (s *Service) stripeAccount(ctx context.Context, method gen.BillingPaymentMethod) (*subscriptions.StripeService, error) {
-	if s.rt.CollectionResolver == nil {
-		return nil, payments.ErrPaymentMethodProviderUnavailable
+func methodPSPTarget(method gen.BillingPaymentMethod, rail models.Rail) rails.PSPTarget {
+	target := rails.PSPTarget{MerchantID: billing.MerchantID(method.MerchantID), Rail: rail}
+	if method.PspID != nil {
+		target.ID = *method.PspID
 	}
-	service, ok, err := s.rt.CollectionResolver.ResolveStripeEngineService(ctx, method.MerchantID, method.PspID)
-	if err != nil || !ok {
-		return nil, fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
-	}
-	return service, nil
+	return target
 }
 
 // reusePSP is the account a card's reuse consent belongs to: the one routing
@@ -336,11 +327,4 @@ func reusePSP(ctx context.Context, custody *merchants.Service, method gen.Billin
 		return uuid.Nil, ErrPaymentMethodEditUnsupported
 	}
 	return psp, err
-}
-
-func trimmedValue(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return strings.TrimSpace(*s)
 }

@@ -1,21 +1,17 @@
 {
-  "billing_policies": [
-    {
-      "name": "credit_line",
-      "outstanding_cap_amount": "9223372036854775807",
-      "collection_threshold_amount": "-9223372036854775808"
-    },
-    {
-      "name": "monthly"
-    }
-  ],
-  "billing_policy_bindings": [
-    {
-      "policy": "credit_line"
-    },
-    {
-      "policy": "monthly",
-      "tier": "cloud"
-    }
-  ]
+  "billing_policy": {
+    "outstanding_cap_amount": "9223372036854775807",
+    "collection_threshold_amount": "-9223372036854775808",
+    "levels": [
+      {
+        "tier": "cloud",
+        "outstanding_cap_amount": "0"
+      },
+      {
+        "entitlement": "enterprise",
+        "delinquency_grace_days": 30
+      }
+    ],
+    "policy_currency": "USD"
+  }
 }

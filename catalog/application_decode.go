@@ -114,6 +114,10 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 			}
 		}
 		applicationStructFields(shape, fields)
+		if shape == reflect.TypeFor[CreditGrantSpec]() {
+			// A document writes a unit's price with its currency ("1 USD").
+			fields["unit_price"] = reflect.TypeFor[string]()
+		}
 		for name, value := range object {
 			field, ok := fields[name]
 			if noun, keyed := keyedCollections[shape]; !ok && keyed && name == "key" {
@@ -187,4 +191,26 @@ func applicationStructFields(shape reflect.Type, fields map[string]reflect.Type)
 		}
 		fields[name] = field.Type
 	}
+}
+
+// UnmarshalJSON reads a document, a declaration's error naming its product,
+// price and the field it refuses.
+func (a *Application) UnmarshalJSON(raw []byte) error {
+	type application Application
+	var decoded struct {
+		application
+		Products map[string]json.RawMessage `json:"products,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	products, err := decodeKeyed[ApplyProduct]("product", decoded.Products)
+	if err != nil {
+		return err
+	}
+	decoded.application.Products = products
+	*a = Application(decoded.application)
+	return nil
 }

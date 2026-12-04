@@ -1,6 +1,10 @@
 package nmi
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/open-rails/openrails/internal/rails"
+)
 
 // ErrNotDispatched marks a financial request known not to have been dispatched.
 // This includes a failed dial before any connection was obtained.
@@ -18,6 +22,12 @@ func (e *TransportAmbiguousError) Error() string {
 }
 
 func (e *TransportAmbiguousError) Unwrap() error { return e.Err }
+
+// Is aligns TransportAmbiguousError with Layer-0 rails.ErrTransportAmbiguous
+// and rails.ErrRequiresVerification.
+func (e *TransportAmbiguousError) Is(target error) bool {
+	return target == rails.ErrTransportAmbiguous || target == rails.ErrRequiresVerification
+}
 
 // ambiguous wraps err as transport-ambiguous. nil-safe.
 func ambiguous(err error) error {

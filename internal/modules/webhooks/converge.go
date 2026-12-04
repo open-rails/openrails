@@ -51,7 +51,6 @@ type ConvergeEnv struct {
 	DB                           *db.DB
 	Clock                        clockwork.Clock
 	RailConfigs                  railresolve.Source
-	NMIResolver                  railresolve.NMIClientResolver
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
 	SubscriptionRepo             *subscriptions.SubscriptionRepo

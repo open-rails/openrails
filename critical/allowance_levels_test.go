@@ -37,12 +37,9 @@ products:
   premium: {display_name: Premium, entitlements: [premium]}
 `
 
-// trustedTiers declares the merchant's trust tiers, trusted below partner,
-// each bound a policy.
+// trustedTiers declares the merchant's trust tiers, trusted below partner.
 func trustedTiers(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{{Name: "free"}, {Name: "trusted"}, {Name: "partner"}}
-	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "trusted", Tier: "trusted"}, {PolicyName: "partner", Tier: "partner"}}
 	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("partner", 1_000_000_000, 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
@@ -82,7 +79,7 @@ func startOfHour(w *world) time.Time {
 }
 
 func TestAllowanceLevels(t *testing.T) {
-	t.Run("OR-J23-S97/a-trusted-customer-holding-premium-gets-its-level-on-each-key", func(t *testing.T) {
+	t.Run("OR-J23-S117/a-trusted-customer-holding-premium-gets-its-level-on-each-key", func(t *testing.T) {
 		w := newWorld(t, trustedTiers)
 		applyAllowances(t, w.alpha, levelsCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -113,7 +110,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.Equal(t, ptr("votes"), consumeOne(t, w.alpha, customer, "vote-10", "vote").Refusal.Allowance)
 	})
 
-	t.Run("OR-J23-S98/a-tier-level-and-an-entitlement-level-both-qualify-and-the-later-wins", func(t *testing.T) {
+	t.Run("OR-J23-S118/a-tier-level-and-an-entitlement-level-both-qualify-and-the-later-wins", func(t *testing.T) {
 		w := newWorld(t, trustedTiers)
 		applyAllowances(t, w.alpha, levelsCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -135,7 +132,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.EqualValues(t, 20, capacities(t, w.alpha, trustedOnly)["downloads"])
 	})
 
-	t.Run("OR-J23-S99/leaving-the-tier-or-losing-premium-falls-back-to-the-base", func(t *testing.T) {
+	t.Run("OR-J23-S119/leaving-the-tier-or-losing-premium-falls-back-to-the-base", func(t *testing.T) {
 		w := newWorld(t, trustedTiers)
 		applyAllowances(t, w.alpha, levelsCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -167,7 +164,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.Equal(t, ptr("api-calls-per-minute"), consumeOne(t, w.alpha, customer, "call-10", "api-call").Refusal.Allowance)
 	})
 
-	t.Run("OR-J23-S100/two-keys-on-one-meter-both-bind-each-at-its-own-bound", func(t *testing.T) {
+	t.Run("OR-J23-S120/two-keys-on-one-meter-both-bind-each-at-its-own-bound", func(t *testing.T) {
 		w := newWorld(t, trustedTiers)
 		applyAllowances(t, w.alpha, levelsCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -201,7 +198,7 @@ func TestAllowanceLevels(t *testing.T) {
 		same(t, ptr(hour.Truncate(time.Hour).Add(time.Hour)), hourly.ResetsAt, "the calendar hour's end")
 	})
 
-	t.Run("OR-J23-S101/a-meter-allowance-declaring-unit-and-a-credit-allowance-in-a-real-currency-are-refused", func(t *testing.T) {
+	t.Run("OR-J23-S121/a-meter-allowance-declaring-unit-and-a-credit-allowance-in-a-real-currency-are-refused", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alphaRemote, levelsCatalog)
 		for document, refusal := range map[string]string{
@@ -226,7 +223,7 @@ func TestAllowanceLevels(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J23-S102/an-interval-of-1m-is-refused-and-1-minute-accepted", func(t *testing.T) {
+	t.Run("OR-J23-S122/an-interval-of-1m-is-refused-and-1-minute-accepted", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alphaRemote, levelsCatalog)
 		_, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  votes: {event_type: vote, aggregation: count}\nallowances:\n  burst: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n"))
@@ -248,12 +245,9 @@ func TestAllowanceLevels(t *testing.T) {
 	})
 }
 
-// vipTiers declares the merchant's trust tiers, trusted below vip, each
-// bound a policy.
+// vipTiers declares the merchant's trust tiers, trusted below vip.
 func vipTiers(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{{Name: "free"}, {Name: "trusted"}, {Name: "vip"}}
-	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "trusted", Tier: "trusted"}, {PolicyName: "vip", Tier: "vip"}}
 	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("vip", 1_000_000_000, 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
@@ -263,11 +257,6 @@ func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales
 	t.Helper()
 	s := newSales(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.BillingPolicies = []billing.BillingPolicy{{Name: "starter"}, {Name: "graduated"}}
-		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}}
-		for _, tier := range tiers {
-			m.BillingPolicyBindings = append(m.BillingPolicyBindings, billing.BillingPolicyBinding{PolicyName: "graduated", Tier: tier.Name})
-		}
 		m.TrustTiers = tiers
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
@@ -286,7 +275,7 @@ func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales
 }
 
 func TestAllowanceBounds(t *testing.T) {
-	t.Run("OR-J23-S103/a-level-names-a-declared-tier-and-an-undeclared-tier-outranks-none", func(t *testing.T) {
+	t.Run("OR-J23-S123/a-level-names-a-declared-tier-and-an-undeclared-tier-outranks-none", func(t *testing.T) {
 		w := newWorld(t, vipTiers)
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
@@ -467,18 +456,16 @@ allowances:
 
 	t.Run("OR-J23-S112/a-trust-tier-a-level-names-stays-declared", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		settings := func(tiers []billing.TrustTier, bindings []billing.BillingPolicyBinding) error {
-			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-				BillingPolicies: []billing.BillingPolicy{{Name: "free"}, {Name: "trusted"}}, BillingPolicyBindings: bindings, TrustTiers: tiers}})
+		settings := func(tiers []billing.TrustTier) error {
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{TrustTiers: tiers}})
 			return err
 		}
-		require.NoError(t, settings([]billing.TrustTier{usdTier("trusted", 100_000_000, 0)},
-			[]billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "trusted", Tier: "trusted"}}))
+		require.NoError(t, settings([]billing.TrustTier{usdTier("trusted", 100_000_000, 0)}))
 		applyAllowances(t, a.alpha, "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\n")
 		_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
 			Levels: []catalog.AllowanceLevel{{Tier: ptr("trusted"), Amount: "100"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
 		require.NoError(t, err)
-		refusal := requireCode(t, settings([]billing.TrustTier{}, []billing.BillingPolicyBinding{{PolicyName: "free"}}), billing.CodeInvalidParam)
+		refusal := requireCode(t, settings([]billing.TrustTier{}), billing.CodeInvalidParam)
 		require.Equal(t, "settings.trust_tiers", *refusal.Param)
 		require.Contains(t, refusal.Message, "calls")
 
@@ -486,7 +473,7 @@ allowances:
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
 		require.NoError(t, err)
-		require.NoError(t, settings([]billing.TrustTier{}, []billing.BillingPolicyBinding{{PolicyName: "free"}}))
+		require.NoError(t, settings([]billing.TrustTier{}))
 	})
 
 	t.Run("OR-J23-S113/reversing-a-rate-counters-take-gives-nothing-back", func(t *testing.T) {

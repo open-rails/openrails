@@ -2,6 +2,7 @@ package invoices
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -218,6 +219,10 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		line.Amount = line.UnitAmount * units
 		if product.CreditGrant != nil {
 			credit, err := creditSnapshot(product, price)
+			if errors.Is(err, models.ErrUnitByPaymentUnavailable) {
+				line.Refusal = refusal(RefusalUnavailable, "Buying the merchant's units by the amount paid is not available yet.")
+				continue
+			}
 			if err != nil || price.Amount <= 0 || credits > 0 {
 				line.Refusal = refusal(RefusalUnavailable, "An invoice buys at most one credit product, at a price.")
 				continue

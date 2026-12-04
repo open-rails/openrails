@@ -78,7 +78,24 @@ func dumpDeclaration(set merchantdocs.Set, slug string) billing.MerchantDocument
 	return out
 }
 
-// MarshalMerchantManifest renders a config manifest to YAML, the canonical dump output.
+// MarshalMerchantManifest renders a config manifest to YAML, the canonical
+// dump output: each merchant's amounts written with their currency.
 func MarshalMerchantManifest(m *BillingConfig) ([]byte, error) {
-	return yaml.Marshal(m)
+	native, err := yaml.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	var tree map[string]any
+	if err := yaml.Unmarshal(native, &tree); err != nil {
+		return nil, err
+	}
+	merchants, _ := tree["merchants"].(map[string]any)
+	for key, entry := range merchants {
+		if entry, ok := entry.(map[string]any); ok {
+			if err := config.WriteMerchantAmounts(entry); err != nil {
+				return nil, fmt.Errorf("merchants.%s.%w", key, err)
+			}
+		}
+	}
+	return yaml.Marshal(tree)
 }

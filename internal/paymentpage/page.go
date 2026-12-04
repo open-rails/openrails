@@ -9,31 +9,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/rails"
 )
-
-// railOrigins are the origins each rail's own browser fields load from:
-// code, never configuration. Stripe's are its documented Stripe.js sources
-// (docs.stripe.com/security/guide#content-security-policy); NMI's are where
-// Collect.js may be loaded from (merchants.NMICollectJSURLAllowed).
-// Custodian tokenization origins come from registered custodian descriptors
-// (custodians.Descriptor.BrowserCSP).
-var railOrigins = []origins{
-	{
-		script:  []string{"https://js.stripe.com", "https://*.js.stripe.com"},
-		frame:   []string{"https://js.stripe.com", "https://*.js.stripe.com", "https://hooks.stripe.com"},
-		connect: []string{stripeapi.APIBase},
-	},
-	{
-		script:  nmiOrigins,
-		frame:   nmiOrigins,
-		connect: nmiOrigins,
-		style:   nmiOrigins,
-		font:    nmiOrigins,
-	},
-}
-
-var nmiOrigins = []string{"https://secure.networkmerchants.com", "https://secure.nmi.com"}
 
 type origins struct{ script, frame, connect, style, font []string }
 
@@ -96,7 +73,15 @@ func ContentSecurityPolicyWith(reg *custodians.Registry, captcha string, issuers
 			font:    csp.FontSrc,
 		})
 	}
-	all = append(all, railOrigins...)
+	if csp := rails.DefaultStatic().BrowserCSP(); !csp.Empty() {
+		all = append(all, origins{
+			script:  csp.ScriptSrc,
+			frame:   csp.FrameSrc,
+			connect: csp.ConnectSrc,
+			style:   csp.StyleSrc,
+			font:    csp.FontSrc,
+		})
+	}
 	if o, ok := captchaOrigins[captcha]; ok {
 		all = append(all, o)
 	}

@@ -7,16 +7,12 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/railresolve"
-	"github.com/open-rails/openrails/internal/rails"
 )
 
 // SetMerchantSecretStore wires the dynamic OpenRails merchant-secret store into
@@ -27,9 +23,6 @@ func (s *PurchaseService) SetMerchantSecretStore(store merchants.MerchantSecretR
 		return
 	}
 	s.MerchantSecrets = store
-	if s.NMISaleService != nil {
-		s.NMISaleService.ResolveNMIClient = s.resolveNMIClient
-	}
 }
 
 func (s *PurchaseService) SetPSPSecretResolver(resolver *merchants.Service) {
@@ -37,64 +30,6 @@ func (s *PurchaseService) SetPSPSecretResolver(resolver *merchants.Service) {
 		return
 	}
 	s.ProviderSecrets = resolver
-}
-
-// merchantSecretRef is the single credential read for purchase money paths. It
-// carries the rotation version floor, so a credential rotated on another node
-// is used on the next charge, never a retired key until a cache TTL lapses.
-func (s *PurchaseService) merchantSecretRef(ctx context.Context, ref merchants.SecretRef) (string, bool, error) {
-	if s == nil || s.MerchantSecrets == nil {
-		return "", false, nil
-	}
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	sec, err := merchants.ReadSecretRef(ctx, s.MerchantSecrets, tid, ref)
-	if err != nil {
-		if errors.Is(err, merchants.ErrSecretNotFound) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	value := strings.TrimSpace(sec.Value)
-	if value == "" {
-		return "", false, nil
-	}
-	return value, true, nil
-}
-
-func (s *PurchaseService) merchantProviderSecret(ctx context.Context, rail, key string) (string, bool, error) {
-	if s == nil || s.MerchantSecrets == nil || s.ProviderSecrets == nil {
-		return "", false, nil
-	}
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
-		scope, err := s.capturedPSPScope(ctx, pspID)
-		if err != nil {
-			return "", false, err
-		}
-		if scope.Rail != rail {
-			return "", false, errors.New("captured PSP does not match the requested rail")
-		}
-		ref, err := scope.SecretRef(key)
-		if err != nil {
-			return "", false, err
-		}
-		return s.merchantSecretRef(ctx, ref)
-	}
-	ref, found, err := s.ProviderSecrets.ActivePSPSecretRef(ctx, tid, rail, key)
-	if err != nil || !found {
-		return "", found, err
-	}
-	return s.merchantSecretRef(ctx, ref)
-}
-
-func (s *PurchaseService) scopedProviderSecretsEnabled() bool {
-	return s != nil && s.MerchantSecrets != nil && s.ProviderSecrets != nil
 }
 
 // railTarget is a resolved purchase destination: the payment PROVIDER (the
@@ -316,124 +251,6 @@ func (s *PurchaseService) railSource() railresolve.Source {
 		return nil
 	}
 	return s.Rails
-}
-
-// resolveNMIClient arms the ctx merchant's NMI client for the given provider
-// name (account key or bare rail): the resolved account's security_key. Fail
-// closed — a missing scope/secret errors; there is no boot-config fallback.
-func (s *PurchaseService) resolveNMIClient(ctx context.Context, provider string) (*nmi.NMIClient, error) {
-	if !s.scopedProviderSecretsEnabled() {
-		return nil, fmt.Errorf("merchant rail resolution is not configured")
-	}
-	target, err := s.operationRailTarget(ctx, provider)
-	if err != nil {
-		return nil, err
-	}
-	if !rails.IsNMI(models.Rail(target.Rail)) {
-		return nil, fmt.Errorf("missing client")
-	}
-	if target.Scope == nil {
-		return nil, errors.New("payment provider identity is unavailable")
-	}
-	// Pinned to the resolved account's own versioned secret and declared
-	// endpoint deployment.
-	owner, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s.nmiFactory().Client(ctx, s.MerchantSecrets, owner, *target.Scope)
-}
-
-func (s *PurchaseService) nmiFactory() *railresolve.NMIFactory {
-	var d *db.DB
-	if s.SubscriptionRepo != nil {
-		d = s.SubscriptionRepo.Database()
-	}
-	return nmiFactoryOrDefault(s.NMIClients, d, s.Log)
-}
-
-// resolveCCBillClient is the merchant's FlexForm signer: readonly while the
-// merchant's posture is, or unknown.
-func (s *PurchaseService) resolveCCBillClient(ctx context.Context) (*ccbill.CCBillClient, error) {
-	cfg, err := s.resolveCCBillConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	client, err := ccbill.NewClient(cfg)
-	if err != nil {
-		return nil, err
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	client.ReadOnly = s.Posture == nil || s.Posture.Posture(ctx, mid.UUID()).ReadOnly()
-	return client, nil
-}
-
-func (s *PurchaseService) resolveCCBillConfig(ctx context.Context) (*config.CCBillConfig, error) {
-	if !s.scopedProviderSecretsEnabled() {
-		return nil, errors.New("merchant rail resolution is not configured")
-	}
-	return s.resolveScopedCCBillConfig(ctx, &config.CCBillConfig{})
-}
-
-func (s *PurchaseService) resolveScopedCCBillConfig(ctx context.Context, base *config.CCBillConfig) (*config.CCBillConfig, error) {
-	scopeResolver := s.ProviderSecrets
-	if scopeResolver == nil {
-		return nil, errors.New("missing scoped merchant CCBill PSP resolver")
-	}
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var scope merchants.PSPScope
-	var ok bool
-	if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
-		scope, err = s.capturedPSPScope(ctx, pspID)
-		ok = err == nil
-	} else {
-		scope, ok, err = scopeResolver.ActivePSPScope(ctx, tid, string(models.RailCCBill))
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !ok || scope.Rail != string(models.RailCCBill) {
-		return nil, errors.New("missing scoped merchant CCBill PSP")
-	}
-	cfg := &config.CCBillConfig{}
-	if base != nil {
-		*cfg = *base
-	}
-	cfg.Sandbox = scope.Environment == config.EnvironmentSandbox
-	cfg.ClientAccNum, cfg.ClientSubAcc, err = config.SplitCCBillAccountID(scope.AccountID)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, item := range []struct {
-		key string
-		dst *string
-	}{
-		{key: "salt", dst: &cfg.Salt},
-		{key: "datalink_username", dst: &cfg.DataLinkUsername},
-		{key: "datalink_password", dst: &cfg.DataLinkPassword},
-	} {
-		value, ok, err := s.merchantProviderSecret(ctx, string(models.RailCCBill), item.key)
-		if err != nil {
-			return nil, fmt.Errorf("load merchant CCBill %s: %w", item.key, err)
-		}
-		if ok {
-			*item.dst = value
-		}
-	}
-	if (strings.TrimSpace(cfg.DataLinkUsername) == "") != (strings.TrimSpace(cfg.DataLinkPassword) == "") {
-		return nil, errors.New("merchant CCBill DataLink requires both datalink_username and datalink_password")
-	}
-	if strings.TrimSpace(cfg.Salt) == "" {
-		return nil, ccbill.ErrMissingSalt
-	}
-	return cfg, nil
 }
 
 // pspKeyArchived reports whether selector names a declared-but-archived PSP.

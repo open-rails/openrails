@@ -794,35 +794,37 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 		out.reuse = payments.KeepsNewCard(in.Card.Reusable, billingCountry, "")
 		return out, nil
 	}
-	if sale.StripeEngines == nil {
+	vaultAdapter, ok := rails.As[rails.CardVaultAdapter](sale.RailsRegistry, models.RailStripe)
+	if !ok {
 		return nil, errors.New("Stripe card sales are not configured")
 	}
 	psp := option.PSPID
-	service, found, err := sale.StripeEngines.ResolveStripeEngineService(ctx, mid.UUID(), &psp)
+	target := rails.PSPTarget{MerchantID: mid, ID: psp, Rail: models.RailStripe}
+	if checker, ok := rails.As[rails.WriteReadinessChecker](sale.RailsRegistry, models.RailStripe); ok {
+		if armed, err := checker.CheckArmed(ctx, target); err != nil {
+			return nil, err
+		} else if !armed {
+			return nil, errors.New("Stripe sale account unavailable")
+		}
+	}
+	method, found, err := vaultAdapter.ReadVaultedCard(ctx, target, token)
 	if err != nil {
 		return nil, err
 	}
-	if !found || service == nil {
-		return nil, errors.New("Stripe sale account unavailable")
-	}
-	method, err := service.ReadPaymentMethodCard(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-	if method == nil || method.Card == nil {
+	if !found || !method.HasCard {
 		return nil, fmt.Errorf("%w: Stripe has no card %s", ErrPaymentMethodStale, token)
 	}
-	customerRef, err := resolveStripeCustomerWith(ctx, s.db, service, in.User)
+	customerRef, err := resolveStripeCustomerWith(ctx, s.db, vaultAdapter, target, in.User)
 	if err != nil {
 		return nil, err
 	}
 	if customerRef == "" {
 		return nil, errors.New("Stripe customer mapping unavailable")
 	}
-	if method.CustomerID != "" && method.CustomerID != customerRef {
+	if method.CustomerRef != "" && method.CustomerRef != customerRef {
 		return nil, fmt.Errorf("%w: the card belongs to another customer", ErrPaymentMethodStale)
 	}
-	if method.CustomerID != "" {
+	if method.CustomerRef != "" {
 		row, err := s.db.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{MerchantID: mid.UUID(), Rail: string(models.RailStripe), PspID: psp, RailMethodRef: token})
 		switch {
 		case err == nil && row.CustomerID.String() == in.User.ID:
@@ -836,7 +838,8 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 		billingCountry = method.BillingCountry
 	}
 	out.instrument.RailCustomerRef, out.instrument.RailMethodRef = customerRef, token
-	out.card, out.fingerprint = method.Card, method.Fingerprint
+	cardCopy := method.Card
+	out.card, out.fingerprint = &cardCopy, method.Fingerprint
 	out.reuse = payments.KeepsNewCard(in.Card.Reusable, billingCountry, method.CardCountry)
 	return out, nil
 }
@@ -991,7 +994,7 @@ func (s *CollectionService) InvoiceOperation(ctx context.Context, operationID uu
 // InvoiceNextAction is what the customer completes for an invoice awaiting them:
 // Stripe's in-page authentication of the attempt's payment, or the Solana
 // Pay transaction request their wallet opens.
-func (s *CollectionService) InvoiceNextAction(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (*billing.NextAction, error) {
+func (s *CollectionService) InvoiceNextAction(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() || invoice.OperationID == nil {
 		return nil, nil
 	}
@@ -1005,14 +1008,20 @@ func (s *CollectionService) InvoiceNextAction(ctx context.Context, invoice *invo
 		return invoiceHostedAction(attempt), nil
 	}
 	purchase := s.purchaseService
-	if purchase == nil || resolver == nil {
+	if purchase == nil {
+		return nil, errors.New("invoice authentication is unavailable")
+	}
+	if railReg == nil {
+		railReg = purchase.RailsRegistry
+	}
+	if railReg == nil {
 		return nil, errors.New("invoice authentication is unavailable")
 	}
 	operation, err := s.InvoiceOperation(ctx, *invoice.OperationID)
 	if err != nil {
 		return nil, err
 	}
-	return purchase.authenticateAction(ctx, operation, principal, resolver)
+	return purchase.authenticateAction(ctx, operation, principal, railReg)
 }
 
 // ConfirmInvoice reads the provider for the invoice's live attempt after the
@@ -1259,19 +1268,18 @@ func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billing
 		return method, nil
 	}
 	vault := receipt.NMICustomerVaultID()
-	client, err := h.Sale.nmiClient(db.WithPSPID(ctx, psp), nmiIntentClientName(p.PSP, in.Rail))
-	if err != nil || client == nil {
-		return nil, fmt.Errorf("NMI account for the new card's vault: %v", err)
+	vaultAdapter, ok := rails.As[rails.CardVaultAdapter](h.Sale.RailsRegistry, models.Rail(in.Rail))
+	if !ok {
+		return nil, fmt.Errorf("NMI account for the new card's vault: adapter unavailable")
 	}
-	read, found, err := client.GetCustomer(ctx, vault)
+	read, found, err := vaultAdapter.ReadVaultedCard(ctx, rails.PSPTarget{MerchantID: billing.MerchantID(in.MerchantID), ID: psp, Rail: models.Rail(in.Rail)}, vault)
 	if err != nil || !found {
 		return nil, fmt.Errorf("read the new card's vault %s: found=%v: %v", vault, found, err)
 	}
-	entry := read.PrimaryBilling()
-	if entry == nil {
+	if read.MethodRef == "" {
 		return nil, fmt.Errorf("vault %s holds no card", vault)
 	}
-	method.RailCustomerRef, method.RailMethodRef, method.Card = vault, strings.TrimSpace(entry.ID), payments.VaultedCard(entry.PaymentDetails)
+	method.RailCustomerRef, method.RailMethodRef, method.Card = vault, read.MethodRef, read.Card
 	if b := p.Billing; b != nil {
 		if name := cardholdername.Canonical("", b.FirstName, b.LastName); name != "" {
 			method.BillingDetails = &billing.BillingDetails{Name: &name}

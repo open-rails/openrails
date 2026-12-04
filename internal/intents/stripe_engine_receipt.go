@@ -11,17 +11,14 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-type StripeEngineServiceResolver interface {
-	ResolveStripeEngineService(context.Context, uuid.UUID, *uuid.UUID) (*subscriptions.StripeService, bool, error)
-}
-
 // StripeEngineParams derives all provider inputs from the accepted operation.
 // A caller cannot substitute the current card, price or customer during recovery.
-func StripeEngineParams(in gen.BillingProviderIntent) (subscriptions.StripeEnginePaymentParams, error) {
-	var params subscriptions.StripeEnginePaymentParams
+func StripeEngineParams(in gen.BillingProviderIntent) (rails.EnginePaymentParams, error) {
+	var params rails.EnginePaymentParams
 	if in.Rail != "stripe" || in.PspID == nil {
 		return params, errors.New("operation is not Stripe engine payment")
 	}
@@ -42,7 +39,7 @@ func StripeEngineParams(in gen.BillingProviderIntent) (subscriptions.StripeEngin
 			return params, err
 		}
 		params.CustomerID = p.Terms.CustomerID
-		params.Instrument = p.Instrument
+		params.Instrument = toEngineInstrument(p.Instrument)
 		params.AmountMinor = minor
 		params.Currency = p.Terms.Currency
 		params.Initial = true
@@ -61,7 +58,7 @@ func StripeEngineParams(in gen.BillingProviderIntent) (subscriptions.StripeEngin
 			return params, err
 		}
 		params.CustomerID = customer
-		params.Instrument = p.Instrument
+		params.Instrument = toEngineInstrument(p.Instrument)
 		params.AmountMinor = minor
 		params.Currency = p.Currency
 		// An invoice with a recurring line stores the card for its renewals; a
@@ -75,7 +72,7 @@ func StripeEngineParams(in gen.BillingProviderIntent) (subscriptions.StripeEngin
 		}
 		params.CustomerInitiated = p.Initiator == charge.InitiatorCustomer
 		params.CustomerID = p.Renewal.CustomerID
-		params.Instrument = p.Instrument
+		params.Instrument = toEngineInstrument(p.Instrument)
 		params.AmountMinor = p.AmountMinor
 		params.Currency = p.Renewal.Currency
 		if in.ID != subscriptions.SubscriptionCollectionOperationID(in.MerchantID, *in.PspID, p) {
@@ -94,7 +91,7 @@ func StripeEngineParams(in gen.BillingProviderIntent) (subscriptions.StripeEngin
 
 // ReadStripeEngineReceipt qualifies provider readback; a submitted candidate or
 // browser completion redirect can never create a payment/entitlement by itself.
-func ReadStripeEngineReceipt(ctx context.Context, in gen.BillingProviderIntent, service *subscriptions.StripeService, reference string) (CollectedReceipt, bool, error) {
+func ReadStripeEngineReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err
@@ -103,14 +100,19 @@ func ReadStripeEngineReceipt(ctx context.Context, in gen.BillingProviderIntent, 
 	if err != nil {
 		return CollectedReceipt{}, false, err
 	}
-	if service == nil {
-		return CollectedReceipt{}, false, errors.New("Stripe engine receipt service unavailable")
+	target, err := intentPSPTarget(in)
+	if err != nil {
+		return CollectedReceipt{}, false, err
 	}
-	result, found, err := service.ReadEnginePayment(ctx, params, reference)
+	engine, ok := rails.As[rails.CardEngineAdapter](railReg, target.Rail)
+	if !ok {
+		return CollectedReceipt{}, false, errors.New("Stripe engine receipt adapter unavailable")
+	}
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
 	if err != nil || !found {
 		return CollectedReceipt{}, found, err
 	}
-	if result.State != subscriptions.StripeEngineSucceeded || result.Receipt == nil {
+	if result.State != rails.EnginePaymentSucceeded || result.Receipt == nil {
 		return CollectedReceipt{}, false, nil
 	}
 	receipt := CollectedReceipt{data: collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, StripeEngine: result.Receipt}}
@@ -131,4 +133,15 @@ func (r CollectedReceipt) ReversalKind() string {
 		return r.data.StripeEngine.ReversalKind()
 	}
 	return ""
+}
+
+func toEngineInstrument(in payments.FrozenInstrument) rails.EngineInstrument {
+	return rails.EngineInstrument{
+		PSPID:           in.PSPID,
+		Custodian:       in.Custodian,
+		CustodianID:     in.CustodianID,
+		RailCustomerRef: in.RailCustomerRef,
+		RailMethodRef:   in.RailMethodRef,
+		Mandate:         in.Mandate,
+	}
 }

@@ -78,10 +78,11 @@ func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key s
 	return *invoice.Payment.PaymentID, paymentGrant(t, s.a.alpha, s.customer, *invoice.Payment.PaymentID)
 }
 
-// paymentGrant is the grant a payment bought.
+// paymentGrant is the grant a payment bought, in whatever currency or unit
+// its grant counts.
 func paymentGrant(t *testing.T, client *openrails.Client, customer billing.CustomerID, payment billing.PaymentID) billing.WalletGrantID {
 	t.Helper()
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, SourceID: payment.String()})
 	require.NoError(t, err)
 	for _, grant := range grants.Items {
 		if grant.SourceID != nil && *grant.SourceID == payment.String() {

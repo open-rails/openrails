@@ -20,14 +20,12 @@ ORDER BY a.customer_id, a.currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListAccountPolicyInputs :many
--- What binds the billing policy of the merchant's accounts with settings in
--- the currencies (or one customer's): its assignment, tiers and credit
--- settings.
-SELECT s.customer_id, s.currency, c.billing_policy, s.assigned_tier, s.earned_tier,
+-- What sets the billing policy of the merchant's accounts with settings in
+-- the currencies (or one customer's): their tiers and credit settings.
+SELECT s.customer_id, s.currency, s.assigned_tier, s.earned_tier,
     (s.earned_tier IS NULL AND s.tier_next_at IS NOT NULL)::boolean AS tier_waiting,
     s.credit_limit_amount, s.usage_minimum_invoice_amount
 FROM billing.money_accounts s
-JOIN billing.customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.currency = ANY(sqlc.arg(currencies)::text[])
   AND s.billing_mode IS NOT NULL
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)

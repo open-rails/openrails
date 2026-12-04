@@ -74,6 +74,16 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 	case name == "billing.UpdateMerchantConfigurationParams":
 		// Its codec only enforces strictness; the members are the wire.
 		return t, true
+	case name == "catalog.ApplyProduct":
+		return reflect.TypeFor[ApplyProduct](), true
+	case name == "catalog.ApplyPrice":
+		return reflect.TypeFor[ApplyPrice](), true
+	case name == "catalog.ApplyProviderPrice":
+		return reflect.TypeFor[ApplyProviderPrice](), true
+	case name == "catalog.ApplyLimit":
+		// Its codec reads a currency limit's capacity written ("100 USD"),
+		// a string like any capacity: the members are the wire.
+		return t, true
 	case strings.HasPrefix(name, "catalog.Field["):
 		// A declared, omitted or null value: T on the wire, an int64 (money)
 		// as a decimal string.
@@ -150,6 +160,7 @@ type field struct {
 	required bool // binding:"required": explicit input presence, not inferred from JSON tags
 	nullable bool // null when unset: a pointer or map written without omitempty (a nil list is written [])
 	quoted   bool // `,string`: a number written as a string
+	written  bool // `contract:"written"`: an amount with its currency ("9.99 USD")
 }
 
 // fieldsOf lists t's JSON members the way encoding/json writes them:
@@ -185,7 +196,7 @@ func fieldsOf(t reflect.Type) []field {
 			if name == "" {
 				name = f.Name
 			}
-			member := field{name: name, t: f.Type}
+			member := field{name: name, t: f.Type, written: f.Tag.Get("contract") == "written"}
 			for _, rule := range strings.Split(f.Tag.Get("binding"), ",") {
 				if rule == "required" {
 					member.required = true
@@ -221,15 +232,6 @@ func fieldsOf(t reflect.Type) []field {
 		}
 	}
 	walk(t)
-	// ApplyPrice accepts these input aliases through UnmarshalJSON and writes
-	// normalized native-unit money and *_hours fields. Reflection alone cannot
-	// see the input aliases.
-	if t == reflect.TypeFor[catalog.ApplyPrice]() {
-		out = append(out, field{name: "amount", t: reflect.TypeFor[string](), optional: true})
-		for _, name := range []string{"access_duration", "billing_interval"} {
-			out = append(out, field{name: name, t: reflect.TypeFor[string](), optional: true, nullable: true})
-		}
-	}
 	return out
 }
 

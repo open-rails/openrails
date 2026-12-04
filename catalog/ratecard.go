@@ -1,5 +1,10 @@
 package catalog
 
+import (
+	"maps"
+	"slices"
+)
+
 // Model selects how a metered price charges usage.
 type Model string
 
@@ -50,8 +55,11 @@ const (
 )
 
 // RatePrice is a charge model: Model names the one block that is set, except
-// dynamic, which takes the amount from the event and has no block.
-// Amounts are native units of Currency.
+// dynamic, which takes the amount from the event and has no block. Amounts
+// are native units of the price's currency: a currency's registry scale, or a
+// merchant's unit's declared scale (as a Price the API reads holds them). In
+// a document's declaration (ApplyPrice) a merchant's unit's amounts count its
+// millionths (UnitScale) instead, until units count millionths everywhere.
 type RatePrice struct {
 	Model Model `json:"model"`
 
@@ -102,4 +110,39 @@ type Matrix struct {
 type MatrixCell struct {
 	UnitAmount    int64 `json:"unit_amount,string"`
 	MaximumAmount int64 `json:"maximum_amount,omitempty,string"`
+}
+
+// EachAmount calls f with each of the rate card's money fields, in native
+// units, which f may change in place.
+func (r *RatePrice) EachAmount(f func(*int64) error) error {
+	var fields []*int64
+	if p := r.PerUnit; p != nil {
+		fields = append(fields, &p.UnitAmount, &p.MaximumAmount)
+	}
+	if t := r.Tiered; t != nil {
+		for i := range t.Tiers {
+			fields = append(fields, &t.Tiers[i].UnitAmount, &t.Tiers[i].FlatAmount)
+		}
+	}
+	if p := r.Package; p != nil {
+		fields = append(fields, &p.Amount)
+	}
+	for _, field := range fields {
+		if err := f(field); err != nil {
+			return err
+		}
+	}
+	if p := r.PerUnit; p != nil && p.Matrix != nil {
+		for _, key := range slices.Sorted(maps.Keys(p.Matrix.Cells)) {
+			cell := p.Matrix.Cells[key]
+			if err := f(&cell.UnitAmount); err != nil {
+				return err
+			}
+			if err := f(&cell.MaximumAmount); err != nil {
+				return err
+			}
+			p.Matrix.Cells[key] = cell
+		}
+	}
+	return nil
 }

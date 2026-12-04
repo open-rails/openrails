@@ -45,7 +45,6 @@ type AdminSubscriptionService struct {
 	PriceService          *catalog.PriceService
 	EntitlementService    *entitlements.EntitlementService
 	PaymentService        *payments.PaymentService
-	StripeService         *StripeService
 	clock                 clockwork.Clock
 	postures              controls.View
 

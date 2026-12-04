@@ -279,6 +279,8 @@ func (w *yamlWriter) line(depth int, text, doc string) {
 }
 
 func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]bool) {
+	// An entry with amounts takes its currency from them and names none.
+	amounts := hasAmounts(t)
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		if !f.IsExported() {
@@ -289,7 +291,7 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 			w.fields(deref(f.Type), depth, seen)
 			continue
 		}
-		if name == "" || name == "-" {
+		if name == "" || name == "-" || amounts && (name == "currency" || name == "policy_currency") {
 			continue
 		}
 		doc := w.d.of(t, f.Name)
@@ -297,11 +299,24 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 			w.missing = append(w.missing, t.Name()+"."+f.Name)
 		}
 		if quoted {
-			w.line(depth, name+`: "0"`, doc)
+			// An int64 written as a string is an amount: written with its currency.
+			w.line(depth, name+`: 0 USD`, doc)
 			continue
 		}
 		w.value(name, doc, f.Type, depth, seen)
 	}
+}
+
+// hasAmounts reports a struct with an amount (an int64 written as a string),
+// its inline structs' included.
+func hasAmounts(t reflect.Type) bool {
+	for i := 0; i < t.NumField(); i++ {
+		_, inline, quoted := key(t.Field(i))
+		if quoted || inline && deref(t.Field(i).Type).Kind() == reflect.Struct && hasAmounts(deref(t.Field(i).Type)) {
+			return true
+		}
+	}
+	return false
 }
 
 func deref(t reflect.Type) reflect.Type {

@@ -246,9 +246,6 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if err := recordDanglingPolicies(ctx, r.Log, q, id, settings); err != nil {
-			return err
-		}
 		var err error
 		zoneKnown, err = recordAccountingZone(ctx, r.Log, q, id, settings.Config.AccountingTimezone)
 		if err != nil {
@@ -405,36 +402,6 @@ func (r *Runtime) reloadMerchantConfig(ctx context.Context, mid billing.Merchant
 	return err
 }
 
-// DanglingPolicy is the config.invalid subject a customer assignment to a
-// billing policy the settings no longer declare opens.
-const DanglingPolicy = "billing_policies"
-
-// recordDanglingPolicies opens an incident while customers are assigned a
-// billing policy the settings no longer declare (an edit outside OpenRails);
-// they fall back to their tier's policy, then the default.
-func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, settings merchantconfig.Settings) error {
-	names := make([]string, 0, len(settings.Policies))
-	for name := range settings.Policies {
-		names = append(names, name)
-	}
-	missing, err := q.FindAssignedBillingPolicyOutside(ctx, gen.FindAssignedBillingPolicyOutsideParams{MerchantID: id.UUID(), Names: names})
-	if errors.Is(err, pgx.ErrNoRows) {
-		configNoted.Clear(configNote{id, "billing_policies"})
-		_, err := incidents.Resolve(ctx, q, id.UUID(), incidents.ConfigInvalid, nil, DanglingPolicy)
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	action := fmt.Sprintf("Customers are assigned the billing policy %q, which the merchant's settings no longer declare; they follow their tier's policy, then the default. Declare the policy again, or reassign those customers.", missing)
-	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigInvalid, Subject: DanglingPolicy,
-		Severity: incidents.Medium, Action: action, Evidence: []byte(fmt.Sprintf(`{"policy":%q}`, missing))})
-	if err == nil && configNoted.Changed(configNote{id, "billing_policies"}, missing) {
-		logger.WarnContext(ctx, "merchant config: customers are assigned an undeclared billing policy", "merchant_id", id.String(), "policy", missing)
-	}
-	return err
-}
-
 // ArmMerchantsService installs the merchants service and wires its
 // credential reader into the request-time consumers (purchase, payment
 // methods).
@@ -442,7 +409,6 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	if r == nil || svc == nil {
 		return
 	}
-	svc.StripeClients = r.StripeClients
 	svc.Changed = r.MerchantChanged
 	if r.Rails != nil {
 		svc.WithRails(r.Rails)

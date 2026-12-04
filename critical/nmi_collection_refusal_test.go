@@ -563,7 +563,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				a.clock.Advance(25 * time.Hour)
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					if strings.HasPrefix(code, "duplicate-") {
-						attempts, err := intents.ReadNMIOrderAttempts(ctx, row, rt.CollectionResolver)
+						attempts, err := intents.ReadNMIOrderAttempts(ctx, row, rt.Rails)
 						require.NoError(t, err)
 						require.Zero(t, attempts.Transactions, "a duplicate refusal did not process a charge")
 						require.False(t, attempts.Declined)
@@ -632,7 +632,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			_, err := rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Checked order"})
 			require.ErrorIs(t, err, intents.ErrResolutionRejected)
-			receipt, found, err := intents.ReadNMICollectionReceipt(ctx, row, rt.CollectionResolver, p.core.LastSale().TransactionID)
+			receipt, found, err := intents.ReadNMICollectionReceipt(ctx, row, rt.Rails, p.core.LastSale().TransactionID)
 			require.NoError(t, err)
 			require.True(t, found)
 			_, err = intents.NewStore(rt.DB).RetainCollectedReceipt(ctx, row, receipt)

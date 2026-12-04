@@ -627,7 +627,7 @@ func TestIsolationSweeps(t *testing.T) {
 	})
 
 	t.Run("OR-J01-S46/one-customer-id-at-two-merchants-shares-nothing", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {

@@ -36,6 +36,10 @@ var catalogRoutes = []Route{
 			"store it leaves out meters, limits and metered prices.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument)},
 
+	{Method: GET, Path: "/v1/catalog/units", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListUnits", Level: LevelRead,
+		Doc: "ListUnits lists the merchant's own units (its configuration's currencies), which its prices, credit grants and " +
+			"limits may count: each one's code, name, symbol and scale. One page holds them all.",
+		Responses: []Reply{{200, billing.ListPage[billing.MerchantCurrency]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListUnits)},
 	{Method: GET, Path: "/v1/catalog/meters", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListMeters", Level: LevelRead,
 		Doc:   "ListMeters returns one page of the merchant's meters, by key.",
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.Meter]{}}}, Handler: h(handlers.ListMeters)},

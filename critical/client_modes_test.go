@@ -123,21 +123,21 @@ products:
     display_name: Plan
     entitlements: [modes]
     prices:
-      monthly: {kind: fixed, currency: USD, fixed: {unit_amount: '10000000', billing_interval_months: 1}}
-      yearly: {kind: fixed, currency: USD, fixed: {unit_amount: '100000000', billing_interval_months: 12}}
-      legacy-embedded: {kind: fixed, currency: USD, fixed: {unit_amount: '9000000', billing_interval_months: 1}}
-      legacy-remote: {kind: fixed, currency: USD, fixed: {unit_amount: '9000000', billing_interval_months: 1}}
+      monthly: {kind: fixed, currency: USD, fixed: {amount: 10 USD, billing_interval_months: 1}}
+      yearly: {kind: fixed, currency: USD, fixed: {amount: 100 USD, billing_interval_months: 12}}
+      legacy-embedded: {kind: fixed, currency: USD, fixed: {amount: 9 USD, billing_interval_months: 1}}
+      legacy-remote: {kind: fixed, currency: USD, fixed: {amount: 9 USD, billing_interval_months: 1}}
   modes-extra:
     display_name: Extra
     entitlements: [extra]
     prices:
-      monthly-extra: {kind: fixed, currency: USD, fixed: {unit_amount: '10000000', billing_interval_months: 1}}
+      monthly-extra: {kind: fixed, currency: USD, fixed: {amount: 10 USD, billing_interval_months: 1}}
   modes-pack:
     display_name: Pack
     ownership: consumable
-    credit_grant: {currency: USD, amount: '5000000', expires_after_days: 30}
+    credit_grant: {amount: 5 CREDITS, expires_after_days: 30}
     prices:
-      once: {kind: fixed, currency: USD, fixed: {unit_amount: '5000000'}}
+      once: {kind: fixed, currency: USD, fixed: {amount: 5 USD}}
 `
 
 type modesWorld struct {
@@ -149,7 +149,12 @@ type modesWorld struct {
 
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
-	s := newCreditShop(t)
+	// Credits are the merchant's own unit.
+	s := newCreditShop(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = append(m.Currencies, billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: 2})
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
 	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)

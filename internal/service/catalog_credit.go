@@ -24,8 +24,23 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 	if (out.Amount != nil) == out.FromPayment {
 		return nil, apperr.Invalidf("credit_grant requires exactly one of amount or from_payment")
 	}
-	if unit && out.FromPayment {
-		return nil, apperr.Invalidf("credit_grant.from_payment credits the payment's own currency: a pack of a merchant's unit names its amount")
+	if price := out.UnitPrice; price != nil {
+		code := moneyutil.NormalizeCurrency(string(price.Currency))
+		if !unit || !out.FromPayment {
+			return nil, apperr.Invalidf("credit_grant.unit_price prices the units a from_payment grant of a merchant's unit buys")
+		}
+		if _, err := currency.ForPrice(code); err != nil {
+			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err)
+		}
+		if price.Amount <= 0 {
+			return nil, apperr.Invalidf("credit_grant.unit_price must be positive")
+		}
+		out.UnitPrice = &catalogwire.UnitPrice{Amount: price.Amount, Currency: catalogwire.Currency(code)}
+	}
+	// What a unit's from_payment grant grants is the grants builder's: until
+	// then a purchase of one is refused (models.AcceptCreditGrant).
+	if unit && out.FromPayment && out.UnitPrice == nil {
+		return nil, apperr.Invalidf("credit_grant.from_payment of a merchant's unit names what one unit costs (unit_price)")
 	}
 	if out.Amount != nil {
 		if *out.Amount <= 0 {

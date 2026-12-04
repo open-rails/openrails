@@ -76,22 +76,25 @@ func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers,
 }
 
 func TestUsageEvents(t *testing.T) {
-	t.Run("OR-J24-S170/one-id-sent-twice-through-the-events-route-minutes-apart-counts-and-bills-once", func(t *testing.T) {
-		w := newWorld(t, calendarMonths)
+	t.Run("OR-J24-S170/one-id-sent-twice-through-the-events-route-minutes-apart-counts-bills-and-takes-once", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
 		event := usageInput(customer, "req-7f3a", 2)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		balance(t, w.alpha, customer, 998, 2, 1000)
+		require.EqualValues(t, 2, quotaTaken(t, w))
 		w.clock.Advance(5 * time.Minute)
+		// The first send committed: its duplicate is answered as it was and
+		// takes nothing of the metered entitlement again.
 		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
 		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		balance(t, w.alpha, customer, 998, 2, 1000)
+		require.EqualValues(t, 2, quotaTaken(t, w), "the duplicate takes nothing again")
 
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 800, 0, 800)
+		balance(t, w.alpha, customer, 998, 0, 998)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "it bills once")
 	})
 

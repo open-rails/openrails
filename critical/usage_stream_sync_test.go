@@ -365,7 +365,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S42/missing-fx-refuses-only-the-affected-view-and-capture-needs-none", func(t *testing.T) {
 		fx := &switchableFX{RoundTripper: fixedFX(t)}
 		fx.down.Store(true)
-		w := newWorld(t, goldTrust, func(w *world) { w.deps.FXTransport = fx })
+		w := newWorld(t, func(w *world) { w.deps.FXTransport = fx })
 		usageMeter(t, w.alpha, 100)
 		setTierSpendAllowance(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		plain, _ := fundedCustomer(t, w)

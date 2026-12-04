@@ -59,7 +59,7 @@ type StripeWebhookService struct {
 	ConvergeEnqueuer webhooks.SubscriptionConvergeEnqueuer
 	// StripePaymentState reads the exact routed Stripe account. Payment-method
 	// events are wake-up signals; fetched provider truth owns the local link.
-	StripePaymentState *payments.HTTPStripePaymentStateReader
+	StripePaymentState *HTTPStripePaymentStateReader
 	// ObserveEnqueuer queues the coalesced read of a catalog object a
 	// product.* or price.* event names.
 	ObserveEnqueuer webhooks.ProviderObjectObserveEnqueuer
