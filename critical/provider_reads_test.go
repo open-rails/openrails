@@ -191,8 +191,7 @@ func TestPSPImportReads(t *testing.T) {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), iw.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
-		builder := reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
-			NMIClients: rt.NMIClients, Log: slog.Default()}
+		builder := reconcile.MerchantFetcherBuilder{Rails: rt.Rails, Config: rt.Config, Merchants: rt.Merchants, DB: rt.DB, Log: slog.Default()}
 		ctx := merchant.WithID(t.Context(), iw.alpha.MerchantID())
 		armed, provider, arming := builder.ArmPSP(ctx, iw.alpha.MerchantID(), psps.Items[0].ID.UUID())
 		require.Equal(t, reconcile.PSPArmed, arming)

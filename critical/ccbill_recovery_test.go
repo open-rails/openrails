@@ -338,8 +338,8 @@ func TestCCBillRecovery(t *testing.T) {
 			}))
 		}
 		history := func() *riverjobs.CCBillHistoryWorker {
-			return &riverjobs.CCBillHistoryWorker{DB: rt.DB, Clock: w.clock, Pulls: reconcile.MerchantFetcherBuilder{Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants,
-				DB: rt.DB, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Log: slog.Default()}}
+			return &riverjobs.CCBillHistoryWorker{DB: rt.DB, Clock: w.clock, Pulls: reconcile.MerchantFetcherBuilder{Rails: rt.Rails, Config: rt.Config, Merchants: rt.Merchants,
+				DB: rt.DB, WireClient: liveDataLink, Log: slog.Default()}}
 		}
 		step := func(worker *riverjobs.CCBillHistoryWorker) time.Duration {
 			t.Helper()

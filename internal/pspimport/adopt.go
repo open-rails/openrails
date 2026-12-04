@@ -32,7 +32,7 @@ func (im *Importer) AdoptNMISubscription(ctx context.Context, pspID uuid.UUID, s
 	source := "nmi-adoption:" + sub.ID
 	declared := billing.DeclaredSubscription{SourceID: source, Customer: billing.CustomerID(customer), Price: price.PublicID, Rail: "nmi", RailSubscriptionID: sub.ID,
 		PSP: billing.PSPRef{ID: &psp}}
-	res, err := billingimport.Import(ctx, im.Log, billingimport.Options{DB: im.DB, MerchantID: mid, Clock: im.Clock, Book: billing.DeclaredBilling{
+	res, err := billingimport.Import(ctx, im.Log, billingimport.Options{DB: im.DB, Rails: im.Rails, MerchantID: mid, Clock: im.Clock, Book: billing.DeclaredBilling{
 		AsOf: im.now(), DefaultPSP: billing.PSPRef{ID: &psp}, Customers: []billing.DeclaredCustomer{{Customer: billing.CustomerID(customer)}},
 		Subscriptions: []billing.DeclaredSubscription{declared},
 	}})

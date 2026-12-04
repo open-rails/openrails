@@ -104,7 +104,7 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 
 	// Each is refreshed from its own credentials and advances its own watermark.
 	refresh := riverjobs.ProviderRefreshWorker{
-		DB: rt.DB, Config: rt.Config, Merchants: rt.Merchants, Contacts: rt.Contacts, StripeClients: rt.StripeClients, Log: slog.Default(),
+		Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Merchants: rt.Merchants, Contacts: rt.Contacts, Log: slog.Default(),
 	}
 	require.NoError(t, refresh.Work(ctx, &river.Job[riverjobs.ProviderRefreshRequestArgs]{
 		JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()},

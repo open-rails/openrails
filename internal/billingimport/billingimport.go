@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -50,6 +51,7 @@ type (
 // name.
 type Options struct {
 	DB         *db.DB
+	Rails      *railreg.Registry
 	MerchantID billing.MerchantID
 	Book       DeclaredBilling
 	Clock      clockwork.Clock
@@ -145,7 +147,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		}
 		// Only what this book created, ended or contradicts is read again;
 		// each PSP read is stale from the book's as_of until it is.
-		read, err := reconcile.QueueImportReads(ctx, txdb, merchantID.UUID(), l.reads, l.now)
+		read, err := reconcile.QueueImportReads(ctx, txdb, opts.Rails, merchantID.UUID(), l.reads, l.now)
 		if err != nil {
 			return fmt.Errorf("queue the book's provider reads: %w", err)
 		}

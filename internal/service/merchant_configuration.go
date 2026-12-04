@@ -362,7 +362,7 @@ func (s *Service) ImportBilling(ctx context.Context, book billing.DeclaredBillin
 	if s.rt.DB == nil {
 		return nil, errors.New("billing import unavailable")
 	}
-	out, err := billingimport.Import(ctx, s.Log, billingimport.Options{DB: s.rt.DB, MerchantID: mid, Book: book, Clock: s.rt.Clock, Preview: preview})
+	out, err := billingimport.Import(ctx, s.Log, billingimport.Options{DB: s.rt.DB, Rails: s.rt.Rails, MerchantID: mid, Book: book, Clock: s.rt.Clock, Preview: preview})
 	if err != nil {
 		return nil, err
 	}

@@ -2,17 +2,15 @@ package reconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // An incident action re-reads at the PSP what it acts on before it sends
@@ -35,39 +33,11 @@ func (b MerchantFetcherBuilder) ReadCharge(ctx context.Context, mid billing.Merc
 	if arming != PSPArmed {
 		return ChargeStanding{}, fmt.Errorf("read charge %s: its PSP is not armed", transactionID)
 	}
-	switch provider {
-	case ProviderNMI:
-		client, _ := NMIReader(armed)
-		if client == nil {
-			return ChargeStanding{}, ErrUnreadable
-		}
-		txns, err := client.TransactionsByID(ctx, []string{transactionID})
-		if err != nil {
-			return ChargeStanding{}, err
-		}
-		t, ok := txns[transactionID]
-		if !ok {
-			return ChargeStanding{}, nil
-		}
-		sale, approved := t.Authorization()
-		out := ChargeStanding{Settled: approved && sale.Succeeded(), Reversed: t.Reversed()}
-		if out.Settled && !out.Reversed {
-			// A refund is a transaction of its own, naming the sale.
-			refunds, err := client.ReadRefundTransactions(ctx, transactionID, paidAt)
-			if err != nil {
-				return ChargeStanding{}, err
-			}
-			out.Reversed = len(refunds) > 0
-		}
-		return out, nil
-	case ProviderStripe:
-		f, ok := unkeyed(armed.Fetchers[ProviderStripe]).(*StripeFetcher)
-		if !ok {
-			return ChargeStanding{}, ErrUnreadable
-		}
-		return f.readCharge(ctx, transactionID)
+	cr, ok := rails.As[ChargeReader](b.Rails, models.Rail(provider))
+	if !ok {
+		return ChargeStanding{}, ErrUnreadable
 	}
-	return ChargeStanding{}, ErrUnreadable
+	return cr.ReadCharge(ctx, armed, transactionID, paidAt)
 }
 
 // ScheduleLive reports whether sub's provider still bills its schedule.
@@ -90,58 +60,4 @@ func (b MerchantFetcherBuilder) ScheduleLive(ctx context.Context, mid billing.Me
 		}
 	}
 	return false, nil
-}
-
-func unkeyed(f RailFetcher) RailFetcher {
-	if k, ok := f.(keyedFetcher); ok {
-		return k.RailFetcher
-	}
-	return f
-}
-
-// readCharge reads a charge (ch_), or a payment intent's latest one (pi_).
-func (f *StripeFetcher) readCharge(ctx context.Context, id string) (ChargeStanding, error) {
-	if strings.HasPrefix(id, "pi_") {
-		body, found, err := f.StripeGet(ctx, "/v1/payment_intents/"+url.PathEscape(id))
-		if err != nil || !found {
-			return ChargeStanding{}, err
-		}
-		var pi struct {
-			LatestCharge json.RawMessage `json:"latest_charge"`
-		}
-		if err := json.Unmarshal(body, &pi); err != nil {
-			return ChargeStanding{}, fmt.Errorf("stripe payment intent %s: %w", id, err)
-		}
-		if id = rawStripeID(pi.LatestCharge); id == "" {
-			return ChargeStanding{}, nil
-		}
-	}
-	body, found, err := f.StripeGet(ctx, "/v1/charges/"+url.PathEscape(id))
-	if err != nil || !found {
-		return ChargeStanding{}, err
-	}
-	var ch struct {
-		Status         string `json:"status"`
-		Paid           bool   `json:"paid"`
-		Refunded       bool   `json:"refunded"`
-		AmountRefunded int64  `json:"amount_refunded"`
-		Disputed       bool   `json:"disputed"`
-	}
-	if err := json.Unmarshal(body, &ch); err != nil {
-		return ChargeStanding{}, fmt.Errorf("stripe charge %s: %w", id, err)
-	}
-	return ChargeStanding{Settled: ch.Status == "succeeded" && ch.Paid, Reversed: ch.Refunded || ch.AmountRefunded > 0 || ch.Disputed}, nil
-}
-
-// rawStripeID is an expandable field's id: a string, or an object's id.
-func rawStripeID(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var obj struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &obj)
-	return obj.ID
 }

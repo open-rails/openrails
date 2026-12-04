@@ -33,7 +33,6 @@ type Verifier struct {
 	once     sync.Once
 	listener sync.WaitGroup
 	stop     context.CancelFunc
-	vaults   vaultRosters
 }
 
 func (v *Verifier) init() {

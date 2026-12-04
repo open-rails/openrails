@@ -111,17 +111,22 @@ func TestRegisteredWorkersPaceLiveDataLink(t *testing.T) {
 	if paced.Refresh != refresh {
 		t.Fatal("the paced refresh runs another refresh's reads")
 	}
+	if refresh.Rails != r.Rails {
+		t.Fatal("the refresh does not use the runtime's rail registry")
+	}
+	if r.PSPImporter().Rails != r.Rails {
+		t.Fatal("the importer does not use the runtime's rail registry")
+	}
 	rail, ok := rails.As[*ccbillrail.Rail](r.Rails, models.RailCCBill)
 	if !ok {
 		t.Fatal("the runtime registers no CCBill rail")
 	}
-	for name, pacing := range map[string]ccbill.Pacing{"refresh": refresh.DataLinkPacing, "import": rail.DataLinkPacing()} {
-		if pacing.Slots != ccbill.Slots(r.AbuseState) {
-			t.Errorf("%s: slots %v, want the runtime's abuse state", name, pacing.Slots)
-		}
-		if pacing.Now == nil || !pacing.Now().Equal(clock.Now()) {
-			t.Errorf("%s: pacing is not on the runtime's clock", name)
-		}
+	pacing := rail.DataLinkPacing()
+	if pacing.Slots != ccbill.Slots(r.AbuseState) {
+		t.Errorf("ccbill rail: slots %v, want the runtime's abuse state", pacing.Slots)
+	}
+	if pacing.Now == nil || !pacing.Now().Equal(clock.Now()) {
+		t.Errorf("ccbill rail: pacing is not on the runtime's clock")
 	}
 	if refresh.WireDataLink != nil || r.PSPImporter().WireDataLink != nil {
 		t.Error("a registered worker carries the test seam")

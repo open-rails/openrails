@@ -513,17 +513,21 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 	}
 }
 
-// nmiReader is the PSP's NMI reader; a bootstrap's reads vaults from NMI's
-// roster.
-func (v *Verifier) nmiReader(armed MerchantPullClients, merchantID, psp uuid.UUID, bootstrap bool) PSPReader {
-	client, _ := NMIReader(armed)
+// NewNMIPSPReader constructs the NMI batch PSPReader for a PSP. When bootstrap
+// is true and vaults is non-nil, vault cards are read from NMI's paged vault
+// roster cache rather than one vault per request.
+func NewNMIPSPReader(client *nmi.NMIClient, database *db.DB, vaults *NMIVaultRosters, merchantID, psp uuid.UUID, bootstrap bool, now func() time.Time) PSPReader {
 	if client == nil {
 		return nil
 	}
-	r := &nmiPSPReader{client: client, db: v.DB}
-	if bootstrap {
+	r := &nmiPSPReader{client: client, db: database}
+	if bootstrap && vaults != nil {
 		r.vaults = func(ctx context.Context) (map[string][]vaultCard, error) {
-			return v.vaults.nmi(ctx, client, merchantID, psp, v.Clock.Now())
+			at := time.Now().UTC() //openrails:clock fallback only when caller omits clock
+			if now != nil {
+				at = now()
+			}
+			return vaults.nmi(ctx, client, merchantID, psp, at)
 		}
 	}
 	return r
@@ -533,9 +537,9 @@ func (v *Verifier) nmiReader(armed MerchantPullClients, merchantID, psp uuid.UUI
 // runs follow each other, and a vault NMI adds later is read alone.
 const vaultRosterTTL = 6 * time.Hour
 
-// vaultRosters keeps, per merchant and PSP, the vault roster a bootstrap
+// NMIVaultRosters keeps, per merchant and PSP, the vault roster a bootstrap
 // paged: each vault's cards only, nothing of their holders.
-type vaultRosters struct {
+type NMIVaultRosters struct {
 	mu   sync.Mutex
 	byID map[[2]uuid.UUID]*vaultRoster
 }
@@ -549,7 +553,7 @@ type vaultRoster struct {
 // page, NMI's most) when none younger than vaultRosterTTL is kept. The lock
 // guards the map only: paging holds none, so another PSP's read never waits
 // on it past its own context. One job reads a PSP, so a PSP pages alone.
-func (r *vaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
+func (r *NMIVaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
 	key := [2]uuid.UUID{merchantID, psp}
 	r.mu.Lock()
 	kept := r.byID[key]
