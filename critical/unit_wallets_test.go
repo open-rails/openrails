@@ -24,6 +24,7 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J05-S40/a-credit-grant-in-a-real-currency-is-refused-with-a-hint-to-declare-a-unit", realCurrencyCreditRefused)
 	t.Run("OR-J05-S41/a-second-pay-any-amount-product-for-one-unit-and-currency-is-refused", secondListPriceRefused)
 	t.Run("OR-J05-S43/unarchiving-a-units-list-price-while-another-took-its-place-is-refused", unarchivedListPriceRefused)
+	t.Run("OR-J05-S44/one-document-moves-a-units-list-price-from-one-product-to-another", listPriceMoved)
 	t.Run("OR-J22-S305/a-recurring-price-carrying-a-credit-grant-is-refused-at-catalog-apply", recurringCreditRefused)
 	t.Run("OR-J22-S306/a-top-up-grants-what-was-paid-divided-by-its-unit-price", topUpAtUnitPrice)
 	t.Run("OR-J05-S42/a-real-currency-credit-grant-is-refused-over-http-and-by-the-go-client-on-create-and-update", realCurrencyProductRefusedEverywhere)
@@ -100,6 +101,43 @@ func unarchivedListPriceRefused(t *testing.T) {
 	read, err := invoke[*billing.Product](t.Context(), a.alpha, "GetProduct", first.ID)
 	require.NoError(t, err)
 	require.True(t, read.Archived, "the first stays archived")
+}
+
+// One document archives CREDITS' USD top-up and declares a new one at the
+// same unit and currency: the list price moves, the product giving it up
+// written first, so the apply never holds two and refuses neither.
+func listPriceMoved(t *testing.T) {
+	s, _ := unitPaymentWorld(t)
+	a := s.a
+	topUp := func(key, price string, archived bool) string {
+		out := "  " + key + ":\n    display_name: " + key + "\n    credit_grant: {currency: CREDITS, from_payment: true, unit_price: \"" + price + "\"}\n"
+		if archived {
+			out += "    archived: true\n"
+		}
+		return out
+	}
+	apply := func(products string) {
+		t.Helper()
+		doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n" + products))
+		require.NoError(t, err)
+		receipt, err := declare(t, a.alpha, doc)
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+	}
+	apply(topUp("z-old-credits", "1 USD", false))
+	apply(topUp("a-new-credits", "0.50 USD", false) + topUp("z-old-credits", "1 USD", true))
+	keys := func(archived bool) []string {
+		t.Helper()
+		page, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"a-new-credits", "z-old-credits"}, Archived: ptr(archived)})
+		require.NoError(t, err)
+		out := []string{}
+		for _, p := range page.Items {
+			out = append(out, p.Key)
+		}
+		return out
+	}
+	require.Equal(t, []string{"a-new-credits"}, keys(false), "the new top-up is the list price")
+	require.Equal(t, []string{"z-old-credits"}, keys(true))
 }
 
 // Credits a plan delivers each period are an allowance: a recurring price on
