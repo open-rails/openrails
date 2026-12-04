@@ -1057,6 +1057,39 @@ func TestSolanaContracts(t *testing.T) {
 			s.unwatched(t, invoice, id, ends.Add(time.Minute), "history_gap")
 		})
 	})
+	t.Run("OR-J37-S93/a-read-begun-before-a-watch-ends-does-not-end-it", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		invoice := s.invoice(t, false)
+		memo := solanaMemo(t, s.walletTransaction(t, invoice))
+		id, ends := s.watchOf(t, invoice)
+		// The poller reads the reference a minute before the watch ends; the
+		// answer arrives after it.
+		s.clock.Advance(ends.Add(-time.Minute).Sub(s.clock.Now()))
+		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
+		t.Cleanup(gate.unblock)
+		s.wire.mu.Lock()
+		s.wire.historyGate = gate
+		s.wire.mu.Unlock()
+		startFleet(t, s.world)
+		select {
+		case <-gate.arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the poller never read the reference")
+		}
+		// A transfer lands in the watch's last minute, after the answer was taken.
+		late := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
+		s.clock.Advance(2 * time.Minute)
+		gate.unblock()
+		eventually(t, func() bool {
+			s.advance(t, 10*time.Minute)
+			_, recorded := s.unbookedTransfers(t)[late]
+			return recorded
+		}, 20*time.Second, 100*time.Millisecond, "a read begun past the end finds the transfer and a person is told")
+		eventually(t, func() bool {
+			s.advance(t, 10*time.Minute)
+			return !s.watching(t, id)
+		}, 20*time.Second, 100*time.Millisecond, "then the watch ends")
+	})
 	t.Run("OR-J37-S86/an-expired-quote-offers-its-transaction-again-until-it-can-no-longer-land", func(t *testing.T) {
 		s := newSolanaWorld(t, false)
 		invoice := s.invoice(t, false)

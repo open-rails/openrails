@@ -323,6 +323,9 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 	if w.Kind == ReferenceSubscribe {
 		ctx = db.WithPSPID(ctx, session.PspID)
 	}
+	// A read proves the history only up to when it began: one begun before
+	// the watch's end neither ends it nor gives it up.
+	began := p.clock.Now()
 	readErr := func() error {
 		rpc, err := p.rpcBuilder.Resolve(ctx, mid)
 		if err != nil {
@@ -360,11 +363,11 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 		return 0, false, errors.Join(readErr, err)
 	}
 	now := p.clock.Now()
-	next, end := watchStep(w, now, readErr)
+	next, end := watchStep(w, began, readErr)
 	if end {
 		return 0, true, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now)
 	}
-	if why := unreadable(w, now, readErr); why != "" {
+	if why := unreadable(w, began, readErr); why != "" {
 		if err := p.abandon(ctx, mid, w, session.PspID, why, now); err != nil {
 			return 0, false, errors.Join(readErr, err)
 		}
@@ -421,9 +424,9 @@ func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w
 }
 
 // watchStep is when a watch is read next, or that it ends: a paid subscribe
-// at once, any other only once a read past its end succeeded and paged
-// through every signature. Settlement judges a transfer by when it landed,
-// so that last read still credits an on-time one.
+// at once, any other only once a read begun past its end (now) succeeded and
+// paged through every signature. Settlement judges a transfer by when it
+// landed, so that last read still credits an on-time one.
 func watchStep(w Watch, now time.Time, readErr error) (time.Duration, bool) {
 	switch {
 	case w.Kind == ReferenceSubscribe && w.Paid():
