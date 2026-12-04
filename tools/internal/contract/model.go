@@ -69,7 +69,7 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 	switch {
 	case name == "billing.Card":
 		return reflect.TypeFor[CardEntry](), true
-	case name == "catalog.Capacity":
+	case name == "catalog.AllowanceAmount":
 		return reflect.TypeFor[string](), true
 	case name == "billing.UpdateMerchantConfigurationParams":
 		// Its codec only enforces strictness; the members are the wire.

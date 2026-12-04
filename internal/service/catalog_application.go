@@ -175,7 +175,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err := scoped.applyCatalogProducts(ctx, plan, receipt); err != nil {
 			return nil, err
 		}
-		if err := scoped.applyCatalogLimits(ctx, plan.document, receipt); err != nil {
+		if err := scoped.applyCatalogAllowances(ctx, plan.document, receipt); err != nil {
 			return nil, err
 		}
 		if err := scoped.applyCatalogGrants(ctx, plan.document, receipt); err != nil {
@@ -189,7 +189,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 				return nil, err
 			}
 		}
-		after, err := readCatalogState(ctx, q, mid.UUID())
+		after, err := scoped.catalogState(ctx, q, mid.UUID())
 		if err != nil {
 			return nil, err
 		}

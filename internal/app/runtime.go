@@ -102,7 +102,7 @@ type Runtime struct {
 	StripeClients *stripeapi.Factory
 	DB            *db.DB
 	// EventStore is the ClickHouse event store (Deps.ClickHouse); nil turns
-	// usage, limits and admissions off (RequireEventStore).
+	// usage, allowances and admissions off (RequireEventStore).
 	EventStore *eventstore.Store
 	// leaseDB is the small pool claim renewals use: idempotency and webhook
 	// claims.

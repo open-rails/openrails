@@ -19,30 +19,22 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/stretchr/testify/require"
 )
 
-// gatePlan counts work units toward an hourly and a daily cap, each on a
-// meter of its own (on one meter only the larger would apply); usage is
-// money at a host-stated price.
+// gatePlan counts work units toward an hourly and a daily cap its first use
+// opens, plan's levels, each balance on a meter of its own (two never share
+// one); usage is money at a host-stated price.
 const gatePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-day: {event_type: work, value_property: units, aggregation: sum}
-limits:
-  hourly:
-    capacity: '100'
-    meter: work
-    unit: units
-    reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
-  daily:
-    capacity: '60'
-    meter: work-day
-    unit: units
-    reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
+allowances:
+  hourly: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  daily: {meter: work-day, amount: "0", levels: [{entitlement: plan, amount: "60"}], usage_period: {interval: "1 day", anchor: first_use}}
 products:
-  plan: {display_name: Plan, entitlements: [hourly, daily]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -54,27 +46,17 @@ products:
           pricing: {model: dynamic}
 `
 
-// sessionPlan is tokenPlan with a session of 8 seconds, which ends within
-// one stream's life.
+// sessionPlan is tokenPlan with a first-use window of a minute, the
+// shortest, which the server's clock passes within one test.
 const sessionPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
-limits:
-  session:
-    capacity: '1000'
-    meter: input-tokens
-    unit: usage_units
-    reset: {kind: session, window_seconds: 8}
-    overrun: admit_while_positive
-  weekly:
-    capacity: '1500'
-    meter: week-tokens
-    unit: usage_units
-    reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
-    overrun: admit_while_positive
+allowances:
+  session: {meter: input-tokens, amount: "0", levels: [{entitlement: pro, amount: "1000"}], usage_period: {interval: "1 minute", anchor: first_use}, overrun: admit_while_positive}
+  weekly: {meter: week-tokens, amount: "0", levels: [{entitlement: pro, amount: "1500"}], usage_period: {interval: "1 week", anchor: first_use}, overrun: admit_while_positive}
 products:
-  pro: {display_name: Pro, entitlements: [session, weekly]}
+  pro: {display_name: Pro, entitlements: [pro]}
   chat:
     display_name: Chat
     prices:
@@ -86,18 +68,16 @@ products:
           pricing: {model: dynamic}
 `
 
-// tickPlan counts work units toward ten-second windows tiled from the epoch.
+// tickPlan counts work units toward one-minute windows tiled from the
+// subscription, here none: the calendar's minutes. A balance, which a view
+// carries to the next window.
 const tickPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-limits:
-  tick:
-    capacity: '5'
-    meter: work
-    unit: units
-    reset: {kind: fixed, window_seconds: 10, anchor: subscription}
+allowances:
+  tick: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "5"}], usage_period: {interval: "1 minute", anchor: subscription}}
 products:
-  plan: {display_name: Plan, entitlements: [tick]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -262,7 +242,7 @@ func gateFlush(t *testing.T, g *openrails.Gate) {
 func gateCustomer(t *testing.T, a *authorityWorld) billing.CustomerID {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grantLimitProduct(t, a.alpha, customer, "plan", 48)
+	grantAllowanceProduct(t, a.alpha, customer, "plan", 48)
 	return customer
 }
 
@@ -315,7 +295,7 @@ func computeWork(customer billing.CustomerID, id string, units int64) billing.Ad
 func TestGate(t *testing.T) {
 	t.Run("OR-J23-S19/remote-and-embedded-gates-decide-warm-without-openrails", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, gatePlan)
+		applyAllowances(t, a.alpha, gatePlan)
 		remoteClient, wire := gateRemote(t, a)
 		for name, client := range map[string]*openrails.Client{"embedded": a.alpha, "remote": remoteClient} {
 			customer := gateCustomer(t, a)
@@ -326,7 +306,7 @@ func TestGate(t *testing.T) {
 				require.NoError(t, err)
 			}
 			gateFlush(t, g)
-			require.EqualValues(t, 5*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Used, "%s: each consumed unit settles once", name)
+			require.EqualValues(t, 5*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used, "%s: each consumed unit settles once", name)
 		}
 
 		customer := gateCustomer(t, a)
@@ -352,9 +332,9 @@ func TestGate(t *testing.T) {
 		wire.down.Store(false)
 	})
 
-	t.Run("OR-J23-S20/racing-requests-on-two-limits-never-take-more-than-either-limit", func(t *testing.T) {
+	t.Run("OR-J23-S20/racing-requests-on-two-allowances-never-take-more-than-either-allowance", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, gatePlan)
+		applyAllowances(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 		var mu sync.Mutex
@@ -370,8 +350,8 @@ func TestGate(t *testing.T) {
 						return
 					}
 					if !ticket.Allowed() {
-						if r := ticket.Refusal(); r.DenyCode != billing.DenyLimitReached || r.Limit == nil || *r.Limit != "daily" {
-							t.Errorf("refusal %+v, want daily limit_reached", r)
+						if r := ticket.Refusal(); r.DenyCode != billing.DenyAllowanceExhausted || r.Allowance == nil || *r.Allowance != "daily" {
+							t.Errorf("refusal %+v, want daily allowance_exhausted", r)
 						}
 						continue
 					}
@@ -386,14 +366,14 @@ func TestGate(t *testing.T) {
 		}
 		wg.Wait()
 		gateFlush(t, g)
-		daily, hourly := customerLimit(t, a.alpha, customer, "daily"), customerLimit(t, a.alpha, customer, "hourly")
+		daily, hourly := customerAllowance(t, a.alpha, customer, "daily"), customerAllowance(t, a.alpha, customer, "hourly")
 		require.Equal(t, admitted*catalog.Unit, daily.Used)
 		require.Equal(t, admitted*catalog.Unit, hourly.Used)
 		require.LessOrEqual(t, daily.Used, daily.Capacity, "one gate never admits past the daily cap")
 
 		// Eighty of a hundred taken and thirty captured leaves seventy.
 		other := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, a.alpha, other, "plan", 48)
+		grantAllowanceProduct(t, a.alpha, other, "plan", 48)
 		setProductQuotaCapacity(t, a.alpha, "daily", 100)
 		eighty := gateAdmit(t, g, gateWork(other, "eighty", 80))
 		require.NoError(t, eighty.Capture(t.Context(), new(workUsage(30))))
@@ -402,14 +382,14 @@ func TestGate(t *testing.T) {
 		refused, err := g.Admit(t.Context(), gateWork(other, "one-more", 1))
 		require.NoError(t, err)
 		require.False(t, refused.Allowed())
-		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		gateFlush(t, g)
-		require.EqualValues(t, 30*catalog.Unit, customerLimit(t, a.alpha, other, "daily").Used)
+		require.EqualValues(t, 30*catalog.Unit, customerAllowance(t, a.alpha, other, "daily").Used)
 	})
 
 	t.Run("OR-J23-S21/restarts-and-lost-replies-converge-once", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, gatePlan)
+		applyAllowances(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 
 		// A lost reply is resent under the same ids and counts once.
@@ -440,7 +420,7 @@ func TestGate(t *testing.T) {
 		require.ErrorIs(t, <-flushed, openrails.ErrUnavailable)
 		require.Zero(t, wire.dropReply.Load(), "the flush's sync lost its reply")
 		gateFlush(t, g)
-		require.EqualValues(t, 8*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Used)
+		require.EqualValues(t, 8*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used)
 
 		// A process stops with unsent usage: with an outbox a new process
 		// resends it against the old stream; without one it is never billed.
@@ -468,23 +448,23 @@ func TestGate(t *testing.T) {
 		restartedClient, _ := gateRemote(t, a)
 		restarted := newGate(t, restartedClient, openrails.GateDeps{Outbox: outbox})
 		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
-		require.EqualValues(t, 11*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
+		require.EqualValues(t, 11*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
 
 		// The stopped processes' streams lapse: nothing they had counts.
-		a.clock.Advance(limits.StreamLifetime + time.Second)
+		a.clock.Advance(allowances.StreamLifetime + time.Second)
 		_, err = admitCaptured(t.Context(), restarted, gateWork(customer, "after", 1))
 		require.NoError(t, err)
 		gateFlush(t, restarted)
-		require.EqualValues(t, 12*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Used)
+		require.EqualValues(t, 12*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used)
 		require.NoError(t, restarted.Close(t.Context()))
-		require.Zero(t, customerLimit(t, a.alpha, customer, "daily").Held, "no stopped stream holds anything")
+		require.Zero(t, customerAllowance(t, a.alpha, customer, "daily").Held, "no stopped stream holds anything")
 	})
 
 	t.Run("OR-J23-S22/a-ticket-lives-across-syncs-and-captures-across-a-session-reset", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, sessionPlan)
+		applyAllowances(t, a.alpha, sessionPlan)
 		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, a.alpha, customer, "pro", 24*30)
+		grantAllowanceProduct(t, a.alpha, customer, "pro", 24*30)
 		// The gate reads windows by its own clock: the world's starts at it.
 		a.clock.Advance(time.Since(a.clock.Now()))
 		g := newGate(t, a.alpha, openrails.GateDeps{})
@@ -500,20 +480,20 @@ func TestGate(t *testing.T) {
 		time.Sleep(2500 * time.Millisecond)
 		require.NoError(t, long.Capture(t.Context(), new(capture(200))), "a ticket outlives many syncs with no deadline")
 		gateFlush(t, g)
-		require.EqualValues(t, 200*catalog.Unit, customerLimit(t, a.alpha, customer, "session").Used)
+		require.EqualValues(t, 200*catalog.Unit, customerAllowance(t, a.alpha, customer, "session").Used)
 
-		// The session (8 s) ends before the capture settles.
+		// The first-use minute ends before the capture settles.
 		late := gateAdmit(t, g, chat("late", 100))
-		a.clock.Advance(9 * time.Second)
+		a.clock.Advance(61 * time.Second)
 		require.NoError(t, late.Capture(t.Context(), new(capture(100))))
 		gateFlush(t, g)
-		require.Nil(t, customerLimit(t, a.alpha, customer, "session").WindowStartsAt, "the capture settles in its ended session and opens none")
-		require.EqualValues(t, 300*catalog.Unit, customerLimit(t, a.alpha, customer, "weekly").Used)
+		require.Nil(t, customerAllowance(t, a.alpha, customer, "session").WindowStartsAt, "the capture settles in its ended session and opens none")
+		require.EqualValues(t, 300*catalog.Unit, customerAllowance(t, a.alpha, customer, "weekly").Used)
 	})
 
 	t.Run("OR-J23-S24/refusals-are-verdicts-and-openrails-down-is-unavailable", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, gatePlan)
+		applyAllowances(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "most", 55))
@@ -522,8 +502,8 @@ func TestGate(t *testing.T) {
 		require.NoError(t, err)
 		r := refused.Refusal()
 		require.NotNil(t, r)
-		require.Equal(t, billing.DenyLimitReached, r.DenyCode)
-		require.Equal(t, "daily", *r.Limit)
+		require.Equal(t, billing.DenyAllowanceExhausted, r.DenyCode)
+		require.Equal(t, "daily", *r.Allowance)
 		require.NotNil(t, r.ResetsAt, "an exhausted limit says when it resets")
 		// What still fits is decided on the gate's view.
 		gateAdmit(t, g, gateWork(customer, "last", 5))
@@ -540,7 +520,7 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S27/closing-a-gate-ends-its-usage-stream-and-releases-what-it-had", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, gatePlan)
+		applyAllowances(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "one", 2))
@@ -549,9 +529,9 @@ func TestGate(t *testing.T) {
 		gateAdmit(t, g, gateWork(customer, "near", 50))
 		// The open ticket is a usage hold once a sync has passed it.
 		time.Sleep(2500 * time.Millisecond)
-		require.EqualValues(t, 53*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Held, "the gate's open tickets are usage holds")
+		require.EqualValues(t, 53*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Held, "the gate's open tickets are usage holds")
 		require.NoError(t, g.Close(t.Context()))
-		daily := customerLimit(t, a.alpha, customer, "daily")
+		daily := customerAllowance(t, a.alpha, customer, "daily")
 		require.EqualValues(t, 2*catalog.Unit, daily.Used)
 		require.Zero(t, daily.Held, "a closed stream holds nothing, before it would have lapsed")
 	})
@@ -677,7 +657,7 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S40/an-idle-gate-stops-syncing-and-decides-one-request-on-its-stale-view", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, gatePlan)
+		applyAllowances(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 		client, wire := gateRemote(t, a)
 		g := newGate(t, client, openrails.GateDeps{})
@@ -689,7 +669,7 @@ func TestGate(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		require.Equal(t, quiet, wire.syncs.Load(), "an idle gate stops syncing")
 		// Its stream lapses: another stream's sync no longer counts it.
-		a.clock.Advance(limits.StreamLifetime + time.Second)
+		a.clock.Advance(allowances.StreamLifetime + time.Second)
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream()})
 		require.Equal(t, 1, out.Gates)
 		// Its stale view decides one request with no sync, and the next waits
@@ -704,12 +684,12 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S41/a-window-that-resets-between-syncs-is-decided-from-the-next-window", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, tickPlan)
+		applyAllowances(t, a.alpha, tickPlan)
 		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, a.alpha, customer, "plan", 24)
+		grantAllowanceProduct(t, a.alpha, customer, "plan", 24)
 		a.clock.Advance(time.Since(a.clock.Now()))
 		// The window is filled before it ends: start early in one.
-		if end := customerLimit(t, a.alpha, customer, "tick").ResetsAt; end != nil && time.Until(*end) < 3*time.Second {
+		if end := customerAllowance(t, a.alpha, customer, "tick").ResetsAt; end != nil && time.Until(*end) < 3*time.Second {
 			time.Sleep(time.Until(*end) + 100*time.Millisecond)
 			a.clock.Advance(time.Since(a.clock.Now()))
 		}
@@ -718,7 +698,7 @@ func TestGate(t *testing.T) {
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "first", 1))
 		require.NoError(t, err)
 		gateFlush(t, g)
-		ends := customerLimit(t, a.alpha, customer, "tick").ResetsAt
+		ends := customerAllowance(t, a.alpha, customer, "tick").ResetsAt
 		require.NotNil(t, ends)
 		// Fill the window, then decide the first request of the next one
 		// with no sync between.
@@ -736,6 +716,6 @@ func TestGate(t *testing.T) {
 		require.NoError(t, next.Capture(t.Context(), new(workUsage(1))))
 		a.clock.Advance(time.Since(a.clock.Now()))
 		gateFlush(t, g)
-		require.EqualValues(t, catalog.Unit, customerLimit(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")
 	})
 }

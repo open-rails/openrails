@@ -1,4 +1,4 @@
-package limits
+package allowances
 
 import (
 	"context"
@@ -29,37 +29,43 @@ const (
 // now.
 func StreamLiveSince(now time.Time) time.Time { return now.Add(-StreamLifetime) }
 
-// Claim is a rate limit's or a rated-spend limit's line in its current
+// Claim is a rate allowance's or a rated-spend allowance's line in its current
 // window.
 type Claim struct {
-	Key      string
-	Meter    string
-	Unit     string
-	Reset    catalog.LimitReset
-	Window   Window
-	Capacity int64
-	Overrun  catalog.Overrun
-	// Rated: a rated-spend limit, whose usage is priced from history when
+	Key         string
+	Meter       string
+	Unit        string
+	UsagePeriod catalog.UsagePeriod
+	Window      Window
+	Capacity    int64
+	Overrun     catalog.Overrun
+	// Rated: a rated-spend allowance, whose usage is priced from history when
 	// read (Holder.Spend), not counted.
 	Rated bool
 }
 
-// Throttle reports a rate limit: a rolling or rate reset on a named meter,
-// counted in the admission store (admissionstate), never in the event store.
-func (c Claim) Throttle() bool { return !c.Rated && IsThrottle(c.Reset) }
+// Throttle reports a counter allowance on a named meter, counted in the
+// admission store (admissionstate), never in the event store.
+func (c Claim) Throttle() bool { return !c.Rated && IsThrottle(c.UsagePeriod) }
 
-// IsThrottle reports a reset a named-meter limit throttles with.
-func IsThrottle(r catalog.LimitReset) bool {
-	return r.Kind == catalog.ResetRolling || r.Kind == catalog.ResetRate
+// MaxCounterSeconds is the longest fixed window counted in the admission
+// store: a day.
+const MaxCounterSeconds = 24 * 60 * 60
+
+// IsThrottle reports a usage period a named-meter allowance counts in the
+// admission store: rolling, rate, or a calendar window of a day or less.
+func IsThrottle(r catalog.UsagePeriod) bool {
+	return r.Rolling() || r.Rate() ||
+		r.Kind == catalog.PeriodFixed && r.Anchor == catalog.AnchorCalendar && r.Seconds() > 0 && r.Seconds() <= MaxCounterSeconds
 }
 
-// Counter is where a throttle of meter with reset r counts: the limits of
-// one meter and reset count alike.
-func Counter(meter string, r catalog.LimitReset) admissionstate.Throttle {
-	return admissionstate.Throttle{Meter: meter, Rate: r.Kind == catalog.ResetRate, WindowSeconds: r.WindowSeconds}
+// Counter is where a counter of meter with usage period r counts: the
+// allowances of one meter and usage period count alike.
+func Counter(meter string, r catalog.UsagePeriod) admissionstate.Throttle {
+	return admissionstate.Throttle{Meter: meter, Rate: r.Rate(), Fixed: r.Kind == catalog.PeriodFixed, WindowSeconds: r.Seconds()}
 }
 
-// Standing holds the capacity, settled usage and live holds of a limit window.
+// Standing holds the capacity, settled usage and live holds of an allowance window.
 type Standing struct {
 	Capacity int64
 	Settled  int64
@@ -74,10 +80,10 @@ func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled
 // at each edge while the raw events are kept, converted.
 type SpendFunc func(ctx context.Context, unit string, edges []time.Time) ([]int64, error)
 
-// Holder reads where one customer's rate limits and rated-spend limits
-// stand: a rate limit's count is its counter in Admission, a rated-spend
-// limit's is Spend's. Held is what live streams' usage holds claim of each
-// limit there (Holds, when set, already read), leaving out ExceptStream's.
+// Holder reads where one customer's rate allowances and rated-spend allowances
+// stand: a rate allowance's count is its counter in Admission, a rated-spend
+// allowance's is Spend's. Held is what live streams' usage holds claim of each
+// allowance there (Holds, when set, already read), leaving out ExceptStream's.
 type Holder struct {
 	Q            *gen.Queries
 	MerchantID   uuid.UUID
@@ -89,13 +95,13 @@ type Holder struct {
 	Holds        map[string]int64
 }
 
-// ResetsAt is when a refused claim's limit resets.
+// ResetsAt is when a refused claim's allowance resets.
 func (h Holder) ResetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	h.Now = h.Now.UTC()
 	return h.resetsAt(ctx, c, s)
 }
 
-// Held is what live streams' synced usage holds claim of a limit: only in
+// Held is what live streams' synced usage holds claim of an allowance: only in
 // its current window (current).
 func (h Holder) Held(ctx context.Context, key string, current bool) (int64, error) {
 	if !current {
@@ -114,14 +120,14 @@ func (h Holder) holds(ctx context.Context) (map[string]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return HoldsByLimit(read[0]), nil
+	return HoldsByAllowance(read[0]), nil
 }
 
-// HoldsByLimit is what a read's holds claim of each limit, in any unit.
-func HoldsByLimit(r admissionstate.Read) map[string]int64 {
+// HoldsByAllowance is what a read's holds claim of each allowance, in any unit.
+func HoldsByAllowance(r admissionstate.Read) map[string]int64 {
 	out := map[string]int64{}
 	for k, v := range r.Held {
-		out[k.Limit] = addSat(out[k.Limit], v)
+		out[k.Allowance] = addSat(out[k.Allowance], v)
 	}
 	return out
 }
@@ -139,14 +145,14 @@ func (h Holder) level(ctx context.Context, c Claim) (admissionstate.Level, error
 		return admissionstate.Level{}, nil
 	}
 	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID,
-		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.Reset)}, Capacities: []int64{c.Capacity}}})
+		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.UsagePeriod)}, Capacities: []int64{c.Capacity}}})
 	if err != nil {
 		return admissionstate.Level{}, err
 	}
 	return read[0].Levels[0], nil
 }
 
-// Standing is where a claim's limit stands in its window, read without
+// Standing is where a claim's allowance stands in its window, read without
 // locking it.
 func (h Holder) Standing(ctx context.Context, c Claim) (Standing, error) {
 	h.Now = h.Now.UTC()
@@ -163,7 +169,7 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 		return s, err
 	}
 	w := c.Window
-	current := !h.Now.Before(w.StartsAt) && (w.EndsAt == nil || h.Now.Before(*w.EndsAt)) || c.Reset.Kind == catalog.ResetRolling
+	current := !h.Now.Before(w.StartsAt) && (w.EndsAt == nil || h.Now.Before(*w.EndsAt)) || c.UsagePeriod.Rolling()
 	held, err := h.Held(ctx, c.Key, current)
 	if err != nil {
 		return s, err
@@ -174,25 +180,25 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 }
 
 // spent is what usage cost in a rated-spend claim's window, priced from
-// history by quarter hour: a rolling or rate limit's span back from now.
+// history by quarter hour: a rolling or rate allowance's span back from now.
 func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
 	if h.Spend == nil {
 		return 0, eventstore.Required("rated spend")
 	}
-	switch c.Reset.Kind {
-	case catalog.ResetRolling:
-		spans, err := h.Spend(ctx, c.Unit, []time.Time{RollingFrom(c.Reset.WindowSeconds, h.Now), h.Now.Add(SpendSkew)})
+	switch seconds := c.UsagePeriod.Seconds(); {
+	case c.UsagePeriod.Rolling():
+		spans, err := h.Spend(ctx, c.Unit, []time.Time{RollingFrom(seconds, h.Now), h.Now.Add(SpendSkew)})
 		if err != nil {
 			return 0, err
 		}
 		return spans[0], nil
-	case catalog.ResetRate:
-		// A rate limit drains: its level is read from its buckets' spend.
-		buckets, err := h.spentBuckets(ctx, c, RateFrom(c.Reset.WindowSeconds, h.Now))
+	case c.UsagePeriod.Rate():
+		// A rate allowance drains: its level is read from its buckets' spend.
+		buckets, err := h.spentBuckets(ctx, c, RateFrom(seconds, h.Now))
 		if err != nil {
 			return 0, err
 		}
-		return RateLevelOf(buckets, c.Capacity, c.Reset.WindowSeconds, h.Now), nil
+		return RateLevelOf(buckets, c.Capacity, seconds, h.Now), nil
 	}
 	to := h.Now.Add(SpendSkew)
 	if c.Window.EndsAt != nil && c.Window.EndsAt.Before(to) {
@@ -212,7 +218,7 @@ func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
 // buckets from from through now's, the last also taking usage dated up to
 // SpendSkew ahead.
 func (h Holder) spentBuckets(ctx context.Context, c Claim, from time.Time) ([]eventstore.LimitRow, error) {
-	width := BucketWidth(c.Reset.WindowSeconds)
+	width := BucketWidth(c.UsagePeriod.Seconds())
 	edges := []time.Time{from}
 	for at := from.Add(width); !at.After(h.Now); at = at.Add(width) {
 		edges = append(edges, at)
@@ -238,42 +244,43 @@ func (h Holder) spentBuckets(ctx context.Context, c Claim, from time.Time) ([]ev
 // SpendSkew is how far past now rated spend reads usage dated ahead.
 const SpendSkew = 5 * time.Minute
 
-// resetsAt is when a refused claim's limit resets: its window's end, a
-// rolling limit's oldest counted bucket leaving it, a rate limit drained,
-// never for a lifetime limit.
+// resetsAt is when a refused claim's allowance resets: its window's end, a
+// rolling allowance's oldest counted bucket leaving it, a rate allowance
+// drained, never for one that never resets.
 func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
-	switch c.Reset.Kind {
-	case catalog.ResetLifetime:
+	seconds := c.UsagePeriod.Seconds()
+	switch {
+	case Never(c.UsagePeriod):
 		return nil
-	case catalog.ResetRate:
-		return RateRefilledAt(addSat(s.Settled, s.Held), s.Capacity, c.Reset.WindowSeconds, h.Now)
-	case catalog.ResetRolling:
+	case c.UsagePeriod.Rate():
+		return RateRefilledAt(addSat(s.Settled, s.Held), s.Capacity, seconds, h.Now)
+	case c.UsagePeriod.Rolling():
 		if at := h.rollingResetsAt(ctx, c); at != nil {
 			return at
 		}
-		return ptr(c.Window.StartsAt.Add(BucketWidth(c.Reset.WindowSeconds) + time.Duration(c.Reset.WindowSeconds)*time.Second))
+		return ptr(c.Window.StartsAt.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
 	}
 	return c.Window.EndsAt
 }
 
-// rollingResetsAt is when a rolling limit's oldest bucket with usage leaves
+// rollingResetsAt is when a rolling allowance's oldest bucket with usage leaves
 // its window; nil when none has usage.
 func (h Holder) rollingResetsAt(ctx context.Context, c Claim) *time.Time {
-	reset := c.Reset
+	seconds := c.UsagePeriod.Seconds()
 	if c.Throttle() {
 		l, err := h.level(ctx, c)
 		if err != nil || l.Oldest == nil {
 			return nil
 		}
-		return ptr(l.Oldest.Add(BucketWidth(reset.WindowSeconds) + time.Duration(reset.WindowSeconds)*time.Second))
+		return ptr(l.Oldest.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
 	}
-	buckets, err := h.spentBuckets(ctx, c, RollingFrom(reset.WindowSeconds, h.Now))
+	buckets, err := h.spentBuckets(ctx, c, RollingFrom(seconds, h.Now))
 	if err != nil {
 		return nil
 	}
 	for _, b := range buckets {
 		if b.Units != 0 {
-			return ptr(b.WindowStartsAt.Add(BucketWidth(reset.WindowSeconds) + time.Duration(reset.WindowSeconds)*time.Second))
+			return ptr(b.WindowStartsAt.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
 		}
 	}
 	return nil

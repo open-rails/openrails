@@ -91,7 +91,7 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 }
 
 // Application is a merchant's whole catalog, as a file declares it.
-// Products, prices, meters and limits are maps keyed by their key. Applying
+// Products, prices, meters and allowances are maps keyed by their key. Applying
 // it makes each declared object match its declaration, whole (an omitted
 // field is its default), and archives the products and price keys it does
 // not declare. Its canonical content hash identifies it in the receipt and
@@ -101,14 +101,16 @@ type Application struct {
 	// EntitlementReplacements rename or remove a key across every product
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
-	// DefaultEntitlements are the keys every customer holds, product or
-	// not; TierEntitlements the keys each trust tier's customers hold. A key
-	// naming a limit grants it.
+	// DefaultEntitlements are the boolean entitlements every customer holds,
+	// product or not; TierEntitlements those each trust tier's customers
+	// hold. None names an allowance: every customer gets an allowance's
+	// amount, and its levels raise it.
 	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
 	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
 	Meters              map[string]ApplyMeter   `json:"meters,omitempty"`
-	Limits              map[string]ApplyLimit   `json:"limits,omitempty"`
+	// Allowances declare the metered entitlements, by key.
+	Allowances map[string]ApplyAllowance `json:"allowances,omitempty"`
 }
 
 // MaxEntitlementReplacements bounds the replacements of one application.
@@ -233,7 +235,7 @@ func (a Application) Validate() error {
 	if err := validateReplacements(a.EntitlementReplacements, a.Products); err != nil {
 		return err
 	}
-	count := len(a.Products) + len(a.Meters) + len(a.Limits) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
+	count := len(a.Products) + len(a.Meters) + len(a.Allowances) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
 	if a.DefaultEntitlements.Set {
 		count++
 		if a.DefaultEntitlements.Null || a.DefaultEntitlements.Value == nil {
@@ -384,13 +386,16 @@ func (a Application) Validate() error {
 			return fmt.Errorf("meter %q: %w", key, err)
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(a.Limits)) {
-		if err := syntax.ValidateLimitKey(key); err != nil {
+	for _, key := range slices.Sorted(maps.Keys(a.Allowances)) {
+		if err := syntax.ValidateAllowanceKey(key); err != nil {
 			return err
 		}
-		limit := a.Limits[key]
-		if err := limit.validate(); err != nil {
-			return fmt.Errorf("limit %q: %w", key, err)
+		allowance := a.Allowances[key]
+		if err := allowance.validate(); err != nil {
+			return fmt.Errorf("allowance %q: %w", key, err)
+		}
+		if err := a.refuseGranted(key); err != nil {
+			return err
 		}
 	}
 	if count > MaxApplicationItems {
@@ -402,6 +407,26 @@ func (a Application) Validate() error {
 	}
 	if len(raw) > MaxApplicationBytes {
 		return fmt.Errorf("catalog application exceeds %d bytes", MaxApplicationBytes)
+	}
+	return nil
+}
+
+// refuseGranted refuses a list granting allowance key: entitlement lists and
+// products grant boolean entitlements only.
+func (a Application) refuseGranted(key string) error {
+	hint := fmt.Sprintf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (tier: or entitlement:) raises it", key)
+	if slices.Contains(a.DefaultEntitlements.Value, key) {
+		return fmt.Errorf("default_entitlements: %s", hint)
+	}
+	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
+		if slices.Contains(a.TierEntitlements[tier], key) {
+			return fmt.Errorf("tier_entitlements %q: %s", tier, hint)
+		}
+	}
+	for _, product := range slices.Sorted(maps.Keys(a.Products)) {
+		if slices.Contains(a.Products[product].Entitlements.Value, key) {
+			return fmt.Errorf("product %q: %s", product, hint)
+		}
 	}
 	return nil
 }

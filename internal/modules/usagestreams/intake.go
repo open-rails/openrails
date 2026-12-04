@@ -22,8 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -205,7 +205,7 @@ func (s Syncer) openAccounts(ctx context.Context, merchant uuid.UUID, b *batch) 
 	}
 	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(limits.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
+		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
 			return err
 		}
 		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
@@ -256,13 +256,9 @@ func (r *intake) eventID(i int) uuid.UUID {
 // With lookup, each event's earlier copy stored since then is found by its
 // id, under whichever customer: a refused copy answers its refusal, a stored
 // one is answered stored (its failed charge and posting taken as the copy
-// says) and not taken again. Without it nothing is read from the store. With
-// retake, a gate's marked resend, a stored copy also takes from metered
-// entitlements again, as its copy measured it at its admission: its attempt
-// may have rolled back what it took. A duplicate the events route finds takes
-// nothing again: wrongly refusing customers on an over-take is worse than
-// the rare under-take after a failed commit, until P1 derives it all.
-func (r *intake) settle(lookup, retake bool, since time.Time, expired error) error {
+// says) and not taken again: allowances read its stamp in the store once.
+// Without it nothing is read from the store.
+func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 	ids := make([]uuid.UUID, len(r.b.events))
 	first := map[uuid.UUID]int{}
 	copyOf := map[int]int{}
@@ -331,12 +327,8 @@ func (r *intake) settle(lookup, retake bool, since time.Time, expired error) err
 		}
 		r.storedQueued = queued
 	}
-	var retaken []eventstore.UsageEvent
-	if retake {
-		retaken = copies
-	}
-	if len(items) > 0 || len(retaken) > 0 {
-		in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items, retaken)
+	if len(items) > 0 {
+		in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items)
 		if err != nil {
 			return err
 		}
@@ -383,7 +375,7 @@ func (r *intake) withinTimeout() error {
 	if err != nil {
 		return err
 	}
-	if time.Duration(elapsed)*time.Microsecond > limits.SyncTimeout-commitMargin {
+	if time.Duration(elapsed)*time.Microsecond > allowances.SyncTimeout-commitMargin {
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the call ran too long to commit; retry it")
 	}
 	return nil

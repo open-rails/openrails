@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
 // Create takes one batch of usage events from the endpoint, all of them or
@@ -45,7 +45,7 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 	var out *billing.CreateUsageEventsResult
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(limits.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
+		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
 			return err
 		}
 		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
@@ -56,7 +56,7 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 		}
 		run := s.newIntake(ctx, q, tx, mid.UUID(), s.Now(), b, uuid.Nil, EventsFailpointKind)
 		since := time.Now().Add(-store.EventsKept()).UTC() //openrails:clock the store keeps raw events by real time
-		if err := run.settle(true, false, since, nil); err != nil {
+		if err := run.settle(true, since, nil); err != nil {
 			return err
 		}
 		if err := run.store(); err != nil {

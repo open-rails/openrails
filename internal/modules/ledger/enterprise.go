@@ -43,7 +43,7 @@ func (s *Service) EnsureUsageMeter(ctx context.Context, meter catalogrules.Meter
 			return fmt.Errorf("lock usage meter: %w", err)
 		}
 
-		if err := CheckCatalogMeterLimitCounts(ctx, queries, tid.UUID(), meter); err != nil {
+		if err := CheckCatalogMeterAllowanceCounts(ctx, queries, tid.UUID(), meter); err != nil {
 			return err
 		}
 		row, err := queries.GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{

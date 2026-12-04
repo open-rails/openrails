@@ -81,7 +81,7 @@ func CastVote(ctx context.Context, gate *openrails.Gate, requestID string, custo
 		return err
 	}
 	if r := vote.Refusal(); r != nil {
-		return errNoVotesLeft(r.ResetsAt) // limit_reached until the line resets, or allowance_not_granted
+		return errNoVotesLeft(r.ResetsAt) // allowance_exhausted until the line resets, or allowance_not_granted
 	}
 	if err := castVote(ctx, customer, gallery); err != nil {
 		_ = vote.Release(ctx)
@@ -90,7 +90,7 @@ func CastVote(ctx context.Context, gate *openrails.Gate, requestID string, custo
 	if err := vote.Capture(ctx, nil); err != nil {
 		return err
 	}
-	lines, err := gate.Limits(ctx, customer)
+	lines, err := gate.Allowances(ctx, customer)
 	if err != nil {
 		return err
 	}

@@ -989,9 +989,9 @@ func TestUsageBillingContracts(t *testing.T) {
 		// A $1,500 request is within the dollar line, which the yen cap does
 		// not bind.
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-		set := out.LimitSets[0]
+		set := out.AllowanceSets[0]
 		require.Nil(t, set.Refusal)
-		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining+set.CreditLine, int64(1_500_000_000))
+		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining+set.CreditLine, int64(1_500_000_000))
 	})
 	t.Run("OR-J26-S30/a-view-applies-the-customers-own-delinquency-policy", func(t *testing.T) {
 		// The customer holds "strict", whose policy level has no grace.
@@ -1011,8 +1011,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "the customer's policy has no grace")
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-		require.NotNil(t, out.LimitSets[0].Refusal)
-		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)
+		require.NotNil(t, out.AllowanceSets[0].Refusal)
+		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.AllowanceSets[0].Refusal.DenyCode)
 	})
 	t.Run("OR-J26-S70/eur-usage-is-collected-on-the-one-default-card", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("EUR"))
@@ -1216,17 +1216,17 @@ func TestUsageBillingContracts(t *testing.T) {
 			require.Len(t, me.Balances, 1)
 			require.Equal(t, catalog.Currency("USD"), me.Balances[0].Currency)
 			require.Equal(t, customer.mode, me.Balances[0].BillingMode)
-			limits, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alphaRemote, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer.id})
+			allowances, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alphaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer.id})
 			require.NoError(t, err)
-			require.Empty(t, limits.Next)
-			var balanceLine billing.CustomerLimit
-			for _, line := range limits.Items {
-				if line.Limit == catalog.BalanceLimit && line.Unit == "USD" {
+			require.Empty(t, allowances.Next)
+			var balanceLine billing.CustomerAllowance
+			for _, line := range allowances.Items {
+				if line.Allowance == catalog.BalanceAllowance && line.Unit == "USD" {
 					balanceLine = line
 					break
 				}
 			}
-			require.Equal(t, catalog.BalanceLimit, balanceLine.Limit)
+			require.Equal(t, catalog.BalanceAllowance, balanceLine.Allowance)
 			require.Equal(t, admin.BalanceAmount+customer.creditLine, balanceLine.Capacity)
 		}
 	})

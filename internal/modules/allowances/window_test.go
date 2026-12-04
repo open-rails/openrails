@@ -1,4 +1,4 @@
-package limits
+package allowances
 
 import (
 	"testing"
@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// A rate limit's level is read from its buckets: the most any run of the
+// A rate allowance's level is read from its buckets: the most any run of the
 // latest buckets holds beyond what drained since the run's first bucket
 // ended, never below zero.
 func TestRateLevelOfBuckets(t *testing.T) {

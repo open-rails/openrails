@@ -1,20 +1,20 @@
 schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-limits:
+allowances: # none without starter; starter's holders get the level
   hourly:
-    capacity: '1000'
     meter: work
-    unit: units
-    reset: {kind: rolling, window_seconds: 3600}
+    amount: "0"
+    levels: [{entitlement: starter, amount: "1000"}]
+    usage_period: {interval: "1 hour", kind: rolling}
     overrun: admit_while_positive
   monthly:
-    capacity: '100000'
     meter: work
-    unit: units
-    reset: {kind: billing_period}
+    amount: "0"
+    levels: [{entitlement: starter, amount: "100000"}]
+    usage_period: {interval: billing_period}
 products:
-  starter: {display_name: Starter, entitlements: [hourly, monthly]} # its holders hold the limits
+  starter: {display_name: Starter, entitlements: [starter]}
   usage:
     display_name: Usage
     prices:

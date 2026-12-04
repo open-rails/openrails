@@ -18,38 +18,47 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// limitReader reads the stored tiers and product allowances from the same
-// connection as the allowance balances.
-func (s *Service) limitReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (limits.Customer, error) {
+// allowanceReader reads the stored tiers and product allowances from the same
+// connection as the allowance grants, and the event store's usage of them.
+func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
 	l := s.ledgerService().WithDatabase(database)
-	levels, err := l.CustomersTrustLevels(ctx, []uuid.UUID{customerID})
+	qualifying, err := l.CustomersQualifyingTiers(ctx, []uuid.UUID{customerID})
 	if err != nil {
-		return limits.Customer{}, err
+		return allowances.Customer{}, err
 	}
 	tiers := []string{merchantconfig.DefaultTrustLevel}
-	currencies := map[string]string{}
-	for _, level := range levels[customerID] {
-		if !slices.Contains(tiers, level.TrustLevel) {
-			tiers = append(tiers, level.TrustLevel)
+	currencies := qualifying[customerID]
+	for _, set := range currencies {
+		for _, tier := range set {
+			if !slices.Contains(tiers, tier) {
+				tiers = append(tiers, tier)
+			}
 		}
-		currencies[string(level.Currency)] = level.TrustLevel
 	}
-	return limits.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, CurrencyTiers: currencies, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+	order, err := l.TierOrder(ctx)
+	if err != nil {
+		return allowances.Customer{}, err
+	}
+	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
+		Tiers: tiers, CurrencyTiers: currencies, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
-		}}, nil
+		}}
+	if store := s.rt.DB.EventStore(); store != nil {
+		reader.Store = store
+	}
+	return reader, nil
 }
 
-// ListCustomerLimits is where the customer stands on every declared limit
+// ListCustomerAllowances is where the customer stands on every declared allowance
 // and on balance in each currency it holds one in, by key, in one page.
-func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerLimit], error) {
-	var out billing.ListPage[billing.CustomerLimit]
+func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
+	var out billing.ListPage[billing.CustomerAllowance]
 	if customer.IsZero() {
 		return out, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
@@ -66,7 +75,7 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.Custo
 	// count that usage in neither.
 	err = s.rt.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		database, q := s.rt.DB.NewWithPgxTx(tx), gen.New(tx)
-		reader, err := s.limitReader(ctx, database, q, mid.UUID(), customer.UUID(), s.now())
+		reader, err := s.allowanceReader(ctx, database, q, mid.UUID(), customer.UUID(), s.now())
 		if err != nil {
 			return err
 		}
@@ -74,30 +83,30 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.Custo
 		if err != nil {
 			return err
 		}
-		balances, err := s.ledgerService().WithDatabase(database).BalanceLimits(ctx, q, customer.UUID())
+		balances, err := s.ledgerService().WithDatabase(database).BalanceAllowances(ctx, q, customer.UUID())
 		if err != nil {
 			return err
 		}
 		out.Items = append(items, balances...)
-		slices.SortStableFunc(out.Items, func(a, b billing.CustomerLimit) int {
-			return cmp.Or(cmp.Compare(a.Limit, b.Limit), cmp.Compare(a.Unit, b.Unit))
+		slices.SortStableFunc(out.Items, func(a, b billing.CustomerAllowance) int {
+			return cmp.Or(cmp.Compare(a.Allowance, b.Allowance), cmp.Compare(a.Unit, b.Unit))
 		})
 		return nil
 	})
 	return out, err
 }
 
-// ResetCustomerLimit refills the customer's metered entitlement on the
-// limit's meter now; reset reports whether this call did, false when its
-// source_id replayed an earlier refill. The line answered is the
-// entitlement that applies there, the largest the customer holds.
-func (s *Service) ResetCustomerLimit(ctx context.Context, customer billing.CustomerID, params billing.ResetCustomerLimitParams) (out *billing.CustomerLimit, reset bool, err error) {
+// RefillCustomerAllowance refills the customer's allowance now; refilled
+// reports whether this call did, false when its source_id replayed an earlier
+// refill. The line answered is the allowance at the amount its levels give
+// the customer.
+func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.CustomerID, params billing.RefillCustomerAllowanceParams) (out *billing.CustomerAllowance, refilled bool, err error) {
 	if customer.IsZero() {
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
-	key := strings.TrimSpace(params.Limit)
+	key := strings.TrimSpace(params.Allowance)
 	if key == "" {
-		return nil, false, apperr.Invalidf("limit is required").WithParam("limit")
+		return nil, false, apperr.Invalidf("allowance is required").WithParam("allowance")
 	}
 	sourceID := strings.TrimSpace(params.SourceID)
 	if sourceID == "" || len(sourceID) > 255 {
@@ -115,42 +124,42 @@ func (s *Service) ResetCustomerLimit(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, false, err
 	}
-	var line billing.CustomerLimit
+	var line billing.CustomerAllowance
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		reset = false
+		refilled = false
 		q := gen.New(tx)
-		def, err := limits.Get(ctx, q, mid.UUID(), key)
+		def, err := allowances.Get(ctx, q, mid.UUID(), key)
 		if err != nil {
 			var refusal *apperr.Error
 			if errors.As(err, &refusal) {
-				return refusal.WithParam("limit")
+				return refusal.WithParam("allowance")
 			}
 			return err
 		}
-		if !def.Allowance() {
-			return apperr.Invalidf("limit %q must be a metered entitlement (a named meter with neither a rolling nor a rate reset) to refill", key).WithParam("limit")
+		if !def.Balanced() {
+			return apperr.Invalidf("allowance %q must keep a balance (a named meter whose usage period is longer than a day, or anchored to a subscription or first use) to refill", key).WithParam("allowance")
 		}
 		// Order refills, consumptions and synced usage under the same
 		// customer lock.
 		if err := lockCustomer(ctx, q, mid.UUID(), customer.UUID()); err != nil {
 			return err
 		}
-		reader, err := s.limitReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer.UUID(), s.now())
+		reader, err := s.allowanceReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer.UUID(), s.now())
 		if err != nil {
 			return err
 		}
-		defs, err := limits.Definitions(ctx, q, mid.UUID())
+		defs, err := allowances.Definitions(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
 		// A retry answers the current standing without refilling again.
 		prior, err := q.GetAllowanceRefill(ctx, gen.GetAllowanceRefillParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), SourceID: sourceID})
 		switch {
-		case err == nil && prior.MeterKey != def.Meter:
+		case err == nil && prior.AllowanceKey != def.Key:
 			return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
-				"source_id was already used to refill another meter").WithParam("source_id")
+				"source_id was already used to refill another allowance").WithParam("source_id")
 		case err == nil:
-			line, err = meterLine(ctx, reader, defs, def.Meter)
+			line, err = allowanceLine(ctx, reader, defs, def)
 			return err
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
@@ -161,34 +170,34 @@ func (s *Service) ResetCustomerLimit(ctx context.Context, customer billing.Custo
 		}
 		if !ok {
 			return apperr.New(http.StatusConflict, billing.CodeAllowanceNotGranted,
-				fmt.Sprintf("the customer holds no metered entitlement on meter %q", def.Meter)).WithParam("limit")
+				fmt.Sprintf("allowance %q gives the customer none (its amount is 0 for it)", def.Key)).WithParam("allowance")
 		}
-		reset = true
-		line, err = meterLine(ctx, reader, defs, def.Meter)
+		refilled = true
+		line, err = allowanceLine(ctx, reader, defs, def)
 		return err
 	})
 	if err != nil {
 		return nil, false, err
 	}
-	return &line, reset, nil
+	return &line, refilled, nil
 }
 
-// meterLine is the customer's metered entitlement line on meter.
-func meterLine(ctx context.Context, reader limits.Customer, defs []limits.Definition, meter string) (billing.CustomerLimit, error) {
-	lines, err := meterLines(ctx, reader, defs, map[string]int64{meter: 0})
+// allowanceLine is the customer's line of the metered entitlement def.
+func allowanceLine(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, def allowances.Definition) (billing.CustomerAllowance, error) {
+	lines, err := meterLines(ctx, reader, defs, map[string]int64{def.Meter: 0})
 	if err != nil {
-		return billing.CustomerLimit{}, err
+		return billing.CustomerAllowance{}, err
 	}
 	for _, l := range lines {
-		if i := slices.IndexFunc(defs, func(d limits.Definition) bool { return d.Key == l.Limit }); i >= 0 && defs[i].Allowance() {
+		if l.Allowance == def.Key {
 			return l, nil
 		}
 	}
-	return billing.CustomerLimit{}, apperr.New(http.StatusConflict, billing.CodeAllowanceNotGranted, fmt.Sprintf("the customer holds no metered entitlement on meter %q", meter))
+	return billing.CustomerAllowance{}, apperr.New(http.StatusConflict, billing.CodeAllowanceNotGranted, fmt.Sprintf("allowance %q gives the customer none", def.Key))
 }
 
 // lockCustomer makes the customer's row and takes its spend lock, which
-// orders resets, consumptions and captures of its limits.
+// orders refills, consumptions and captures of its allowances.
 func lockCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) error {
 	if err := db.EnsureCustomerRowQ(ctx, q, merchantID, customerID); err != nil {
 		return err
@@ -199,7 +208,9 @@ func lockCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uu
 
 // Consume decides a strict admission exactly, under the customer's lock:
 // p.Usage takes its units of each meter reading its event type from the
-// customer's metered entitlement balances and rate limits, all or none. A retry with idempotencyKey for the
+// customer's metered entitlement grants and rate allowances, all or none.
+// Each grant is folded through now and its balance read with the event
+// store's usage of it; with the store out of reach it answers 503. A retry with idempotencyKey for the
 // customer answers the consumption it took (created false); with other units
 // it is idempotency_key_reused. A refusal takes nothing; a request taking no
 // units is admitted with nothing recorded.
@@ -225,16 +236,16 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	if err != nil {
 		return nil, false, err
 	}
-	usage := limits.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}
+	usage := allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}
 	customer := p.CustomerID.UUID()
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		created = false
 		q := gen.New(tx)
-		meters, err := limits.Meters(ctx, q, mid.UUID())
+		meters, err := allowances.Meters(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
-		defs, err := limits.Definitions(ctx, q, mid.UUID())
+		defs, err := allowances.Definitions(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
@@ -244,7 +255,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 				counted[def.Meter] = true
 			}
 		}
-		// Units are taken of the meters a limit counts.
+		// Units are taken of the meters an allowance counts.
 		units, read := map[string]int64{}, []string{}
 		for key, m := range meters {
 			if m.EventType != usage.EventType {
@@ -254,7 +265,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			if !counted[key] {
 				continue
 			}
-			n, err := limits.MeterUnits(m, usage)
+			n, err := allowances.MeterUnits(m, usage)
 			if err != nil {
 				return err
 			}
@@ -278,7 +289,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			return err
 		}
 		now := s.now()
-		reader, err := s.limitReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer, now)
+		reader, err := s.allowanceReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer, now)
 		if err != nil {
 			return err
 		}
@@ -301,7 +312,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, reversedAt(rows))
 			return err
 		}
-		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Limits: []billing.CustomerLimit{}}
+		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Allowances: []billing.CustomerAllowance{}}
 		if len(units) == 0 {
 			return nil
 		}
@@ -310,7 +321,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
-		out.Limits, out.Refusal = consumed.Lines, consumed.Refusal
+		out.Allowances, out.Refusal = consumed.Lines, consumed.Refusal
 		if consumed.Refusal == nil {
 			out.ID, out.ConsumedAt, created = billing.ConsumptionID(id), &now, true
 		}
@@ -322,8 +333,8 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	return out, created, nil
 }
 
-// ReverseConsumption gives a consumption's units back: to each balance
-// whose window it was taken in still lasts. Reversing it again answers it
+// ReverseConsumption gives a consumption's units back: to each grant
+// whose window it was taken in still lasts. It needs no event store. Reversing it again answers it
 // as reversed. The reversal commits on its own; the customer's lines are
 // then read best effort, empty when they cannot be.
 func (s *Service) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
@@ -357,17 +368,17 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if rows, err = q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()}); err != nil || reversedAt(rows) != nil {
 			return err
 		}
-		reader, err := s.limitReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer, s.now())
+		reader, err := s.allowanceReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer, s.now())
 		if err != nil {
 			return err
 		}
-		defs, err := limits.Definitions(ctx, q, mid.UUID())
+		defs, err := allowances.Definitions(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
-		var taken []limits.Taken
+		var taken []allowances.Taken
 		for _, r := range rows {
-			taken = append(taken, limits.Taken{Meter: r.MeterKey, Units: -r.Units, At: r.CreatedAt.UTC()})
+			taken = append(taken, allowances.Taken{Key: r.AllowanceKey, Meter: r.MeterKey, Units: -r.Units, At: r.CreatedAt.UTC()})
 		}
 		if err := reader.Reverse(ctx, defs, id.UUID(), taken); err != nil {
 			return err
@@ -386,21 +397,21 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		}
 	}
 	customer := rows[0].CustomerID
-	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(customer), Units: units, Limits: []billing.CustomerLimit{}, ConsumedAt: &consumedAt, ReversedAt: reversedAt(rows)}
+	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(customer), Units: units, Allowances: []billing.CustomerAllowance{}, ConsumedAt: &consumedAt, ReversedAt: reversedAt(rows)}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
-		reader, err := s.limitReader(ctx, database, q, mid.UUID(), customer, s.now())
+		reader, err := s.allowanceReader(ctx, database, q, mid.UUID(), customer, s.now())
 		if err != nil {
 			return err
 		}
-		defs, err := limits.Definitions(ctx, q, mid.UUID())
+		defs, err := allowances.Definitions(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
 		lines, err := meterLines(ctx, reader, defs, units)
 		if err == nil {
-			out.Limits = lines
+			out.Allowances = lines
 		}
 		return err
 	})
@@ -420,17 +431,17 @@ func reversedAt(rows []gen.GetConsumptionRow) *time.Time {
 
 // consumption answers a recorded consumption with the customer's lines on
 // its meters now.
-func consumption(ctx context.Context, reader limits.Customer, defs []limits.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
+func consumption(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
 	lines, err := meterLines(ctx, reader, defs, units)
 	if err != nil {
 		return nil, err
 	}
-	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: units, Limits: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
+	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: units, Allowances: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
 }
 
 // meterLines are the customer's lines on the meters units names.
-func meterLines(ctx context.Context, reader limits.Customer, defs []limits.Definition, units map[string]int64) ([]billing.CustomerLimit, error) {
-	var counting []limits.Definition
+func meterLines(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, units map[string]int64) ([]billing.CustomerAllowance, error) {
+	var counting []allowances.Definition
 	for _, def := range defs {
 		if _, ok := units[def.Meter]; ok {
 			counting = append(counting, def)

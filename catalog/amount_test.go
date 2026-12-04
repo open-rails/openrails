@@ -87,8 +87,8 @@ const writtenCatalog = `schema_version: 1
 meters:
   calls: {event_type: call, aggregation: count}
   tokens: {event_type: chat, value_property: tokens, aggregation: sum, dimensions: {model: model}}
-limits:
-  spend: {meter: rated-spend, capacity: "5 USD", reset: {kind: month}}
+allowances:
+  spend: {meter: rated-spend, amount: "5 USD", usage_period: {interval: "1 month"}}
 products:
   api:
     display_name: API
@@ -130,7 +130,7 @@ func TestDocumentAmountsAreWritten(t *testing.T) {
 	require.EqualValues(t, 1_000_000, tiers[0].FlatAmount)
 	require.EqualValues(t, 500, tiers[1].UnitAmount)
 	require.EqualValues(t, 2_500_000, api.Prices["packs"].Metered.Pricing.Package.Amount)
-	require.Equal(t, Value(Capacity(5_000_000)), app.Limits["spend"].Capacity)
+	require.Equal(t, Value(AllowanceAmount("5 USD")), app.Allowances["spend"].Amount, "an allowance's amount is kept as written")
 
 	raw, err := json.Marshal(app)
 	require.NoError(t, err)
@@ -148,8 +148,7 @@ func TestDocumentAmountsAreWritten(t *testing.T) {
 }
 
 // The integer native form of any amount is refused with the written amount
-// it means; an amount in another currency than its price's, or its limit's,
-// is refused.
+// it means; an amount in another currency than its price's is refused.
 func TestDocumentAmountRefusals(t *testing.T) {
 	price := func(body string) string {
 		return "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\nproducts:\n  api:\n    display_name: API\n    prices:\n      p: " + body + "\n"
@@ -177,8 +176,6 @@ func TestDocumentAmountRefusals(t *testing.T) {
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n", `credits are the merchant's own unit, never a currency (USD)`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true}}\n", `a from_payment grant names what one unit costs`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USDC}}\n", `is a stablecoin`},
-		{"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: \"5000000\", reset: {kind: month}}\n", `capacity "5000000" needs a currency: write "5 USD"`},
-		{"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: 5 EUR, reset: {kind: month}}\n", `"5 EUR" is in EUR, but its limit is in USD`},
 	} {
 		_, err := ParseApplicationYAML([]byte(tc.document))
 		require.ErrorContains(t, err, tc.refusal, tc.document)
@@ -243,9 +240,8 @@ func TestCurrencyCreditPackDecodesAndIsRefused(t *testing.T) {
 	}
 }
 
-// Every money field of a fixed price, a credit grant, a provider price and a
-// currency limit (each int64 of them, found by reflection) is written with
-// its currency.
+// Every money field of a fixed price, a credit grant and a provider price
+// (each int64 of them, found by reflection) is written with its currency.
 func TestDocumentWritesEveryAmount(t *testing.T) {
 	const sentinel = 7_000_000
 	var fill func(reflect.Value)
@@ -277,10 +273,6 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 	var grant CreditGrantSpec
 	fill(reflect.ValueOf(&grant).Elem())
 	grant.Currency, grant.UnitPrice.Currency, grant.ExpiresAfterDays = "CREDITS", "USD", nil
-	var limit ApplyLimit
-	fill(reflect.ValueOf(&limit).Elem())
-	limit.Meter, limit.Unit = Value(RatedSpendMeter), Value("USD")
-	limit.Reset, limit.Overrun, limit.Rollover = Field[LimitReset]{}, Field[Overrun]{}, Field[bool]{}
 	var provider ApplyProviderPrice
 	fill(reflect.ValueOf(&provider).Elem())
 	provider.PSP, provider.PlanID, provider.Currency, provider.AccessDurationHours = "nmi", "plan", "USD", Field[int]{}
@@ -288,7 +280,6 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 		"provider price": provider,
 		"fixed price":    ApplyPrice{Kind: PriceFixed, Currency: Value(Currency("USD")), ApplyFixedPrice: &fixed},
 		"credit grant":   ApplyProduct{DisplayName: Value("Pack"), CreditGrant: Value(grant)},
-		"limit":          limit,
 	} {
 		raw, err := json.Marshal(doc)
 		require.NoError(t, err, name)

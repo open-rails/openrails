@@ -257,7 +257,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		}
 	}()
 	fxRates := fx.NewRates(logger, fx.NewSource(opts.FXTransport), clock.Now)
-	// Usage holds and rate limits' counts: in Redis, shared by every
+	// Usage holds and rate allowances' counts: in Redis, shared by every
 	// replica, or in this process's memory on one node.
 	var admission *admissionstate.Store
 	if nilRedis(redisClient) {

@@ -137,6 +137,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.UsageRollupWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage rollup worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.AllowanceFoldsWorker{DB: r.DB, Ledger: r.LedgerService}); err != nil {
+		return fmt.Errorf("add allowance folds worker: %w", err)
+	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
 		DB: r.DB, Config: r.Config, Clock: clock,

@@ -2,7 +2,6 @@ package merchantconfig
 
 import (
 	"context"
-	"errors"
 	"math"
 	"slices"
 	"time"
@@ -38,13 +37,15 @@ func GrantedKeys(ctx context.Context, q *gen.Queries, settings func() (Settings,
 			return nil, err
 		}
 		for _, r := range rows {
-			tier, _, err := s.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
-			switch {
-			case errors.Is(err, ErrTierPending):
-			case err != nil:
+			// An assigned tier never hides the one earned.
+			qualifying, err := s.QualifyingTiers(r.AssignedTier, r.EarnedTier, r.TierWaiting)
+			if err != nil {
 				return nil, err
-			case !slices.Contains(tiers[r.CustomerID], tier):
-				tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
+			}
+			for _, tier := range qualifying {
+				if !slices.Contains(tiers[r.CustomerID], tier) {
+					tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
+				}
 			}
 		}
 	}

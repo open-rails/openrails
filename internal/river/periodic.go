@@ -34,6 +34,8 @@ var Periodics = []Periodic{
 	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
 	// The event store's rollups, by ingest window.
 	{Args: UsageRollupArgs{}, Every: UsageRollupInterval},
+	// Closed allowance windows, folded into their customers' grants.
+	{Args: AllowanceFoldsArgs{}, Every: AllowanceFoldsInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.

@@ -131,17 +131,17 @@ func TestConfigurationHistory(t *testing.T) {
 			app, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
-limits:
+allowances:
   daily:
     meter: tokens
-    capacity: "100"
-    unit: usage_units
-    reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    amount: "0"
+    levels: [{entitlement: basic, amount: "100"}]
+    usage_period: {interval: "1 day", anchor: first_use}
     overrun: admit_while_positive
 products:
   basic:
     display_name: Basic
-    entitlements: [daily, ` + basicKeys + `]
+    entitlements: [basic, ` + basicKeys + `]
     prices:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus: ` + plus + `
@@ -167,7 +167,7 @@ products:
 		}
 		require.Equal(t, map[string]int{
 			"product basic create": 1, "product basic key_add": 1, "product plus create": 1, "product plus key_add": 1,
-			"price basic:monthly create": 1, "meter tokens create": 1, "limit daily create": 1,
+			"price basic:monthly create": 1, "meter tokens create": 1, "allowance daily create": 1,
 		}, seen)
 
 		again, err := a.alphaRemote.Catalog().Apply(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
@@ -183,7 +183,7 @@ products:
 		plusChange, basicChange := next.Products["plus"], next.Products["basic"]
 		plusChange.DisplayName = catalog.Value("Plus HD")
 		plusChange.Entitlements = catalog.Value([]string{"hd", "uhd"})
-		basicChange.Entitlements = catalog.Value([]string{"daily"})
+		basicChange.Entitlements = catalog.Value([]string{"basic"})
 		next.Products["plus"], next.Products["basic"] = plusChange, basicChange
 		_, err = a.alphaRemote.Catalog().Apply(t.Context(), next)
 		require.NoError(t, err)

@@ -1,4 +1,4 @@
-// Command gate is an API whose requests count toward usage limits: each
+// Command gate is an API whose requests count toward allowances: each
 // request is admitted in process by an openrails.Gate against its view of
 // where the customer stands, its work runs, and the units it actually used
 // are captured and sent on the gate's next sync. A warm decision makes no
@@ -8,7 +8,7 @@
 // Run it with OPENRAILS_URL, the merchant's API URL, OPENRAILS_MERCHANT_ID,
 // its ID, and OPENRAILS_API_KEY, a merchant API key holding
 // merchant:usage:manage and merchant:usage:read (README.md). ADDR is the
-// listen address (default :8080). The catalog declares the limits
+// listen address (default :8080). The catalog declares the allowances
 // (catalog.yaml).
 package main
 
@@ -58,12 +58,12 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/work", func(w http.ResponseWriter, r *http.Request) { work(w, r, gate) })
-	mux.HandleFunc("GET /v1/limits", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/allowances", func(w http.ResponseWriter, r *http.Request) {
 		customer, ok := caller(w, r)
 		if !ok {
 			return
 		}
-		lines, err := gate.Limits(r.Context(), customer)
+		lines, err := gate.Allowances(r.Context(), customer)
 		if err != nil {
 			http.Error(w, err.Error(), status(err))
 			return

@@ -35,7 +35,7 @@ func TestCredits(t *testing.T) {
 		// A gate's hold on the balance names its currency and moves no money;
 		// the usage that settles takes its place.
 		stream := newStream()
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "balance", Unit: "units", Amount: 600}}})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "balance", Unit: "units", Amount: 600}}})
 		require.Equal(t, "holds[0].unit", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: balanceHold(customer, 600)})
 		balance(t, w.alpha, customer, 1000, 0, 1000)

@@ -68,7 +68,7 @@ func decimalCustomer(t *testing.T, client *openrails.Client, amount int64) billi
 func TestUsageDecimals(t *testing.T) {
 	t.Run("OR-J24-S172/a-quarter-gb-hour-bills-exactly-a-quarter-of-the-unit-price", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
-		applyLimits(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 0.10 USD}}}`))
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 0.10 USD}}}`))
 		customer := decimalCustomer(t, w.alpha, 100_000)
 		at := w.clock.Now()
 		// A numeric string, a JSON number and a quarter: 0.1 + 0.2 + 0.25 is
@@ -98,7 +98,7 @@ func TestUsageDecimals(t *testing.T) {
 
 	t.Run("OR-J24-S173/a-value-with-seven-decimal-places-is-refused-and-one-with-six-is-accepted", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 1 USD}}}`))
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 1 USD}}}`))
 		customer := decimalCustomer(t, w.alpha, 10_000_000)
 		body := fmt.Sprintf(`{"events":[
 {"id":"seven","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":"0.0000001"}},
@@ -123,7 +123,7 @@ func TestUsageDecimals(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		// 1.5 GB-hours at 7 micros is 10.5, rounded once on the period's
 		// total: each event's share telescopes to it.
-		applyLimits(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 0.000007 USD}}}`))
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 0.000007 USD}}}`))
 		aggregated, _ := fundedCustomer(t, w)
 		individual, _ := fundedCustomer(t, w)
 		at := w.clock.Now()
@@ -153,7 +153,7 @@ func TestUsageDecimals(t *testing.T) {
 		w := newWorld(t)
 		// Half a GB-hour free, then $1 up to 1.5 billable GB-hours and $0.50
 		// past them.
-		applyLimits(t, w.alpha, storageDocument(`{meter: storage, included: '0.5', pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, included: '0.5', pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
 		customer := decimalCustomer(t, w.alpha, 5_000_000)
 		for i, step := range []struct {
 			gbHours string
@@ -171,17 +171,17 @@ func TestUsageDecimals(t *testing.T) {
 
 	t.Run("OR-J24-S176/a-fractional-capacity-and-the-gates-cost-of-a-decimal-estimate-decide-as-declared", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, `schema_version: 1
+		applyAllowances(t, a.alpha, `schema_version: 1
 meters:
   gpu: {event_type: render, value_property: hours, aggregation: sum}
-limits:
+allowances:
   gpu-day:
-    capacity: '2.5'
     meter: gpu
-    unit: hours
-    reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    amount: "0"
+    levels: [{entitlement: plan, amount: "2.5"}]
+    usage_period: {interval: "1 day", anchor: first_use}
 products:
-  plan: {display_name: Plan, entitlements: [gpu-day]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -191,7 +191,7 @@ products:
 		// would name either.
 		customer := func(funds int64) billing.CustomerID {
 			c := billing.CustomerID(uuid.New())
-			grantLimitProduct(t, a.alpha, c, "plan", 48)
+			grantAllowanceProduct(t, a.alpha, c, "plan", 48)
 			fund(t, a.alpha, c, "funds", funds)
 			return c
 		}
@@ -211,7 +211,7 @@ products:
 		// 1.5 of 2.5 hours used: 1.25 more does not fit the day, 1.0 does.
 		counted := customer(10_000_000)
 		require.NoError(t, gateAdmit(t, g, render(counted, "first", "1.5")).Capture(t.Context(), nil))
-		refuse(render(counted, "too-long", "1.25"), billing.DenyLimitReached)
+		refuse(render(counted, "too-long", "1.25"), billing.DenyAllowanceExhausted)
 		require.NoError(t, gateAdmit(t, g, render(counted, "to-the-hour", "1.0")).Capture(t.Context(), nil))
 
 		// $0.30 buys 0.75 hours at $0.40: 0.8 costs $0.32.
@@ -220,10 +220,10 @@ products:
 		require.NoError(t, gateAdmit(t, g, render(priced, "exactly", "0.75")).Capture(t.Context(), nil))
 		gateFlush(t, g)
 
-		day := customerLimit(t, a.alpha, counted, "gpu-day")
+		day := customerAllowance(t, a.alpha, counted, "gpu-day")
 		require.EqualValues(t, 2_500_000, day.Capacity)
 		require.EqualValues(t, 2_500_000, day.Used)
-		require.EqualValues(t, 750_000, customerLimit(t, a.alpha, priced, "gpu-day").Used)
+		require.EqualValues(t, 750_000, customerAllowance(t, a.alpha, priced, "gpu-day").Used)
 		balance(t, a.alpha, counted, 9_000_000, 1_000_000, 10_000_000)
 		balance(t, a.alpha, priced, 0, 300_000, 300_000)
 	})
@@ -231,17 +231,16 @@ products:
 	t.Run("OR-J24-S177/one-value-bound-refuses-above-it-and-accepts-it-on-every-path", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		const bound = "9007199254.740992" // 2^53 micro-units
-		applyLimits(t, a.alpha, `schema_version: 1
+		applyAllowances(t, a.alpha, `schema_version: 1
 meters:
   upload: {event_type: upload, value_property: mb, aggregation: sum}
-limits:
+allowances:
   uploads:
-    capacity: '9007199254.740992'
     meter: upload
-    unit: mb
-    reset: {kind: lifetime}
+    amount: "0"
+    levels: [{entitlement: plan, amount: "9007199254.740992"}]
 products:
-  plan: {display_name: Plan, entitlements: [uploads]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -250,7 +249,7 @@ products:
 		// Each path on a customer of its own, the lifetime allowance whole.
 		customer := func() billing.CustomerID {
 			c := billing.CustomerID(uuid.New())
-			grantLimitProduct(t, a.alpha, c, "plan", 48)
+			grantAllowanceProduct(t, a.alpha, c, "plan", 48)
 			fund(t, a.alpha, c, "funds", 10_000_000_000)
 			return c
 		}
@@ -262,7 +261,7 @@ products:
 			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", Strict: strict,
 				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
 		}
-		used := func(c billing.CustomerID) int64 { return customerLimit(t, a.alpha, c, "uploads").Used }
+		used := func(c billing.CustomerID) int64 { return customerAllowance(t, a.alpha, c, "uploads").Used }
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 
 		// A gate's estimate.
@@ -290,7 +289,7 @@ products:
 		require.EqualValues(t, 1, storeCount(t, a.world, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'capture-above' AND outcome = 'refused'"))
 		require.EqualValues(t, int64(1)<<53, used(captured))
 
-		// The events route, rating and the limit alike.
+		// The events route, rating and the allowance alike.
 		sent := customer()
 		out := createEvents(t, a.alpha, upload(sent, "above", "9007199254.740993"), upload(sent, "past-any-int64", "9223372036854775808"), upload(sent, "at", bound))
 		require.Len(t, out.Refused, 2)
@@ -299,7 +298,7 @@ products:
 			require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
 			require.Equal(t, fmt.Sprintf("events[%d].properties.mb", i), *refused.Error.Param)
 		}
-		uploads := customerLimit(t, a.alpha, sent, "uploads")
+		uploads := customerAllowance(t, a.alpha, sent, "uploads")
 		require.EqualValues(t, int64(1)<<53, uploads.Used)
 		require.EqualValues(t, 0, uploads.Remaining)
 		// 9,007,199,254.740992 MB at a micro each rounds half up once.
@@ -308,7 +307,7 @@ products:
 
 	t.Run("OR-J24-S199/a-period-total-past-int64-raises-its-incident-on-a-grants-lapse-and-other-customers-still-expire-and-post", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, uploadDocument)
+		applyAllowances(t, w.alpha, uploadDocument)
 		lapse := w.clock.Now().Add(time.Hour)
 		grant := func(c billing.CustomerID) billing.WalletGrantID {
 			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
@@ -334,7 +333,7 @@ products:
 	})
 	t.Run("OR-J24-S209/an-overflowed-account-due-for-usage-billing-raises-its-incident-and-the-pass-bills-the-others", func(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)
-		applyLimits(t, a.alpha, uploadDocument)
+		applyAllowances(t, a.alpha, uploadDocument)
 		overflowed := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, overflowed, "funds", 1000)
 		require.Empty(t, createEvents(t, a.alpha, overflowingUploads(overflowed)...).Refused)

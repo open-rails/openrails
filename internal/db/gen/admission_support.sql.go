@@ -19,6 +19,7 @@ FROM (
     UNION ALL SELECT l.unit FROM billing.wallet_grants l WHERE l.merchant_id = $1::uuid
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = $1::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.credit_grant IS NOT NULL
+    UNION ALL SELECT a.currency FROM billing.catalog_allowances a WHERE a.merchant_id = $1::uuid
 ) u
 WHERE u.code IS NOT NULL AND u.code <> ALL($2::text[])
 ORDER BY 1
@@ -31,9 +32,9 @@ type ListMerchantUnitsInUseParams struct {
 
 // Admission-plane support: hierarchical budget-scope policies. Budget
 // accounting lives in the Redis spendgate.
-// The merchant's own units something counts: a balance or a grant, a price, a
-// product's credit or a rate card. Every code outside the registry is a
-// unit. A settings change may not remove or rescale one.
+// The merchant's own units something counts: a balance or a grant, a price,
+// a product's credit, a rate card or a credit allowance. Every code outside
+// the registry is a unit. A settings change may not remove or rescale one.
 func (q *Queries) ListMerchantUnitsInUse(ctx context.Context, arg ListMerchantUnitsInUseParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listMerchantUnitsInUse, arg.MerchantID, arg.Registry)
 	if err != nil {

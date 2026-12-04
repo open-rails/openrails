@@ -93,8 +93,8 @@ type ClickHouseConfig struct {
 	// EventsKeptDays is how long raw usage events are kept after ingestion
 	// (7 by default, 3 at least): what reads by invoker reach back to, how
 	// long an event sent again counts once, and how long a gate's resend is
-	// accepted (a day less). The rollups that meter, limit, price and chart
-	// usage are kept regardless.
+	// accepted (a day less). The rollups that meter, allowance, price and
+	// chart usage are kept regardless.
 	EventsKeptDays int `yaml:"-"`
 }
 

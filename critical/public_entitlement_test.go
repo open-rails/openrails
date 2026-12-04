@@ -372,8 +372,8 @@ func TestPublicEntitlements(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrInvalid)
 	})
 	t.Run("OR-J27-S23/checks-answer-keys-granted-every-customer-and-a-trust-tier", func(t *testing.T) {
-		w := newWorld(t)
-		applyLimits(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: ['site:priority']}\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
+		w := newWorld(t, goldTrust)
+		applyAllowances(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: ['site:priority']}\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
 		customer := billing.CustomerID(uuid.New())
 		keys := []string{"site:plus", "site:priority", "site:read"}
 		check := func(validity bool) *billing.EntitlementCheck {
@@ -400,7 +400,7 @@ func TestPublicEntitlements(t *testing.T) {
 		// Its trust tier's keys, then a product's beside them.
 		setCustomerTier(t, w, customer, "USD", "gold")
 		require.True(t, check(false).Entitlements["site:priority"])
-		grantLimitProduct(t, w.alpha, customer, "plus", 24)
+		grantAllowanceProduct(t, w.alpha, customer, "plus", 24)
 		require.Equal(t, map[string]bool{"site:plus": true, "site:priority": true, "site:read": true}, check(true).Entitlements)
 		require.Equal(t, keys, held(), "in byte order")
 		page, err := invoke[*billing.ListPage[billing.CustomerEntitlement]](t.Context(), w.alpha, "ListEntitlements", billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})

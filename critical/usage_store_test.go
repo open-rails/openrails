@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -300,9 +298,8 @@ func meteredPolicy(w *world) {
 // storeCounts are what counts alpha's usage: its raw copies as stored (with
 // merges held, holdMerges, a second copy of an event shows), its raw events
 // FINAL (one row an event), history's requests as billing reads them, and
-// what syncs took of the compute quota (computeQuota) in PostgreSQL, in whole
-// units.
-// Refused items count in none.
+// what syncs took of the compute quota (computeQuota), each event once, in
+// whole units. Refused items count in none.
 func storeCounts(t *testing.T, w *world) [4]uint64 {
 	t.Helper()
 	read := readUsage(t, w, w.alpha.MerchantID())
@@ -343,8 +340,8 @@ func TestUsageStore(t *testing.T) {
 
 		// Another stream's views of its customer and of another answer at once.
 		views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer), computeView(other)}})
-		require.NotNil(t, views.LimitSets[0])
-		require.NotNil(t, views.LimitSets[1])
+		require.NotNil(t, views.AllowanceSets[0])
+		require.NotNil(t, views.AllowanceSets[1])
 		require.Len(t, views.Views, 2)
 
 		// The gate resends what it never heard settle: it answers settled and
@@ -716,78 +713,51 @@ func TestUsageStore(t *testing.T) {
 		same(t, []meteredLine{{meter: "compute", quantity: catalog.Unit, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
-	t.Run("OR-J24-S51/every-limit-kind-takes-synced-usage-in-the-window-it-was-admitted-in", func(t *testing.T) {
+	t.Run("OR-J24-S51/every-allowance-kind-takes-synced-usage-in-the-window-it-was-admitted-in", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, `schema_version: 1
+		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-fixed: {event_type: work, value_property: units, aggregation: sum}
   work-session: {event_type: work, value_property: units, aggregation: sum}
   work-period: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
-limits:
-  fixed:
-    capacity: '100'
-    meter: work-fixed
-    unit: units
-    reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
-  session:
-    capacity: '100'
-    meter: work-session
-    unit: units
-    reset: {kind: session, window_seconds: 3600}
-  rolling:
-    capacity: '100'
-    meter: work
-    unit: units
-    reset: {kind: rolling, window_seconds: 600}
-  rate:
-    capacity: '600'
-    meter: work
-    unit: units
-    reset: {kind: rate, window_seconds: 600}
-  period:
-    capacity: '100'
-    meter: work-period
-    unit: units
-    reset: {kind: billing_period}
-  ever:
-    capacity: '100'
-    meter: work-ever
-    unit: units
-    reset: {kind: lifetime}
+allowances:
+  fixed: {meter: work-fixed, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  session: {meter: work-session, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "60 minutes", anchor: first_use}}
+  rolling: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "10 minutes", kind: rolling}}
+  rate: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "600"}], usage_period: {interval: "10 minutes", kind: rate}}
+  period: {meter: work-period, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: billing_period}}
+  ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "100"}]}
 products:
-  plan: {display_name: Plan, entitlements: [fixed, session, rolling, rate, period, ever]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `)
 		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, customer, "plan", 24*90)
+		grantAllowanceProduct(t, w.alpha, customer, "plan", 24*90)
 		stream := newStream()
 		admitted := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, workReport(customer, "first", 10))
 		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
-			require.EqualValues(t, 10*catalog.Unit, customerLimit(t, w.alpha, customer, key).Used, key)
+			require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, w.alpha, customer, key).Used, key)
 		}
-		// The metered entitlements took it from balances in PostgreSQL; the
-		// rate limits counted it in Redis, and the store keeps no units of it.
-		stored := storedBalances(t, w, customer)
-		require.ElementsMatch(t, []string{"work-fixed", "work-session", "work-period", "work-ever"}, slices.Collect(maps.Keys(stored)))
-		for meter, b := range stored {
-			require.EqualValues(t, 90, b.Balance, meter)
-		}
-		require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).Units)
-		// The rate limit drains at its capacity per window: 600 in 600 s.
+		// The metered entitlements read it from the store's windows, one line
+		// each, and PostgreSQL stores nothing of it; the rate allowances
+		// counted it in Redis.
+		require.Empty(t, storedBalances(t, w, customer))
+		require.EqualValues(t, 40, readUsage(t, w, w.alpha.MerchantID()).Units)
+		// The rate allowance drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "rate").Used)
-		require.EqualValues(t, 10*catalog.Unit, customerLimit(t, w.alpha, customer, "rolling").Used)
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "rate").Used)
+		require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, w.alpha, customer, "rolling").Used)
 		// Past the fixed window's end, an item admitted before it is taken in
 		// the window it was admitted in, not from the next one's refill.
 		w.clock.Advance(time.Hour)
 		before := workReport(customer, "admitted-before-the-reset", 5)
 		before.AdmittedAt = &admitted
 		settleUsage(t, w.alpha, stream, before)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "fixed").Used, "the new window")
-		require.EqualValues(t, 15*catalog.Unit, customerLimit(t, w.alpha, customer, "ever").Used)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "fixed").Used, "the new window")
+		require.EqualValues(t, 15*catalog.Unit, customerAllowance(t, w.alpha, customer, "ever").Used)
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
 	})
 
 	t.Run("OR-J24-S52/a-database-starts-without-its-store-and-its-usage-waits-for-the-store-to-post-once", func(t *testing.T) {
@@ -1003,10 +973,10 @@ products:
 		// window the job passes over.
 		mid := source.alpha.MerchantID()
 		billed := readUsage(t, source, mid)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, billed, "the quota's usage left no limit units in the store")
-		quota := customerLimit(t, source.alpha, customer, "compute-quota")
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit, Units: 3 * catalog.Unit}, billed, "the quota's usage is its limit units in the store")
+		quota := customerAllowance(t, source.alpha, customer, "compute-quota")
 		require.EqualValues(t, 3*catalog.Unit, quota.Used)
-		same(t, quota, customerLimit(t, client, customer, "compute-quota"), "the quota's balance moved with the book")
+		same(t, quota, customerAllowance(t, client, customer, "compute-quota"), "the quota's balance moved with the book")
 		require.Equal(t, billed, readUsage(t, target, mid))
 		rollUp(t, target)
 		require.Equal(t, billed, readUsage(t, target, mid), "after the destination's rollup job")

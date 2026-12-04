@@ -36,7 +36,7 @@ import (
 
 // party is the real objects one merchant or one customer owns, by kind: the
 // name of the billing id type that names one ("InvoiceID"), or a name its
-// owner chose ("meter", "limit", "reference", ...).
+// owner chose ("meter", "allowance", "reference", ...).
 type party map[string][]string
 
 func (p party) add(kind string, values ...string) {
@@ -57,7 +57,7 @@ var collectionKinds = map[string]string{
 	"wallet-grants": "WalletGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
-	"agreements": "MandateID", "meters": "meter", "limits": "limit", "custodians": "custodian", "running-charges": "reference",
+	"agreements": "MandateID", "meters": "meter", "allowances": "allowance", "custodians": "custodian", "running-charges": "reference",
 }
 
 // filterKinds are the query parameters that take a name, not a typed id.
@@ -487,7 +487,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	_, err = a.alpha.Checkouts().Create(ctx, "isolation-open", billing.CreateCheckoutSessionParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
 	require.NoError(t, err)
 
-	applyLimits(t, a.alpha, votesCatalog)
+	applyAllowances(t, a.alpha, votesCatalog)
 	usageMeter(t, a.alpha, 100)
 	fund(t, a.alpha, alice, "isolation-funds", 1_000_000)
 	grants := listIDs(t, a, owner, "/v1/admin/wallet-grants?customer_id="+alice.String())
@@ -498,7 +498,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("UsageStreamID", stream.String())
 	p.add("ConsumptionID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
 	p.add("meter", "translation-votes", "compute")
-	p.add("limit", "votes-free")
+	p.add("allowance", "votes")
 	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: "USD", RatePerHour: 3600})
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")
@@ -566,7 +566,7 @@ func TestIsolationSweeps(t *testing.T) {
 		before := stableSnapshot(t, read)
 		// Customers, streams and the names a merchant gives its objects are
 		// the host's: beta may know them too.
-		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "UsageStreamID", "meter", "limit", "custodian", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
+		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "UsageStreamID", "meter", "allowance", "custodian", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
 		s.run(t)
 		s.unchanged(before, read())
 		s.report(t)
@@ -631,7 +631,7 @@ func TestIsolationSweeps(t *testing.T) {
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			applyLimits(t, client, votesCatalog)
+			applyAllowances(t, client, votesCatalog)
 			usageMeter(t, client, 100)
 			hostProduct(t, client, "isolation-pass")
 		}
@@ -642,7 +642,7 @@ func TestIsolationSweeps(t *testing.T) {
 		vote(t, w.alpha, customer, "alpha-vote")
 		_, err := w.alpha.Customers().Update(ctx, customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "gold"}}})
 		require.NoError(t, err)
-		_, err = w.alpha.Access().Grant(ctx, "alpha-pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: limitProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		_, err = w.alpha.Access().Grant(ctx, "alpha-pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		// A gate at alpha holds two units of the customer's balance there.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
@@ -650,18 +650,18 @@ func TestIsolationSweeps(t *testing.T) {
 		t.Cleanup(func() { _ = held.Release(context.Background()) })
 		gateFlush(t, g)
 		deadline := time.Now().Add(15 * time.Second)
-		for customerLimit(t, w.alpha, customer, catalog.BalanceLimit).Held != 200 {
+		for customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held != 200 {
 			require.True(t, time.Now().Before(deadline), "alpha's balance line shows the gate's hold")
 			time.Sleep(200 * time.Millisecond)
 		}
 
-		// Balances, the balance's limit line and its holds.
+		// Balances, the balance's allowance line and its holds.
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		balance(t, w.beta, customer, 4300, 700, 5000)
-		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
-			customerLimit(t, w.alpha, customer, catalog.BalanceLimit))
-		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
-			customerLimit(t, w.beta, customer, catalog.BalanceLimit), "alpha's hold is not beta's")
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
+			customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance))
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
+			customerAllowance(t, w.beta, customer, catalog.BalanceAllowance), "alpha's hold is not beta's")
 		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
 		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Used)
 		require.EqualValues(t, 0, voteLine(t, w.beta, customer).Used)

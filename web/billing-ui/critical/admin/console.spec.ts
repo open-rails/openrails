@@ -1702,20 +1702,19 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   await expect(page.getByRole("button", { name: "Add price" })).toHaveCount(0)
 })
 
-test("console-limit-edit-keeps-rollover", async ({ page }) => {
+test("console-allowance-edit-keeps-rollover", async ({ page }) => {
   await open(page, "/catalog/metering")
-  const limits = page.locator("section", {
-    has: page.getByRole("heading", { name: "Usage limits" }),
+  const allowances = page.locator("section", {
+    has: page.getByRole("heading", { name: "Allowances" }),
   })
-  await expect(limits).toContainText("rolls over to 30")
-  await limits.getByRole("button", { name: "Edit" }).click()
-  await expect(limits.locator("select").first()).toHaveValue("ai-requests")
-  await expect(limits.getByLabel("Unspent refills roll over")).toBeChecked()
-  await expect(limits.getByLabel("Most it holds")).toHaveValue("30")
-  await limits.getByLabel("Capacity").fill("12")
-  await limits.getByRole("button", { name: "Save limit" }).click()
-  await expect(limits.getByRole("button", { name: "Save limit" })).toHaveCount(0)
-  await expect(limits).toContainText("12 ai_requests · week · rolls over to 30")
+  await expect(allowances).toContainText("rolls over up to 20")
+  await allowances.getByRole("button", { name: "Edit" }).click()
+  await expect(allowances.getByLabel("Meter", { exact: true })).toHaveValue("ai-requests")
+  await expect(allowances.getByLabel("Carries over at most")).toHaveValue("20")
+  await allowances.getByLabel("Amount", { exact: true }).fill("12")
+  await allowances.getByRole("button", { name: "Save allowance" }).click()
+  await expect(allowances.getByRole("button", { name: "Save allowance" })).toHaveCount(0)
+  await expect(allowances).toContainText("12 · 1 week · rolls over up to 20 · ai-requests")
 })
 
 test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry-a-failed-one", async ({

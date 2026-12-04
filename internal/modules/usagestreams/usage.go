@@ -8,14 +8,14 @@ import (
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
 // UsageReader is every read of what usage used that a view makes beyond
-// the limits it reads: the customer's money standing (with its pending
+// the allowances it reads: the customer's money standing (with its pending
 // usage) and what other streams hold of it. Views read nothing of usage
-// but through it and limits.Customer.
+// but through it and allowances.Customer.
 type UsageReader interface {
 	// Capacity is the customer's money in a currency: its balance, pending
 	// usage and running-charge accrual.
@@ -28,8 +28,8 @@ type UsageReader interface {
 // storeUsage answers a sync's views in batches: every viewed customer's
 // money is read at once (prefetch, PostgreSQL alone), other streams' holds
 // on it at once (readHolds, the admission store), and their allowance
-// balances at once on the first limit read (PostgreSQL, in the views'
-// snapshot).
+// grants at once on the first allowance read (PostgreSQL, in the views'
+// snapshot, then the event store's usage the grants have not folded).
 type storeUsage struct {
 	v      *viewing
 	caps   map[viewKey]ledger.AdmissionCapacity
@@ -38,7 +38,8 @@ type storeUsage struct {
 	// are what it answered of each viewed customer.
 	admission *admissionstate.Store
 	reads     map[uuid.UUID]admissionstate.Read
-	balances  map[uuid.UUID]map[string]limits.Stored
+	balances  map[uuid.UUID]map[string]allowances.Stored
+	uses      map[uuid.UUID]map[string][]allowances.Use
 }
 
 // prefetch reads the money of every customer and currency the views name in
@@ -112,20 +113,21 @@ func (u *storeUsage) readHolds(ctx context.Context, keys []viewKey) {
 }
 
 func (u *storeUsage) BalanceHeld(customer uuid.UUID, currency string) int64 {
-	return u.reads[customer].Held[admissionstate.HoldKey{Limit: catalog.BalanceLimit, Unit: currency}]
+	return u.reads[customer].Held[admissionstate.HoldKey{Allowance: catalog.BalanceAllowance, Unit: currency}]
 }
 
 // holds are what other live streams hold of each of a viewed customer's
-// limits; none when the admission store did not answer.
+// allowances; none when the admission store did not answer.
 func (u *storeUsage) holds(customer uuid.UUID) map[string]int64 {
-	return limits.HoldsByLimit(u.reads[customer])
+	return allowances.HoldsByAllowance(u.reads[customer])
 }
 
-// allowances are a viewed customer's stored allowance balances: every
-// viewed customer's, read at once.
-func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[string]limits.Stored, error) {
+// allowances are a viewed customer's stored allowance grants and the event
+// store's usage they have not folded: every viewed customer's, read at once
+// (PostgreSQL in the views' snapshot, then the event store).
+func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[string]allowances.Stored, map[string][]allowances.Use, error) {
 	if u.balances != nil {
-		return u.balances[customer], nil
+		return u.balances[customer], u.uses[customer], nil
 	}
 	r := u.v.run
 	var ids []uuid.UUID
@@ -137,10 +139,18 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 	if !slices.Contains(ids, customer) {
 		ids = append(ids, customer)
 	}
-	balances, err := limits.LoadBalances(ctx, u.v.q, r.merchant, ids)
+	balances, err := allowances.LoadBalances(ctx, u.v.q, r.merchant, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	u.balances = balances
-	return balances[customer], nil
+	var store allowances.UsageStore
+	if s := r.DB.EventStore(); s != nil {
+		store = s
+	}
+	uses, err := allowances.LoadUses(ctx, store, balances, ids, allowances.BalancedKeys(u.v.defs), r.now)
+	if err != nil {
+		return nil, nil, err
+	}
+	u.balances, u.uses = balances, uses
+	return balances[customer], uses[customer], nil
 }

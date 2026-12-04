@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -273,11 +273,11 @@ func LocalDays(zone *time.Location, from, to time.Time) (time.Time, time.Time) {
 // CurrencyConverter converts minor units from one currency to another.
 type CurrencyConverter func(ctx context.Context, from, to string, amount int64) (int64, error)
 
-// RatedSpend prices a customer's usage for its rated-spend limits: what its
+// RatedSpend prices a customer's usage for its rated-spend allowances: what its
 // charges that occurred in each span between consecutive edges cost, each
-// currency converted into the limit's by convert. A merchant's unit is
+// currency converted into the allowance's by convert. A merchant's unit is
 // never rated spend.
-func (s *Service) RatedSpend(customer uuid.UUID, convert CurrencyConverter) limits.SpendFunc {
+func (s *Service) RatedSpend(customer uuid.UUID, convert CurrencyConverter) allowances.SpendFunc {
 	return func(ctx context.Context, unit string, edges []time.Time) ([]int64, error) {
 		spent, err := s.spendSpans(ctx, billing.CustomerID(customer), edges)
 		if err != nil {

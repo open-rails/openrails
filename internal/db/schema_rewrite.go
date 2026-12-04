@@ -132,6 +132,8 @@ func (t schemaTx) Commit(ctx context.Context) error {
 		return err
 	}
 	if err := t.Tx.Commit(ctx); err != nil {
+		// An ambiguous failure may have committed: undoing then is lenient.
+		t.work.discard(context.WithoutCancel(ctx))
 		return err
 	}
 	t.work.release()
@@ -142,7 +144,7 @@ func (t schemaTx) Commit(ctx context.Context) error {
 // Rollback drops the commit work with the transaction or savepoint.
 func (t schemaTx) Rollback(ctx context.Context) error {
 	err := t.Tx.Rollback(ctx)
-	t.work.discard()
+	t.work.discard(context.WithoutCancel(ctx))
 	return err
 }
 

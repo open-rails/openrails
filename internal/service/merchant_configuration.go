@@ -154,6 +154,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
+		if err := s.refuseLevelTierRemoval(ctx, mid, settings); err != nil {
+			return nil, err
+		}
 		if usage := settings.Config.UsageBilling; usage != nil {
 			for _, cur := range usage.Currencies {
 				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -222,6 +225,18 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		return s.configurationState(ctx, mid, set)
 	}
+}
+
+// refuseLevelTierRemoval refuses settings that no longer declare a trust
+// tier an allowance's level names.
+func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
+	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), settings.TierOrder)
+		if err != nil || why == "" {
+			return err
+		}
+		return apperr.Invalidf("%s", why).WithParam("settings.trust_tiers")
+	})
 }
 
 // putUnitChange writes settings that remove or rescale units under the
