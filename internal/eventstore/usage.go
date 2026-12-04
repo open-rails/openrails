@@ -3,6 +3,7 @@ package eventstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,39 +128,46 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 
 // StoredSince are those of the events the store took at or after since: a
 // sync's earlier attempt that reached the store before its commit failed.
-// since is when the stream last advanced; a copy is only ever looked for
-// that far back, so the read stays on recent rows.
+// since is the earliest such an attempt could have been, so the read stays
+// on recent rows. The events are asked for storedChunk at a time, so no
+// query outgrows ClickHouse's max_query_size.
 func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]bool, error) {
 	out := map[uuid.UUID]bool{}
-	if len(events) == 0 {
-		return out, nil
-	}
 	mid, err := s.merchant(ctx)
-	if err != nil {
-		return nil, err
+	if err != nil || len(events) == 0 {
+		return out, err
 	}
-	customers, ids := map[uuid.UUID]bool{}, make([]string, 0, len(events))
-	for _, e := range events {
-		customers[uuid.UUID(e.CustomerID)] = true
-		ids = append(ids, "'"+e.EventID.String()+"'")
-	}
-	who := make([]string, 0, len(customers))
-	for c := range customers {
-		who = append(who, uuidLiteral(c))
-	}
-	sql := fmt.Sprintf(`SELECT DISTINCT event_id FROM {database}.usage_events
-WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)`,
-		mid, strings.Join(who, ", "), timeLiteral(since), strings.Join(ids, ", "))
-	err = s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return err
+	for chunk := range slices.Chunk(events, storedChunk) {
+		customers, ids := map[uuid.UUID]bool{}, make([]string, 0, len(chunk))
+		for _, e := range chunk {
+			customers[uuid.UUID(e.CustomerID)] = true
+			ids = append(ids, "'"+e.EventID.String()+"'")
 		}
-		out[id] = true
-		return nil
-	})
-	return out, err
+		who := make([]string, 0, len(customers))
+		for c := range customers {
+			who = append(who, uuidLiteral(c))
+		}
+		sql := fmt.Sprintf(`SELECT DISTINCT event_id FROM {database}.usage_events
+WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)`,
+			mid, strings.Join(who, ", "), timeLiteral(since), strings.Join(ids, ", "))
+		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out[id] = true
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
+
+// storedChunk bounds the events one StoredSince query names: each adds an
+// event id and at most a customer id, about 90 bytes of query.
+const storedChunk = 1500
 
 // Ping checks the connection for a caller without changing shared health.
 func (s *Store) Ping(ctx context.Context) error {
