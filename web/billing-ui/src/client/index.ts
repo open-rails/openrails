@@ -44,7 +44,6 @@ export type {
   CheckoutPreview,
   CheckoutSession,
   CardSummary,
-  Cart,
   Currency,
   CurrencyScales,
   CustomerConfig,

@@ -387,7 +387,7 @@ const checkoutRows = `(
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
 		ip_country, language, attribution_source, attribution_medium, attribution_campaign,
 		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
-	FROM billing.checkout_sessions
+	FROM billing.checkout_sessions WHERE status <> 'draft'
 ) o`
 
 // checkoutOf selects the checkout a payment is reported under: the session it

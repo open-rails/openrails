@@ -79,7 +79,7 @@ The browser never reads the catalog: your server reads the products it sells
   `CheckoutPayment`, `InvoicePayment` and `EmbeddedPayment` take it.
 - A `customer_amount` price takes the buyer's `amount`: parse it with
   `decimalToAmount(text, currency.decimals)` and check the price's bounds with
-  `BigInt`. `<Cart>` starts checkout for the customer's cart and can hand the session to a host through `onCheckout`.
+  `BigInt`. `<Cart>` shows the customer's draft checkout session, their cart, and freezes it into the checkout it pays or hands to a host through `onCheckout`; hosts fill it with `client.setDraftLine`.
 
 The form's fields, autofill and exact money rules: [payment form
 contract](docs/payment-form-contract.md).

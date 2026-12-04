@@ -23,7 +23,6 @@ import (
 // in pg_catalog is archived automatically.
 var excludedTables = map[string]string{
 	"book_identity":       "the deployment's database and event store identity",
-	"carts":               "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"dashboard_configs":   "presentation",
 	"destructive_actions": "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"eventlog_events":     "retained deployment facts; readers resynchronize at the destination",
@@ -485,6 +484,10 @@ func exportWhere(table string, id billing.MerchantID, now time.Time) string {
 	// Consumptions that still count, or replay.
 	case "consumptions":
 		return "t.merchant_id = " + midLit + " AND (t.window_ends_at IS NULL OR t.window_ends_at > " + nowLit + ")"
+	// A draft is the customer's cart, not billing history: priced live, it
+	// holds no money and the customer fills it again at the destination.
+	case "checkout_sessions":
+		return "t.merchant_id = " + midLit + " AND t.status <> 'draft'"
 	default:
 		return "t.merchant_id = " + midLit
 	}

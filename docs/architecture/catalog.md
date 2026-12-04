@@ -215,7 +215,7 @@ Journeys:
   gets 409, switching works both ways, a catalog grown past a document's caps
   still applies its file, and a document granting a key it replaces is
   refused.
-- OR-J08-S01, OR-J08-S03: carts price from the catalog, refuse an archived price.
+- OR-J08-S01, OR-J08-S03, OR-J08-S108: drafts and previews price from the catalog and refuse an archived price; a frozen checkout keeps its price.
 - OR-J38-S01, S02, S04, S05, S33, S34, S42: provider-price mapping, retired
   Stripe prices, read-only pulls, Map needing catalog manage, NMI currencies.
 - OR-J15-S08, OR-J15-S12, OR-J29-S05, OR-J01-S05, OR-J01-S07, OR-J04-S02.

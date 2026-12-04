@@ -65,6 +65,7 @@ const (
 	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
 	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
 	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
+	CodeCheckoutSessionNotDraft     ErrorCode = "checkout_session_not_draft"
 	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
 	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
@@ -421,8 +422,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
 	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid or void."},
 	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
-	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired."},
-	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or its payment is processing."},
+	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired, or a draft, which is paid once frozen."},
+	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or a draft (deleted, not expired), or its payment is processing."},
+	{CodeCheckoutSessionNotDraft, 409, invalid, "The checkout session is no longer a draft: it froze when its customer started to pay."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},

@@ -2,14 +2,18 @@
 
 A checkout session freezes a purchase for one customer. It holds the lines, quantities, prices, currency and total for 24 hours. A merchant can issue a separate invoice for a bill it wants the customer to pay. Checkout settlement issues a numbered, paid invoice.
 
+## The draft
+
+A customer's cart is their draft checkout session: one per customer of a merchant, so every site of the merchant shares it. `PUT /v1/me/checkout-sessions/draft/lines/{price_id}` adds, changes or (quantity 0) removes a line and starts the draft when there is none; `GET /v1/me/checkout-sessions/draft` reads it and `DELETE` deletes it. Its lines are priced on every read, each refused line saying why, and it reserves, claims and charges nothing. It is read by its id too, but lists page purchases only and a draft takes no payment. Each change moves its `revision`. Creating a checkout session with its `draft_id` and the `expected_revision` the customer read freezes it under the draft's lock: a draft changed since, say on another device, is refused with `revision_mismatch`, so only what the customer saw freezes. The session keeps its id and opens with the terms its lines are priced at (refused with `total_changed` when they differ from `expected_total`), and its 24 hours start then. A frozen session's terms no longer change; the customer's next edit starts a new draft, a retry with the freeze's `Idempotency-Key` answers it, and any other freeze is refused with `checkout_session_not_draft`. A zero total, or one in the merchant's own unit (which needs an `Idempotency-Key`), completes as it freezes. A draft is deleted 30 days after its last change.
+
 ## Purchase lifecycle
 
-1. The customer or merchant previews the lines. Preview reports prices, available payment options and line refusals. Creating a session freezes the accepted terms; it takes no lock and refuses only a unique line the customer already owns. Another open session or bill never refuses it. A customer can also create a session from their cart or submit a payment when creating it with an idempotency key.
+1. The customer or merchant previews the lines. Preview reports prices, available payment options and line refusals. Creating a session freezes the accepted terms; it takes no lock but a draft's own and refuses only a unique line the customer already owns. Another open session or bill never refuses it. A customer can also freeze their draft or submit a payment when creating it with an idempotency key.
 2. A payment request names the expected total and an idempotency key. When the charge is admitted, OpenRails records a collection, the provider operation that pays exactly one checkout session or invoice. One live collection can hold each document. Admission is where [ownership](#ownership) is enforced.
 3. The provider result, callback or verified wallet transfer resolves the collection. For a successful checkout, one transaction creates the invoice from the frozen lines, records payment, and provisions the purchased access, subscription or credit lot. It records both `invoice.paid` and `checkout.session.completed`. A zero-total or balance-funded purchase uses the same invoice settlement.
 4. A decline retains the collection and returns the open session to its payment form. It lets the customer or merchant recover the result of the original payment request: read `…/collection` with the original payment key.
 
-The session status is `open`, `complete` or `expired`. Its payment state tracks whether the customer needs to choose a method, complete an action or wait for a provider. Confirm reads the provider or schedules its next verification of the current collection.
+The session status is `draft`, `open`, `complete` or `expired`. Its payment state tracks whether the customer needs to choose a method, complete an action or wait for a provider. Confirm reads the provider or schedules its next verification of the current collection.
 
 ## Ownership
 

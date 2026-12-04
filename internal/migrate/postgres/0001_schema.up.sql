@@ -1468,9 +1468,11 @@ CREATE TABLE billing.checkout_sessions (
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
     origin text NOT NULL CHECK (origin IN ('customer', 'merchant')),
-    status text NOT NULL CHECK (status IN ('open', 'complete', 'expired')),
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    total bigint NOT NULL CHECK (total >= 0),
+    status text NOT NULL CHECK (status IN ('draft', 'open', 'complete', 'expired')),
+    currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    total bigint CHECK (total >= 0),
+    draft_lines jsonb CHECK (jsonb_typeof(draft_lines) = 'array' AND jsonb_array_length(draft_lines) <= 100),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
     idempotency_key text CHECK (octet_length(idempotency_key) BETWEEN 1 AND 512),
     request_digest bytea,
     lines_digest bytea CHECK (octet_length(lines_digest) = 32),
@@ -1511,11 +1513,19 @@ CREATE TABLE billing.checkout_sessions (
     FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id),
     FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
     CONSTRAINT checkout_sessions_request_check CHECK ((idempotency_key IS NOT NULL) = (request_digest IS NOT NULL)),
+    CONSTRAINT checkout_sessions_draft_check CHECK (
+        (status = 'draft') = (draft_lines IS NOT NULL)
+        AND (status = 'draft') = (currency IS NULL)
+        AND (status = 'draft') = (total IS NULL)
+        AND (status <> 'draft' OR (origin = 'customer' AND idempotency_key IS NULL AND lines_digest IS NULL
+            AND operation_id IS NULL AND payment_id IS NULL AND pay_url_secret_hash IS NULL AND purchase_number IS NULL))
+    ),
     CONSTRAINT checkout_sessions_complete_check CHECK ((status = 'complete') = (invoice_id IS NOT NULL) AND (status = 'complete') = (completed_at IS NOT NULL)),
     CONSTRAINT checkout_sessions_expired_check CHECK (status <> 'expired' OR expired_at IS NOT NULL),
     CONSTRAINT checkout_sessions_facts_check CHECK ((customer_type IS NULL) = (purchase_number IS NULL)),
     CONSTRAINT checkout_sessions_payment_check CHECK (
         CASE status
+            WHEN 'draft' THEN payment_status = 'requires_payment_method'
             WHEN 'open' THEN payment_status IN ('requires_payment_method', 'requires_action', 'processing')
             WHEN 'complete' THEN payment_status = 'succeeded'
             ELSE payment_status IN ('requires_payment_method', 'succeeded')
@@ -1526,7 +1536,11 @@ CREATE TABLE billing.checkout_sessions (
         AND (pay_url_secret_hash IS NOT NULL OR (success_url IS NULL AND cancel_url IS NULL))
     )
 );
-COMMENT ON TABLE billing.checkout_sessions IS 'Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.';
+COMMENT ON TABLE billing.checkout_sessions IS 'A purchase in progress: a draft the customer edits (their cart, one per customer, priced on every read), then frozen terms once they start to pay. Settlement makes a paid invoice. Retention: a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.';
+COMMENT ON COLUMN billing.checkout_sessions.draft_lines IS 'A draft''s lines, [{price_id, quantity, amount}] with quantity and amount optional; NULL once frozen into checkout_session_lines.';
+COMMENT ON COLUMN billing.checkout_sessions.revision IS 'Counts a draft''s changes; a freeze names the revision its customer saw, and the session keeps it. 0 on a session created from lines.';
+COMMENT ON COLUMN billing.checkout_sessions.expires_at IS 'A draft''s deletion, 30 days after its last change; an open session''s payment deadline.';
+COMMENT ON COLUMN billing.checkout_sessions.created_at IS 'When the session was created; for one frozen from a draft, when it froze.';
 
 CREATE UNIQUE INDEX checkout_sessions_invoice_key ON billing.checkout_sessions (merchant_id, invoice_id)
     WHERE invoice_id IS NOT NULL;
@@ -1536,6 +1550,10 @@ CREATE UNIQUE INDEX checkout_sessions_open_lines_key ON billing.checkout_session
     WHERE status = 'open' AND lines_digest IS NOT NULL;
 CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions (pay_url_secret_hash)
     WHERE pay_url_secret_hash IS NOT NULL;
+CREATE UNIQUE INDEX checkout_sessions_draft_key ON billing.checkout_sessions (merchant_id, customer_id)
+    WHERE status = 'draft';
+CREATE INDEX checkout_sessions_draft_expiry_idx ON billing.checkout_sessions (expires_at)
+    WHERE status = 'draft';
 CREATE INDEX checkout_sessions_id_idx ON billing.checkout_sessions (id);
 CREATE INDEX checkout_sessions_customer_created_idx ON billing.checkout_sessions (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX checkout_sessions_created_idx ON billing.checkout_sessions (merchant_id, created_at DESC, id DESC);
@@ -2214,20 +2232,6 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION billing.check_billing_restore_balances(p_merchant uuid) FROM PUBLIC;
-
-CREATE TABLE billing.carts (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    lines jsonb NOT NULL CHECK (jsonb_typeof(lines) = 'array' AND jsonb_array_length(lines) <= 100),
-    last_changed_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id),
-    CONSTRAINT carts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
-);
-COMMENT ON TABLE billing.carts IS 'A customer''s shopping cart (prices and quantities), one per customer, priced live like an invoice preview. Retention: carts are deleted 30 days after last_changed_at.';
-COMMENT ON COLUMN billing.carts.lines IS '[{price_id, quantity, amount}]; quantity and amount are optional.';
-
-CREATE INDEX carts_last_changed_at_idx ON billing.carts (last_changed_at);
 
 -- ---------------------------------------------------------------------------
 -- Provider operations
