@@ -288,7 +288,7 @@ func TestAllowanceOverage(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 900, 0, 900)
 	})
 
-	t.Run("OR-J24-S208/an-allowance-with-overage-charge-names-a-meter-resets-in-fixed-windows-and-carries-no-overage", func(t *testing.T) {
+	t.Run("OR-J24-S208/an-allowance-with-overage-charge-names-a-meter-resets-in-fixed-windows-and-carries-no-overage-or-rollover", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alpha, claudeCode)
 		week := &catalog.UsagePeriod{Interval: "1 week"}
@@ -298,6 +298,8 @@ func TestAllowanceOverage(t *testing.T) {
 			"carried":   {Meter: "tokens", Amount: "10", UsagePeriod: week, Overage: catalog.OverageCharge, PreserveOverageAtReset: true},
 			"overrun":   {Meter: "tokens", Amount: "10", UsagePeriod: week, Overage: catalog.OverageCharge, Overrun: catalog.OverrunAdmitWhilePositive},
 			"rated-cap": {Meter: catalog.RatedSpendMeter, Amount: "10 USD", UsagePeriod: week, Overage: catalog.OverageCharge},
+			"lifetime":  {Meter: "tokens", Amount: "10", Overage: catalog.OverageCharge},
+			"rolled":    {Meter: "tokens", Amount: "10", UsagePeriod: week, Overage: catalog.OverageCharge, MaxRolloverAmount: "20"},
 		} {
 			_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", key, params)
 			require.ErrorIs(t, err, billing.ErrInvalid, key)
@@ -316,7 +318,7 @@ func TestAllowanceOverage(t *testing.T) {
 		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  p: {display_name: P, prices: {u: {kind: metered, currency: USD, metered: {meter: tokens, included: 5, pricing: {model: dynamic}}}}}\n"))
 		require.ErrorContains(t, err, "included is gone")
 	})
-	t.Run("OR-J24-S216/usage-before-pro-is-judged-at-the-amount-then-held-and-pro-frees-none-of-it", func(t *testing.T) {
+	t.Run("OR-J24-S218/usage-before-pro-is-judged-at-the-amount-then-held-and-pro-frees-none-of-it", func(t *testing.T) {
 		w := newWorld(t)
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
@@ -354,7 +356,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.Empty(t, incidentsOf(t, w.alpha, incidentStoreBehind, "", billing.IncidentOpen), "the store holds all that posted")
 	})
 
-	t.Run("OR-J24-S217/five-hours-opened-at-14-20-hold-19-16-and-19-21-opens-the-next-alike-in-the-gate-the-allowance-and-billing", func(t *testing.T) {
+	t.Run("OR-J24-S219/five-hours-opened-at-14-20-hold-19-16-and-19-21-opens-the-next-alike-in-the-gate-the-allowance-and-billing", func(t *testing.T) {
 		w := newWorld(t)
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)

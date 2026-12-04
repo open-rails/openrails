@@ -231,7 +231,9 @@ func TestUsageAllowances(t *testing.T) {
 			"fraction":  {Meter: "bank-tokens", Amount: "1.5", UsagePeriod: week},
 			"dollars":   {Amount: "10 USD", UsagePeriod: week},
 			"minute":    {Meter: "bank-tokens", Amount: "1", UsagePeriod: &catalog.UsagePeriod{Interval: "1m"}},
-			"charged":   {Meter: "bank-tokens", Amount: "1", UsagePeriod: week, Overage: catalog.OverageCharge},
+			// What an allowance with overage charge includes lapses with its
+			// window.
+			"charged": {Meter: "bank-tokens", Amount: "1", UsagePeriod: week, Overage: catalog.OverageCharge, MaxRolloverAmount: "1"},
 			// Rated spend keeps no window start of its own, and only a balance
 			// rolls over.
 			"first-spend":    {Meter: catalog.RatedSpendMeter, Amount: "1 USD", UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorFirstUse}},
