@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/blocks"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/railresolve"
 
@@ -45,8 +44,6 @@ const (
 	// one subscription (dunning storms, renewal event fans) coalesces into one
 	// provider read.
 	SubscriptionConvergeDebounce = jobargs.WakeDebounce
-
-	subscriptionConvergeMissingClient = "converge: rail client not configured"
 )
 
 // SubscriptionConvergeArgs identifies one dirty subscription.
@@ -82,10 +79,9 @@ func (e *SubscriptionConvergeEnqueuer) EnqueueSubscriptionConverge(ctx context.C
 }
 
 // SubscriptionConvergeWorker fetches provider truth for one subscription and
-// converges the local row through the decider plus the rail-specific
-// signup/mirror legs (webhooks.StripeConvergeService / NMIConvergeService).
+// converges the local row through the registered rails.SubscriptionConverger.
 type SubscriptionConvergeWorker struct {
-	StripeClients *stripeapi.Factory
+	Registry *rails.Registry
 	WorkerDefaults[SubscriptionConvergeArgs]
 	DB     *db.DB
 	Config *billing.Config
@@ -149,60 +145,36 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 	if args.EventType != "" {
 		ctx = payments.ObservedVia(ctx, "webhook") // the provider answers it fetches were announced by a webhook
 	}
-	switch {
-	case args.Rail == string(models.RailStripe):
-		prober, err := subscriptions.NewStripeLivenessProber(ctx, w.Rails)
-		if err != nil {
-			return uuid.Nil, fmt.Errorf("%s (stripe): %w", subscriptionConvergeMissingClient, err)
-		}
-		prober.HTTPClient = w.StripeClients.ReadOnlyClient(0)
-		svc := &webhooks.StripeConvergeService{
-			DB:                           w.DB,
-			Clock:                        w.Clock,
-			Prober:                       prober,
-			PriceService:                 w.PriceService,
-			ProductService:               w.ProductService,
-			SubscriptionRepo:             w.SubscriptionRepo,
-			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
-			PaymentService:               w.PaymentService,
-			MoneyService:                 w.MoneyService,
-			CollectionService:            w.CollectionService,
-			Log:                          w.Log,
-		}
-		return svc.Converge(ctx, args.SubscriptionReference)
-
-	case rails.IsNMI(models.Rail(args.Rail)):
-		if w.NMIResolver == nil {
-			return uuid.Nil, fmt.Errorf("%s (nmi rail %q)", subscriptionConvergeMissingClient, args.Rail)
-		}
-		client, ok, err := w.NMIResolver.ResolveNMIClient(ctx, args.MerchantID, &args.PSPID)
-		if err != nil {
-			return uuid.Nil, fmt.Errorf("%s (nmi rail %q): %w", subscriptionConvergeMissingClient, args.Rail, err)
-		}
-		if !ok || client == nil {
-			return uuid.Nil, fmt.Errorf("%s (nmi rail %q)", subscriptionConvergeMissingClient, args.Rail)
-		}
-		svc := &webhooks.NMIConvergeService{
-			DB:                           w.DB,
-			Clock:                        w.Clock,
-			Rail:                         args.Rail,
-			NMIClient:                    client,
-			PriceService:                 w.PriceService,
-			SubscriptionRepo:             w.SubscriptionRepo,
-			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
-			PaymentService:               w.PaymentService,
-			MoneyService:                 w.MoneyService,
-			Log:                          w.Log,
-		}
-		if w.Importer != nil {
-			if im := w.Importer(); im != nil {
-				svc.Adopter = im
-			}
-		}
-		return svc.Converge(ctx, args.SubscriptionReference)
-
-	default:
+	converger, ok := rails.As[rails.SubscriptionConverger](w.Registry, models.Rail(args.Rail))
+	if !ok {
 		w.Log.WarnContext(ctx, "subscription converge: rail has no fetch-and-converge implementation; dropping", "rail", args.Rail)
 		return uuid.Nil, nil
 	}
+	env := &webhooks.ConvergeEnv{
+		DB:                           w.DB,
+		Clock:                        w.Clock,
+		RailConfigs:                  w.Rails,
+		NMIResolver:                  w.NMIResolver,
+		PriceService:                 w.PriceService,
+		ProductService:               w.ProductService,
+		SubscriptionRepo:             w.SubscriptionRepo,
+		SubscriptionLifecycleService: w.SubscriptionLifecycleService,
+		PaymentService:               w.PaymentService,
+		MoneyService:                 w.MoneyService,
+		CollectionService:            w.CollectionService,
+		Log:                          w.Log,
+	}
+	if w.Importer != nil {
+		if im := w.Importer(); im != nil {
+			env.Adopter = im
+		}
+	}
+	return converger.ConvergeSubscription(ctx, env, rails.SubscriptionConvergeRequest{
+		MerchantID:            args.MerchantID,
+		PSPID:                 args.PSPID,
+		Rail:                  args.Rail,
+		SubscriptionReference: args.SubscriptionReference,
+		EventType:             args.EventType,
+		EventCreated:          args.EventCreated,
+	})
 }

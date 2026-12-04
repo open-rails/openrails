@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
@@ -854,7 +855,7 @@ products:
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))
 	})
-	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
+	t.Run("OR-J32-S06/purge-removes-the-kept-contacts-and-customer-keys", func(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		kept := keptCustomer(t, a, "purged-contact")
 		linked, unmatched, other := importedCopies(t, a.world, kept.UUID(), "purged-contact@directory.invalid")
@@ -872,6 +873,17 @@ products:
 			return n
 		}
 		require.Equal(t, 1, contacts())
+		require.NoError(t, a.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{kept}))
+		_, err := a.alpha.Customers().Update(t.Context(), kept, billing.UpdateCustomerParams{Key: catalog.Value("purged-contact@example.invalid")})
+		require.NoError(t, err)
+		keys := func() int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
+				" WHERE merchant_id = $1 AND key IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&n))
+			return n
+		}
+		require.Equal(t, 1, keys())
 		customers := rows("customers")
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
@@ -890,9 +902,11 @@ products:
 		require.NoError(t, purge(&inventory))
 		require.Equal(t, 1, inventory.RowCounts["notifier_contacts"], "the inventory counts the notifier's contacts")
 		require.Equal(t, 3, inventory.RowCounts["import_record_contacts"], "and the imported records holding personal data")
+		require.Equal(t, 1, inventory.RowCounts["customer_keys"], "and the customers' keys")
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))
 		require.Zero(t, contacts(), "the merchant's kept contacts go with it")
+		require.Zero(t, keys(), "and its customers' keys")
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, other)
 		require.Equal(t, map[string]any{"subscription_ref": []any{"s2"}}, facts, "every imported record keeps only its refs")

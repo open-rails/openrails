@@ -353,7 +353,7 @@ func (s *Service) ccbillRefundsReady(ctx context.Context, payment *models.Paymen
 // ccbillRefundRefusal answers a CCBill refund DataLink cannot make as
 // refund_unsupported, saying why.
 func ccbillRefundRefusal(err error) error {
-	if errors.Is(err, ccbill.ErrRefundUnsupported) {
+	if errors.Is(err, intents.ErrCCBillRefundUnsupported) || errors.Is(err, ccbill.ErrRefundUnsupported) {
 		return api.Coded(billing.CodeRefundUnsupported, err.Error())
 	}
 	return err

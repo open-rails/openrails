@@ -63,6 +63,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -475,7 +476,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	// operation supplies idempotency and fences, without a background retry.
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
-		runtime.RailPaymentMethodService.CardVaults = &intents.CardVaultThrough{Runner: intentRunner}
+		runtime.RailPaymentMethodService.CardVaults = &nmirail.CardVaultThrough{Runner: intentRunner}
 	}
 	// User/admin payment-method swaps route through the durable
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
@@ -588,7 +589,6 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 		return err
 	}
 	webhookDispatcher := &webhooks.WebhookDispatcher{
-		StripeClients:                stripeClients,
 		DB:                           database,
 		Clock:                        clock,
 		PriceService:                 priceService,

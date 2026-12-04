@@ -184,4 +184,6 @@ var (
 	_ rails.ImportSourceProvider  = (*Rail)(nil)
 	_ rails.WebhookIngestor       = (*Rail)(nil)
 	_ rails.OrphanEventReplayer   = (*Rail)(nil)
+	_ rails.SubscriptionConverger = (*Rail)(nil)
+	_ rails.ChargebackAttacher    = (*Rail)(nil)
 )
