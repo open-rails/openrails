@@ -118,24 +118,30 @@ export function useMerchantConfigUpdates(): boolean {
   return useAccess()?.merchant_config === "update"
 }
 
-// usePendingActions reports the forecast and the provider operations waiting
-// to run.
+// usePendingActions reports the forecast: what the merchant's controls hold.
 export function usePendingActions(): boolean {
   const level = useAccess()?.pending_actions
   return level === "read" || level === "update"
 }
 
-// usePendingActionsUpdates reports authority to approve and deny them.
+// usePendingActionsUpdates reports authority to release what a hold holds
+// or cancel a waiting operation (an incident's release_held, discard_held and
+// cancel_operation).
 export function usePendingActionsUpdates(): boolean {
   return useAccess()?.pending_actions === "update"
 }
 
-// useOpsArea reports the Ops area: the merchant's configuration or its
-// pending actions.
-export function useOpsArea(): boolean {
-  const config = useMerchantConfig()
-  const pending = usePendingActions()
-  return config || pending
+// useDeploymentIncidents reports a root operator, who reads the deployment's
+// own incidents beside the merchant's.
+export function useDeploymentIncidents(): boolean {
+  const level = useAccess()?.deployment_incidents
+  return level === "read" || level === "update"
+}
+
+// useDeploymentIncidentUpdates reports a root operator who also acknowledges,
+// snoozes, dismisses and resolves the deployment's incidents.
+export function useDeploymentIncidentUpdates(): boolean {
+  return useAccess()?.deployment_incidents === "update"
 }
 
 // useMetrics reports business metrics: the dashboard, its widgets, the Ops

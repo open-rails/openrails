@@ -58,13 +58,18 @@ const routes = [
   page("/data/provider-imports/:id/records", () =>
     import("./pages/imports/records").then((m) => m.ImportRecordsPage)
   ),
-  page("/ops/pending-actions", () =>
-    import("./pages/pending-actions").then((m) => m.PendingActionsPage)
+  page("/ops/incidents", () =>
+    import("./pages/incidents").then((m) => m.IncidentsPage)
+  ),
+  page("/ops/incidents/:id", () =>
+    import("./pages/incidents/detail").then((m) => m.IncidentDetailPage)
+  ),
+  page("/ops/forecast", () =>
+    import("./pages/ops/forecast").then((m) => m.ForecastPage)
   ),
   page("/ops/connections", () =>
     import("./pages/ops/connections").then((m) => m.ConnectionsPage)
   ),
-  page("/ops", () => import("./pages/ops").then((m) => m.OpsPage)),
   page("/", () => import("./pages/dashboard").then((m) => m.DashboardPage)),
   page("/customers/:customerId", () =>
     import("./pages/customers/detail").then((m) => m.CustomerDetailPage)
