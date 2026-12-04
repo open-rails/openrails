@@ -1120,7 +1120,7 @@ WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
   AND EXISTS (
     SELECT 1 FROM billing.provider_intents i
     WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
-      AND i.intent_type IN ('nmi_refund', 'stripe_refund', 'ccbill_refund')
+      AND i.intent_type = 'refund'
       AND i.payload->>'reservation_id' = r.id::text
       AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
 RETURNING r.id

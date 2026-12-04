@@ -116,7 +116,7 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 	case intents.TypeInvoiceCollection:
 		p, err := intents.DecodeInvoiceCollectionPayload(in)
 		return frozenTerms{amount: p.Amount, currency: p.Currency, customer: p.CustomerID, method: p.PaymentMethodID}, err
-	case intents.TypeNMIRefund, intents.TypeStripeRefund, intents.TypeCCBillRefund:
+	case intents.TypeRefund:
 		p, err := intents.DecodeRefundPayload(in)
 		if err != nil {
 			return frozenTerms{}, err

@@ -113,7 +113,7 @@ func refundsAsked(t *testing.T, a *authorityWorld, p *nmiJournal) (sent, queued 
 	}
 	sent += len(p.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("type") == "refund" }))
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-		" WHERE merchant_id = $1 AND intent_type = 'nmi_refund'", a.alpha.MerchantID().UUID()).Scan(&queued))
+		" WHERE merchant_id = $1 AND intent_type = 'refund'", a.alpha.MerchantID().UUID()).Scan(&queued))
 	return sent, queued
 }
 

@@ -195,7 +195,7 @@ func TestCardCustody(t *testing.T) {
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 		removals := func() []uuid.UUID {
 			t.Helper()
-			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+intents+" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $2",
+			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+intents+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND rail = 'nmi' AND payload->>'payment_method_id' = $2",
 				a.alpha.MerchantID().UUID(), card.ID.UUID().String())
 			require.NoError(t, err)
 			ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
@@ -364,7 +364,7 @@ func TestCardCustody(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		var removals int
 		var operationStatus string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), max(status) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'platform_method_delete'",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), max(status) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND rail = 'platform'",
 			a.alpha.MerchantID().UUID()).Scan(&removals, &operationStatus))
 		require.Equal(t, 1, removals, "the retry revived the removal it started")
 		require.Equal(t, "succeeded", operationStatus)

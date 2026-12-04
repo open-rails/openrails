@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -27,7 +26,6 @@ const credentialProbeTimeout = 15 * time.Second
 type Deps struct {
 	MerchantsFn   func() *merchants.Service
 	StripeClients *stripeapi.Factory
-	DispatcherFn  func() *webhooks.WebhookDispatcher
 	Log           *slog.Logger
 }
 
@@ -50,13 +48,6 @@ func (r *Rail) merchants() *merchants.Service {
 		return nil
 	}
 	return r.deps.MerchantsFn()
-}
-
-func (r *Rail) dispatcher() *webhooks.WebhookDispatcher {
-	if r == nil || r.deps.DispatcherFn == nil {
-		return nil
-	}
-	return r.deps.DispatcherFn()
 }
 
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {

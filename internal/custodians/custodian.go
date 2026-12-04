@@ -2,12 +2,8 @@ package custodians
 
 import "github.com/open-rails/openrails/internal/db/models"
 
-// Removal operations (provider_intents.intent_type), persisted: never renamed.
-const (
-	DeleteNMIVault          = "nmi_vault_delete"
-	DeletePlatformMethod    = "platform_method_delete"
-	DeleteHyperSwitchMethod = "hyperswitch_method_delete"
-)
+// DeleteMethod is the removal operation (provider_intents.intent_type), persisted.
+const DeleteMethod = "method_delete"
 
 // Protocol is how a charge presents a card its custodian holds.
 type Protocol string

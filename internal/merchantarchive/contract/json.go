@@ -341,25 +341,25 @@ var captureJSON = object(map[string]jsonRule{
 })
 
 var jsonRules = map[string]jsonRule{
-	"products.credit_grant":                             nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
-	"prices.provider_snapshot":                          providerPriceSnapshotJSON,
-	"prices.customer_amount":                            nullable(object(map[string]jsonRule{"min_amount": moneyStringValue, "max_amount": moneyStringValue})),
-	"prices.metered_terms":                              nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "included": integerValue, "pricing": rateJSON})),
-	"prices.quantity":                                   nullable(object(map[string]jsonRule{"min": integerValue, "max": integerValue})),
-	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
-	"provider_intents.nmi_vault_delete.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "verified_absent": booleanValue, "verified_entry_absent": booleanValue, "already_absent": booleanValue, "no_rail_customer_ref": booleanValue, "vault_id": textValue, "billing_id": textValue, "scoped_to_billing_entry": textValue}),
+	"products.credit_grant":                              nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
+	"prices.provider_snapshot":                           providerPriceSnapshotJSON,
+	"prices.customer_amount":                             nullable(object(map[string]jsonRule{"min_amount": moneyStringValue, "max_amount": moneyStringValue})),
+	"prices.metered_terms":                               nullable(object(map[string]jsonRule{"filter": dictionary(array(textValue)), "included": integerValue, "pricing": rateJSON})),
+	"prices.quantity":                                    nullable(object(map[string]jsonRule{"min": integerValue, "max": integerValue})),
+	"provider_intents.method_delete.nmi.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
+	"provider_intents.method_delete.nmi.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "verified_absent": booleanValue, "verified_entry_absent": booleanValue, "already_absent": booleanValue, "no_rail_customer_ref": booleanValue, "vault_id": textValue, "billing_id": textValue, "scoped_to_billing_entry": textValue}),
 
 	"provider_intents.nmi_vault_discard.payload":         object(map[string]jsonRule{"vault_id": textValue}),
 	"provider_intents.nmi_vault_discard.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "already_absent": booleanValue, "verified_absent": booleanValue, "vault_id": textValue}),
-	"provider_intents.platform_method_delete.payload": object(map[string]jsonRule{
+	"provider_intents.method_delete.platform.payload": object(map[string]jsonRule{
 		"customer_id": uuidValue, "payment_method_id": uuidValue, "instrument": instrumentJSON, "tenant_id": textValue, "environment": textValue,
 	}),
-	"provider_intents.platform_method_delete.result_evidence": object(map[string]jsonRule{"verified_absent": booleanValue, "vendor_method_id": textValue}),
-	"provider_intents.hyperswitch_method_delete.payload": object(map[string]jsonRule{
+	"provider_intents.method_delete.platform.result_evidence": object(map[string]jsonRule{"verified_absent": booleanValue, "vendor_method_id": textValue}),
+	"provider_intents.method_delete.hyperswitch.payload": object(map[string]jsonRule{
 		"customer_id": uuidValue, "payment_method_id": uuidValue, "instrument": instrumentJSON, "environment": textValue, "detach_only": booleanValue,
 		"binding": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
 	}),
-	"provider_intents.hyperswitch_method_delete.result_evidence": object(map[string]jsonRule{"physically_deleted": booleanValue, "detached": booleanValue, "vendor_method_id": textValue}),
+	"provider_intents.method_delete.hyperswitch.result_evidence": object(map[string]jsonRule{"physically_deleted": booleanValue, "detached": booleanValue, "vendor_method_id": textValue}),
 
 	// The completed collection operation retains its frozen instrument and
 	// accepted terms for replay; none of these fields contains card data.
@@ -513,12 +513,10 @@ var jsonRules = map[string]jsonRule{
 	"provider_intents.payload":                     nullable(emptyObject),
 	// A refund's accepted terms and how it ended: settled, or released with
 	// nothing refunded. A slimmed tombstone keeps no evidence.
-	"provider_intents.nmi_refund.payload":            refundPayloadJSON,
-	"provider_intents.stripe_refund.payload":         refundPayloadJSON,
-	"provider_intents.ccbill_refund.payload":         refundPayloadJSON,
-	"provider_intents.ccbill_refund.result_evidence": ccbillRefundEvidenceJSON,
-	"provider_intents.nmi_refund.result_evidence":    refundEvidenceJSON,
-	"provider_intents.stripe_refund.result_evidence": refundEvidenceJSON,
+	"provider_intents.refund.payload":                refundPayloadJSON,
+	"provider_intents.refund.result_evidence":        refundEvidenceJSON,
+	"provider_intents.refund.ccbill.payload":         refundPayloadJSON,
+	"provider_intents.refund.ccbill.result_evidence": ccbillRefundEvidenceJSON,
 	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue, "operator_resolution": operatorResolutionJSON, "push_sent_at": textValue})),
 	// A Solana plan change's frozen agreement, and how its chain outcome ended.
 	"provider_intents.solana_tier_change.payload": object(map[string]jsonRule{

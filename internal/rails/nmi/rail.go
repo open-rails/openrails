@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -25,11 +24,10 @@ const credentialProbeTimeout = 15 * time.Second
 
 // Deps supplies the runtime collaborators used by the NMI rail adapter.
 type Deps struct {
-	DB           *db.DB
-	MerchantsFn  func() *merchants.Service
-	NMIClients   *railresolve.NMIFactory
-	DispatcherFn func() *webhooks.WebhookDispatcher
-	Log          *slog.Logger
+	DB          *db.DB
+	MerchantsFn func() *merchants.Service
+	NMIClients  *railresolve.NMIFactory
+	Log         *slog.Logger
 }
 
 // Rail is the concrete NMI payment rail adapter.
@@ -51,13 +49,6 @@ func (r *Rail) merchants() *merchants.Service {
 		return nil
 	}
 	return r.deps.MerchantsFn()
-}
-
-func (r *Rail) dispatcher() *webhooks.WebhookDispatcher {
-	if r == nil || r.deps.DispatcherFn == nil {
-		return nil
-	}
-	return r.deps.DispatcherFn()
 }
 
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {

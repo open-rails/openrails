@@ -249,7 +249,7 @@ func hasSubmissionEvidence(in gen.BillingProviderIntent) (bool, error) {
 		key = "initial_submitted"
 	case "nmi_sale":
 		key = "sale_submitted"
-	case TypeCCBillRefund:
+	case TypeRefund:
 		key = refundSentKey
 	case "nmi_upgrade":
 		// Tier changes fence their one-time proration inside the step. The

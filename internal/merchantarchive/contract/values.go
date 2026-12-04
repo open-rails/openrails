@@ -166,9 +166,14 @@ func ValidateValues(p Profile, values []*string) error {
 		case "jsonb":
 			field := p.Name + "." + c.Name
 			if p.Name == "provider_intents" && (c.Name == "payload" || c.Name == "result_evidence") {
-				if typ := value(p, values, "intent_type"); typ != nil && (*typ == intents.TypeNMIPaymentMethodDelete || *typ == intents.TypeHyperSwitchMethodDelete || *typ == intents.TypePlatformMethodDelete || *typ == "nmi_sale" || *typ == "initial_membership" || *typ == intents.TypeInvoiceCollection || *typ == "manual_rebill" || *typ == subscriptions.TypeSubscriptionCollection || *typ == intents.TypeNMIRecurringConfirmation || *typ == solanaPull || *typ == solanaTierChange || *typ == intents.TypeNMIRefund || *typ == intents.TypeStripeRefund || *typ == intents.TypeCCBillRefund) {
-					field = p.Name + "." + *typ + "." + c.Name
+				typ, rail := "", ""
+				if v := value(p, values, "intent_type"); v != nil {
+					typ = *v
 				}
+				if v := value(p, values, "rail"); v != nil {
+					rail = *v
+				}
+				field = intentJSONField(typ, rail, c.Name)
 			}
 			if err := validateJSON(field, v); err != nil {
 				return fmt.Errorf("%w: %w", bad(), err)
@@ -232,10 +237,10 @@ func ValidateValues(p Profile, values []*string) error {
 	if p.Name == "provider_intents" {
 		typ := value(p, values, "intent_type")
 		payload := value(p, values, "payload")
-		if payload != nil && *payload != "null" && *payload != "{}" && (typ == nil || (*typ != intents.TypeNMIPaymentMethodDelete && *typ != intents.TypeHyperSwitchMethodDelete && *typ != intents.TypePlatformMethodDelete && *typ != intents.TypeNMIRefund && *typ != intents.TypeStripeRefund && *typ != intents.TypeCCBillRefund && *typ != intents.TypeInvoiceCollection && *typ != "nmi_sale" && *typ != "initial_membership" && *typ != "manual_rebill" && *typ != subscriptions.TypeSubscriptionCollection && *typ != intents.TypeNMIRecurringConfirmation && *typ != solanaPull && *typ != solanaTierChange)) {
+		if payload != nil && *payload != "null" && *payload != "{}" && (typ == nil || (*typ != intents.TypeMethodDelete && *typ != intents.TypeRefund && *typ != intents.TypeInvoiceCollection && *typ != "nmi_sale" && *typ != "initial_membership" && *typ != "manual_rebill" && *typ != subscriptions.TypeSubscriptionCollection && *typ != intents.TypeNMIRecurringConfirmation && *typ != solanaPull && *typ != solanaTierChange)) {
 			return fmt.Errorf("unsupported retained intent payload")
 		}
-		if typ != nil && (*typ == intents.TypeNMIRefund || *typ == intents.TypeStripeRefund || *typ == intents.TypeCCBillRefund) {
+		if typ != nil && *typ == intents.TypeRefund {
 			if payload == nil {
 				return fmt.Errorf("refund operation has no accepted payload")
 			}
@@ -261,7 +266,7 @@ func validateRetainedPayment(p Profile, values []*string) (bool, error) {
 		return ""
 	}
 	typ := field("intent_type")
-	if typ != intents.TypeNMIPaymentMethodDelete && typ != intents.TypeHyperSwitchMethodDelete && typ != intents.TypePlatformMethodDelete && typ != intents.TypeInvoiceCollection && typ != subscriptions.TypeManualRebill && typ != subscriptions.TypeSubscriptionCollection && typ != payments.TypeNMISale && typ != subscriptions.TypeInitialMembership && typ != intents.TypeNMIRecurringConfirmation && typ != solanaPull {
+	if typ != intents.TypeMethodDelete && typ != intents.TypeInvoiceCollection && typ != subscriptions.TypeManualRebill && typ != subscriptions.TypeSubscriptionCollection && typ != payments.TypeNMISale && typ != subscriptions.TypeInitialMembership && typ != intents.TypeNMIRecurringConfirmation && typ != solanaPull {
 		return false, nil
 	}
 	id, _ := uuid.Parse(field("id"))
@@ -299,7 +304,7 @@ func validateRetainedPayment(p Profile, values []*string) (bool, error) {
 	if typ == subscriptions.TypeInitialMembership {
 		return false, intents.ValidateInitialMembershipTerminal(row)
 	}
-	if typ == intents.TypeHyperSwitchMethodDelete || typ == intents.TypePlatformMethodDelete || typ == intents.TypeNMIPaymentMethodDelete {
+	if typ == intents.TypeMethodDelete {
 		_, _, err := intents.DeletedMethod(row)
 		return false, err
 	}
@@ -335,6 +340,31 @@ const (
 	solanaPull       = "solana_pull"
 	solanaTierChange = "solana_tier_change"
 )
+
+// intentJSONField maps a provider_intents row's (intent_type, rail) and jsonb
+// column to its jsonRules key.
+func intentJSONField(typ, rail, col string) string {
+	switch typ {
+	case intents.TypeMethodDelete:
+		switch rail {
+		case string(models.RailNMI):
+			return "provider_intents.method_delete.nmi." + col
+		case models.CustodianHyperSwitch:
+			return "provider_intents.method_delete.hyperswitch." + col
+		case models.CustodianPlatform, models.CustodianBasisTheory:
+			return "provider_intents.method_delete.platform." + col
+		}
+	case intents.TypeRefund:
+		if rail == string(models.RailCCBill) {
+			return "provider_intents.refund.ccbill." + col
+		}
+		return "provider_intents.refund." + col
+	case "nmi_sale", "initial_membership", intents.TypeInvoiceCollection, "manual_rebill",
+		subscriptions.TypeSubscriptionCollection, intents.TypeNMIRecurringConfirmation, solanaPull, solanaTierChange:
+		return "provider_intents." + typ + "." + col
+	}
+	return "provider_intents." + col
+}
 
 // unattemptedSolanaPull reports a pull scheduled ahead and never attempted:
 // the one live operation an archive carries, with its subscription.

@@ -92,7 +92,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 					require.NotContains(t, string(raw), "try again")
 				}
 				var intents int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
 				require.Zero(t, intents)
 				var cardStatus string
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
@@ -240,7 +240,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			var operation uuid.UUID
 			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 			methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-			err = a.pool.QueryRow(t.Context(), `SELECT i.id, i.status, m.status FROM `+intents+` i JOIN `+methods+` m ON i.idempotency_key = 'payment_method_delete:' || m.id::text AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'nmi_vault_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operation, &operationStatus, &cardStatus)
+			err = a.pool.QueryRow(t.Context(), `SELECT i.id, i.status, m.status FROM `+intents+` i JOIN `+methods+` m ON i.idempotency_key = 'payment_method_delete:' || m.id::text AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'method_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operation, &operationStatus, &cardStatus)
 			require.NoError(t, err)
 			require.Equal(t, "removed", cardStatus, "an admitted removal ends the card while its erasure is unresolved")
 			require.Equal(t, removal.Reference.UUID(), operation, "the card finds its removal by its key")
@@ -280,7 +280,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusNoContent, status, string(raw))
 			journal.core.ClearIntercepts()
-			err = a.pool.QueryRow(t.Context(), `SELECT status FROM `+intents+` WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&operationStatus)
+			err = a.pool.QueryRow(t.Context(), `SELECT status FROM `+intents+` WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&operationStatus)
 			require.NoError(t, err)
 			require.Equal(t, "succeeded", operationStatus)
 			require.Empty(t, journal.core.Vaults())
@@ -352,7 +352,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.EqualValues(t, 1, deletes.Load(), "retry after an already completed removal only reads its receipt")
 			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 			var ids []string
-			require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT array_agg(id::text) FROM `+intents+` WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&ids))
+			require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT array_agg(id::text) FROM `+intents+` WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&ids))
 			require.Equal(t, []string{removal.Reference.UUID().String()}, ids)
 			require.Empty(t, journal.core.Vaults())
 		})

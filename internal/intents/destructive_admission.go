@@ -19,7 +19,7 @@ import (
 func staffDestructiveIntent(kind string) bool {
 	switch kind {
 	case TypeNMIDeleteSubscription, TypeCCBillCancelSubscription, TypeStripeCancelSubscription,
-		TypeNMIPaymentMethodDelete, TypeHyperSwitchMethodDelete, TypePlatformMethodDelete, TypeNMIRefund, TypeStripeRefund, TypeCCBillRefund:
+		TypeMethodDelete, TypeRefund:
 		return true
 	}
 	return false

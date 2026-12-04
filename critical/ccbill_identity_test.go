@@ -966,11 +966,11 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Contains(t, *late[0].Action, "queued refund")
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""), "its refund is queued, not left to a person")
 		// Its PSP declares no DataLink login: a person refunds and cancels it at CCBill.
-		runToEnd(t, a.world, operationOf(t, a.world, intents.TypeCCBillRefund, held[0].ID), intents.StatusFailedTerminal)
+		runToEnd(t, a.world, operationOf(t, a.world, intents.TypeRefund, held[0].ID), intents.StatusFailedTerminal)
 		unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1, "one repair: refund and cancel the subscription at CCBill")
-		require.Equal(t, intents.TypeCCBillRefund, unbooked.Items[0].Evidence["operation"])
+		require.Equal(t, intents.TypeRefund, unbooked.Items[0].Evidence["operation"])
 		require.Equal(t, "0778899001122334455", unbooked.Items[0].Evidence["metadata"].(map[string]any)["rail_subscription_id"])
 		require.Contains(t, *unbooked.Items[0].Action, "no DataLink credentials")
 		effects := provider.effects(t)
@@ -1115,7 +1115,7 @@ func secondLateSale(t *testing.T, canceled bool) {
 	require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""), "each sale's refund is queued")
 	// Its PSP declares no DataLink login: each is refunded and canceled at CCBill by a person.
 	for _, p := range held {
-		runToEnd(t, a.world, operationOf(t, a.world, intents.TypeCCBillRefund, p.ID), intents.StatusFailedTerminal)
+		runToEnd(t, a.world, operationOf(t, a.world, intents.TypeRefund, p.ID), intents.StatusFailedTerminal)
 	}
 	unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
@@ -1125,7 +1125,7 @@ func secondLateSale(t *testing.T, canceled bool) {
 	require.Len(t, repairs.Items, 2, "each CCBill subscription is an item to be refunded and canceled")
 	subscriptions := map[any]bool{}
 	for _, repair := range repairs.Items {
-		require.Equal(t, intents.TypeCCBillRefund, repair.Body["operation"])
+		require.Equal(t, intents.TypeRefund, repair.Body["operation"])
 		subscriptions[repair.Body["metadata"].(map[string]any)["rail_subscription_id"]] = true
 	}
 	require.True(t, subscriptions["0778899001122334462"], "the second sale's subscription is named")

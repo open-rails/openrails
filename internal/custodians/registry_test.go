@@ -47,7 +47,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.True(t, nmi.Reaches(models.RailNMI))
 	require.False(t, nmi.Reaches(models.RailStripe))
 	require.Equal(t, ProtocolPSP, nmi.Protocol())
-	require.Equal(t, DeleteNMIVault, nmi.DeleteOperation())
+	require.Equal(t, DeleteMethod, nmi.DeleteOperation())
 	require.False(t, nmi.AsksForUpdates())
 
 	stripe, ok := Of(models.CustodianStripe)
@@ -62,7 +62,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.False(t, bt.Bound())
 	require.True(t, bt.Reaches(models.RailNMI))
 	require.Equal(t, ProtocolBasisTheory, bt.Protocol())
-	require.Equal(t, DeletePlatformMethod, bt.DeleteOperation())
+	require.Equal(t, DeleteMethod, bt.DeleteOperation())
 	require.True(t, bt.AsksForUpdates())
 
 	platform, ok := Of(models.CustodianPlatform)
@@ -70,7 +70,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.False(t, platform.Bound())
 	require.True(t, platform.Reaches(models.RailNMI))
 	require.Equal(t, ProtocolBasisTheory, platform.Protocol())
-	require.Equal(t, DeletePlatformMethod, platform.DeleteOperation())
+	require.Equal(t, DeleteMethod, platform.DeleteOperation())
 	require.True(t, platform.AsksForUpdates())
 
 	hs, ok := Of(models.CustodianHyperSwitch)
@@ -78,7 +78,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.False(t, hs.Bound())
 	require.True(t, hs.Reaches(models.RailNMI))
 	require.Equal(t, ProtocolHyperSwitch, hs.Protocol())
-	require.Equal(t, DeleteHyperSwitchMethod, hs.DeleteOperation())
+	require.Equal(t, DeleteMethod, hs.DeleteOperation())
 	require.False(t, hs.AsksForUpdates())
 }
 

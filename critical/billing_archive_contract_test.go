@@ -479,7 +479,7 @@ func TestBillingArchive(t *testing.T) {
 			var out approved
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT o.id::text, coalesce(o.actor, ''), r.metadata->>'admin_refund_idempotency_key', r.metadata->>'admin_refund_reason' FROM "+
 				pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" o JOIN "+pgx.Identifier{w.schema, "payments"}.Sanitize()+
-				" r ON r.merchant_id = o.merchant_id AND r.refunded_payment_id = o.payment_id WHERE o.merchant_id = $1 AND o.intent_type = 'nmi_refund' AND o.payment_id = $2",
+				" r ON r.merchant_id = o.merchant_id AND r.refunded_payment_id = o.payment_id WHERE o.merchant_id = $1 AND o.intent_type = 'refund' AND o.payment_id = $2",
 				mid.UUID(), payment.ID.UUID()).Scan(&out.intent, &out.actor, &out.key, &out.reason))
 			return out
 		}

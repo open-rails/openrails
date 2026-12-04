@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -99,10 +100,10 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	if p.IntentType == subscriptions.TypeInitialMembership {
 		return s.enqueueInitialMembership(ctx, p)
 	}
-	if p.IntentType == TypeNMIPaymentMethodDelete {
-		return s.enqueueNMIMethodDelete(ctx, p)
-	}
-	if p.IntentType == TypeHyperSwitchMethodDelete || p.IntentType == TypePlatformMethodDelete {
+	if p.IntentType == TypeMethodDelete {
+		if p.Provider == string(models.RailNMI) && p.CustodianID == uuid.Nil {
+			return s.enqueueNMIMethodDelete(ctx, p)
+		}
 		return gen.BillingProviderIntent{}, errors.New("custodian deletion requires owned method admission")
 	}
 	if p.IntentType == "nmi_sale" {
@@ -308,7 +309,7 @@ func stripeScheduleWrite(intentType string) bool {
 }
 
 func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
-	if p.IntentType == TypeNMIPaymentMethodDelete || p.IntentType == TypeHyperSwitchMethodDelete || p.IntentType == TypePlatformMethodDelete {
+	if p.IntentType == TypeMethodDelete {
 		if err := validatePaymentMethodDeleteAuthority(ctx, p); err != nil {
 			return gen.BillingProviderIntent{}, err
 		}

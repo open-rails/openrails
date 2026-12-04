@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -24,10 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
-
-// The persisted operation name is retained for existing history. The payload
-// carries the exact Basis Theory custody kind and tenant for both arrangements.
-const TypePlatformMethodDelete = custodians.DeletePlatformMethod
 
 type PlatformMethodDeletePayload struct {
 	CustomerID      uuid.UUID               `json:"customer_id"`
@@ -44,7 +41,7 @@ func DecodePlatformMethodDelete(in gen.BillingProviderIntent) (PlatformMethodDel
 	}
 	if in.ID == uuid.Nil ||
 		in.MerchantID == uuid.Nil ||
-		in.IntentType != TypePlatformMethodDelete ||
+		in.IntentType != TypeMethodDelete ||
 		in.Rail != p.Instrument.Custodian ||
 		in.PspID != nil ||
 		in.SubscriptionID != nil ||
@@ -70,30 +67,59 @@ func DecodePlatformMethodDelete(in gen.BillingProviderIntent) (PlatformMethodDel
 	return p, p.Instrument.ValidateCustody()
 }
 
-type PlatformMethodDeleteHandler struct {
-	DB    *db.DB
-	Rails *paymentmethods.RailPaymentMethodService
-	Clock clockwork.Clock
+type platformMethodDeleteAdapter struct {
+	DB      *db.DB
+	Methods *paymentmethods.RailPaymentMethodService
+	Clock   clockwork.Clock
 }
 
-func NewPlatformMethodDeleteHandler(d *db.DB, rails *paymentmethods.RailPaymentMethodService, clock clockwork.Clock) *PlatformMethodDeleteHandler {
-	return &PlatformMethodDeleteHandler{DB: d, Rails: rails, Clock: timeutil.FirstClock(clock)}
+var _ MethodDeleteAdapter = (*platformMethodDeleteAdapter)(nil)
+
+func newPlatformMethodDeleteAdapter(d *db.DB, rails *paymentmethods.RailPaymentMethodService, clock clockwork.Clock) *platformMethodDeleteAdapter {
+	return &platformMethodDeleteAdapter{DB: d, Methods: rails, Clock: timeutil.FirstClock(clock)}
 }
-func (*PlatformMethodDeleteHandler) Type() string                  { return TypePlatformMethodDelete }
-func (*PlatformMethodDeleteHandler) Backoff(n int32) time.Duration { return DefaultBackoff.Delay(n) }
-func (*PlatformMethodDeleteHandler) PrunePolicy() (bool, bool)     { return true, true }
-func (*PlatformMethodDeleteHandler) CommitsTerminalOutcome() bool  { return true }
-func (*PlatformMethodDeleteHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+
+func (*platformMethodDeleteAdapter) Rails() []string {
+	return []string{models.CustodianPlatform, models.CustodianBasisTheory}
+}
+func (*platformMethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error { return nil }
+func (*platformMethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
 	return StillRelevant(), nil
 }
-func (h *PlatformMethodDeleteHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) Outcome {
+func (*platformMethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+	p, err := DecodePlatformMethodDelete(in)
+	return err == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
+}
+func (*platformMethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+	p, err := DecodePlatformMethodDelete(in)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false
+	}
+	return p.PaymentMethodID, p.CustomerID, true
+}
+func (*platformMethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+	invalid := errors.New("invalid terminal payment-method deletion")
+	p, err := DecodePlatformMethodDelete(in)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	var receipt struct {
+		Absent bool   `json:"verified_absent"`
+		Method string `json:"vendor_method_id"`
+	}
+	if json.Unmarshal(in.ResultEvidence, &receipt) != nil || !receipt.Absent || receipt.Method != p.Instrument.RailMethodRef || !deletedMethodActorMatches(in, p.CustomerID) {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	return p.PaymentMethodID, p.CustomerID, nil
+}
+func (h *platformMethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) Outcome {
 	return h.resolve(ctx, in, false)
 }
-func (h *PlatformMethodDeleteHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) Outcome {
+func (h *platformMethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) Outcome {
 	return h.resolve(ctx, in, true)
 }
 
-func (h *PlatformMethodDeleteHandler) resolve(ctx context.Context, in gen.BillingProviderIntent, execute bool) Outcome {
+func (h *platformMethodDeleteAdapter) resolve(ctx context.Context, in gen.BillingProviderIntent, execute bool) Outcome {
 	current, err := NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return Ambiguous("cannot load accepted platform card removal")
@@ -112,7 +138,7 @@ func (h *PlatformMethodDeleteHandler) resolve(ctx context.Context, in gen.Billin
 		return Ambiguous("accepted platform card removal no longer matches its card")
 	}
 	configuration := merchants.Of(h.DB)
-	if configuration == nil || h.Rails == nil {
+	if configuration == nil || h.Methods == nil {
 		return Ambiguous("platform vault configuration is unavailable")
 	}
 	mid := billing.MerchantID(current.MerchantID)
@@ -121,10 +147,10 @@ func (h *PlatformMethodDeleteHandler) resolve(ctx context.Context, in gen.Billin
 		return Ambiguous("accepted platform vault account is unavailable")
 	}
 	cfg, err := configuration.BasisTheoryCustodianConfig(ctx, mid, *current.CustodianID)
-	if err != nil || cfg.AccountID != p.TenantID || cfg.Custodian != p.Instrument.Custodian || h.Rails.BasisTheoryTransport != nil && cfg.Environment != config.ClassTest {
+	if err != nil || cfg.AccountID != p.TenantID || cfg.Custodian != p.Instrument.Custodian || h.Methods.BasisTheoryTransport != nil && cfg.Environment != config.ClassTest {
 		return Ambiguous("accepted platform vault binding or credentials are unavailable")
 	}
-	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), basistheory.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: h.Rails.BasisTheoryTransport})
+	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), basistheory.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: h.Methods.BasisTheoryTransport})
 	if err != nil {
 		return Ambiguous("platform vault client is unavailable")
 	}
@@ -164,7 +190,7 @@ func platformDeletionEvidence(p PlatformMethodDeletePayload) map[string]any {
 	return map[string]any{"verified_absent": true, "vendor_method_id": p.Instrument.RailMethodRef}
 }
 
-func (h *PlatformMethodDeleteHandler) complete(ctx context.Context, in gen.BillingProviderIntent, p PlatformMethodDeletePayload) error {
+func (h *platformMethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProviderIntent, p PlatformMethodDeletePayload) error {
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -42,7 +42,7 @@ type RailPaymentMethodService struct {
 	NMIClients      *railresolve.NMIFactory
 	ProviderSecrets *merchants.Service
 	DB              *db.DB
-	// DeleteIntents routes DeletePaymentMethod through the durable nmi_vault_delete
+	// DeleteIntents routes DeletePaymentMethod through the durable method_delete
 	// provider intent; wired at runtime assembly.
 	DeleteIntents PaymentMethodDeleteExecutor
 	clock         clockwork.Clock
@@ -707,7 +707,7 @@ func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx 
 
 // ResolveClientForPaymentMethod resolves the per-merchant NMI client for the
 // payment method's rail + declared PSP — the surface the
-// nmi_vault_delete intent handler executes through.
+// method_delete intent handler executes through.
 func (s *RailPaymentMethodService) ResolveClientForPaymentMethod(ctx context.Context, pm *models.PaymentMethod) (*nmi.NMIClient, error) {
 	if pm == nil || pm.Custodian != models.CustodianNMI {
 		return nil, ErrPaymentMethodCustodianUnsupported

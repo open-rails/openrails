@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -29,7 +28,6 @@ type Deps struct {
 	DataLinkURL    string
 	DataLinkPacing ccbillint.Pacing
 	WebhookSources []string
-	DispatcherFn   func() *webhooks.WebhookDispatcher
 	Log            *slog.Logger
 }
 
@@ -52,13 +50,6 @@ func (r *Rail) merchants() *merchants.Service {
 		return nil
 	}
 	return r.deps.MerchantsFn()
-}
-
-func (r *Rail) dispatcher() *webhooks.WebhookDispatcher {
-	if r == nil || r.deps.DispatcherFn == nil {
-		return nil
-	}
-	return r.deps.DispatcherFn()
 }
 
 func (r *Rail) pspSecret(ctx context.Context, target rails.PSPTarget, name string) (string, error) {

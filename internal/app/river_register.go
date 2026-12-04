@@ -335,8 +335,11 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// CollectionResolver, CCBill and Stripe through RailConfigs.
 	ccbillCancel := intents.NewCCBillCancelHandler(r.DB, r.RailConfigs, clock) // an unarmed rail parks
 	ccbillCancel.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
-	ccbillRefund := intents.NewCCBillRefundHandler(r.DB, r.RailConfigs, clock)
-	ccbillRefund.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
+	refunds := intents.NewRefundHandler(r.DB, clock,
+		intents.NewNMIRefundAdapter(r.DB, r.CollectionResolver, clock),
+		intents.NewStripeRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
+		intents.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
+	)
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
@@ -345,9 +348,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		ccbillCancel,
-		ccbillRefund,
-		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
-		intents.NewStripeRefundHandler(r.DB, r.RailConfigs, clock, r.StripeClients),
+		refunds,
 		intents.NewStripeCancelHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		intents.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		intents.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
@@ -367,11 +368,9 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
 		// Durable user-initiated vault writes; a handler with no rail client
 		// parks rather than fails.
-		intents.NewNMIPaymentMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
+		intents.NewMethodDeleteHandler(r.DB, r.Config, r.RailPaymentMethodService, clock),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
 		intents.NewNMIVaultDiscardHandler(r.CollectionResolver),
-		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.Config, clock),
-		intents.NewPlatformMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		intents.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
 	)
 	// An account-updater request is billed and may mint a vault token.

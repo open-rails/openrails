@@ -17,7 +17,7 @@ SELECT count(*) FILTER (WHERE coalesce(executed_at,updated_at)>=$1::timestamptz 
  count(*)::bigint AS daily
 FROM billing.provider_intents
 WHERE ($2::uuid IS NULL OR merchant_id=$2::uuid)
-  AND destructive_action_id IS NULL AND intent_type=ANY($3::text[]) AND updated_at>=$4::timestamptz
+  AND destructive_action_id IS NULL AND irreversible AND intent_type=ANY($3::text[]) AND updated_at>=$4::timestamptz
   AND ((executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
     OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
     OR (status='in_flight' AND sent_attempt=attempts))
@@ -67,7 +67,7 @@ WITH spent AS (
  WHERE admitted_at>=$3::timestamptz
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
- WHERE destructive_action_id IS NULL AND updated_at>=$3::timestamptz
+ WHERE destructive_action_id IS NULL AND irreversible AND updated_at>=$3::timestamptz
    AND origin<>'user' AND intent_type=ANY($4::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=$3::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
@@ -120,7 +120,7 @@ WITH spent AS (
  WHERE merchant_id=$2::uuid AND admitted_at>=$4::timestamptz
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
- WHERE merchant_id=$2::uuid AND destructive_action_id IS NULL AND updated_at>=$4::timestamptz
+ WHERE merchant_id=$2::uuid AND destructive_action_id IS NULL AND irreversible AND updated_at>=$4::timestamptz
    AND origin<>'user' AND intent_type=ANY($5::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')

@@ -57,7 +57,7 @@ type importSource struct {
 
 func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error) {
 	var out []rails.ImportRecord
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock default when no clock is supplied
 	if s.now != nil {
 		now = s.now()
 	}
