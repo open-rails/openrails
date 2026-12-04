@@ -5,6 +5,12 @@ SELECT * FROM billing.usage_streams
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
 
+-- name: GetUsageStreamSettled :one
+-- A stream's settled number, read without its lock: a sync deciding which
+-- accounts to open ahead of its own transaction.
+SELECT settled_through_n FROM billing.usage_streams
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
 -- name: InsertUsageStream :one
 -- The first sync under a stream id creates it; a concurrent first sync
 -- inserts nothing and locks the row the other made. It settled when its id

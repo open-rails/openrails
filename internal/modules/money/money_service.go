@@ -101,7 +101,7 @@ func (s *MoneyService) custodiansRegistry() *custodians.Registry {
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {
-	s := &MoneyService{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]struct{}{}}}
+	s := &MoneyService{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]time.Time{}}}
 	s.views = newViewPending(s)
 	return s
 }

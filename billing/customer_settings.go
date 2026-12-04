@@ -6,11 +6,16 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// CustomerSettingsResult confirms a customer's saved billing settings.
+// CustomerSettingsResult confirms a customer's saved key and billing
+// settings.
 type CustomerSettingsResult struct {
 	ID       CustomerID       `json:"id"`
+	Key      *string          `json:"key"`
 	Settings CustomerSettings `json:"settings"`
 }
+
+// MaxCustomerKeyBytes bounds a customer's key.
+const MaxCustomerKeyBytes = 255
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
 // its credit lines, trust levels, low-balance lines, billing policy and invoice
@@ -109,9 +114,15 @@ type EffectiveTrustLevel struct {
 // merge by currency: a credit limit's inherit clears that currency's and
 // amount 0 allows no arrears, an empty level clears that currency's, and a
 // low-balance line replaces that currency's (nulls inherit the merchant's).
-// A null BillingPolicy or InvoiceProfile clears it. A write
-// needs the admin route's permission; no recent sign-in is asked for.
+// A null BillingPolicy or InvoiceProfile clears it. Key is the merchant's own
+// identifier for the customer, which usage items (UsageItem.CustomerKey) and
+// the customer's usage reads may name it by in place of its id: 1 to
+// MaxCustomerKeyBytes bytes of printable text without surrounding spaces,
+// never a UUID, "." or ".." (invalid_param); a key another customer of the
+// merchant holds is customer_key_taken, and null clears it. A write needs the
+// admin route's permission; no recent sign-in is asked for.
 type UpdateCustomerParams struct {
+	Key             catalog.Field[string]         `json:"key,omitzero"`
 	UsageBilling    []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
 	TrustLevels     []TrustLevel                  `json:"trust_levels,omitempty"`

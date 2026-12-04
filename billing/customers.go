@@ -10,7 +10,10 @@ import (
 // growing list (subscriptions, payments, cards, entitlements, product access)
 // is its own paginated route.
 type Customer struct {
-	ID        CustomerID       `json:"id"`
+	ID CustomerID `json:"id"`
+	// Key is the merchant's own identifier for the customer, which usage and
+	// usage reads may name it by; null without one (UpdateCustomerParams.Key).
+	Key       *string          `json:"key"`
 	Contact   *CustomerContact `json:"contact"`
 	CreatedAt time.Time        `json:"created_at"`
 	Settings  CustomerSettings `json:"settings"`

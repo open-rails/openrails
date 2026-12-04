@@ -49,6 +49,25 @@ func (q *Queries) CountLiveUsageStreams(ctx context.Context, arg CountLiveUsageS
 	return live, err
 }
 
+const getUsageStreamSettled = `-- name: GetUsageStreamSettled :one
+SELECT settled_through_n FROM billing.usage_streams
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type GetUsageStreamSettledParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A stream's settled number, read without its lock: a sync deciding which
+// accounts to open ahead of its own transaction.
+func (q *Queries) GetUsageStreamSettled(ctx context.Context, arg GetUsageStreamSettledParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getUsageStreamSettled, arg.MerchantID, arg.ID)
+	var settled_through_n int64
+	err := row.Scan(&settled_through_n)
+	return settled_through_n, err
+}
+
 const insertUsageStream = `-- name: InsertUsageStream :one
 INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
