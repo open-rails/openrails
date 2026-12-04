@@ -821,7 +821,7 @@ type BillingMoneyAccount struct {
 	UsageDueAt *time.Time
 	// When its usage next posts and its draft usage invoice is issued: an hour's grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.
 	UsagePostDueAt *time.Time
-	// When a posting last found nothing of the account's to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A delivery clears it, so usage a lagging read missed is posted.
+	// When a posting last found nothing of the account's to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues the account clears it, so usage a lagging read missed is posted.
 	UsagePostCheckedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time

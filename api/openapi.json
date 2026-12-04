@@ -8949,7 +8949,7 @@
           "app"
         ],
         "operationId": "SyncUsage",
-        "description": "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by stream and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "description": "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the new usage it carries, or none, and answers how far the usage settled (a resend of settled usage is matched by stream and number and settles nothing again), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8998,10 +8998,10 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
-          "idempotency_key_reused",
           "invalid_param",
           "resource_conflict",
           "service_unavailable",
+          "usage_expired",
           "usage_not_priced",
           "usage_out_of_order",
           "usage_stream_not_found"
@@ -20176,6 +20176,7 @@
               "unknown_field",
               "unsupported_media_type",
               "usage_events_expired",
+              "usage_expired",
               "usage_meter_invalid",
               "usage_meter_not_found",
               "usage_not_priced",
@@ -30888,7 +30889,8 @@
   },
   "x-openrails-error-sets": {
     "event_store": [
-      "event_store_required"
+      "event_store_required",
+      "service_unavailable"
     ],
     "request": [
       "invalid_param",
@@ -31909,6 +31911,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start."
+    },
+    "usage_expired": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed."
     },
     "usage_meter_invalid": {
       "status": 400,

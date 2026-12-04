@@ -1106,7 +1106,7 @@ COMMENT ON COLUMN billing.money_accounts.usage_period_starts_at IS 'Start of the
 COMMENT ON COLUMN billing.money_accounts.usage_due_at IS 'When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.';
 COMMENT ON COLUMN billing.money_accounts.low_alerted_at IS 'When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.';
 COMMENT ON COLUMN billing.money_accounts.depleted_alerted_at IS 'When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.';
-COMMENT ON COLUMN billing.money_accounts.usage_post_checked_at IS 'When a posting last found nothing of the account''s to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A delivery clears it, so usage a lagging read missed is posted.';
+COMMENT ON COLUMN billing.money_accounts.usage_post_checked_at IS 'When a posting last found nothing of the account''s to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues the account clears it, so usage a lagging read missed is posted.';
 COMMENT ON COLUMN billing.money_accounts.usage_post_due_at IS 'When its usage next posts and its draft usage invoice is issued: an hour''s grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.';
 
 CREATE INDEX money_accounts_tier_next_at_idx ON billing.money_accounts (merchant_id, tier_next_at)
