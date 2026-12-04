@@ -56,9 +56,24 @@ func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		a.code = body.Error.Code
+		a.code = errorCode(body.Error.Code)
 	}
 	return res, nil
+}
+
+// errorCode is an endpoint's error code as OpenRails records it: at most 64
+// of [a-z0-9_.-]; anything else is none, so no endpoint writes text of its
+// choosing into an incident.
+func errorCode(code string) string {
+	if len(code) > 64 {
+		return ""
+	}
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '.' && r != '-' {
+			return ""
+		}
+	}
+	return code
 }
 
 // classified is an endpoint's publisher whose failures carry what the

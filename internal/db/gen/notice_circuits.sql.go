@@ -13,57 +13,90 @@ import (
 
 const admitNoticeCall = `-- name: AdmitNoticeCall :one
 
-WITH taken AS (
-    UPDATE billing.notice_circuits SET probe_event_id = $4::text, probed_at = now()
-    WHERE merchant_id = $1::uuid AND endpoint = $2::text
-      AND digest IS NOT DISTINCT FROM $3::text
-      AND (probe_event_id IS NULL OR probe_event_id = $4::text
-           OR probed_at < now() - make_interval(secs => $5::float8))
+WITH c AS (
+    SELECT next_call_at, last_probe_event_id FROM billing.notice_circuits
+    WHERE merchant_id = $3::uuid AND endpoint = $4::text
+      AND digest IS NOT DISTINCT FROM $5::text
+), taken AS (
+    UPDATE billing.notice_circuits
+    SET next_call_at = now() + make_interval(secs => $6::float8), last_probe_event_id = $1::text
+    WHERE merchant_id = $3::uuid AND endpoint = $4::text
+      AND digest IS NOT DISTINCT FROM $5::text
+      AND next_call_at <= now() - CASE WHEN last_probe_event_id = $1::text
+          THEN make_interval(secs => $2::float8) ELSE interval '0' END
     RETURNING 1
 )
-SELECT (EXISTS (SELECT 1 FROM taken) OR NOT EXISTS (
-    SELECT 1 FROM billing.notice_circuits c WHERE c.merchant_id = $1::uuid AND c.endpoint = $2::text
-      AND c.digest IS NOT DISTINCT FROM $3::text))::boolean AS admitted
+SELECT (EXISTS (SELECT 1 FROM taken) OR NOT EXISTS (SELECT 1 FROM c))::boolean AS admitted,
+    COALESCE((SELECT extract(epoch FROM c.next_call_at - now())::float8
+        + CASE WHEN c.last_probe_event_id = $1::text THEN $2::float8 ELSE 0 END FROM c), 0)::float8 AS wait_seconds
 `
 
 type AdmitNoticeCallParams struct {
+	Probe        string
+	YieldSeconds float64
 	MerchantID   uuid.UUID
 	Endpoint     string
 	Digest       *string
-	Probe        string
-	StaleSeconds float64
+	LeaseSeconds float64
 }
 
-// A merchant's notice destination that fails: one probe notice calls it on
-// backoff, the rest wait for the probe (notificationinbox).
-// Whether a notice may call the endpoint at digest: no circuit is open on it
-// at that configuration, or the notice holds its probe, or takes over one no
-// notice holds or whose holder has not called for stale_seconds.
-func (q *Queries) AdmitNoticeCall(ctx context.Context, arg AdmitNoticeCallParams) (bool, error) {
+type AdmitNoticeCallRow struct {
+	Admitted    bool
+	WaitSeconds float64
+}
+
+// A merchant's notice destination that fails: one notice at a time calls it,
+// on backoff, each in turn; the rest wait for its next call
+// (notificationinbox).
+// Whether the notice probe may call the endpoint at digest now: no circuit
+// is open on it at that configuration, or its next call is due and the
+// notice takes it, holding it lease_seconds. The notice that called last
+// takes it only yield_seconds after it is due, so another goes first.
+// wait_seconds is how long a notice not admitted waits for the next call.
+func (q *Queries) AdmitNoticeCall(ctx context.Context, arg AdmitNoticeCallParams) (AdmitNoticeCallRow, error) {
 	row := q.db.QueryRow(ctx, admitNoticeCall,
+		arg.Probe,
+		arg.YieldSeconds,
 		arg.MerchantID,
 		arg.Endpoint,
 		arg.Digest,
-		arg.Probe,
-		arg.StaleSeconds,
+		arg.LeaseSeconds,
 	)
-	var admitted bool
-	err := row.Scan(&admitted)
-	return admitted, err
+	var i AdmitNoticeCallRow
+	err := row.Scan(&i.Admitted, &i.WaitSeconds)
+	return i, err
+}
+
+const closeMerchantNoticeCircuits = `-- name: CloseMerchantNoticeCircuits :execrows
+DELETE FROM billing.notice_circuits WHERE merchant_id = $1::uuid
+`
+
+// A person closed the merchant's notices.endpoint incident: every notice may
+// call its endpoint again at once.
+func (q *Queries) CloseMerchantNoticeCircuits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, closeMerchantNoticeCircuits, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const closeNoticeCircuit = `-- name: CloseNoticeCircuit :execrows
-DELETE FROM billing.notice_circuits WHERE merchant_id = $1::uuid AND endpoint = $2::text
+DELETE FROM billing.notice_circuits
+WHERE merchant_id = $1::uuid AND endpoint = $2::text
+  AND digest IS NOT DISTINCT FROM $3::text
 `
 
 type CloseNoticeCircuitParams struct {
 	MerchantID uuid.UUID
 	Endpoint   string
+	Digest     *string
 }
 
-// The endpoint took a call: its circuit closes.
+// A call at digest succeeded: the circuit at that configuration closes. A
+// process on another configuration closes none.
 func (q *Queries) CloseNoticeCircuit(ctx context.Context, arg CloseNoticeCircuitParams) (int64, error) {
-	result, err := q.db.Exec(ctx, closeNoticeCircuit, arg.MerchantID, arg.Endpoint)
+	result, err := q.db.Exec(ctx, closeNoticeCircuit, arg.MerchantID, arg.Endpoint, arg.Digest)
 	if err != nil {
 		return 0, err
 	}
@@ -92,7 +125,7 @@ func (q *Queries) DeleteNoticeCircuit(ctx context.Context, arg DeleteNoticeCircu
 }
 
 const listNoticeCircuits = `-- name: ListNoticeCircuits :many
-SELECT merchant_id, endpoint, digest, probe_event_id, opened_at, probed_at FROM billing.notice_circuits WHERE merchant_id = $1::uuid ORDER BY endpoint
+SELECT merchant_id, endpoint, digest, opened_at, failures, next_call_at, last_probe_event_id FROM billing.notice_circuits WHERE merchant_id = $1::uuid ORDER BY endpoint
 `
 
 func (q *Queries) ListNoticeCircuits(ctx context.Context, merchantID uuid.UUID) ([]BillingNoticeCircuit, error) {
@@ -108,9 +141,10 @@ func (q *Queries) ListNoticeCircuits(ctx context.Context, merchantID uuid.UUID) 
 			&i.MerchantID,
 			&i.Endpoint,
 			&i.Digest,
-			&i.ProbeEventID,
 			&i.OpenedAt,
-			&i.ProbedAt,
+			&i.Failures,
+			&i.NextCallAt,
+			&i.LastProbeEventID,
 		); err != nil {
 			return nil, err
 		}
@@ -123,67 +157,50 @@ func (q *Queries) ListNoticeCircuits(ctx context.Context, merchantID uuid.UUID) 
 }
 
 const openNoticeCircuit = `-- name: OpenNoticeCircuit :one
-INSERT INTO billing.notice_circuits AS c (merchant_id, endpoint, digest, probe_event_id, probed_at)
-VALUES ($1::uuid, $2::text, $3::text, $4::text, now())
+INSERT INTO billing.notice_circuits AS c (merchant_id, endpoint, digest, failures, next_call_at, last_probe_event_id)
+VALUES ($1::uuid, $2::text, $3::text, 1,
+    now() + make_interval(secs => $4::float8), $5::text)
 ON CONFLICT (merchant_id, endpoint) DO UPDATE SET
-    probe_event_id = CASE WHEN c.digest IS DISTINCT FROM EXCLUDED.digest OR c.probe_event_id IS NULL OR c.probe_event_id = EXCLUDED.probe_event_id
-        OR c.probed_at < now() - make_interval(secs => $5::float8) THEN EXCLUDED.probe_event_id ELSE c.probe_event_id END,
-    probed_at = CASE WHEN c.digest IS DISTINCT FROM EXCLUDED.digest OR c.probe_event_id IS NULL OR c.probe_event_id = EXCLUDED.probe_event_id
-        OR c.probed_at < now() - make_interval(secs => $5::float8) THEN now() ELSE c.probed_at END,
-    opened_at = CASE WHEN c.digest IS DISTINCT FROM EXCLUDED.digest THEN now() ELSE c.opened_at END,
-    digest = EXCLUDED.digest
-RETURNING (probe_event_id IS NOT DISTINCT FROM $4::text)::boolean AS probe,
-    (opened_at <= now() - make_interval(secs => $6::float8))::boolean AS late
+    failures = CASE WHEN c.digest IS DISTINCT FROM EXCLUDED.digest THEN 1 ELSE c.failures + 1 END,
+    next_call_at = now() + make_interval(secs => CASE WHEN c.digest IS DISTINCT FROM EXCLUDED.digest THEN $4::float8
+        ELSE LEAST($4::float8 * power(2, LEAST(c.failures, 30)), $6::float8) END),
+    digest = EXCLUDED.digest,
+    last_probe_event_id = EXCLUDED.last_probe_event_id
+RETURNING (opened_at <= now() - make_interval(secs => $7::float8))::boolean AS late,
+    extract(epoch FROM next_call_at - now())::float8 AS wait_seconds
 `
 
 type OpenNoticeCircuitParams struct {
 	MerchantID   uuid.UUID
 	Endpoint     string
 	Digest       *string
+	FirstSeconds float64
 	Probe        string
-	StaleSeconds float64
+	CapSeconds   float64
 	LateSeconds  float64
 }
 
 type OpenNoticeCircuitRow struct {
-	Probe bool
-	Late  bool
+	Late        bool
+	WaitSeconds float64
 }
 
-// Open, or keep open, the endpoint's circuit at digest after the notice's
-// call failed. The notice is its probe when it held it, none did, its holder
-// has not called for stale_seconds, or the circuit was of another
-// configuration, which it replaces. late: it opened late_seconds ago or more.
+// Open, or keep open, the endpoint's circuit at digest after the notice
+// probe's call failed: its next call waits first_seconds, doubling with each
+// failure in a row at this configuration, to cap_seconds. A configuration
+// change restarts the backoff but keeps opened_at. late: it opened
+// late_seconds ago or more. wait_seconds is how long until its next call.
 func (q *Queries) OpenNoticeCircuit(ctx context.Context, arg OpenNoticeCircuitParams) (OpenNoticeCircuitRow, error) {
 	row := q.db.QueryRow(ctx, openNoticeCircuit,
 		arg.MerchantID,
 		arg.Endpoint,
 		arg.Digest,
+		arg.FirstSeconds,
 		arg.Probe,
-		arg.StaleSeconds,
+		arg.CapSeconds,
 		arg.LateSeconds,
 	)
 	var i OpenNoticeCircuitRow
-	err := row.Scan(&i.Probe, &i.Late)
+	err := row.Scan(&i.Late, &i.WaitSeconds)
 	return i, err
-}
-
-const releaseNoticeProbe = `-- name: ReleaseNoticeProbe :execrows
-UPDATE billing.notice_circuits SET probe_event_id = NULL
-WHERE merchant_id = $1::uuid AND probe_event_id = $2::text
-`
-
-type ReleaseNoticeProbeParams struct {
-	MerchantID uuid.UUID
-	Probe      string
-}
-
-// The probe's notice ended without an answer from its endpoint: the probe is
-// free for a waiting notice to take.
-func (q *Queries) ReleaseNoticeProbe(ctx context.Context, arg ReleaseNoticeProbeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseNoticeProbe, arg.MerchantID, arg.Probe)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

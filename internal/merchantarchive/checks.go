@@ -73,7 +73,7 @@ var excludedColumns = map[string]string{
 	"incidents":           "id merchant_id type rail psp_id subject severity state needs_person episode action evidence items_dropped opened_at last_seen_at resolved_at resolved_by reason expires_at acknowledged_at acknowledged_by snoozed_until snoozed_by last_seen_run import_id created_at updated_at",
 	"incident_items":      "incident_id merchant_id type key body last_seen_at cleared_at dismissed_at dismissed_by action acted_by acted_at intent_ids created_at updated_at",
 	"notifier_contacts":   "merchant_id customer_id email display_name user_name reported_at created_at updated_at",
-	"notice_circuits":     "merchant_id endpoint digest probe_event_id opened_at probed_at",
+	"notice_circuits":     "merchant_id endpoint digest opened_at failures next_call_at last_probe_event_id",
 }
 
 // Omitted columns are either reconstructed by PostgreSQL, deployment

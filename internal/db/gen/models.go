@@ -861,18 +861,21 @@ type BillingMrrLog struct {
 	RiskReason *string
 }
 
-// A merchant's notice destination that failed its last call, until a call succeeds: its notices but the probe wait for the probe's success, which deletes the row. A configuration change deletes the rows of the endpoints it changed.
+// A merchant's notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.
 type BillingNoticeCircuit struct {
 	MerchantID uuid.UUID
 	// The destination among the merchant's: default, issuer:<issuer> or host.
 	Endpoint string
-	// The endpoint's configuration when it failed; NULL for the host's publisher.
+	// The endpoint's configuration when it last failed; NULL for the host's publisher.
 	Digest *string
-	// The fact (ntf_<id>) whose notice job tries the endpoint; NULL while the probe is handed on.
-	ProbeEventID *string
-	OpenedAt     time.Time
-	// The probe's last call, or its taking the probe.
-	ProbedAt time.Time
+	// When it first failed, kept across configurations: a day later its incident is raised.
+	OpenedAt time.Time
+	// Calls failed in a row at this configuration; the next waits longer, to an hour.
+	Failures int32
+	// When a notice may call it next; a call in flight holds it a lease ahead.
+	NextCallAt time.Time
+	// The fact (ntf_<id>) whose notice called last: it lets another notice call next.
+	LastProbeEventID string
 }
 
 // The built-in notifier's contact for a customer: what the merchant's import or the customer's verified sign-in reported, for the customers no live directory names. An erased contact is a row with no values, dated by its erasure.

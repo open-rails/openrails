@@ -3177,22 +3177,25 @@ CREATE INDEX incident_items_kept_idx ON billing.incident_items (merchant_id, las
 -- Customer notices
 -- ---------------------------------------------------------------------------
 
--- A merchant's notice destination that fails: one probe notice tries it, the
--- rest wait for the probe.
+-- A merchant's notice destination that fails: one notice at a time calls it,
+-- on backoff, each in turn; the rest wait for its next call.
 CREATE TABLE billing.notice_circuits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     endpoint text NOT NULL CHECK (endpoint <> ''),
     digest text CHECK (digest <> ''),
-    probe_event_id text CHECK (probe_event_id <> ''),
     opened_at timestamptz NOT NULL DEFAULT now(),
-    probed_at timestamptz NOT NULL,
+    failures integer NOT NULL CHECK (failures > 0),
+    next_call_at timestamptz NOT NULL,
+    last_probe_event_id text NOT NULL CHECK (last_probe_event_id <> ''),
     PRIMARY KEY (merchant_id, endpoint)
 );
-COMMENT ON TABLE billing.notice_circuits IS 'A merchant''s notice destination that failed its last call, until a call succeeds: its notices but the probe wait for the probe''s success, which deletes the row. A configuration change deletes the rows of the endpoints it changed.';
+COMMENT ON TABLE billing.notice_circuits IS 'A merchant''s notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.';
 COMMENT ON COLUMN billing.notice_circuits.endpoint IS 'The destination among the merchant''s: default, issuer:<issuer> or host.';
-COMMENT ON COLUMN billing.notice_circuits.digest IS 'The endpoint''s configuration when it failed; NULL for the host''s publisher.';
-COMMENT ON COLUMN billing.notice_circuits.probe_event_id IS 'The fact (ntf_<id>) whose notice job tries the endpoint; NULL while the probe is handed on.';
-COMMENT ON COLUMN billing.notice_circuits.probed_at IS 'The probe''s last call, or its taking the probe.';
+COMMENT ON COLUMN billing.notice_circuits.digest IS 'The endpoint''s configuration when it last failed; NULL for the host''s publisher.';
+COMMENT ON COLUMN billing.notice_circuits.opened_at IS 'When it first failed, kept across configurations: a day later its incident is raised.';
+COMMENT ON COLUMN billing.notice_circuits.failures IS 'Calls failed in a row at this configuration; the next waits longer, to an hour.';
+COMMENT ON COLUMN billing.notice_circuits.next_call_at IS 'When a notice may call it next; a call in flight holds it a lease ahead.';
+COMMENT ON COLUMN billing.notice_circuits.last_probe_event_id IS 'The fact (ntf_<id>) whose notice called last: it lets another notice call next.';
 
 -- ---------------------------------------------------------------------------
 -- MRR

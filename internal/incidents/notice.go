@@ -58,6 +58,10 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 			}
 		}
 		if after.Type == NoticesEndpoint && after.MerchantID != nil {
+			// Its notices call again at once, whatever their circuits' backoff.
+			if _, err := q.CloseMerchantNoticeCircuits(ctx, *after.MerchantID); err != nil {
+				return err
+			}
 			if err := WakeCustomerNotices(ctx, q, *after.MerchantID); err != nil {
 				return err
 			}

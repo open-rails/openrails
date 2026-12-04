@@ -23,10 +23,13 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	uinotify "github.com/open-rails/user-intelligence/notify"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 )
@@ -44,7 +47,9 @@ type signedEndpoint struct {
 	mu      sync.Mutex
 	failing map[string]int
 	down    bool
-	refuse  bool
+	// poison answers 503 to every batch naming this recipient.
+	poison string
+	refuse bool
 	// deny answers every post with this status and error code.
 	deny     int
 	denyCode string
@@ -118,6 +123,7 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			e.failing[m.Origin.ID]--
 			failing = true
 		}
+		failing = failing || e.poison != "" && m.Recipient.ID == e.poison
 	}
 	switch {
 	case e.deny != 0:
@@ -354,8 +360,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, endpoint.changes(key))
 
 		// The endpoint comes back after three failed posts: the notice is
-		// delivered, once, by the same job.
+		// delivered, once, by the same job, each try at the endpoint's next
+		// call.
 		eventually(t, func() bool {
+			callDue(t, a.world)
 			retryNotices(t, fleet, a.world)
 			return len(endpoint.changes(key)) == 1
 		}, 30*time.Second, 100*time.Millisecond, "tried again, the notice is delivered")
@@ -498,10 +506,12 @@ func TestNoticeDestinations(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "a refused credential raises the destination's incident at once")
 		require.True(t, broken[0].NeedsPerson)
 		require.Equal(t, "default", broken[0].ItemKey)
-		require.Contains(t, broken[0].Action, "the endpoint answered HTTP 403 forbidden", "the incident says what the endpoint answered")
-		probe, waiting := circuitJobs(t, a.world, 2)
-		require.Less(t, probe.ScheduledAt.Sub(riverNow(fleet)), time.Hour, "one notice tries it again, within the hour")
-		require.Greater(t, waiting[0].ScheduledAt.Sub(riverNow(fleet)), 23*time.Hour, "the other waits for it without polling")
+		require.Contains(t, deref(broken[0].Action), "the endpoint answered HTTP 403 forbidden", "the incident says what the endpoint answered")
+		for _, job := range waitingNotices(t, a.world, 2) {
+			require.Less(t, job.ScheduledAt.Sub(riverNow(fleet)), time.Hour+time.Minute, "each waits for the endpoint's next call, within the hour")
+		}
+		calls := endpoint.calls()
+		holds(t, func() bool { return endpoint.calls() == calls }, time.Second, 50*time.Millisecond, "a waiting notice does not call it")
 		require.Empty(t, endpoint.to(alice.String()))
 
 		// The receiver is fixed and the incident resolved: its notices go.
@@ -558,22 +568,23 @@ func TestNoticeDestinations(t *testing.T) {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("circuit-%d", i))
 		}
 		fleet := startFleet(t, a.world)
-		probe, waiting := circuitJobs(t, a.world, 3)
-		require.Less(t, probe.ScheduledAt.Sub(riverNow(fleet)), time.Hour, "one notice tries the endpoint again, within the hour")
+		waiting := waitingNotices(t, a.world, 3)
 		for _, job := range waiting {
-			require.Greater(t, job.ScheduledAt.Sub(riverNow(fleet)), 23*time.Hour, "the rest wait for it without polling")
+			require.Less(t, job.ScheduledAt.Sub(riverNow(fleet)), time.Hour+time.Minute,
+				"a waiting notice sleeps until the endpoint's next call, within the hour, so a wake it misses costs it an hour at most")
 		}
 		calls := endpoint.calls()
-		holds(t, func() bool { return endpoint.calls() == calls }, time.Second, 50*time.Millisecond, "a waiting notice does not call the endpoint")
+		holds(t, func() bool { return endpoint.calls() == calls }, time.Second, 50*time.Millisecond, "no notice calls the endpoint before its next call")
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", ""), "an endpoint failing for less than a day raises nothing")
 
-		// The endpoint is back: the probe's next try delivers its notice and
+		// The endpoint is back: the next call, by one notice, succeeds and
 		// wakes the rest.
 		endpoint.set(func(e *signedEndpoint) { e.down = false })
-		_, err := fleet.JobRetry(t.Context(), probe.ID)
+		callDue(t, a.world)
+		_, err := fleet.JobRetry(t.Context(), waiting[0].ID)
 		require.NoError(t, err)
 		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 3 }, 20*time.Second, 20*time.Millisecond,
-			"the probe's success wakes the notices that waited")
+			"the next call's success wakes the notices that waited")
 		noticesDelivered(t, a.world)
 		require.Len(t, endpoint.to(alice.String()), 3, "each delivered once")
 		require.Zero(t, noticeCircuits(t, a.world), "the circuit closed")
@@ -592,17 +603,17 @@ func TestNoticeDestinations(t *testing.T) {
 			broken = incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
 			return len(broken) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the refused credential raises the destination's incident")
-		probe, _ := circuitJobs(t, a.world, 1)
+		waitingNotices(t, a.world, 1)
 
-		// Staff accept the incident while the receiver is fixed: the probe's
-		// next try delivers, and a later notice goes at once.
-		_, err := invoke[*billing.Incident](t.Context(), a.alphaRemote, "DismissIncident", broken[0].ID, billing.DismissIncidentParams{Reason: "the receiver is being fixed"})
-		require.NoError(t, err)
+		// The receiver is fixed and staff accept the incident: its notice
+		// goes, and a later notice goes at once.
 		endpoint.set(func(e *signedEndpoint) { e.deny = 0 })
-		_, err = fleet.JobRetry(t.Context(), probe.ID)
+		_, err := invoke[*billing.Incident](t.Context(), a.alphaRemote, "DismissIncident", broken[0].ID, billing.DismissIncidentParams{Reason: "the receiver is fixed"})
 		require.NoError(t, err)
-		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 1 }, 20*time.Second, 20*time.Millisecond,
-			"a dismissed incident holds back no notice")
+		eventually(t, func() bool {
+			retryNotices(t, fleet, a.world)
+			return len(endpoint.to(alice.String())) == 1
+		}, 20*time.Second, 100*time.Millisecond, "a dismissed incident holds back no notice")
 		paidExternally(t, a, alice, lines, "dismissed-two")
 		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 2 }, 20*time.Second, 20*time.Millisecond,
 			"a notice after it goes at once")
@@ -617,7 +628,7 @@ func TestNoticeDestinations(t *testing.T) {
 		alice := customerOf(a.alice)
 		paidExternally(t, a, alice, messageSale(t, a), "stale-timestamp")
 		fleet := startFleet(t, a.world)
-		probe, _ := circuitJobs(t, a.world, 1)
+		probe := waitingNotices(t, a.world, 1)[0]
 		require.Less(t, probe.ScheduledAt.Sub(riverNow(fleet)), time.Hour, "it is tried again within the hour, not parked")
 		holds(t, func() bool { return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")) == 0 }, time.Second, 50*time.Millisecond,
 			"a retryable answer raises nothing at once")
@@ -627,6 +638,7 @@ func TestNoticeDestinations(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "notice_circuits"}.Sanitize()+
 			" SET opened_at = opened_at - interval '25 hours' WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
+		callDue(t, a.world)
 		_, err = fleet.JobRetry(t.Context(), probe.ID)
 		require.NoError(t, err)
 		var late []billing.Incident
@@ -634,12 +646,13 @@ func TestNoticeDestinations(t *testing.T) {
 			late = incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
 			return len(late) == 1
 		}, 20*time.Second, 20*time.Millisecond, "an endpoint failing for a day raises its incident")
-		require.Contains(t, late[0].Action, "has failed for a day")
-		require.Contains(t, late[0].Action, "the endpoint answered HTTP 401 stale_timestamp")
+		require.Contains(t, deref(late[0].Action), "has failed for a day")
+		require.Contains(t, deref(late[0].Action), "the endpoint answered HTTP 401 stale_timestamp")
 
 		// It takes the notice again: delivered, and the incident's item clears.
 		endpoint.set(func(e *signedEndpoint) { e.deny = 0 })
-		probe, _ = circuitJobs(t, a.world, 1)
+		probe = waitingNotices(t, a.world, 1)[0]
+		callDue(t, a.world)
 		_, err = fleet.JobRetry(t.Context(), probe.ID)
 		require.NoError(t, err)
 		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 1 }, 20*time.Second, 20*time.Millisecond, "delivered")
@@ -694,7 +707,7 @@ func TestNoticeDestinations(t *testing.T) {
 		paidExternally(t, a, alice, lines, "rotated-one")
 		paidExternally(t, a, alice, lines, "rotated-two")
 		fleet := startFleet(t, a.world)
-		circuitJobs(t, a.world, 2)
+		waitingNotices(t, a.world, 2)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		require.NoError(t, fleet.Stop(ctx))
@@ -743,39 +756,127 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, noticeField(t, published[0].Data, "customer_name"))
 		require.NotContains(t, string(published[0].Data), a.alice.Email)
 	})
+
+	t.Run("OR-J39-S85/a-notice-its-endpoint-keeps-failing-holds-back-no-other", func(t *testing.T) {
+		// The receiver fails every batch naming Bob: a payload of his it
+		// cannot take, whatever the endpoint's health.
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
+		bob := keptCustomer(t, a, "poison-bob")
+		endpoint.set(func(e *signedEndpoint) { e.poison = bob.String() })
+		lines := messageSale(t, a)
+		paidExternally(t, a, bob, lines, "poison")
+		fleet := startFleet(t, a.world)
+		waitingNotices(t, a.world, 1)
+
+		// Alice's notices come after the circuit opened on Bob's: the next
+		// call is due, and Bob's notice, which called last, lets them go first.
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, lines, "behind-poison-one")
+		paidExternally(t, a, alice, lines, "behind-poison-two")
+		eventually(t, func() bool {
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "notice_circuits"}.Sanitize()+
+				" SET next_call_at = now() WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+			require.NoError(t, err)
+			retryNotices(t, fleet, a.world)
+			return len(endpoint.to(alice.String())) == 2
+		}, 30*time.Second, 200*time.Millisecond, "another customer's notices are delivered past the one that fails")
+		require.Empty(t, endpoint.to(bob.String()))
+		for _, job := range customerNoticeJobs(t, a.world) {
+			require.NotContains(t, []rivertype.JobState{rivertype.JobStateCancelled, rivertype.JobStateDiscarded}, job.State,
+				"the failing notice waits, never given up: %v", job.Errors)
+		}
+	})
+
+	t.Run("OR-J39-S86/a-notice-held-a-day-raises-its-own-item-which-clears-when-it-is-sent", func(t *testing.T) {
+		directory := &switchedDirectory{}
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
+			w.deps.Email = mail
+		})
+		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "held-a-day")
+		args, service := messageJob(t, a)
+		directory.down.Store(true)
+		require.Error(t, service.Deliver(t.Context(), args), "held while the directory is down")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", ""), "not raised before a day")
+
+		// A day later it is still held: its own item says why.
+		a.clock.Advance(messages.HeldLate + time.Hour)
+		require.Error(t, service.Deliver(t.Context(), args))
+		held := incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
+		require.Len(t, held, 1)
+		require.Equal(t, args.EventID, held[0].ItemKey, "the item names the notice's fact")
+		require.Contains(t, deref(held[0].Action), "the customer directory did not answer")
+
+		// The directory answers: the message is sent and the item clears.
+		directory.down.Store(false)
+		require.NoError(t, service.Deliver(t.Context(), args))
+		require.Len(t, mail.to(a.alice.Email), 1)
+		eventually(t, func() bool {
+			return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentResolved)) == 1
+		},
+			20*time.Second, 20*time.Millisecond, "its item clears, and the incident with it")
+	})
+
+	t.Run("OR-J39-S87/replicas-on-two-configurations-keep-one-circuit-and-its-age", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		mid := a.alpha.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		q := engine.Graph(a.engine).Runtime.DB.Gen(ctx)
+		older, newer := "digest-older", "digest-newer"
+		open := func(digest *string, probe string) gen.OpenNoticeCircuitRow {
+			t.Helper()
+			row, err := q.OpenNoticeCircuit(ctx, gen.OpenNoticeCircuitParams{MerchantID: mid.UUID(), Endpoint: "default", Digest: digest, Probe: probe,
+				FirstSeconds: notificationinbox.FirstRetry.Seconds(), CapSeconds: notificationinbox.RetryCap.Seconds(), LateSeconds: notificationinbox.CircuitLate.Seconds()})
+			require.NoError(t, err)
+			return row
+		}
+		// A replica on the older configuration has failed for a day.
+		open(&older, "ntf_one")
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "notice_circuits"}.Sanitize()+
+			" SET opened_at = opened_at - interval '25 hours' WHERE merchant_id = $1", mid.UUID())
+		require.NoError(t, err)
+
+		// One on the newer fails too: the circuit keeps its age, so it is late.
+		require.True(t, open(&newer, "ntf_two").Late, "a configuration flip keeps the day the incident counts")
+
+		// The older replica's call succeeds: it closes no circuit of the
+		// newer configuration; the newer's success does.
+		closed, err := q.CloseNoticeCircuit(ctx, gen.CloseNoticeCircuitParams{MerchantID: mid.UUID(), Endpoint: "default", Digest: &older})
+		require.NoError(t, err)
+		require.Zero(t, closed)
+		require.Equal(t, 1, noticeCircuits(t, a.world))
+		closed, err = q.CloseNoticeCircuit(ctx, gen.CloseNoticeCircuitParams{MerchantID: mid.UUID(), Endpoint: "default", Digest: &newer})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, closed)
+	})
 }
 
-// circuitJobs waits until n of alpha's notice jobs wait, scheduled, one of
-// them the probe its default endpoint's circuit names, and returns the
-// probe and the rest.
-func circuitJobs(t *testing.T, w *world, n int) (*rivertype.JobRow, []*rivertype.JobRow) {
+// waitingNotices waits until n of alpha's notice jobs wait, scheduled,
+// behind its default endpoint's open circuit, and returns them.
+func waitingNotices(t *testing.T, w *world, n int) []*rivertype.JobRow {
 	t.Helper()
-	var probe *rivertype.JobRow
-	var rest []*rivertype.JobRow
+	var jobs []*rivertype.JobRow
 	eventually(t, func() bool {
-		probe, rest = nil, nil
-		var event *string
-		err := w.pool.QueryRow(t.Context(), "SELECT probe_event_id FROM "+pgx.Identifier{w.schema, "notice_circuits"}.Sanitize()+
-			" WHERE merchant_id = $1 AND endpoint = 'default'", w.alpha.MerchantID().UUID()).Scan(&event)
-		if err != nil || event == nil {
-			return false
-		}
-		jobs := customerNoticeJobs(t, w, rivertype.JobStateScheduled)
-		if len(jobs) != n {
-			return false
-		}
-		for _, job := range jobs {
-			var args notice.Args
-			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
-			if args.EventID == *event {
-				probe = job
-			} else {
-				rest = append(rest, job)
-			}
-		}
-		return probe != nil
-	}, 20*time.Second, 20*time.Millisecond, "one notice probes the endpoint and the rest wait")
-	return probe, rest
+		var open bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{w.schema, "notice_circuits"}.Sanitize()+
+			" WHERE merchant_id = $1 AND endpoint = 'default')", w.alpha.MerchantID().UUID()).Scan(&open))
+		jobs = customerNoticeJobs(t, w, rivertype.JobStateScheduled)
+		return open && len(jobs) == n
+	}, 20*time.Second, 20*time.Millisecond, "the notices wait behind the endpoint's circuit")
+	return jobs
+}
+
+// callDue makes alpha's circuits' next call due, as their backoff passing
+// would: any notice may take it, the one that called last too.
+func callDue(t *testing.T, w *world) {
+	t.Helper()
+	// The circuits judge on the database's clock.
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "notice_circuits"}.Sanitize()+
+		" SET next_call_at = now() - interval '1 hour' WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
+	require.NoError(t, err)
 }
 
 // noticeCircuits counts alpha's open notice circuits.

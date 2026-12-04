@@ -36,18 +36,36 @@ const (
 )
 
 // ErrHeld is a notice that waits and is tried again with backoff, never
-// given up: its merchant's writes are readonly, or it probes a destination
-// that failed.
+// given up: its merchant's writes are readonly.
 var ErrHeld = notificationinbox.ErrHeld
 
-// ErrWaits is a notice that waits without trying until its destination's
-// probe succeeds (notificationinbox.EndpointError), or the destination's
-// configuration changes or its notices.endpoint incident closes.
-var ErrWaits = errors.New("customer notice waits for its destination")
+// Waiting is a notice that waits For before it is tried again, never given
+// up: its endpoint's next call is not due, or its own call failed (Called),
+// and another notice calls next. Late: the endpoint has failed for a day.
+type Waiting struct {
+	For    time.Duration
+	Called bool
+	Late   bool
+	Detail string
+	Err    error
+}
+
+func (w *Waiting) Error() string {
+	return "customer notice waits for its destination: " + w.Err.Error()
+}
+
+func (w *Waiting) Unwrap() error { return w.Err }
 
 // ErrSendFailed is a direct send the sender failed: the one failure River's
 // backoff retries, notice.Attempts in all.
 var ErrSendFailed = errors.New("customer message send failed")
+
+// ErrDirectory is a direct send whose contact directory did not answer.
+var ErrDirectory = errors.New("customer directory unavailable")
+
+// HeldLate is how old a held notice's fact is when its notices.endpoint item
+// is raised.
+const HeldLate = 24 * time.Hour
 
 // Deliver tells the customer the job's fact: it decides what every
 // destination is told, builds the notice and hands it to the merchant's one
@@ -65,27 +83,53 @@ var ErrSendFailed = errors.New("customer message send failed")
 // The publisher's failure is classified here: a refusal (notify.ErrInvalid,
 // notify.ErrConflict) cancels the job with notices.refused; an endpoint that
 // fails (notificationinbox.EndpointError) raises notices.endpoint at once
-// when misconfigured, else once it has failed for a day, and its notice
-// probes it (ErrHeld) or waits for its probe (ErrWaits); a direct send's
-// failure is ErrSendFailed. Anything else (the configuration, the database,
-// the directory) is returned as is, and the job holds it with backoff.
+// when misconfigured, else once it has failed for a day, and the notice
+// waits for its next call (Waiting); a direct send's failure is
+// ErrSendFailed. Anything else (the configuration, the database, the
+// directory) is returned as is, and the job holds it with backoff.
 //
-// A notice that ends without its endpoint's answer frees the endpoint's
-// probe it held (notificationinbox.ReleaseProbe).
+// A notice held a day past its fact, but by readonly writes, a failed send
+// or an endpoint that is late itself, is an item of notices.endpoint named by
+// its fact, which clears when it is told.
 func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
-	err := s.deliver(ctx, args)
-	var cancel *rivertype.JobCancelError
-	if err != nil && !errors.As(err, &cancel) {
+	var fact gen.GetNoticeFactRow
+	err := s.deliver(ctx, args, &fact)
+	if fact.RecordedAt.IsZero() || s.Clock.Now().Sub(fact.RecordedAt) < HeldLate {
 		return err
 	}
-	if released := notificationinbox.ReleaseProbe(ctx, s.DB, args.EventID); released != nil {
-		return errors.Join(err, released)
+	var cancel *rivertype.JobCancelError
+	if err == nil || errors.As(err, &cancel) {
+		return errors.Join(err, incidents.ClearOn(ctx, s.DB, incidents.NoticesEndpoint, "", args.EventID))
+	}
+	if detail, ok := heldFor(err); ok {
+		raised := incidents.RecordNoticeHeld(ctx, s.DB, s.Clock.Now(), incidents.NoticeHeld{EventID: args.EventID, EventType: fact.EventType, Detail: detail})
+		return errors.Join(err, raised)
 	}
 	return err
 }
 
-func (s *Service) deliver(ctx context.Context, args notice.Args) error {
+// heldFor is what a person may read of why a notice is held, when its own
+// item tells it: not a hold of readonly writes or of the rate cap, a direct
+// send River retries, nor a wait for an endpoint late itself, whose own item
+// tells it.
+func heldFor(err error) (string, bool) {
+	var snooze *rivertype.JobSnoozeError
+	var waiting *Waiting
+	switch {
+	case errors.As(err, &snooze), errors.Is(err, ErrSendFailed):
+		return "", false
+	case errors.As(err, &waiting):
+		return waiting.Detail, waiting.Called && !waiting.Late
+	case errors.Is(err, ErrHeld):
+		return "", false
+	case errors.Is(err, ErrDirectory):
+		return "the customer directory did not answer", true
+	}
+	return "the merchant's configuration or OpenRails' database could not be read; the logs name the error", true
+}
+
+func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNoticeFactRow) error {
 	mid := billing.MerchantID(args.MerchantID)
 	q := s.DB.Gen(ctx)
 	fact, err := q.GetNoticeFact(ctx, gen.GetNoticeFactParams{MerchantID: args.MerchantID, ID: args.EventID})
@@ -95,6 +139,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args) error {
 	if err != nil {
 		return err
 	}
+	*out = fact
 	customer, err := uuid.Parse(fact.CustomerID)
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: customer: %w", args.EventID, err))
@@ -173,21 +218,20 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 		return river.JobCancel(err)
 	case !errors.As(err, &endpoint):
 		return err
-	case endpoint.Waiting:
-		return fmt.Errorf("%w: %w", ErrWaits, err)
+	}
+	waiting := &Waiting{For: endpoint.Wait, Called: endpoint.Called, Late: endpoint.Late, Detail: endpoint.Detail, Err: err}
+	if !endpoint.Called {
+		return waiting
 	}
 	s.Log.WarnContext(ctx, "customer notices: the destination did not take a notice", "event_id", args.EventID, "event_type", change.Kind,
-		"endpoint", endpoint.Endpoint, "probe", endpoint.Probe, "misconfigured", endpoint.Misconfigured, "error", err)
+		"endpoint", endpoint.Endpoint, "misconfigured", endpoint.Misconfigured, "error", err)
 	if endpoint.Misconfigured || endpoint.Late {
 		if raised := incidents.RecordNoticeEndpoint(ctx, s.DB, s.Clock.Now(), incidents.NoticeEndpoint{
 			Endpoint: endpoint.Endpoint, Digest: endpoint.Digest, Detail: endpoint.Detail, Misconfigured: endpoint.Misconfigured}); raised != nil {
 			return raised
 		}
 	}
-	if !endpoint.Probe {
-		return fmt.Errorf("%w: %w", ErrWaits, err)
-	}
-	return fmt.Errorf("%w: %w", ErrHeld, err)
+	return waiting
 }
 
 // publication is the fact's notice of kind to customer, its id and sequence

@@ -267,6 +267,33 @@ func RecordNoticeEndpoint(ctx context.Context, database *db.DB, now time.Time, e
 	return nil
 }
 
+// NoticeHeld is a customer notice held a day past its fact for a reason of
+// its own: Detail is what a person may read of it.
+type NoticeHeld struct {
+	// EventID is the fact's (ntf_<id>).
+	EventID, EventType, Detail string
+}
+
+// RecordNoticeHeld raises the notice as an item of the merchant's
+// notices.endpoint incident, named by its fact.
+func RecordNoticeHeld(ctx context.Context, database *db.DB, now time.Time, h NoticeHeld) error {
+	if database == nil {
+		return fmt.Errorf("notice held: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"event_id": h.EventID, "event_type": h.EventType, "error": h.Detail,
+		"observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: NoticesEndpoint, Evidence: raw,
+		Action: fmt.Sprintf("The %s notice of fact %s has waited a day: %s. It is tried again, at most hourly, and goes once that is fixed.", h.EventType, h.EventID, h.Detail)},
+		Item{Key: h.EventID, Body: raw})
+	if err != nil {
+		return fmt.Errorf("notice held: %w", err)
+	}
+	return nil
+}
+
 // WebhookReplay is a signed provider delivery refused as a replay.
 type WebhookReplay struct {
 	Provider, EventID, EventType string

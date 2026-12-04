@@ -73,7 +73,7 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	}
 	found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
 	if err != nil {
-		return fmt.Errorf("customer messages: contact of %s: %w", customer, err)
+		return fmt.Errorf("%w: contact of %s: %w", ErrDirectory, customer, err)
 	}
 	contact := found[customer]
 	if _, err := mail.ParseAddress(contact.Email); err != nil {

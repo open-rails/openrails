@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +35,8 @@ func TestTheCustomersIssuerPicksItsEndpoint(t *testing.T) {
 // What an endpoint answers decides whether it is misconfigured, raising its
 // incident at once (ErrMisconfigured: a refused credential or a blocked
 // address), refuses the notice (notify.ErrInvalid), or failed for now; and
-// what a person may read of it.
+// what a person may read of it, an endpoint's own code only when it is a
+// short code.
 func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
 	var status int
 	var body string
@@ -71,6 +73,9 @@ func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
 		{http.StatusTooManyRequests, ``, false, false, "the endpoint answered HTTP 429"},
 		{http.StatusServiceUnavailable, ``, false, false, "the endpoint answered HTTP 503"},
 		{http.StatusInternalServerError, `{"error":{"code":"internal_error"}}`, false, false, "the endpoint answered HTTP 500 internal_error"},
+		{http.StatusInternalServerError, `{"error":{"code":"Call <script> now"}}`, false, false, "the endpoint answered HTTP 500"},
+		{http.StatusInternalServerError, `{"error":{"code":"` + strings.Repeat("x", 65) + `"}}`, false, false, "the endpoint answered HTTP 500"},
+		{http.StatusUnauthorized, `{"error":{"code":"INVALID_SIGNATURE"}}`, false, false, "the endpoint answered HTTP 401"},
 	} {
 		status, body = c.status, c.body
 		err := publish(publisher(server.URL))

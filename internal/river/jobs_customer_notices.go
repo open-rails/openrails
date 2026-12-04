@@ -18,14 +18,15 @@ import (
 // CustomerNoticeWorker tells one fact through its merchant's notice
 // publisher (messages.Service.Deliver), queued with the fact
 // (billingfact.Record). A direct send that fails is retried with River's
-// backoff, notice.Attempts in all. Anything else that keeps a notice from
-// its destination holds it, snoozed a minute, then twice as long each time
-// up to an hour, never given up: the merchant's readonly writes (raising
-// them wakes it, blocks.Release), its configuration or the database, the
-// directory, or the failing endpoint it probes. One waiting for its
-// endpoint's probe sleeps noticeParked, woken when the probe succeeds or
-// frees the probe, the endpoint's configuration changes, or its
-// notices.endpoint incident closes.
+// backoff, notice.Attempts in all. A notice waiting for a failing endpoint's
+// next call (messages.Waiting) sleeps until it, at most noticeHoldCap, so
+// one that decided to wait as the endpoint recovered is late by an hour at
+// most; the endpoint's recovery, a change to its configuration or the close
+// of its notices.endpoint incident wakes it sooner. Anything else that keeps
+// a notice from its destination holds it, snoozed a minute, then twice as
+// long each time up to noticeHoldCap, never given up: the merchant's readonly
+// writes (raising them wakes it, blocks.Release), its configuration, the
+// database or the directory.
 type CustomerNoticeWorker struct {
 	WorkerDefaults[notice.Args]
 	Messages *messages.Service
@@ -33,12 +34,10 @@ type CustomerNoticeWorker struct {
 }
 
 const (
-	// noticeHoldCap bounds a held notice's wait between tries.
+	// noticeHoldCap bounds a waiting or held notice's sleep.
 	noticeHoldCap = time.Hour
-	// noticeParked is a waiting notice's longest sleep, should no wake reach
-	// it: it then rereads its endpoint's circuit, and takes a probe whose
-	// holder stopped.
-	noticeParked = 24 * time.Hour
+	// noticeWaitFloor is a waiting notice's shortest sleep.
+	noticeWaitFloor = 5 * time.Second
 )
 
 func (w *CustomerNoticeWorker) Work(ctx context.Context, job *river.Job[notice.Args]) error {
@@ -48,11 +47,12 @@ func (w *CustomerNoticeWorker) Work(ctx context.Context, job *river.Job[notice.A
 	err := w.Messages.Deliver(ctx, job.Args)
 	var snooze *rivertype.JobSnoozeError
 	var cancel *rivertype.JobCancelError
+	var waiting *messages.Waiting
 	switch {
 	case err == nil, errors.As(err, &snooze), errors.As(err, &cancel), errors.Is(err, messages.ErrSendFailed):
 		return err
-	case errors.Is(err, messages.ErrWaits):
-		return river.JobSnooze(noticeParked)
+	case errors.As(err, &waiting):
+		return river.JobSnooze(min(max(waiting.For, noticeWaitFloor), noticeHoldCap))
 	case !errors.Is(err, messages.ErrHeld) && w.Log != nil:
 		w.Log.WarnContext(ctx, "customer notices: held; tried again", "merchant_id", job.Args.MerchantID, "event_id", job.Args.EventID, "error", err)
 	}
