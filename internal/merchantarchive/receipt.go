@@ -14,7 +14,7 @@ import (
 
 // freshTables are the merchant tables a restore destination holds before any
 // book: its directory identity and state of its own deployment. Every other
-// owned table with merchant_id must be empty for a restore to begin.
+// merchant-scoped table must be empty for a restore to begin.
 var freshTables = map[string]string{
 	"eventlog_streams":        "created when the merchant is registered",
 	"merchant_config_changes": "the destination's own control changes",
@@ -23,7 +23,7 @@ var freshTables = map[string]string{
 // beginRestore starts this transaction's restore of id under its merchant row
 // lock: the completed receipt when a restore already landed (done), else a new
 // running receipt on a destination that holds no book.
-func beginRestore(ctx context.Context, tx pgx.Tx, q *gen.Queries, id billing.MerchantID) (receipt uuid.UUID, done *gen.GetCompletedBillingRestoreRow, err error) {
+func beginRestore(ctx context.Context, tx pgx.Tx, q *gen.Queries, id billing.MerchantID, allMerchantTables []string) (receipt uuid.UUID, done *gen.GetCompletedBillingRestoreRow, err error) {
 	if _, err := q.LockBillingRestoreTarget(ctx, id.UUID()); errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil, &Error{Code: "merchant_mismatch", Err: errors.New("billing restore merchant missing or inactive")}
 	} else if err != nil {
@@ -36,34 +36,23 @@ func beginRestore(ctx context.Context, tx pgx.Tx, q *gen.Queries, id billing.Mer
 	case !errors.Is(err, pgx.ErrNoRows):
 		return uuid.Nil, nil, err
 	}
-	if err := requireEmpty(ctx, tx, id); err != nil {
+	if err := requireEmpty(ctx, tx, id, allMerchantTables); err != nil {
 		return uuid.Nil, nil, err
 	}
 	receipt, err = q.InsertBillingRestoreReceipt(ctx, id.UUID())
 	return receipt, nil, err
 }
 
-// requireEmpty refuses a destination that holds rows of any owned merchant
-// table but freshTables, derived from the schema as it is.
-func requireEmpty(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
-	rows, err := tx.Query(ctx, `SELECT c.relname FROM pg_class c
-		JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='merchant_id' AND NOT a.attisdropped
-		WHERE c.relnamespace=(SELECT relnamespace FROM pg_class WHERE oid='billing.merchants'::regclass) AND c.relkind IN ('r','p')
-		  AND c.relname=ANY($1) ORDER BY c.relname`, ownedTables)
-	if err != nil {
-		return err
-	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for _, t := range tables {
+// requireEmpty refuses a destination that holds rows of any discovered merchant
+// table but freshTables.
+func requireEmpty(ctx context.Context, tx pgx.Tx, id billing.MerchantID, allMerchantTables []string) error {
+	for _, t := range allMerchantTables {
 		if _, fresh := freshTables[t]; fresh {
 			continue
 		}
 		var occupied bool
-		// t is one of ownedTables, a reviewed constant.
-		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM billing."+t+" WHERE merchant_id=$1)", id.UUID()).Scan(&occupied); err != nil { // #nosec G202 -- t is from ownedTables
+		// t is discovered from pg_catalog for the active billing schema.
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM billing."+t+" WHERE merchant_id=$1)", id.UUID()).Scan(&occupied); err != nil { // #nosec G202 -- t is from pg_catalog introspection of the billing schema
 			return fmt.Errorf("billing restore: read %s: %w", t, err)
 		}
 		if occupied {

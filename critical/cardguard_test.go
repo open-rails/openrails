@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -279,7 +280,30 @@ func TestCardGuard(t *testing.T) {
 			found = append(found, *sub.RailSubscriptionID)
 		}
 		require.ElementsMatch(t, references, found)
-		require.NotEmpty(t, archiveBytes(t, iw.alphaRemote), "archive validation must accept the same provider references")
+		// The archive carries them out and in again; a card number in their
+		// place refuses the restore.
+		archive := archiveBytes(t, iw.alphaRemote)
+		_, restored := archiveTarget(t, iw.world)
+		forged := forgedArchive(t, archive, "subscriptions", func(row map[string]*string) {
+			if v := row["rail_subscription_id"]; v != nil && *v == references[0] {
+				row["rail_subscription_id"] = new("5100000000000008")
+			}
+		})
+		require.NotEqual(t, archive, forged)
+		_, err = importArchive(t.Context(), restored, bytes.NewReader(forged))
+		var refusedArchive *billing.StatusError
+		require.ErrorAs(t, err, &refusedArchive)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refusedArchive.Code)
+		require.Equal(t, "subscriptions", refusedArchive.Metadata["table"])
+		_, err = importArchive(t.Context(), restored, bytes.NewReader(archive))
+		require.NoError(t, err, "archive validation must accept the same provider references")
+		kept, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), restored, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		found = found[:0]
+		for _, sub := range kept.Items {
+			found = append(found, *sub.RailSubscriptionID)
+		}
+		require.ElementsMatch(t, references, found)
 		for _, field := range []string{"typed-reference", "cancel-type", "contact", "method-source"} {
 			t.Run(field, func(t *testing.T) {
 				refused := book

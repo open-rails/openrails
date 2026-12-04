@@ -97,7 +97,7 @@ Checks:
 `customers` and `notifier_contacts` are `State` in `internal/retention/tables.go`. Erasure empties the kept contact and keeps its report date so older claims cannot restore it. The billing archive leaves kept contacts at the source. A merchant purge deletes them.
 
 Checks:
-- `internal/merchantarchive/checks.go` excludes `notifier_contacts`.
+- `internal/merchantarchive/schema.go` excludes `notifier_contacts`.
 - OR-J32-S06 checks the contact inventory count and proves a purge clears the contact while preserving customer identities.
 
 ### 7. Work scales with activity
