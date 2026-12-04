@@ -290,7 +290,7 @@ func planOnlyRefused(t *testing.T) {
 	}
 	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(),
 		Events: []billing.UsageEvent{usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)},
-		Views: []billing.ViewParams{view(lapsed), view(holder)}})
+		Views:  []billing.ViewParams{view(lapsed), view(holder)}})
 	for i := range 2 {
 		require.Equal(t, billing.CodeUsageNotPriced, refusedItem(t, out, i).Error.Code, "event %d", i)
 	}
