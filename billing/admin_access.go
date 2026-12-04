@@ -17,16 +17,16 @@ const (
 // MerchantCustomerManage or RootCustomerManage. PendingActions is the
 // forecast and what a hold holds, served with MerchantConfig: update releases
 // or discards it (a hold's release_held and discard_held actions).
-// DeploymentIncidents: the caller reads the deployment's own incidents
-// (MerchantConfig's root: twin in the root scope). ScopeID is the merchant's
-// own scope's id.
+// DeploymentIncidents is what the caller may do with the deployment's own
+// incidents: MerchantConfig's root: twins in the root scope, read and
+// manage. ScopeID is the merchant's own scope's id.
 type AdminAccess struct {
 	Admin               AccessLevel `json:"admin"`
 	Catalog             AccessLevel `json:"catalog"`
 	MerchantConfig      AccessLevel `json:"merchant_config"`
 	PendingActions      AccessLevel `json:"pending_actions"`
 	Metrics             bool        `json:"metrics"`
-	DeploymentIncidents bool        `json:"deployment_incidents"`
+	DeploymentIncidents AccessLevel `json:"deployment_incidents"`
 	ScopeID             string      `json:"scope_id"`
 	// CatalogSource is where the merchant's catalog comes from: from a file,
 	// the catalog area is read-only.

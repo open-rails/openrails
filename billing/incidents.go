@@ -143,9 +143,12 @@ type IncidentItem struct {
 	ActedBy    *string            `json:"acted_by"`
 	ActedAt    *time.Time         `json:"acted_at"`
 	Operations []ProviderIntentID `json:"operation_ids"`
+	// ActionFailed: an operation Action queued ended without succeeding
+	// (failed, superseded or expired); the item is offered again.
+	ActionFailed bool `json:"action_failed"`
 	// Actions are the incident's actions a person may approve on it now (an
-	// open item of a merchant's open incident, not yet acted on): those its
-	// own recommendation names, and those that take none.
+	// open item of a merchant's open incident, not acted on or whose action
+	// failed): those its own recommendation names, and those that take none.
 	Actions []string `json:"actions"`
 }
 

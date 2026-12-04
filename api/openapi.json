@@ -15011,7 +15011,12 @@
             "type": "boolean"
           },
           "deployment_incidents": {
-            "type": "boolean"
+            "type": "string",
+            "enum": [
+              "none",
+              "read",
+              "update"
+            ]
           },
           "scope_id": {
             "type": "string"
@@ -21149,6 +21154,9 @@
               "type": "string"
             }
           },
+          "action_failed": {
+            "type": "boolean"
+          },
           "actions": {
             "type": "array",
             "items": {
@@ -21168,6 +21176,7 @@
           "acted_by",
           "acted_at",
           "operation_ids",
+          "action_failed",
           "actions"
         ]
       },

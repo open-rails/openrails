@@ -318,23 +318,60 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 		return d, false, err
 	}
 	for _, in := range rows {
-		switch in.Status {
-		case intents.StatusFailedTerminal, intents.StatusSuperseded, intents.StatusExpired:
+		switch {
+		case failedWork(in.Status):
 			return d, false, nil
-		case intents.StatusSucceeded:
-		default:
+		case in.Status != intents.StatusSucceeded:
 			d.Outcome = billing.IncidentActionQueued
 		}
 	}
 	return d, true, nil
 }
 
+// failedWork reports an operation an approval queued that ended without
+// succeeding: the approval may run again.
+func failedWork(status string) bool {
+	return status == intents.StatusFailedTerminal || status == intents.StatusSuperseded || status == intents.StatusExpired
+}
+
+// failedApprovals are the keys of the open, acted items whose work failed
+// (failedWork), from one read of their operations.
+func failedApprovals(ctx context.Context, q *gen.Queries, mid uuid.UUID, items []gen.BillingIncidentItem) (map[string]bool, error) {
+	out := map[string]bool{}
+	var ids []uuid.UUID
+	for _, item := range items {
+		if item.Action != nil && item.ClearedAt == nil {
+			ids = append(ids, item.IntentIds...)
+		}
+	}
+	if len(ids) == 0 || mid == uuid.Nil {
+		return out, nil
+	}
+	rows, err := q.IntentStatuses(ctx, gen.IntentStatusesParams{MerchantID: mid, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	failed := map[uuid.UUID]bool{}
+	for _, in := range rows {
+		failed[in.ID] = failedWork(in.Status)
+	}
+	for _, item := range items {
+		for _, id := range item.IntentIds {
+			if item.Action != nil && item.ClearedAt == nil && failed[id] {
+				out[item.Key] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // itemOffers are the item actions a person may approve on item now: none
-// on a deployment's or a closed incident, or an item cleared or acted on;
-// one its recommendation must name only where it names it.
-func itemOffers(row gen.BillingIncident, item gen.BillingIncidentItem) []string {
+// on a deployment's or a closed incident, or an item cleared, or acted on
+// unless its work failed; one its recommendation must name only where it
+// names it.
+func itemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, failed bool) []string {
 	out := []string{}
-	if row.MerchantID == nil || row.State != incidents.StateOpen || item.ClearedAt != nil || item.Action != nil {
+	if row.MerchantID == nil || row.State != incidents.StateOpen || item.ClearedAt != nil || item.Action != nil && !failed {
 		return out
 	}
 	t, _ := incidents.Lookup(row.Type)

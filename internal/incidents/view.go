@@ -60,7 +60,8 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 		hold := string(t.Hold)
 		v.Hold = &hold
 	}
-	if row.SnoozedUntil != nil && row.SnoozedUntil.After(now) {
+	// A snooze hides an open episode; a closed one is snoozed no more.
+	if row.State == StateOpen && row.SnoozedUntil != nil && row.SnoozedUntil.After(now) {
 		v.SnoozedUntil = row.SnoozedUntil
 	}
 	if row.PspID != nil {

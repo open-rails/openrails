@@ -777,7 +777,7 @@ WHERE n.merchant_id IS NULL
   AND n.state = COALESCE($1::text, 'open')
   AND ($2::text IS NULL OR n.type = $2::text OR (right($2::text, 2) = '.*' AND n.type LIKE left($2::text, -1) || '%'))
   AND ($3::text IS NULL OR n.severity = $3::text)
-  AND ($4::boolean OR n.snoozed_until IS NULL OR n.snoozed_until <= $5::timestamptz)
+  AND ($4::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= $5::timestamptz)
   AND (NOT $6::boolean OR (n.state = 'open' AND n.needs_person))
   AND ($7::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = $7::boolean)
   AND ($8::int IS NULL
@@ -964,7 +964,7 @@ WHERE n.merchant_id = $1::uuid
   AND ($3::text IS NULL OR n.type = $3::text OR (right($3::text, 2) = '.*' AND n.type LIKE left($3::text, -1) || '%'))
   AND ($4::text IS NULL OR n.severity = $4::text)
   AND ($5::uuid IS NULL OR n.psp_id = $5::uuid)
-  AND ($6::boolean OR n.snoozed_until IS NULL OR n.snoozed_until <= $7::timestamptz)
+  AND ($6::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= $7::timestamptz)
   AND (NOT $8::boolean OR (n.state = 'open' AND n.needs_person))
   AND ($9::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = $9::boolean)
   AND ($10::int IS NULL
@@ -1937,6 +1937,10 @@ ON CONFLICT (incident_id, key) DO UPDATE SET
             THEN EXCLUDED.body || jsonb_strip_nulls(jsonb_build_object('dismissed_reason', i.body -> 'dismissed_reason'))
         ELSE i.body
     END,
+    action = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.action END,
+    acted_by = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.acted_by END,
+    acted_at = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.acted_at END,
+    intent_ids = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.intent_ids END,
     updated_at = now()
 `
 
@@ -1952,7 +1956,8 @@ type UpsertIncidentItemParams struct {
 
 // Records one item of a locked incident, open unless cleared. A dismissed
 // item stays dismissed and cleared: seen again it only stores what it was
-// seen with when kept (a provider fact), keeping why it was dismissed.
+// seen with when kept (a provider fact), keeping why it was dismissed. A
+// cleared item seen open again starts afresh, its approval forgotten.
 func (q *Queries) UpsertIncidentItem(ctx context.Context, arg UpsertIncidentItemParams) error {
 	_, err := q.db.Exec(ctx, upsertIncidentItem,
 		arg.IncidentID,
