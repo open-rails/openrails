@@ -46,10 +46,13 @@ type viewKey struct {
 
 // viewBuild is one view as the sync builds it.
 type viewBuild struct {
-	key        viewKey
-	cap        ledger.AdmissionCapacity
-	view       billing.View
-	lines      map[string]bool
+	key   viewKey
+	cap   ledger.AdmissionCapacity
+	view  billing.View
+	lines map[string]bool
+	// none are the lines whose amount is 0 for the customer: they refuse
+	// what they count.
+	none       map[string]bool
 	tier       billing.EffectiveTrustLevel
 	spendRates map[string]float64
 }
@@ -322,25 +325,39 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	// is owed); held is what other live streams' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
-	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
+	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
 			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceAllowance] = true
-	// A tier level reads the customer's tiers in every currency.
+	// A tier level reads the customer's tiers in every currency; a
+	// rated-spend allowance's its tier in the allowance's own.
+	currencyTiers := map[string]string{k.currency: tier.TrustLevel}
 	tiers := []string{merchantconfig.DefaultTrustLevel}
 	if !slices.Contains(tiers, tier.TrustLevel) {
 		tiers = append(tiers, tier.TrustLevel)
 	}
 	for _, level := range v.levels[k.customer] {
+		if _, ok := currencyTiers[string(level.Currency)]; !ok {
+			currencyTiers[string(level.Currency)] = level.TrustLevel
+		}
 		if !slices.Contains(tiers, level.TrustLevel) {
 			tiers = append(tiers, level.TrustLevel)
 		}
 	}
 	var eligible []allowances.Definition
 	for _, def := range v.defs {
-		if def.Restriction() && moneyutil.ValidateCurrency(k.currency) != nil {
-			continue
+		if def.Restriction() {
+			if moneyutil.ValidateCurrency(k.currency) != nil {
+				continue
+			}
+			if _, read := currencyTiers[def.Currency]; len(def.Levels) > 0 && !read {
+				selected, err := v.tier(viewKey{customer: k.customer, currency: def.Currency})
+				if err != nil {
+					return nil, err
+				}
+				currencyTiers[def.Currency] = selected.TrustLevel
+			}
 		}
 		eligible = append(eligible, def)
 	}
@@ -350,7 +367,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, TierOrder: v.tierOrder, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
+			Tiers: tiers, CurrencyTiers: currencyTiers, TierOrder: v.tierOrder, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.ledger.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
@@ -362,6 +379,9 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		for _, l := range lines {
 			b.view.Allowances = append(b.view.Allowances, viewLine(l))
 			b.lines[l.Allowance] = true
+			if l.Def.Amount == 0 {
+				b.none[l.Allowance] = true
+			}
 		}
 	}
 
@@ -398,9 +418,11 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 	if refusal != nil {
 		return out, nil
 	}
-	if eventType != "" && !v.granted(b, eventType) {
-		out.Refusal = &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted}
-		return out, nil
+	if eventType != "" {
+		if granted, none := v.granted(b, eventType); !granted {
+			out.Refusal = &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: none}
+			return out, nil
+		}
 	}
 	_, out.CreditLine, out.BalanceDenyCode = admission.Balance(b.cap)
 	for _, def := range v.defs {
@@ -426,9 +448,10 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 	return out, nil
 }
 
-// granted reports whether the customer holds a line on every named meter a
-// allowance counting eventType counts.
-func (v *viewing) granted(b *viewBuild, eventType string) bool {
+// granted reports whether the customer holds a line on every named meter an
+// allowance counting eventType counts, none of them at an amount of 0 for
+// it; none names one that is.
+func (v *viewing) granted(b *viewBuild, eventType string) (bool, *string) {
 	held := map[string]bool{}
 	for _, def := range v.defs {
 		if b.lines[def.Key] {
@@ -436,11 +459,18 @@ func (v *viewing) granted(b *viewBuild, eventType string) bool {
 		}
 	}
 	for _, def := range v.defs {
-		if !def.Restriction() && allowances.Counts(def, v.meters, eventType) && !held[def.Meter] {
-			return false
+		if def.Restriction() || !allowances.Counts(def, v.meters, eventType) {
+			continue
+		}
+		if b.none[def.Key] {
+			key := def.Key
+			return false, &key
+		}
+		if !held[def.Meter] {
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // pricing is how a gate costs a customer's request of an event type in a

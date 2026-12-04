@@ -12,6 +12,7 @@ func TestMemory(t *testing.T) { exercise(t, New(nil)) }
 func exercise(t *testing.T, s *Store) {
 	t.Run("holds", func(t *testing.T) { holdsCase(t, s) })
 	t.Run("throttles", func(t *testing.T) { throttleCase(t, s) })
+	t.Run("takes", func(t *testing.T) { takeCase(t, s) })
 }
 
 // must is v, panicking (failing the test) on err.
@@ -65,6 +66,47 @@ func holdsCase(t *testing.T, s *Store) {
 	}
 	if got := read(t0, other).Held[HoldKey{"balance", "USD"}]; got != 2*MaxAmount {
 		t.Fatalf("two streams at the bound hold %d, want %d", got, 2*MaxAmount)
+	}
+}
+
+func takeCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c := uuid.New(), uuid.New()
+	daily := Throttle{Meter: "votes", Fixed: true, WindowSeconds: 86400}
+	take := func(at time.Time, units int64) int {
+		t.Helper()
+		return must(s.Take(ctx, m, c, at, []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: units}}))
+	}
+	if got := take(t0, 2); got != -1 {
+		t.Fatalf("a take that fits refused at %d", got)
+	}
+	if got := take(t0, 2); got != 0 {
+		t.Fatalf("a take past the capacity = %d", got)
+	}
+	// Another stream's live hold leaves no room for the last unit.
+	if err := s.ReplaceHolds(ctx, m, uuid.New(), t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(t0, 1); got != 0 {
+		t.Fatalf("a take over a live hold = %d", got)
+	}
+	if got := take(t0.Add(Lease), 1); got != -1 {
+		t.Fatalf("a take once the hold lapsed refused at %d", got)
+	}
+	// A release gives a rolled-back take back.
+	if err := s.Release(ctx, m, c, t0.Add(Lease), []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(s.Read(ctx, t0.Add(Lease), []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{daily}, Capacities: []int64{3}}}))[0].Levels[0].Used; got != 2 {
+		t.Fatalf("after a release = %d", got)
+	}
+	// A rate counter keeps its used units when its capacity changes.
+	rate := Throttle{Meter: "calls", Rate: true, WindowSeconds: 10}
+	if err := s.Count(ctx, m, c, t0, []Count{{Throttle: rate, Capacity: 10, At: t0, Units: 6}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(s.Read(ctx, t0, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{rate}, Capacities: []int64{100}}}))[0].Levels[0].Used; got != 6 {
+		t.Fatalf("a rate level read at a new capacity = %d", got)
 	}
 }
 

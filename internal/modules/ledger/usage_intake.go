@@ -335,7 +335,7 @@ func (b *UsageIntake) reader(q *gen.Queries, customer uuid.UUID, at time.Time) a
 		entitled = &e
 	}
 	return allowances.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Tiers: tiers, TierOrder: b.tierOrder, Entitled: entitled, Subscriptions: b.subscriptions[customer]}
+		Tiers: tiers, CurrencyTiers: currencyTiers, TierOrder: b.tierOrder, Entitled: entitled, Subscriptions: b.subscriptions[customer]}
 }
 
 // readAllowanceTiers reads the batch's customers' trust tiers in every
@@ -590,11 +590,11 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 			switch {
 			case units == 0:
 			case def.Throttle():
-				// A rate allowance counts in the admission store, once the sync
-				// commits; the event store keeps no rows of it.
-				if held[def.Key] {
-					p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod), Capacity: amounts[customer][def.Key], At: at, Units: units})
-				}
+				// A counter counts in the admission store, once the sync commits,
+				// whatever its amount for the customer, so a level gained
+				// mid-window starts from a true count; the event store keeps no
+				// rows of it.
+				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod), Capacity: amounts[customer][def.Key], At: at, Units: units})
 			case def.Balanced() && !taken[def.Meter]:
 				// Every allowance on a meter counts its units alike; the
 				// commit takes them from the one that applies.

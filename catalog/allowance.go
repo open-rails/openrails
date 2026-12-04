@@ -30,8 +30,9 @@ const BillingPeriodInterval string = "billing_period"
 type UsagePeriodAnchor string
 
 const (
-	// AnchorCalendar starts windows on the UTC calendar: minutes, hours and
-	// days from midnight, weeks from Monday, months from the 1st.
+	// AnchorCalendar starts windows on the UTC calendar: weeks from Monday,
+	// months from the 1st, and other intervals tiled from the Unix epoch
+	// (one that divides a day starts at midnight).
 	AnchorCalendar UsagePeriodAnchor = "calendar"
 	// AnchorSubscription tiles windows from the customer's subscription
 	// start.
@@ -370,7 +371,7 @@ var retiredAllowanceFields = map[string]string{
 	"unit":              `unit is gone: an allowance on a meter counts its meter's units, and a credit allowance names its unit in amount ("10 CREDITS")`,
 	"issue_after_reset": `issue_after_reset is gone: write amount`,
 	"capacity":          `capacity is gone: write amount`,
-	"rollover":          `rollover is gone: write max_rollover_amount (what may carry over at a reset)`,
+	"rollover":          `rollover is gone: write max_rollover_amount (what may carry over at a reset); an overspend carries over only with preserve_overage_at_reset: true`,
 	"max_balance":       `max_balance is gone: write max_rollover_amount, max_balance less amount`,
 	"reset":             `reset is gone: write usage_period`,
 }
@@ -430,8 +431,11 @@ func AllowanceSpends(meter, code string) (Spends, error) {
 	return SpendsCredit, nil
 }
 
-// validate checks the declaration's syntax; meters, units and trust tiers
-// are checked against the merchant when it applies.
+// Validate checks the declaration's syntax, as every path that declares an
+// allowance does; meters, units and trust tiers are checked against the
+// merchant when it applies.
+func (l ApplyAllowance) Validate() error { return l.validate() }
+
 func (l ApplyAllowance) validate() error {
 	if err := validateApplicationFields(l); err != nil {
 		return err

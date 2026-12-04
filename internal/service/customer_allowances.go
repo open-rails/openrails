@@ -32,17 +32,19 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 		return allowances.Customer{}, err
 	}
 	tiers := []string{merchantconfig.DefaultTrustLevel}
+	currencies := map[string]string{}
 	for _, level := range levels[customerID] {
 		if !slices.Contains(tiers, level.TrustLevel) {
 			tiers = append(tiers, level.TrustLevel)
 		}
+		currencies[string(level.Currency)] = level.TrustLevel
 	}
 	order, err := l.TierOrder(ctx)
 	if err != nil {
 		return allowances.Customer{}, err
 	}
 	return allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+		Tiers: tiers, CurrencyTiers: currencies, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
 		}}, nil

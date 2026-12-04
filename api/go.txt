@@ -4380,6 +4380,7 @@ pkg openrails/catalog, method (AllowanceAmount) Split() (string, string, error)
 pkg openrails/catalog, method (AllowanceLevel) Qualifier() (string, string)
 pkg openrails/catalog, method (Application) CanonicalDigest() ([32]byte, error)
 pkg openrails/catalog, method (Application) Validate() error
+pkg openrails/catalog, method (ApplyAllowance) Validate() error
 pkg openrails/catalog, method (ApplyProviderPrice) DeclaresTerms() bool
 pkg openrails/catalog, method (ApplyProviderPrice) References() map[string]string
 pkg openrails/catalog, method (ApplyProviderPrice) Validate() error

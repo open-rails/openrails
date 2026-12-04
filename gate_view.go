@@ -289,12 +289,16 @@ func (v *custView) decide(set billing.AllowanceSet, costs []int64, now time.Time
 }
 
 // refusalOf is the refusal an allowance answers: the affordability code for
-// balance or allowance_exhausted with the resource allowance and its reset.
+// balance, allowance_not_granted for one that gives the customer none, or
+// allowance_exhausted with the resource allowance and its reset.
 func refusalOf(set billing.AllowanceSet, l *lineState, s *span, now time.Time) *billing.Refusal {
 	if l.key == catalog.BalanceAllowance {
 		return &billing.Refusal{DenyCode: set.BalanceDenyCode}
 	}
 	key := l.line.Allowance
+	if l.line.Capacity == 0 {
+		return &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}
+	}
 	out := &billing.Refusal{DenyCode: billing.DenyAllowanceExhausted, Allowance: &key, ResetsAt: l.line.ResetsAt}
 	if s.end != nil {
 		out.ResetsAt = s.end

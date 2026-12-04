@@ -8828,7 +8828,7 @@
           "app"
         ],
         "operationId": "Consume",
-        "description": "Consume decides a strict admission (params.Strict): params.Usage takes its units of each meter reading its event type from params.CustomerID's metered entitlement balances and rate allowances exactly, under the customer's lock, all or none. It answers what it took and the customer's lines on those meters after it. A line the units do not fit is refused allowance_exhausted with its reset, and a customer holding no allowance on them allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey (a Gate sends the request id) is required: a retry with it for the customer answers the same consumption; with other units it is idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the consumption if the action fails.",
+        "description": "Consume decides a strict admission (params.Strict): params.Usage takes its units of each meter reading its event type from params.CustomerID's metered entitlement balances and rate allowances exactly, under the customer's lock, all or none. It answers what it took and the customer's lines on those meters after it. A line the units do not fit is refused allowance_exhausted with its reset, and no allowance on them, or one whose amount is 0 for the customer, allowance_not_granted, as the consumption's Refusal: nothing is taken. Counters of a day or less decide and take in the admission store before the consumption commits; when it cannot answer the request is refused service_unavailable. idempotencyKey (a Gate sends the request id) is required: a retry with it for the customer answers the same consumption; with other units it is idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the consumption if the action fails.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8897,7 +8897,8 @@
           "invalid_customer_id",
           "invalid_param",
           "meter_priced",
-          "service_credential_customer_scope_denied"
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:application",

@@ -77,7 +77,8 @@ func (t Throttle) kind() string {
 
 // Count is units counted in a throttle at an instant: a rolling or fixed
 // allowance's in the bucket At falls in, a rate allowance's level from At,
-// draining at Capacity per window.
+// draining at Capacity per window. A rate level is kept in units, so a
+// capacity edit changes how fast it drains, never what was used.
 type Count struct {
 	Throttle
 	Capacity int64
@@ -95,6 +96,39 @@ func AddCount(counts []Count, n Count) []Count {
 		}
 	}
 	return append(counts, n)
+}
+
+// Take is units an exact consumption takes of one allowance's counter:
+// taken only when they fit Capacity less the counter's level and what live
+// streams hold of Allowance (any unit); with AdmitWhilePositive, while any
+// of it is left.
+type Take struct {
+	Throttle
+	Allowance          string
+	Capacity           int64
+	Units              int64
+	AdmitWhilePositive bool
+}
+
+// Take takes every take at now, all or none, in one step: refused is the
+// index of the first that does not fit (nothing taken), or -1.
+func (s *Store) Take(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) (refused int, err error) {
+	if len(takes) == 0 {
+		return -1, nil
+	}
+	if s.rdb == nil {
+		return s.mem.take(merchant, customer, now, takes), nil
+	}
+	return s.redisTake(ctx, merchant, customer, now, takes)
+}
+
+// Release gives back takes a rolled-back transaction made.
+func (s *Store) Release(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) error {
+	counts := make([]Count, len(takes))
+	for i, t := range takes {
+		counts[i] = Count{Throttle: t.Throttle, Capacity: t.Capacity, At: now, Units: -t.Units}
+	}
+	return s.Count(ctx, merchant, customer, now, counts)
 }
 
 // Hold is a usage hold a sync reports.

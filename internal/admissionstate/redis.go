@@ -10,10 +10,67 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// luaCommon formats integers with %d: Lua prints a large double in exponent
-// form.
+// luaCommon formats integers with %d (Lua prints a large double in exponent
+// form) and counts: a rate counter is its level in units and the instant
+// (ms) it was at, drained at cap per window since; a rolling or fixed one
+// its buckets.
 const luaCommon = `
 local function int(v) return string.format('%d', v) end
+local function rateAt(key, t, w, cap)
+  local v = redis.call('GET', key)
+  if not v then return 0, t end
+  local i = string.find(v, ':')
+  local level, t0 = tonumber(string.sub(v, 1, i - 1)), tonumber(string.sub(v, i + 1))
+  if t0 > t then t = t0 end
+  if cap > 0 then level = level - (t - t0) * cap / (w * 1000) end
+  if level < 0 then level = 0 end
+  return level, t
+end
+local function level(key, kind, w, b, cap, now)
+  if kind == '1' then
+    local l = rateAt(key, now, w, cap)
+    return math.ceil(l - 0.000001), -1
+  end
+  local from = math.floor((now / 1000 - w) / b) * b
+  if kind == '2' then from = math.floor(now / 1000 / b) * b end
+  local g = redis.call('HGETALL', key)
+  local sum, oldest = 0, nil
+  for j = 1, #g, 2 do
+    local start = tonumber(g[j])
+    if start >= from then
+      local u = tonumber(g[j + 1])
+      sum = sum + u
+      if u ~= 0 and (oldest == nil or start < oldest) then oldest = start end
+    end
+  end
+  if oldest == nil then oldest = -1 end
+  return sum, oldest
+end
+local function count(key, kind, w, b, cap, at, units, now)
+  if kind == '1' then
+    local l, t = rateAt(key, at, w, cap)
+    l = l + units
+    if l <= 0 then redis.call('DEL', key) return end
+    local keep = 86400000
+    if cap > 0 then keep = math.ceil(l * w * 1000 / cap) + t - now + 1000 end
+    if keep > 0 then redis.call('SET', key, string.format('%.6f', l) .. ':' .. int(t), 'PX', int(keep)) else redis.call('DEL', key) end
+    return
+  end
+  local start = math.floor(at / 1000 / b) * b
+  local keep = (start + b + w) * 1000 - now
+  if keep > 0 then
+    local fresh = redis.call('HEXISTS', key, int(start)) == 0
+    redis.call('HINCRBY', key, int(start), int(units))
+    if fresh then
+      -- A new bucket: drop the ones past every window.
+      local from = math.floor((now / 1000 - w) / b) * b
+      for _, f in ipairs(redis.call('HKEYS', key)) do
+        if tonumber(f) < from then redis.call('HDEL', key, f) end
+      end
+    end
+    if redis.call('PTTL', key) < keep then redis.call('PEXPIRE', key, int(keep)) end
+  end
+end
 `
 
 // replaceScript replaces one stream's holds on one customer. KEYS: the
@@ -44,34 +101,43 @@ var countScript = redis.NewScript(luaCommon + `
 local now = tonumber(ARGV[1])
 for i = 1, #KEYS do
   local a = 1 + (i - 1) * 6
-  local w, b, cap = tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
-  local at, units = tonumber(ARGV[a + 5]), tonumber(ARGV[a + 6])
-  local key = KEYS[i]
-  if ARGV[a + 1] == '1' then
-    if cap > 0 then
-      local tat = tonumber(redis.call('GET', key) or '0')
-      if tat < at then tat = at end
-      tat = tat + units * w * 1000 / cap
-      if tat > now then redis.call('SET', key, string.format('%.3f', tat), 'PX', int(math.ceil(tat - now) + 1000)) end
-    end
-  else
-    local start = math.floor(at / 1000 / b) * b
-    local keep = (start + b + w) * 1000 - now
-    if keep > 0 then
-      local fresh = redis.call('HEXISTS', key, int(start)) == 0
-      redis.call('HINCRBY', key, int(start), int(units))
-      if fresh then
-        -- A new bucket: drop the ones past every window.
-        local from = math.floor((now / 1000 - w) / b) * b
-        for _, f in ipairs(redis.call('HKEYS', key)) do
-          if tonumber(f) < from then redis.call('HDEL', key, f) end
-        end
-      end
-      if redis.call('PTTL', key) < keep then redis.call('PEXPIRE', key, int(keep)) end
+  count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), tonumber(ARGV[a + 5]), tonumber(ARGV[a + 6]), now)
+end
+return 1`)
+
+// takeScript is Take: every take fits its capacity less its counter's level
+// and the live holds of its allowance, or nothing is taken. KEYS: the holds,
+// then each take's throttle. ARGV: now (ms), then each take's kind, window
+// (s), bucket (s), capacity, allowance, units and admit-while-positive (1).
+// It answers the first take that does not fit (from 0), or -1.
+var takeScript = redis.NewScript(luaCommon + `
+local now = tonumber(ARGV[1])
+local f = redis.call('HGETALL', KEYS[1])
+local h = {}
+for i = 1, #f, 2 do h[f[i]] = f[i + 1] end
+local held = {}
+for k, v in pairs(h) do
+  if string.sub(k, 1, 2) == 'h|' then
+    local stream = string.match(k, '|([^|]*)$')
+    if tonumber(h['x|' .. stream] or '0') > now then
+      local allowance = string.match(string.sub(k, 3), '^([^|]*)')
+      held[allowance] = (held[allowance] or 0) + tonumber(v)
     end
   end
 end
-return 1`)
+for i = 2, #KEYS do
+  local a = 1 + (i - 2) * 7
+  local kind, w, b, cap = ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
+  local units, awp = tonumber(ARGV[a + 6]), ARGV[a + 7] == '1'
+  local used = level(KEYS[i], kind, w, b, cap, now)
+  local left = cap - used - (held[ARGV[a + 5]] or 0)
+  if awp and left <= 0 or not awp and left < units then return i - 2 end
+end
+for i = 2, #KEYS do
+  local a = 1 + (i - 2) * 7
+  count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), now, tonumber(ARGV[a + 6]), now)
+end
+return -1`)
 
 // readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
 // now (ms), then each throttle's kind, window (s), bucket (s) and capacity.
@@ -101,30 +167,9 @@ for hk, v in pairs(held) do
 end
 for i = 2, #KEYS do
   local a = 2 + (i - 2) * 4
-  local w, b, cap = tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
-  local key = KEYS[i]
-  if ARGV[a + 1] == '1' then
-    local tat = tonumber(redis.call('GET', key) or '0')
-    local used = 0
-    if cap > 0 and tat > now then used = math.ceil((tat - now) * cap / (w * 1000)) end
-    table.insert(out, used)
-    table.insert(out, 0)
-  else
-    local from = math.floor((now / 1000 - w) / b) * b
-    if ARGV[a + 1] == '2' then from = math.floor(now / 1000 / b) * b end
-    local g = redis.call('HGETALL', key)
-    local sum, oldest = 0, nil
-    for j = 1, #g, 2 do
-      local start = tonumber(g[j])
-      if start >= from then
-        local u = tonumber(g[j + 1])
-        sum = sum + u
-        if u ~= 0 and (oldest == nil or start < oldest) then oldest = start end
-      end
-    end
-    table.insert(out, sum)
-    if oldest == nil then table.insert(out, -1) else table.insert(out, oldest) end
-  end
+  local used, oldest = level(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), now)
+  table.insert(out, used)
+  table.insert(out, oldest)
 end
 return out`)
 
@@ -166,6 +211,27 @@ func (s *Store) redisCount(ctx context.Context, merchant, customer uuid.UUID, no
 	}
 	_, err := s.eval(ctx, countScript, []call{c})
 	return err
+}
+
+func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) (int, error) {
+	c := call{keys: []string{holdsKey(merchant, customer)}, args: []any{now.UnixMilli()}}
+	for _, t := range takes {
+		awp := "0"
+		if t.AdmitWhilePositive {
+			awp = "1"
+		}
+		c.keys = append(c.keys, throttleKey(merchant, customer, t.Throttle))
+		c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(t.Capacity), t.Allowance, clamp(t.Units), awp)
+	}
+	cmds, err := s.eval(ctx, takeScript, []call{c})
+	if err != nil {
+		return 0, err
+	}
+	refused, err := cmds[0].Int()
+	if err != nil {
+		return 0, fmt.Errorf("admissionstate: take: %w", err)
+	}
+	return refused, nil
 }
 
 func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {

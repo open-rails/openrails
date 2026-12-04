@@ -165,6 +165,14 @@ func TestResolveLevels(t *testing.T) {
 	require.EqualValues(t, 50, both.Amount, "the later level wins")
 	require.EqualValues(t, 1, both.MaxRolloverAmount, "the winning level keeps the base's rollover")
 	require.EqualValues(t, 50, at([]string{"free"}, "premium").Amount)
+	require.EqualValues(t, 10, at([]string{"free", "vip"}).Amount, "an undeclared tier outranks no declared level")
+
+	// Rated spend reads the tier in its own currency.
+	spend := Definition{Key: "cap", Meter: catalog.RatedSpendMeter, Currency: "USD", Amount: 5, Levels: []Level{{Tier: "trusted", Amount: 50}}}
+	c := Customer{Tiers: []string{"free", "trusted"}, CurrencyTiers: map[string]string{"EUR": "trusted"}, TierOrder: order}
+	require.EqualValues(t, 5, c.resolve(spend, Entitled{}).Amount, "a tier earned in EUR lifts no USD cap")
+	c.CurrencyTiers["USD"] = "partner"
+	require.EqualValues(t, 50, c.resolve(spend, Entitled{}).Amount)
 }
 
 // Calendar windows tile from the epoch, a Monday or January; subscription
