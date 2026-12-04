@@ -47,7 +47,7 @@ for _, r := range res.Refused { // kept with their codes: sent again, they answe
 | `source` | no | The id's namespace, as in CloudEvents and OpenMeter. Up to 255 bytes. |
 | `customer_id` or `customer_key` | one of them | The customer's id, or your own key for it (`Customers.Update`). |
 | `event_type` | yes | What the meters of that `event_type` read. |
-| `timestamp` | no | RFC 3339, not ahead; receipt when absent. On this route up to the deployment's raw event retention less a day back (6 days by default), so a retry is always found ([ids and retries](#ids-and-retries)); a gate's first send up to 35 days back. Places the event in its pricing period and, with no `admitted_at`, in the allowance and grace windows of its time. |
+| `timestamp` | no | RFC 3339, not ahead; receipt when absent. On this route up to the deployment's raw event retention less a day back (6 days by default), older being refused `usage_expired`, so a retry within raw retention is found and an older one is never counted again ([ids and retries](#ids-and-retries)); a gate's first send up to 35 days back. Places the event in its pricing period and, with no `admitted_at`, in the allowance and grace windows of its time. |
 | `properties` | no | Strings, numbers (or numeric strings), booleans and objects of them, at most 4 KiB as compact JSON. A meter reads its value (a decimal, [values](#values)) and dimensions here. |
 | `currency` | no | When absent, the one currency the merchant's metered prices price the event type in; required when none prices it, several do, or a price takes any currency. |
 | `outcome` | no | `succeeded`, or `failed` with its cost in `amount`. |
@@ -67,7 +67,7 @@ Every quantity OpenRails reports counts micro-units in a decimal string, as amou
 - An event is (`source`, `id`) within the merchant, and names one event of one customer. Sent again, by this route or a gate, it counts once per customer while the deployment keeps raw events (`ClickHouseConfig.EventsKeptDays`, 7 days by default), and is answered as its first copy was: stored, or refused with that copy's code. Within one batch the first copy wins. An event this route finds no copy of that is dated longer ago than raw retention less a day is refused `422 usage_expired`: an earlier copy may have been stored and dropped since, so storing it could count it twice. The rest of its batch is taken. Report older usage through a gate. The same id sent for two customers is a sender error and may count for both.
 - An event that does not decode (a field of the wrong type, one the event does not declare, a customer id or timestamp that does not parse) is refused alone, never its batch.
 - A changed payload under the same id is not compared: the first copy stands.
-- Retry a batch whose answer you did not get with the same ids. Give an id to every event you may retry.
+- Retry a batch whose answer you did not get with the same ids. Give an id and a `timestamp` to every event you may retry: one with no `timestamp` is dated at its receipt, so a retry after raw retention counts again.
 - A gate's capture is its request id from `admit`; `Gate.Record` gives an event with no id a UUIDv7 before it is queued, so the gate's resends count once.
 
 ## One event per action, or totals

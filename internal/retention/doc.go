@@ -38,7 +38,8 @@
 // deletes (billing.guard_retention_delete, keyed on the
 // openrails.retention_table setting).
 //
-// What integrators see: usage may be dated up to UsageIngestWindow back; a
+// What integrators see: a gate's usage may be dated up to UsageIngestWindow
+// back, the events route's up to raw retention less a day; a
 // usage stream answers resends for 61 days after its last sync; a spend window lasts
 // the configured window; usage reports and series read the whole history by
 // event type and meter, and by invoker the raw events' 90 days.

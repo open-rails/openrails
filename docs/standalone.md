@@ -981,7 +981,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a failed-usage grace window's usage a day after it ends. Usage periods and history have no TTL; a merchant purge deletes their rows.
 
-The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a usage stream answers resends for 61 days after its last sync, and usage settled after its allowance window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
+The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back by a gate's first send, and on the events route up to the raw event retention less a day; a usage stream answers resends for 61 days after its last sync, and usage settled after its allowance window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
 ## Backup and restore
 
