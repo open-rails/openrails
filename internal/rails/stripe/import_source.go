@@ -1,8 +1,9 @@
-package pspimport
+package stripe
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -11,14 +12,36 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/pspimport"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// stripeSource reads a Stripe account: customers with their cards,
+// NewImportSource builds a write-blocked Stripe PSP import source for target.
+func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, _ rails.ImportSourceOptions) (rails.ImportSource, error) {
+	key, err := r.pspSecret(ctx, target, "secret_key")
+	if err != nil {
+		return nil, fmt.Errorf("secret secret_key: %w", err)
+	}
+	fetcher := reconcile.NewStripeFetcher(key)
+	fetcher.HTTPClient = r.deps.StripeClients.ReadOnlyClient(30 * time.Second)
+	return &importSource{fetcher: fetcher}, nil
+}
+
+// RequiresPlausibleRoster reports false for Stripe.
+func (r *Rail) RequiresPlausibleRoster() bool { return false }
+
+// IsCredentialsRejected reports whether err is a Stripe 401/403 API error.
+func (r *Rail) IsCredentialsRejected(err error) bool {
+	var stripeErr *reconcile.StripeAPIError
+	return errors.As(err, &stripeErr) && (stripeErr.Status == 401 || stripeErr.Status == 403)
+}
+
+// importSource reads a Stripe account: customers with their cards,
 // subscriptions in every status, charges and refunds with the invoices they
 // paid. Every request goes through the write-blocked stripeapi client.
-type stripeSource struct {
+type importSource struct {
 	fetcher *reconcile.StripeFetcher
 	// billOf is each paid charge's invoice, read once per job run.
 	billOf map[string]subscriptions.StripeBill
@@ -81,8 +104,8 @@ func stripeTime(unix int64) *time.Time {
 	return &t
 }
 
-func (s *stripeSource) roster(ctx context.Context) ([]staged, error) {
-	var out []staged
+func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error) {
+	var out []rails.ImportRecord
 	customers, err := s.fetcher.StripeList(ctx, "/v1/customers", time.Time{}, time.Time{}, "", nil)
 	if err != nil {
 		return nil, fmt.Errorf("stripe customers: %w", err)
@@ -112,56 +135,69 @@ func (s *stripeSource) roster(ctx context.Context) ([]staged, error) {
 	return out, nil
 }
 
-func stripeCustomer(c stripeCustomerJSON, cards []json.RawMessage) staged {
-	f := facts{}
-	f.add(FactCustomerRef, c.ID)
-	f.add(FactEmail, c.Email)
-	f.add(FactName, c.Name)
+func stripeCustomer(c stripeCustomerJSON, cards []json.RawMessage) rails.ImportRecord {
+	f := rails.ImportFacts{}
+	f.Add(pspimport.FactCustomerRef, c.ID)
+	f.Add(pspimport.FactEmail, c.Email)
+	f.Add(pspimport.FactName, c.Name)
 	for k, v := range c.Metadata {
-		if name := "metadata." + strings.TrimSpace(k); factName.MatchString(name) {
-			f.add(name, v)
+		if name := "metadata." + strings.TrimSpace(k); pspimport.ValidFactName(name) {
+			f.Add(name, v)
 		}
 	}
 	primary := stripeRef(c.InvoiceSettings.DefaultPaymentMethod)
-	var data customerData
+	var data pspimport.CustomerData
 	for _, raw := range cards {
 		var pm stripeCardJSON
 		if json.Unmarshal(raw, &pm) != nil || pm.ID == "" {
 			continue
 		}
-		data.Cards = append(data.Cards, cardData{MethodRef: pm.ID, Primary: pm.ID == primary || primary == "" && len(cards) == 1,
-			Brand: strings.ToLower(pm.Card.Brand), Last4: pm.Card.Last4, ExpMonth: pm.Card.ExpMonth, ExpYear: pm.Card.ExpYear})
+		data.Cards = append(data.Cards, pspimport.CardData{
+			MethodRef: pm.ID,
+			Primary:   pm.ID == primary || primary == "" && len(cards) == 1,
+			Brand:     strings.ToLower(pm.Card.Brand),
+			Last4:     pm.Card.Last4,
+			ExpMonth:  pm.Card.ExpMonth,
+			ExpYear:   pm.Card.ExpYear,
+		})
 		remote := reconcile.RemotePaymentMethod{RailCustomerRef: c.ID, RailMethodRef: pm.ID, CardLast4: pm.Card.Last4, Email: c.Email}
 		if pm.Card.ExpMonth > 0 && pm.Card.ExpYear > 0 {
 			remote.CardExpiry = fmt.Sprintf("%02d%02d", pm.Card.ExpMonth, pm.Card.ExpYear%100)
 		}
 		data.Remote = append(data.Remote, remote)
 	}
-	rec := staged{kind: billing.PSPImportCustomer, ref: c.ID, facts: f, data: data}
+	rec := rails.ImportRecord{Kind: billing.PSPImportCustomer, Ref: c.ID, Facts: f, Data: data}
 	if t := stripeTime(c.Created); t != nil {
-		rec.occurredAt = *t
+		rec.OccurredAt = *t
 	}
 	return rec
 }
 
-func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (staged, error) {
+func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (rails.ImportRecord, error) {
 	var x stripeSubscriptionExtra
 	if err := json.Unmarshal(raw, &x); err != nil {
-		return staged{}, fmt.Errorf("stripe subscription %s is unreadable", sub.RailSubscriptionID)
+		return rails.ImportRecord{}, fmt.Errorf("stripe subscription %s is unreadable", sub.RailSubscriptionID)
 	}
-	f := facts{}
-	f.add(FactSubscriptionRef, sub.RailSubscriptionID)
-	f.add(FactCustomerRef, sub.CustomerID)
-	f.add(FactPlan, sub.PlanID)
+	f := rails.ImportFacts{}
+	f.Add(pspimport.FactSubscriptionRef, sub.RailSubscriptionID)
+	f.Add(pspimport.FactCustomerRef, sub.CustomerID)
+	f.Add(pspimport.FactPlan, sub.PlanID)
 	for k, v := range x.Metadata {
-		if name := "metadata." + strings.TrimSpace(k); factName.MatchString(name) {
-			f.add(name, v)
+		if name := "metadata." + strings.TrimSpace(k); pspimport.ValidFactName(name) {
+			f.Add(name, v)
 		}
 	}
 	remote := sub
 	remote.Raw = nil
-	data := subscriptionData{Plan: sub.PlanID, Items: sub.Items, Currency: sub.Currency, NextBillingAt: sub.NextBillingAt, MethodRef: stripeRef(x.DefaultPaymentMethod), Evidence: raw,
-		Remote: &remote}
+	data := pspimport.SubscriptionData{
+		Plan:          sub.PlanID,
+		Items:         sub.Items,
+		Currency:      sub.Currency,
+		NextBillingAt: sub.NextBillingAt,
+		MethodRef:     stripeRef(x.DefaultPaymentMethod),
+		Evidence:      raw,
+		Remote:        &remote,
+	}
 	if t := stripeTime(x.StartDate); t != nil {
 		data.StartedAt = *t
 	} else {
@@ -170,7 +206,7 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 	remote.CreatedAt = data.StartedAt
 	native, err := moneyutil.RailMinorToNative(sub.Currency, moneyutil.Cents(sub.AmountCents))
 	if err != nil {
-		return staged{}, fmt.Errorf("stripe subscription %s amount: %w", sub.RailSubscriptionID, err)
+		return rails.ImportRecord{}, fmt.Errorf("stripe subscription %s amount: %w", sub.RailSubscriptionID, err)
 	}
 	data.Amount = native
 	if len(x.Items.Data) > 0 {
@@ -198,7 +234,14 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 	}
 	// A paused subscription is not ended: a payment method resumes it. It
 	// lands live until Stripe says otherwise.
-	return staged{kind: billing.PSPImportSubscription, ref: sub.RailSubscriptionID, customerRef: sub.CustomerID, occurredAt: data.StartedAt, facts: f, data: data}, nil
+	return rails.ImportRecord{
+		Kind:        billing.PSPImportSubscription,
+		Ref:         sub.RailSubscriptionID,
+		CustomerRef: sub.CustomerID,
+		OccurredAt:  data.StartedAt,
+		Facts:       f,
+		Data:        data,
+	}, nil
 }
 
 // stripeEndKind is why an ended subscription ended, as Stripe states it: its
@@ -216,7 +259,7 @@ func stripeEndKind(status, reason string) string {
 	return ""
 }
 
-func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bool) ([]staged, error) {
+func (s *importSource) History(ctx context.Context, since, until time.Time, _ bool) ([]rails.ImportRecord, error) {
 	if s.billOf == nil {
 		if err := s.readBills(ctx); err != nil {
 			return nil, err
@@ -236,7 +279,7 @@ func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bo
 		_ = json.Unmarshal(raw, &c)
 		customerOf[c.ID] = c.Customer
 	}
-	var out []staged
+	var out []rails.ImportRecord
 	for i, t := range reconcile.StripeCharges(charges, refunds) {
 		var typ string
 		charge := t.TransactionID
@@ -261,48 +304,43 @@ func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bo
 			return nil, fmt.Errorf("stripe transaction %s: %w", t.TransactionID, err)
 		}
 		remote := t
-		data := transactionData{TransactionID: t.TransactionID, Type: typ, Success: t.Success, Amount: native, Currency: t.Currency, OccurredAt: t.OccurredAt, Remote: &remote}
-		rec := staged{kind: billing.PSPImportTransaction, ref: t.TransactionID, customerRef: customerOf[charge], occurredAt: t.OccurredAt}
+		data := pspimport.TransactionData{
+			TransactionID: t.TransactionID,
+			Type:          typ,
+			Success:       t.Success,
+			Amount:        native,
+			Currency:      t.Currency,
+			OccurredAt:    t.OccurredAt,
+			Remote:        &remote,
+		}
+		rec := rails.ImportRecord{Kind: billing.PSPImportTransaction, Ref: t.TransactionID, CustomerRef: customerOf[charge], OccurredAt: t.OccurredAt}
 		if bill, ok := s.billOf[charge]; ok {
 			if typ == "sale" {
 				paid := bill
 				remote.StripeBill, remote.SubscriptionID = &paid, bill.SubscriptionID
 			}
-			rec.subscriptionRef, rec.customerRef = bill.SubscriptionID, bill.CustomerID
+			rec.SubscriptionRef, rec.CustomerRef = bill.SubscriptionID, bill.CustomerID
 		}
-		rec.facts = facts{}
-		rec.facts.add(FactCustomerRef, rec.customerRef)
-		rec.facts.add(FactSubscriptionRef, rec.subscriptionRef)
-		rec.data = data
+		rec.Facts = rails.ImportFacts{}
+		rec.Facts.Add(pspimport.FactCustomerRef, rec.CustomerRef)
+		rec.Facts.Add(pspimport.FactSubscriptionRef, rec.SubscriptionRef)
+		rec.Data = data
 		out = append(out, rec)
 	}
 	return out, nil
 }
 
-func (s *stripeSource) disputes(ctx context.Context, since, until time.Time) ([]json.RawMessage, []reconcile.RemoteTransaction, error) {
+func (s *importSource) Disputes(ctx context.Context, since, until time.Time) ([]json.RawMessage, error) {
 	cases, err := s.fetcher.StripeList(ctx, "/v1/disputes", since, until, "", nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("stripe disputes: %w", err)
+		return nil, fmt.Errorf("stripe disputes: %w", err)
 	}
-	var chargebacks []reconcile.RemoteTransaction
-	for _, raw := range cases {
-		t, ok := reconcile.StripeChargeback(raw)
-		if !ok {
-			continue
-		}
-		var d struct{ Charge string }
-		_ = json.Unmarshal(raw, &d)
-		if bill, ok := s.billOf[d.Charge]; ok {
-			t.SubscriptionID = bill.SubscriptionID
-		}
-		chargebacks = append(chargebacks, t)
-	}
-	return cases, chargebacks, nil
+	return cases, nil
 }
 
 // readBills reads every subscription's invoices and indexes them by the
 // charges that paid them.
-func (s *stripeSource) readBills(ctx context.Context) error {
+func (s *importSource) readBills(ctx context.Context) error {
 	s.billOf = map[string]subscriptions.StripeBill{}
 	subs, _, err := s.fetcher.StripeRoster(ctx)
 	if err != nil {
@@ -323,3 +361,5 @@ func (s *stripeSource) readBills(ctx context.Context) error {
 	}
 	return nil
 }
+
+var _ rails.DisputeImportSource = (*importSource)(nil)

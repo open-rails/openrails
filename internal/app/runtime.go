@@ -38,6 +38,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/fx"
@@ -67,6 +68,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/signals"
@@ -92,6 +94,10 @@ type Runtime struct {
 	// postureWait is what StartProviderPosture's last pass left unknown; Ready
 	// counts a waiting PSP only while the registry holds no verdict for it.
 	postureWait atomic.Pointer[postureWait]
+	// Rails and Custodians are the unified runtime capability registries.
+	Rails      *rails.Registry
+	Custodians *custodians.Registry
+
 	// NMIClients is the single PSP-scoped NMI client factory.
 	NMIClients *railresolve.NMIFactory
 

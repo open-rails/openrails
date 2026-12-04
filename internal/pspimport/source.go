@@ -1,47 +1,23 @@
 package pspimport
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// staged is one provider object as a source read it.
-type staged struct {
-	kind            billing.PSPImportRecordKind
-	ref             string
-	customerRef     string
-	subscriptionRef string
-	occurredAt      time.Time
-	facts           facts
-	data            any
-	// merge fills a record other reads also fill: its data and facts replace
-	// only their own keys (data is then a partial object).
-	merge bool
-}
-
-// source reads one PSP. Implementations only read: list, report and get
-// calls on a read-only client.
-type source interface {
-	// roster reads the PSP's customers and live subscriptions now.
-	roster(ctx context.Context) ([]staged, error)
-	// history reads the transactions in [since, until). The last window ends
-	// at the pull: a provider that selects by last change reads through now.
-	history(ctx context.Context, since, until time.Time, last bool) ([]staged, error)
-}
-
-// customerData is a provider customer's saved cards. Remote is the vault as
+// CustomerData is a provider customer's saved cards. Remote is the vault as
 // a pull reads it: what a reconcile diffs a held one by.
-type customerData struct {
-	Cards  []cardData                      `json:"cards"`
+type CustomerData struct {
+	Cards  []CardData                      `json:"cards"`
 	Remote []reconcile.RemotePaymentMethod `json:"remote,omitempty"`
 }
 
-type cardData struct {
+// CardData is one saved card staged from a provider customer.
+type CardData struct {
 	MethodRef string `json:"method_ref"`
 	Primary   bool   `json:"primary,omitempty"`
 	Brand     string `json:"brand,omitempty"`
@@ -50,9 +26,9 @@ type cardData struct {
 	ExpYear   int    `json:"exp_year,omitempty"`
 }
 
-// subscriptionData is a provider subscription's terms and, once it ended, its
+// SubscriptionData is a provider subscription's terms and, once it ended, its
 // end. Amount is in the currency's native units.
-type subscriptionData struct {
+type SubscriptionData struct {
 	Plan string `json:"plan,omitempty"`
 	// Items is how many prices the provider bills it as (Stripe's items);
 	// one billing several lands on none.
@@ -80,7 +56,7 @@ type subscriptionData struct {
 	EndKind    string     `json:"end_kind,omitempty"`
 	// Stated are the recurring terms a provider stated at signup (CCBill),
 	// which price a subscription that never rebilled.
-	Stated *statedTerms `json:"stated,omitempty"`
+	Stated *StatedTerms `json:"stated,omitempty"`
 	// Inferred is a deleted NMI schedule read from its recurring sales: its
 	// start and end unknown, its last paid one at LastPaidAt.
 	Inferred   bool       `json:"inferred,omitempty"`
@@ -92,16 +68,16 @@ type subscriptionData struct {
 	Remote *reconcile.RemoteSubscription `json:"remote,omitempty"`
 }
 
-// statedTerms are the recurring terms a CCBill signup states: a USD
+// StatedTerms are the recurring terms a CCBill signup states: a USD
 // accounting amount and a period.
-type statedTerms struct {
+type StatedTerms struct {
 	Decimal       string `json:"decimal"`
 	IntervalHours int    `json:"interval_hours"`
 }
 
-// transactionData is one charge, decline or refund. Amount is in the
+// TransactionData is one charge, decline or refund. Amount is in the
 // currency's native units.
-type transactionData struct {
+type TransactionData struct {
 	// TransactionID is the provider's id; a refund's record ref also names
 	// the refund.
 	TransactionID         string    `json:"transaction_id"`
@@ -149,17 +125,17 @@ func (a *attribution) addSubscription(ref, customerRef string, f facts, started 
 
 // place fills a transaction's subscription_ref when exactly one subscription
 // fits.
-func (a *attribution) place(t *staged) {
-	if t.subscriptionRef != "" {
+func (a *attribution) place(t *rails.ImportRecord) {
+	if t.SubscriptionRef != "" {
 		return
 	}
-	for _, order := range t.facts[FactOrderID] {
+	for _, order := range t.Facts[FactOrderID] {
 		if subs := a.byOrder[order]; len(subs) == 1 {
-			t.subscriptionRef = subs[0]
+			t.SubscriptionRef = subs[0]
 			return
 		}
 	}
-	if subs := a.byVault[t.customerRef]; len(subs) == 1 && !t.occurredAt.Before(subs[0].started.Truncate(24*time.Hour)) {
-		t.subscriptionRef = subs[0].ref
+	if subs := a.byVault[t.CustomerRef]; len(subs) == 1 && !t.OccurredAt.Before(subs[0].started.Truncate(24*time.Hour)) {
+		t.SubscriptionRef = subs[0].ref
 	}
 }

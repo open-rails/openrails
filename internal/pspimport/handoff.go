@@ -53,7 +53,7 @@ func (im *Importer) handOff(ctx context.Context, d *db.DB, row gen.BillingImport
 }
 
 func (im *Importer) handOne(ctx context.Context, d *db.DB, q *gen.Queries, row gen.BillingImport, psp uuid.UUID, rail string, r gen.BillingImportRecord) error {
-	var data subscriptionData
+	var data SubscriptionData
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		return err
 	}

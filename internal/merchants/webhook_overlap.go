@@ -1,10 +1,13 @@
 package merchants
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -46,18 +49,23 @@ func (s *Service) overlapOpen(scope PSPScope) bool {
 
 // webhookSecretKey is the rail's webhook secret slot, which rotation keeps
 // verifying as its _previous slot; "" when the rail keeps none.
-func webhookSecretKey(rail string) string {
-	switch rail {
-	case "stripe", "nmi":
-		return "webhook_signing_secret"
-	case "ccbill":
-		return "webhook_token"
+func webhookSecretKey(rail string) (current, previous string) {
+	if m, ok := rails.As[rails.WebhookOverlapMatcher](rails.DefaultStatic(), models.Rail(rail)); ok {
+		return m.WebhookSecretKey(), m.PreviousWebhookSecretKey()
 	}
-	return ""
+	return "", ""
 }
 
 // PreviousWebhookSecretKeys names the webhook secret slots retained during rotation.
-var PreviousWebhookSecretKeys = []string{"webhook_signing_secret_previous", "webhook_token_previous"}
+var PreviousWebhookSecretKeys = func() []string {
+	var out []string
+	for _, m := range rails.WithCapability[rails.WebhookOverlapMatcher](rails.DefaultStatic()) {
+		if prev := m.PreviousWebhookSecretKey(); prev != "" && !slices.Contains(out, prev) {
+			out = append(out, prev)
+		}
+	}
+	return out
+}()
 
 // suppliedPrevious refuses a _previous webhook secret: rotation retains it.
 func suppliedPrevious(credentials map[string]string) error {

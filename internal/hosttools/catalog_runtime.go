@@ -60,7 +60,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	if err != nil {
 		return fail(fmt.Errorf("resolve catalog merchant %q: %w", opts.Merchant, err))
 	}
-	opened, err := boot.OneOffMerchants(ctx, cfg, database, opts.Vault, selected.ID, opts.MerchantManifest, opts.MerchantManifestPath)
+	opened, err := boot.OneOffMerchants(ctx, cfg, database, opts.Vault, opts.StripeTransport, selected.ID, opts.MerchantManifest, opts.MerchantManifestPath)
 	if err != nil {
 		return fail(fmt.Errorf("catalog runtime merchant configuration: %w", err))
 	}
@@ -70,6 +70,8 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	rt.StripeClients = rt.Merchants.StripeClients // the one its load registered Stripe posture with
 	rt.RailConfigs = railresolve.NewMerchantsSource(func() *merchants.Service { return rt.Merchants })
 	rt.SolanaRPCResolver = &solanamodule.MerchantRPCBuilder{MerchantsFn: func() *merchants.Service { return rt.Merchants }, Postures: controls.View{DB: database}, Log: logger}
+	// Provider prices read the PSP's catalog through its rail.
+	rt.WireRails()
 	// Catalog application publishes recurring plans with the deployment's
 	// first cranker only when the merchant's write posture is full; otherwise
 	// it can resolve the crankers but never sign. It never builds a

@@ -1,19 +1,13 @@
-// Package rails provides small helpers over the rail (gateway) of a payment.
+// Package rails forwards to internal/rails.
 package rails
 
 import (
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/shared/normalize"
+	corerails "github.com/open-rails/openrails/internal/rails"
 )
 
 // IsNMI reports whether the rail is the NMI gateway.
-func IsNMI(rail models.Rail) bool {
-	return normalize.Lower(string(rail)) == string(models.RailNMI)
-}
+func IsNMI(rail models.Rail) bool { return corerails.IsNMI(rail) }
 
 // SameRail reports whether two rail identifiers name the same rail.
-func SameRail(a, b models.Rail) bool {
-	left := normalize.Lower(string(a))
-	right := normalize.Lower(string(b))
-	return left != "" && left == right
-}
+func SameRail(a, b models.Rail) bool { return corerails.SameRail(a, b) }

@@ -17,7 +17,7 @@ func NewRESTClient(cfg *config.CCBillConfig) *RESTClient {
 }
 
 // ValidateWebhookAuth pins an inbound callback to the ctx merchant's armed
-// CCBill account. Source-IP authentication lives in handlers.CCBillIPAllowed
+// CCBill account. Source-IP authentication is the CCBill rail's AllowSource
 // at ingress; this is the per-merchant half.
 func (c *RESTClient) ValidateWebhookAuth(clientAccnum, clientSubacc string) error {
 	if clientAccnum != c.config.ClientAccNum {

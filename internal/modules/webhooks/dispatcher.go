@@ -8,10 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/disputes"
-
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
@@ -20,11 +19,14 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -49,8 +51,11 @@ type WebhookMessage struct {
 	CustodianAccountID string
 }
 
-// WebhookDispatcher routes persisted webhook events to rail-specific handlers.
+// WebhookDispatcher routes verified webhook events to the rail and custodian
+// ingestors registered in Rails and Custodians.
 type WebhookDispatcher struct {
+	Rails                        *rails.Registry
+	Custodians                   *custodians.Registry
 	StripeClients                *stripeapi.Factory
 	DB                           *db.DB
 	Clock                        clockwork.Clock
@@ -80,37 +85,52 @@ type WebhookDispatcher struct {
 	Log      *slog.Logger
 }
 
-// webhookRegistry resolves WebhookHandlers by rail: adding a rail means
-// implementing WebhookHandler and registering it here.
-func (d *WebhookDispatcher) webhookRegistry() *WebhookHandlerRegistry {
-	reg := NewWebhookHandlerRegistry()
-	reg.Register(StripeWebhookHandler{Log: d.Log})
-	reg.Register(NMIWebhookHandler{Log: d.Log})
-	reg.Register(CCBillWebhookHandler{Log: d.Log})
-	reg.Register(BasisTheoryWebhookHandler{Log: d.Log})
-	return reg
-}
-
-// Process resolves the registered handler for the message's rail and runs
-// its Apply.
+// Process runs the message through the ingestor registered for its source.
 func (d *WebhookDispatcher) Process(ctx context.Context, event *WebhookMessage) error {
 	if event == nil {
 		return fmt.Errorf("webhook event is required")
 	}
-	handler, ok := d.webhookRegistry().Handler(event.Rail)
+	source := models.EventSource(normalize.Lower(event.Rail))
+	ingestor, ok := LookupIngestor(d.Rails, d.Custodians, source)
 	if !ok {
-		return fmt.Errorf("unsupported webhook rail: %s", strings.ToLower(strings.TrimSpace(event.Rail)))
+		return fmt.Errorf("unsupported webhook rail: %s", source)
 	}
-	return handler.Apply(ctx, d, event)
+	return ingestor.Apply(ctx, rails.WebhookDispatchMessage{
+		Source:             event.Rail,
+		EventID:            event.EventID,
+		EventType:          event.EventType,
+		Payload:            event.Payload,
+		IPAddress:          event.IPAddress,
+		Signature:          event.Signature,
+		SigningSecret:      event.SigningSecret,
+		SignatureValid:     event.SignatureValid,
+		ReceivedAt:         event.ReceivedAt,
+		PspID:              event.PspID,
+		CustodianAccountID: event.CustodianAccountID,
+	})
 }
 
-// Apply builds the CCBill webhook service from the dispatcher and runs it.
-// The CCBill client is built per merchant at dispatch time: the ctx merchant
-// plus the routed account id resolve through RailConfigs. An unarmed rail or a
-// resolution failure rejects the webhook, retryably, so the provider
+// LookupIngestor finds the webhook ingestor for source: a rail's, else a
+// custodian's.
+func LookupIngestor(railReg *rails.Registry, custodianReg *custodians.Registry, source models.EventSource) (rails.WebhookIngestor, bool) {
+	if ing, ok := railReg.LookupWebhookIngestor(source); ok {
+		return ing, true
+	}
+	if adapter, ok := custodianReg.LookupByWebhookSource(source); ok {
+		if ing, ok := adapter.(rails.WebhookIngestor); ok {
+			return ing, true
+		}
+	}
+	return nil, false
+}
+
+// ApplyCCBillWebhook builds the CCBill webhook service from the dispatcher and
+// runs it. The CCBill client is built per merchant at dispatch time: the ctx
+// merchant plus the routed account id resolve through RailConfigs. An unarmed
+// rail or a resolution failure rejects the webhook, retryably, so the provider
 // redelivers once the rail is armed; never default-allow.
-func (h CCBillWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, event *WebhookMessage) error {
-	service, err := d.ccbillService(ctx, event.PspID, CCBillWebhookEvent{EventType: CCBillWebhookEventType(event.EventType), EventBody: json.RawMessage(event.Payload)}, h.Log)
+func (d *WebhookDispatcher) ApplyCCBillWebhook(ctx context.Context, event rails.WebhookDispatchMessage) error {
+	service, err := d.ccbillService(ctx, event.PspID, CCBillWebhookEvent{EventType: CCBillWebhookEventType(event.EventType), EventBody: json.RawMessage(event.Payload)}, d.Log)
 	if err != nil {
 		return err
 	}
@@ -151,14 +171,11 @@ func (d *WebhookDispatcher) ccbillService(ctx context.Context, accountID string,
 	}, nil
 }
 
-// Apply verifies the queued NMI signature through the handler, then builds and
-// runs the NMI webhook service from the dispatcher.
-func (h NMIWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, event *WebhookMessage) error {
-	if !webhookSignatureVerified(event) {
+// ApplyNMIWebhook refuses an aged replay, then builds and runs the NMI webhook
+// service. The NMI rail verified the queued signature before calling it.
+func (d *WebhookDispatcher) ApplyNMIWebhook(ctx context.Context, event rails.WebhookDispatchMessage) error {
+	if !dispatchSignatureVerified(event) {
 		return MarkWebhookErrorNonRetryable(fmt.Errorf("nmi webhook signature was not verified before processing"))
-	}
-	if err := h.Verify(event); err != nil {
-		return MarkWebhookErrorNonRetryable(fmt.Errorf("nmi queued webhook signature verification failed: %w", err))
 	}
 	var payload NMIWebhookEvent
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
@@ -169,7 +186,7 @@ func (h NMIWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, even
 	// dated before that is a replay, applied never, and a person is told.
 	now := timeutil.FirstClock(d.Clock).Now()
 	if at, dated := nmiEventDate(payload.EventBody); dated && at.Before(now.Add(-WebhookEventRetention)) {
-		logx.Or(h.Log).WarnContext(ctx, "NMI webhook refused as a replay", "event_id", payload.EventID, "event_type", payload.EventType, "dated_at", at)
+		logx.Or(d.Log).WarnContext(ctx, "NMI webhook refused as a replay", "event_id", payload.EventID, "event_type", payload.EventType, "dated_at", at)
 		if err := incidents.RecordWebhookReplay(ctx, d.DB, now, incidents.WebhookReplay{Provider: string(models.RailNMI), EventID: payload.EventID, EventType: string(payload.EventType), DatedAt: at}); err != nil {
 			return fmt.Errorf("record refused nmi replay %s: %w", payload.EventID, err)
 		}
@@ -177,7 +194,7 @@ func (h NMIWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, even
 	}
 
 	service := d.nmiWebhookService()
-	service.Data, service.Rail, service.Log = payload, event.Rail, h.Log
+	service.Data, service.Rail, service.Log = payload, event.Source, d.Log
 	return service.HandleNMIWebhook(ctx)
 }
 
@@ -201,12 +218,13 @@ func (d *WebhookDispatcher) nmiWebhookService() *NMIWebhookService {
 	}
 }
 
-// Apply builds the Stripe webhook service from the dispatcher and runs it.
-// Stripe is verified at HTTP ingestion (before optional thin-event hydration);
-// re-verifying the hydrated body here would reject valid thin events because the
-// signed bytes changed, so Apply trusts the ingestion-set SignatureValid flag.
-func (h StripeWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, event *WebhookMessage) error {
-	if !webhookSignatureVerified(event) {
+// ApplyStripeWebhook builds the Stripe webhook service from the dispatcher and
+// runs it. Stripe is verified at HTTP ingestion (before optional thin-event
+// hydration); re-verifying the hydrated body here would reject valid thin
+// events because the signed bytes changed, so it trusts the ingestion-set
+// SignatureValid flag.
+func (d *WebhookDispatcher) ApplyStripeWebhook(ctx context.Context, event rails.WebhookDispatchMessage) error {
+	if !dispatchSignatureVerified(event) {
 		return MarkWebhookErrorNonRetryable(fmt.Errorf("stripe webhook signature was not verified before processing"))
 	}
 	var paymentState *payments.HTTPStripePaymentStateReader
@@ -225,7 +243,7 @@ func (h StripeWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, e
 		reader.HTTPClient = d.StripeClients.ReadOnlyClient(0)
 		paymentState = reader
 	}
-	service := d.stripeService(paymentState, h.Log)
+	service := d.stripeService(paymentState, d.Log)
 	return service.HandleStripeWebhook(ctx, event.Payload)
 }
 
@@ -268,8 +286,8 @@ func stripeEventNeedsPaymentState(eventType string) bool {
 	}
 }
 
-func webhookSignatureVerified(event *WebhookMessage) bool {
-	return event != nil && event.SignatureValid != nil && *event.SignatureValid
+func dispatchSignatureVerified(event rails.WebhookDispatchMessage) bool {
+	return event.SignatureValid != nil && *event.SignatureValid
 }
 
 // canonicalCCBillTransaction spells the body's transactionId as

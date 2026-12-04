@@ -1,20 +1,14 @@
 package providercatalog
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
-	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -24,34 +18,6 @@ var (
 	decimal      = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 	currencyCode = regexp.MustCompile(`^[A-Z][A-Z0-9]{2,9}$`)
 )
-
-type nmiReader struct{ client *nmi.NMIClient }
-
-func (r nmiReader) Prices(ctx context.Context) ([]Price, error) {
-	plans, err := r.client.ListRecurringPlans(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("nmi plans: %w", err)
-	}
-	out := make([]Price, 0, len(plans))
-	for _, p := range plans {
-		if price := NMIPlan(p); price.Ref != "" {
-			out = append(out, price)
-		}
-	}
-	return out, nil
-}
-
-func (r nmiReader) Price(ctx context.Context, ref string) (Price, bool, error) {
-	plan, found, err := r.client.GetRecurringPlan(ctx, ref)
-	if err != nil || !found {
-		return Price{}, found, err
-	}
-	p := NMIPlan(plan)
-	if p.Ref == "" {
-		p.Ref = ref
-	}
-	return p, true, nil
-}
 
 // NMIPlan is an NMI plan as a price: NMI keeps no active flag and names no
 // currency. A plan stating both frequencies states no interval.
@@ -72,90 +38,6 @@ func NMIPlan(p nmi.V5Plan) Price {
 	return price
 }
 
-type stripeReader struct {
-	fetcher *reconcile.StripeFetcher
-	Log     *slog.Logger
-}
-
-func newStripeReader(logger *slog.Logger, secretKey string, client *http.Client) stripeReader {
-	fetcher := reconcile.NewStripeFetcher(secretKey)
-	fetcher.HTTPClient = client
-	return stripeReader{fetcher: fetcher, Log: logger}
-}
-
-// Prices lists products and prices, active ones and then inactive ones
-// (Stripe lists only active prices unless asked): a price is retired when it
-// or its product is inactive. Prices created inline on a subscription are
-// never listed. One it cannot read is skipped, not the catalog.
-func (r stripeReader) Prices(ctx context.Context) ([]Price, error) {
-	var prices []Price
-	inactive := map[string]bool{}
-	for _, path := range []string{"/v1/products", "/v1/prices"} {
-		for _, active := range []string{"true", "false"} {
-			raws, err := r.fetcher.StripeList(ctx, path, time.Time{}, time.Time{}, "", url.Values{"active": {active}})
-			if err != nil {
-				return nil, fmt.Errorf("stripe %s: %w", strings.TrimPrefix(path, "/v1/"), err)
-			}
-			for _, raw := range raws {
-				if path == "/v1/products" {
-					if id, live, ok := stripeProduct(raw); ok {
-						inactive[id] = !live
-					}
-					continue
-				}
-				p, err := StripePrice(raw)
-				if err != nil {
-					r.Log.WarnContext(ctx, "provider catalog: skipped an unreadable Stripe price", logx.Err(err))
-					continue
-				}
-				prices = append(prices, p)
-			}
-		}
-	}
-	// A price seen active, then inactive (Stripe moved it between the two
-	// reads), is the later, inactive one.
-	at := map[string]int{}
-	out := prices[:0]
-	for _, p := range prices {
-		p.Retired = p.Retired || inactive[p.ProductRef]
-		if i, ok := at[p.Ref]; ok {
-			out[i].Retired = out[i].Retired || p.Retired
-			continue
-		}
-		at[p.Ref] = len(out)
-		out = append(out, p)
-	}
-	return out, nil
-}
-
-// Price reads a price and its product by id: an archived or deleted product
-// retires its prices.
-func (r stripeReader) Price(ctx context.Context, ref string) (Price, bool, error) {
-	raw, found, err := r.fetcher.StripeGet(ctx, "/v1/prices/"+url.PathEscape(ref))
-	if err != nil || !found {
-		return Price{}, false, err
-	}
-	p, err := StripePrice(raw)
-	if err != nil {
-		return Price{}, false, err
-	}
-	if p.ProductRef != "" && !p.Retired {
-		raw, found, err := r.fetcher.StripeGet(ctx, "/v1/products/"+url.PathEscape(p.ProductRef))
-		if err != nil {
-			return Price{}, false, err
-		}
-		live := false
-		if found {
-			var ok bool
-			if _, live, ok = stripeProduct(raw); !ok {
-				return Price{}, false, fmt.Errorf("stripe product %s is unreadable", p.ProductRef)
-			}
-		}
-		p.Retired = !live
-	}
-	return p, true, nil
-}
-
 type stripeJSON struct {
 	Object     string          `json:"object"`
 	ID         string          `json:"id"`
@@ -172,9 +54,9 @@ type stripeJSON struct {
 	} `json:"recurring"`
 }
 
-// stripeProduct reads a product's id and whether it is live (active, not
+// StripeProduct reads a product's id and whether it is live (active, not
 // deleted); ok is false for anything else.
-func stripeProduct(raw json.RawMessage) (id string, live, ok bool) {
+func StripeProduct(raw json.RawMessage) (id string, live, ok bool) {
 	var s stripeJSON
 	if json.Unmarshal(raw, &s) != nil || s.ID == "" || s.Object != "product" {
 		return "", false, false
