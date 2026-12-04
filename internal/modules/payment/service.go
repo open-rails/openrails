@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -76,7 +77,9 @@ type PurchaseService struct {
 	// StripeEngines reads a Stripe engine payment's issuer challenge for the
 	// customer's next action.
 	StripeEngines intents.StripeEngineServiceResolver
-	Log           *slog.Logger
+	// Custodians is the runtime's unified custodian capability registry.
+	Custodians *custodians.Registry
+	Log        *slog.Logger
 }
 
 func (s *PurchaseService) SetSubscriptionLifecycleService(l *subscriptions.SubscriptionLifecycleService) {

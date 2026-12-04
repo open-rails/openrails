@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -66,6 +67,7 @@ var ErrInsufficientCredits = billing.ErrInsufficientCredits
 
 type MoneyService struct {
 	destructiveAdmissions *destructive.Admissions
+	custodians            *custodians.Registry
 	hyperSwitchDeployment string
 	usageRecoveryResolver railresolve.NMIClientResolver
 	db                    *db.DB
@@ -78,6 +80,20 @@ type MoneyService struct {
 	admission *admissionstate.Store
 	// checks runs usage syncs' balance checks on the replica (BalanceChecks).
 	checks *balanceChecks
+}
+
+// SetCustodians wires the runtime custodian capability registry.
+func (s *MoneyService) SetCustodians(reg *custodians.Registry) {
+	if s != nil {
+		s.custodians = reg
+	}
+}
+
+func (s *MoneyService) custodiansRegistry() *custodians.Registry {
+	if s != nil {
+		return s.custodians
+	}
+	return nil
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {

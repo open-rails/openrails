@@ -229,6 +229,7 @@ type AccountUpdater interface {
 // Neither means no change.
 type AccountUpdate struct {
 	ResultCode string
+	NoUpdate   bool
 	Card       Card
 	Advice     CardAdvice
 }

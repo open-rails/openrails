@@ -15,6 +15,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -85,7 +86,16 @@ type CollectionService struct {
 	checkoutOrigin func() string
 	// returnOrigins are the origins a merchant's return URLs may name.
 	returnOrigins func(context.Context, billing.MerchantID) ([]string, error)
-	Log           *slog.Logger
+	// custodians is the runtime's unified custodian capability registry.
+	custodians *custodians.Registry
+	Log        *slog.Logger
+}
+
+// SetCustodians wires the runtime custodian capability registry.
+func (s *CollectionService) SetCustodians(reg *custodians.Registry) {
+	if s != nil {
+		s.custodians = reg
+	}
 }
 
 // SetCheckoutOrigin wires the payment page's origin, set once it is served.

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -30,19 +31,19 @@ type InvoiceCollectionPayload struct {
 	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
-	Initiator           charge.Initiator           `json:"initiator"`
-	InvoiceID           uuid.UUID                  `json:"order_id"`
-	CustomerID          uuid.UUID                  `json:"customer_id"`
-	PaymentID           uuid.UUID                  `json:"payment_id"`
-	PaymentMethodID     uuid.UUID                  `json:"payment_method_id"`
-	Rail                string                     `json:"rail"`
-	Instrument          charge.FrozenInstrument    `json:"instrument"`
-	HyperSwitch         *charge.HyperSwitchBinding `json:"hyperswitch,omitempty"`
-	Currency            string                     `json:"currency"`
-	Amount              int64                      `json:"amount"`
-	AmountMinor         moneyutil.Cents            `json:"amount_minor"`
-	ProviderCustomerRef string                     `json:"provider_customer_ref"`
-	Description         string                     `json:"description"`
+	Initiator           charge.Initiator         `json:"initiator"`
+	InvoiceID           uuid.UUID                `json:"order_id"`
+	CustomerID          uuid.UUID                `json:"customer_id"`
+	PaymentID           uuid.UUID                `json:"payment_id"`
+	PaymentMethodID     uuid.UUID                `json:"payment_method_id"`
+	Rail                string                   `json:"rail"`
+	Instrument          charge.FrozenInstrument  `json:"instrument"`
+	CustodianBinding    custodians.FrozenBinding `json:"custodian_binding,omitempty"`
+	Currency            string                   `json:"currency"`
+	Amount              int64                    `json:"amount"`
+	AmountMinor         moneyutil.Cents          `json:"amount_minor"`
+	ProviderCustomerRef string                   `json:"provider_customer_ref"`
+	Description         string                   `json:"description"`
 }
 
 func DecodeInvoiceCollectionPayload(intent gen.BillingProviderIntent) (InvoiceCollectionPayload, error) {
@@ -65,12 +66,11 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingProviderIntent) (InvoiceCo
 	if err := p.Instrument.Validate(); err != nil {
 		return p, fmt.Errorf("invoice collection payload: %w", err)
 	}
-	if p.Instrument.Custodian == models.CustodianHyperSwitch {
-		if p.HyperSwitch == nil || p.HyperSwitch.Validate() != nil || p.Rail != "nmi" {
-			return p, errors.New("HyperSwitch collection has no exact accepted custody binding")
-		}
-	} else if p.HyperSwitch != nil {
-		return p, errors.New("non-HyperSwitch collection carries foreign custody policy")
+	if err := charge.ValidateCustodianBinding(nil, p.Instrument.Custodian, p.CustodianBinding); err != nil {
+		return p, err
+	}
+	if p.Instrument.Custodian == models.CustodianHyperSwitch && p.Rail != "nmi" {
+		return p, errors.New("HyperSwitch collection has no exact accepted custody binding")
 	}
 	if intent.PspID == nil || *intent.PspID != p.Instrument.PSPID {
 		return p, errors.New("invoice collection payload's provider account is not the operation's")

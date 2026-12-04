@@ -242,7 +242,7 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 	if err = db.EnsureCustomerRow(ctx, s.db.Qx(ctx), owner.UUID(), customer); err != nil {
 		return SavedCard{}, err
 	}
-	_, err = s.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{ID: id, MerchantID: owner.UUID(), CustomerID: customer, CustodianID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw, BillingDetails: details, Now: now})
+	_, err = s.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{ID: id, MerchantID: owner.UUID(), CustomerID: customer, Custodian: models.CustodianHyperSwitch, CustodianID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw, BillingDetails: details, Now: now})
 	if err != nil {
 		return SavedCard{}, err
 	}
@@ -409,7 +409,7 @@ func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UU
 		}
 		canonical.PaymentMethodID = id
 		var replacement *uuid.UUID
-		existing, err := q.GetCapturedInstrument(c, gen.GetCapturedInstrumentParams{MerchantID: owner.UUID(), CustodianID: canonical.CustodianID, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: instrument.ID})
+		existing, err := q.GetCapturedInstrument(c, gen.GetCapturedInstrumentParams{MerchantID: owner.UUID(), CustodianID: canonical.CustodianID, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: instrument.ID, Custodian: locked.Custodian})
 		if err == nil {
 			if existing.CustomerID != method.CustomerID {
 				return ErrCollectionConflict

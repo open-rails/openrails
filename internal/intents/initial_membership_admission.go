@@ -102,13 +102,9 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 		if err := mandates.Recheck(ctx, d.Gen(ctx), p.MerchantID, terms.Instrument.Mandate); err != nil {
 			return err
 		}
-		if terms.Terms.CollectionPolicy == models.CollectionPolicyEngine && terms.HyperSwitch != nil {
-			binding, err := charge.FreezeHyperSwitchBinding(ctx, d.Gen(ctx), charge.CustodyOf(d), method, terms.Instrument.PSPID, terms.HyperSwitch.APIBaseURL)
-			if err != nil {
+		if terms.Terms.CollectionPolicy == models.CollectionPolicyEngine {
+			if err := charge.RecheckCustodianBinding(ctx, nil, d.Gen(ctx), charge.CustodyOf(d), method, terms.Instrument.PSPID, "", terms.CustodianBinding); err != nil {
 				return err
-			}
-			if binding != *terms.HyperSwitch {
-				return charge.ErrInstrumentChanged
 			}
 		}
 		row, err = store.enqueue(ctx, p)

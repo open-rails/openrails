@@ -695,16 +695,15 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 					return err
 				}
 			}
-			if row.Custodian == models.CustodianHyperSwitch {
-				if s.config == nil || s.config.HyperSwitch == (billing.HyperSwitchConfig{}) {
-					return errors.New("HyperSwitch custody is not configured")
-				}
-				binding, err := charge.FreezeHyperSwitchBinding(ctx, q, charge.CustodyOf(d), row, chosen.PSPID, s.config.HyperSwitch.APIBaseURL)
-				if err != nil {
-					return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
-				}
-				payload.HyperSwitch = &binding
+			var deploymentURL string
+			if s.config != nil {
+				deploymentURL = s.config.HyperSwitch.APIBaseURL
 			}
+			binding, err := charge.FreezeCustodianBinding(ctx, s.custodians, q, charge.CustodyOf(d), row, chosen.PSPID, deploymentURL)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
+			}
+			payload.CustodianBinding = binding
 			payload.PaymentMethodID, payload.Instrument, payload.Token, charged = methodID, instrument, collected, &methodID
 		}
 		custodianID := uuid.Nil

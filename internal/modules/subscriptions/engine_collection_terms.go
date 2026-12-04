@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -22,19 +23,19 @@ const TypeSubscriptionCollection = "subscription_collection"
 type SubscriptionCollectionPayload struct {
 	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
 	// (no address: a keyed hash of it) for worker completion.
-	InvoiceCaptchaSubjects   []string                  `json:"order_captcha_subjects,omitempty"`
-	Initiator                charge.Initiator          `json:"initiator"`
-	RequestedPaymentMethodID *uuid.UUID                `json:"requested_payment_method_id,omitempty"`
-	Renewal                  RenewalTerms              `json:"renewal"`
-	PreviousPeriodEnd        time.Time                 `json:"previous_period_end"`
-	AcceptedAt               time.Time                 `json:"accepted_at"`
-	PaymentMethodID          uuid.UUID                 `json:"payment_method_id"`
-	Instrument               charge.FrozenInstrument   `json:"instrument"`
-	HyperSwitch              charge.HyperSwitchBinding `json:"hyperswitch"`
-	Attempt                  int                       `json:"attempt"`
-	FailureCount             int                       `json:"failure_count"`
-	AmountMinor              moneyutil.Cents           `json:"amount_minor,string"`
-	OrderReference           string                    `json:"order_reference"`
+	InvoiceCaptchaSubjects   []string                 `json:"order_captcha_subjects,omitempty"`
+	Initiator                charge.Initiator         `json:"initiator"`
+	RequestedPaymentMethodID *uuid.UUID               `json:"requested_payment_method_id,omitempty"`
+	Renewal                  RenewalTerms             `json:"renewal"`
+	PreviousPeriodEnd        time.Time                `json:"previous_period_end"`
+	AcceptedAt               time.Time                `json:"accepted_at"`
+	PaymentMethodID          uuid.UUID                `json:"payment_method_id"`
+	Instrument               charge.FrozenInstrument  `json:"instrument"`
+	CustodianBinding         custodians.FrozenBinding `json:"custodian_binding,omitempty"`
+	Attempt                  int                      `json:"attempt"`
+	FailureCount             int                      `json:"failure_count"`
+	AmountMinor              moneyutil.Cents          `json:"amount_minor,string"`
+	OrderReference           string                   `json:"order_reference"`
 	// InvoiceID is the renewal invoice this collection is an attempt on.
 	InvoiceID uuid.UUID `json:"order_id,omitzero"`
 }
@@ -90,11 +91,7 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingProviderIntent) (Subscrip
 	if err := p.Instrument.Validate(); err != nil {
 		return p, err
 	}
-	var binding *charge.HyperSwitchBinding
-	if p.HyperSwitch != (charge.HyperSwitchBinding{}) {
-		binding = &p.HyperSwitch
-	}
-	if err := charge.ValidateEngineInstrument(in.Rail, p.Instrument, binding); err != nil {
+	if err := charge.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding); err != nil {
 		return p, err
 	}
 	if err := charge.ValidateRenewalMandate(p.Instrument); err != nil {

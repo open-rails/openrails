@@ -3,6 +3,7 @@ package money
 import (
 	"context"
 
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 
 	"github.com/google/uuid"
@@ -32,8 +33,8 @@ type ChargeRequest struct {
 	Description         string
 	// Instrument is the method as the operation froze it; the charge is
 	// refused before submission if the method no longer matches.
-	Instrument  charge.FrozenInstrument
-	HyperSwitch *charge.HyperSwitchBinding
+	Instrument       charge.FrozenInstrument
+	CustodianBinding custodians.FrozenBinding
 	// Initiator is frozen by the verified command admission, never decoded from a public request.
 	Initiator charge.Initiator
 }

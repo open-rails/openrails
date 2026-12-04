@@ -79,9 +79,9 @@ type NMISalePayload struct {
 	// KeepDefault: the customer keeps their default card; the card pays the
 	// subscriptions this sale buys as their own.
 	KeepDefault bool `json:"keep_default,omitempty"`
-	// HyperSwitch binds an invoice's HyperSwitch-held card to the custodian
-	// account that holds it: the sale goes through its NMI proxy.
-	HyperSwitch *charge.HyperSwitchBinding `json:"hyperswitch,omitempty"`
+	// CustodianBinding freezes the custodian policy binding for custodians that
+	// require one (e.g. HyperSwitch's account/profile/deployment binding).
+	CustodianBinding custodians.FrozenBinding `json:"custodian_binding,omitempty"`
 }
 
 // NewCardBilling is who a new NMI card bills, for its vault.
@@ -156,14 +156,16 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 	// A HyperSwitch-held card pays an invoice that opens a subscription, as its
 	// recurring storing charge. A merchant Basis Theory card pays one-time lines as
 	// its token intent presents it: a new card, or one the customer holds.
+	if err := charge.ValidateCustodianBinding(nil, p.Instrument.Custodian, p.CustodianBinding); err != nil {
+		return errors.New("invoice sale custody contradicts its invoice")
+	}
 	custody := true
 	protocol := custodians.ProtocolOf(p.Instrument.Custodian)
 	switch protocol {
 	case custodians.ProtocolPSP:
-		custody = p.HyperSwitch == nil
+		custody = true
 	case custodians.ProtocolHyperSwitch:
-		hs := p.HyperSwitch
-		custody = hs != nil && hs.Validate() == nil && in.Rail == "nmi" && p.Recurring && !p.NewCard
+		custody = in.Rail == "nmi" && p.Recurring && !p.NewCard
 	case custodians.ProtocolBasisTheory:
 		source := p.Token != ""
 		if !p.NewCard && p.Token == "" {
@@ -173,7 +175,7 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 			}
 			source = consent != nil && consent.Kind == charge.AgreementCardOnFile && consent.InitialTransactionID != ""
 		}
-		custody = p.HyperSwitch == nil && in.Rail == "nmi" && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
+		custody = in.Rail == "nmi" && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
 	}
 	bt := protocol == custodians.ProtocolBasisTheory
 	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !bt || p.Instrument.Mandate != nil) {

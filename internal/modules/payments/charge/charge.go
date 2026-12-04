@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -132,6 +133,9 @@ type Request struct {
 	// verify legs answer "did this charge land?" by.
 	OrderRef string
 	Context  Context
+	// CustodianBinding is the opaque frozen custody policy binding when the
+	// instrument's custodian requires one.
+	CustodianBinding custodians.FrozenBinding
 }
 
 // TokenType is the credential form the rail presented to the network for one

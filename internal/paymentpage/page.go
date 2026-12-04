@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 )
 
@@ -15,12 +16,9 @@ import (
 // code, never configuration. Stripe's are its documented Stripe.js sources
 // (docs.stripe.com/security/guide#content-security-policy); NMI's are where
 // Collect.js may be loaded from (merchants.NMICollectJSURLAllowed).
+// Custodian tokenization origins come from registered custodian descriptors
+// (custodians.Descriptor.BrowserCSP).
 var railOrigins = []origins{
-	{
-		script:  []string{"https://*.basistheory.com"},
-		frame:   []string{"https://*.basistheory.com"},
-		connect: []string{"https://*.basistheory.com"},
-	},
 	{
 		script:  []string{"https://js.stripe.com", "https://*.js.stripe.com"},
 		frame:   []string{"https://js.stripe.com", "https://*.js.stripe.com", "https://hooks.stripe.com"},
@@ -73,17 +71,37 @@ func (p Policy) Framed(origins []string) string {
 	return string(p) + "; frame-ancestors " + frameAncestors(origins)
 }
 
-// ContentSecurityPolicy is the page's: its own scripts, the rails' field
-// origins, the captcha provider's when the deployment challenges (captcha,
-// "" for none), the issuers it signs shoppers in at (their token endpoints)
-// and any https logo; Framed adds the framing decision.
+// ContentSecurityPolicy is the page's: its own scripts, registered custodians'
+// and rails' field origins, the captcha provider's when the deployment
+// challenges (captcha, "" for none), the issuers it signs shoppers in at
+// (their token endpoints) and any https logo; Framed adds the framing decision.
 func ContentSecurityPolicy(captcha string, issuers ...string) Policy {
-	all := railOrigins
+	return ContentSecurityPolicyWith(nil, captcha, issuers...)
+}
+
+// ContentSecurityPolicyWith builds the payment page CSP using the custodian
+// descriptors registered in reg (falling back to custodians.DefaultStatic()
+// when reg is nil).
+func ContentSecurityPolicyWith(reg *custodians.Registry, captcha string, issuers ...string) Policy {
+	if reg == nil {
+		reg = custodians.DefaultStatic()
+	}
+	var all []origins
+	if csp := reg.BrowserCSP(); !csp.Empty() {
+		all = append(all, origins{
+			script:  csp.ScriptSrc,
+			frame:   csp.FrameSrc,
+			connect: csp.ConnectSrc,
+			style:   csp.StyleSrc,
+			font:    csp.FontSrc,
+		})
+	}
+	all = append(all, railOrigins...)
 	if o, ok := captchaOrigins[captcha]; ok {
-		all = append(append([]origins{}, all...), o)
+		all = append(all, o)
 	}
 	if len(issuers) > 0 {
-		all = append(append([]origins{}, all...), origins{connect: issuers})
+		all = append(all, origins{connect: issuers})
 	}
 	var script, frame, connect, style, font []string
 	for _, o := range all {
