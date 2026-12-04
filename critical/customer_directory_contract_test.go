@@ -523,20 +523,19 @@ func TestCustomerDirectory(t *testing.T) {
 
 }
 
-// declareContact lands the contact a book declares for customer
-// (ImportBilling, DeclaredCustomer.Contact), ensuring the customer; an empty
-// value keeps the kept one.
-// importedCopies seeds what a PSP import keeps of a customer: its vault's
-// record, linked to customer, and a schedule's still unmatched that names
-// email, each with personal facts beside its refs, the provider's copy with
-// a contact and raw record, and evidence; and one record of another person.
+// importedCopies seeds, under alpha's one book import (landed now unless it
+// has one), what a PSP import keeps of a customer: its vault's record, linked
+// to customer, and a schedule's still unmatched that names email, each with
+// personal facts beside its refs, the provider's copy with a contact and raw
+// record, and evidence; and one record of another person.
 func importedCopies(t *testing.T, w *world, customer uuid.UUID, email string) (linked, unmatched, other uuid.UUID) {
 	t.Helper()
 	merchant := w.alpha.MerchantID().UUID()
 	table := func(name string) string { return pgx.Identifier{w.schema, name}.Sanitize() }
 	var run uuid.UUID
 	require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+table("imports")+
-		" (merchant_id, kind, status, as_of, imported, updated, skipped, blocked) VALUES ($1, 'book', 'landed', now(), 0, 0, 0, 0) RETURNING id", merchant).Scan(&run))
+		" (merchant_id, kind, status, as_of, imported, updated, skipped, blocked) VALUES ($1, 'book', 'landed', now(), 0, 0, 0, 0)"+
+		" ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = imports.as_of RETURNING id", merchant).Scan(&run))
 	record := func(kind string, customer *uuid.UUID, state, facts, data string) uuid.UUID {
 		t.Helper()
 		var id uuid.UUID
@@ -582,6 +581,9 @@ func requireRefsOnly(t *testing.T, w *world, linked, unmatched uuid.UUID) {
 		"no evidence, and the schedule's copy keeps no contact or raw record")
 }
 
+// declareContact lands the contact a book declares for customer
+// (ImportBilling, DeclaredCustomer.Contact), ensuring the customer; an empty
+// value keeps the kept one.
 func declareContact(t *testing.T, client *openrails.Client, customer billing.CustomerID, username, email string) {
 	t.Helper()
 	res, err := client.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(),
