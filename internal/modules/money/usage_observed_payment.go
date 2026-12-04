@@ -269,18 +269,18 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			return fmt.Errorf("%w: provider amount does not cover the exact remaining invoice balance", ErrUsageRecoveryHeld)
 		}
 		paymentID := uuidutil.NewV7()
-		if err = q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: paymentID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoiceID, Currency: invoice.Currency, Amount: charged, Channel: string(models.ChannelRail), Rail: new("nmi"), TransactionID: facts.Sale.TransactionID, PspID: &receipt.psp, PaidAt: facts.PaidAt, Now: s.now(), TokenType: new(charge.TokenTypePSPToken)}); err != nil {
+		if err = q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: paymentID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoiceID, Currency: invoice.Currency, Amount: charged, Channel: string(models.ChannelRail), Rail: new("nmi"), TransactionID: facts.Sale.TransactionID, PspID: &receipt.psp, PaidAt: facts.PaidAt, Now: s.now(), TokenType: new(charge.TokenTypePSPToken), Settled: due}); err != nil {
 			return err
 		}
 		if err := payments.LogInserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
-		if err := overpay(ctx, q, mid.UUID(), invoice.CustomerID, invoice.Currency, charged-due, paymentID, s.now()); err != nil {
-			return err
-		}
 		settled, err := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, due, &paymentID, nil, facts.PaidAt)
 		if err != nil {
 			return fmt.Errorf("%w: invoice changed under recovery lock: %v", ErrUsageRecoveryHeld, err)
+		}
+		if err := refundOverpaid(ctx, s.db.NewWithPgxTx(tx), paymentID, charged-due, s.clock); err != nil {
+			return err
 		}
 		result = &settled
 		return nil

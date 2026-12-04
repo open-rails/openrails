@@ -2,25 +2,21 @@ package money
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
-// overpay keeps what a payment paid beyond what a usage invoice had due as
-// the customer's credit: an overpayment grant in the payment's currency,
-// paid at face and naming the payment, once per payment. What a customer
-// owes never goes below zero; money that cannot be held as a grant (a
-// merchant's unit, which is never paid in) is never overpaid here.
-func overpay(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, excess int64, payment uuid.UUID, now time.Time) error {
-	if excess <= 0 {
-		return nil
-	}
-	book := ledger.NewBook(q, merchantID, func() time.Time { return now })
-	_, err := book.Issue(ctx, ledger.Issue{Customer: customer, Currency: currency, Amount: excess, Funding: ledger.Overpayment,
-		PaidAmount: excess, PaidCurrency: &currency, Source: "overpayment", SourceID: payment.String(), Invoker: customer.String(), Payment: &payment})
-	return err
+func init() { ledger.RefundOverpaid = refundOverpaid }
+
+// refundOverpaid returns to the payer, in d's transaction, what a usage
+// invoice payment brought beyond what was due: refunded through its rail,
+// recorded for staff where no rail can refund it, never credit. What the
+// rail's minor unit cannot express stays as the charge's rounding.
+func refundOverpaid(ctx context.Context, d *db.DB, paymentID uuid.UUID, excess int64, clock clockwork.Clock) error {
+	return intents.RefundOverpayment(ctx, d, paymentID, excess, clock)
 }

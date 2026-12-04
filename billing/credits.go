@@ -86,18 +86,16 @@ const (
 )
 
 // WalletFundingSource is where a wallet grant's amount came from: bought
-// (purchase, or recurring for a recurring price's cycle), paid beyond what
-// was due (overpayment), given (grant, promotion) or brought from another
-// system (import).
+// (purchase, or recurring for a recurring price's cycle), given (grant,
+// promotion) or brought from another system (import).
 type WalletFundingSource string
 
 const (
-	WalletFundingPurchase    WalletFundingSource = "purchase"
-	WalletFundingRecurring   WalletFundingSource = "recurring"
-	WalletFundingOverpayment WalletFundingSource = "overpayment"
-	WalletFundingGrant       WalletFundingSource = "grant"
-	WalletFundingPromotion   WalletFundingSource = "promotion"
-	WalletFundingImport      WalletFundingSource = "import"
+	WalletFundingPurchase  WalletFundingSource = "purchase"
+	WalletFundingRecurring WalletFundingSource = "recurring"
+	WalletFundingGrant     WalletFundingSource = "grant"
+	WalletFundingPromotion WalletFundingSource = "promotion"
+	WalletFundingImport    WalletFundingSource = "import"
 )
 
 // WalletGrantState is where a wallet grant stands. The first that holds

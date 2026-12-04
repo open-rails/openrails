@@ -832,7 +832,7 @@ type BillingPayment struct {
 	RefundReason *string
 	// The saved card a charge was taken from, when its writer knows it; NULL on reversals, off-rail payments and charges no saved card names.
 	PaymentMethodID *uuid.UUID
-	// What a usage invoice payment's chargeback reopened of what the customer owes (positive), or its won dispute settled again (negative), written once when the reversal is synced; NULL before, and on every other payment.
+	// What the payment moved of what the customer owes: a usage invoice payment what it settled (negative, at its insert; beyond it is refunded or rounding), its chargeback what it reopened (positive) and its won dispute what it settled again (negative), each written once when the reversal is synced; NULL before, and on every other payment.
 	ReceivableChange *int64
 }
 
@@ -1535,7 +1535,7 @@ type BillingWallet struct {
 	UpdatedAt          time.Time
 }
 
-// Wallet grants: prepaid money or units added to a customer's wallet (bought, given, imported, paid beyond what was due, or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
+// Wallet grants: prepaid money or units added to a customer's wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
 type BillingWalletGrant struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1550,7 +1550,7 @@ type BillingWalletGrant struct {
 	Remaining int64
 	// Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.
 	Priority int16
-	// purchase and recurring were paid (a one-off invoice line, or a recurring price's cycle), overpayment is a payment beyond what was due (payment_id names it); grant and promotion were given; import came from another system and may declare what was paid.
+	// purchase and recurring were paid (a one-off invoice line, or a recurring price's cycle); grant and promotion were given; import came from another system and may declare what was paid.
 	FundingSource string
 	// What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). A grant of usage given back (source usage_reversal) is worth its amount at face.
 	PaidAmount   int64

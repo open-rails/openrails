@@ -1809,7 +1809,7 @@ export type Payment = {
   card: CardDetails | null
   refunded_payment_id: string | null
   reason: string | null
-  refund_reason: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "requested_by_customer" | "unknown" | null
+  refund_reason: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "overpayment" | "requested_by_customer" | "unknown" | null
   refunds: Payment[]
   created_at: string
 }
@@ -2259,7 +2259,7 @@ export type RefundPaymentParams = {
   amount?: string
   full?: boolean
   reason?: string
-  refund_reason?: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "requested_by_customer" | "unknown"
+  refund_reason?: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "overpayment" | "requested_by_customer" | "unknown"
   revoke_access?: boolean
 }
 
@@ -3044,7 +3044,7 @@ export type WalletGrant = {
   refunded_amount: string
   priority: number
   state: "active" | "expired" | "refunded" | "scheduled" | "spent" | "voided"
-  funding_source: "grant" | "import" | "overpayment" | "promotion" | "purchase" | "recurring"
+  funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
   paid_amount: string
   paid_currency: string | null
   source_id: string | null

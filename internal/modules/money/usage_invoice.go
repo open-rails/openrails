@@ -134,7 +134,8 @@ type UsageRemittance struct {
 
 // RecordUsageRemittance records a remittance as a manual payment on its
 // usage invoice and settles that much of what the invoice has due; what it
-// brings beyond is the customer's credit, an overpayment grant naming it.
+// brings beyond is the payer's, which no rail can refund: a charge.unexpected
+// item for staff to refund it, never credit.
 // created is false when the same remittance was already recorded.
 func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemittance) (payment *models.Payment, created bool, err error) {
 	if s == nil || s.db == nil {
@@ -182,8 +183,9 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		// The remittance is recorded at its unique key, then pays what is due
 		// and keeps the rest as credit.
 		id := uuidutil.NewV7()
+		settled := min(in.Amount, usage.Due(invoice))
 		if e := q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: id, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: in.InvoiceID,
-			Channel: string(models.ChannelManual), TransactionID: in.TransactionID, Amount: in.Amount, Currency: invoice.Currency, PaidAt: paidAt, Now: now}); e != nil {
+			Channel: string(models.ChannelManual), TransactionID: in.TransactionID, Amount: in.Amount, Currency: invoice.Currency, PaidAt: paidAt, Now: now, Settled: settled}); e != nil {
 			if db.IsUniqueViolation(e) {
 				return billing.ErrIdempotencyKeyReused
 			}
@@ -192,13 +194,12 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		if e := payments.LogInserted(ctx, q, mid.UUID(), id); e != nil {
 			return e
 		}
-		settled := min(in.Amount, usage.Due(invoice))
 		if settled > 0 {
 			if _, e := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, settled, &id, nil, now); e != nil {
 				return e
 			}
 		}
-		if e := overpay(ctx, q, mid.UUID(), invoice.CustomerID, normalizeCurrency(invoice.Currency), in.Amount-settled, id, now); e != nil {
+		if e := refundOverpaid(ctx, s.db.NewWithPgxTx(tx), id, in.Amount-settled, s.clock); e != nil {
 			return e
 		}
 		row, e := q.GetInvoicePayment(ctx, gen.GetInvoicePaymentParams{MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: in.InvoiceID, ID: id})

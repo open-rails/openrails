@@ -417,7 +417,7 @@ func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current u
 	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current); err != nil {
 		return err
 	}
-	return ledger.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.now())
+	return ledger.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.clock)
 }
 
 func (s *PaymentService) ValidateRefund(ctx context.Context, orig *models.Payment, amount int64) error {

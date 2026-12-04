@@ -28,7 +28,7 @@ func TestWalletGrantCounters(t *testing.T) {
 	t.Run("OR-J22-S11/refunded-credit-pack-raises-no-refunded-grant-incident", refundedPackRaisesNoGrantIncident)
 	t.Run("OR-J22-S13/lapsed-grants-expire-only-what-they-hold", lapsedGrantsExpireWhatTheyHold)
 	t.Run("OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery", expiredGrantReversalView)
-	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-grant", usageInvoiceChangeIsBought)
+	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-leaves-its-rounding-with-the-charge-and-grants-nothing", usageInvoiceRoundingStays)
 }
 
 // grantMatchesTransactions reads a grant and checks its remaining units against
@@ -215,8 +215,9 @@ func lapsedGrantsExpireWhatTheyHold(t *testing.T) {
 }
 
 // A usage invoice whose total is not a whole cent is charged the next cent up.
-// The invoice is paid, and the change is a grant bought at face.
-func usageInvoiceChangeIsBought(t *testing.T) {
+// The invoice is paid; the rounding, below anything a rail refunds, stays
+// with the charge, and nothing is granted: cash is never credit.
+func usageInvoiceRoundingStays(t *testing.T) {
 	a, p, customer := usageBillingWorld(t, false)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
 	require.NoError(t, err)
@@ -239,27 +240,19 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	require.EqualValues(t, 3_703_701, invoice.Total)
 	require.Zero(t, invoice.Usage.AmountDue)
 	p.money(t, 1, 371)
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
-	require.NoError(t, err)
-	require.Len(t, grants.Items, 1)
-	change := grants.Items[0]
-	require.Equal(t, billing.WalletFundingOverpayment, change.FundingSource, "paid beyond what was due")
-	require.EqualValues(t, 6_299, change.Amount, "$3.71 less the invoice's $3.703701")
-	require.EqualValues(t, 6_299, change.PaidAmount, "bought at face")
-	grantMatchesTransactions(t, a.world, change.ID)
-	balance(t, a.alpha, customer, 6_299, 0, 6_299)
-	// The invoice's share of the $3.71 pays what it had due; the change is the
-	// payment's overpayment grant.
-	var paid, over int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT p.amount, g.amount FROM "+booksTable(a.world, "payments")+" p JOIN "+booksTable(a.world, "wallet_grants")+" g"+
-		" ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment' WHERE p.merchant_id = $1 AND p.invoice_id = $2",
-		a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&paid, &over))
-	require.EqualValues(t, 3_703_701, paid-over)
+	noGrants(t, a.alpha, customer)
+	// The $3.71 settled the invoice's $3.703701; its $0.006299 rounding is
+	// no refund either.
+	var paid, settled int64
+	var payment uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, amount, -receivable_change FROM "+booksTable(a.world, "payments")+
+		" WHERE merchant_id = $1 AND invoice_id = $2 AND reversal_kind IS NULL", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&payment, &paid, &settled))
+	require.Equal(t, [2]int64{3_710_000, 3_703_701}, [2]int64{paid, settled})
+	require.Empty(t, overpaymentRefunds(t, a.world, billing.PaymentID(payment)))
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
 	require.Equal(t, map[string]int64{"usage_revenue": 3_703_701}, revenueIn(t, a.alpha, window(a.world), "USD"))
-	// The change is credit bought at face: sold, and held whole.
-	require.EqualValues(t, 6_299, creditsSoldIn(t, a.alpha, window(a.world), "USD"))
-	require.EqualValues(t, 6_299, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.Zero(t, creditsSoldIn(t, a.alpha, window(a.world), "USD"), "no credit is sold")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	booksAudited(t, a.world)
 }
 

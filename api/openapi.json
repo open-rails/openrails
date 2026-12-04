@@ -9115,7 +9115,7 @@
           "admin"
         ],
         "operationId": "RecordExternalPayment",
-        "description": "RecordExternalPayment records money the merchant received outside OpenRails for one invoice: for a usage invoice any amount, which pays what it has due and keeps the rest as the customer's credit (an overpayment wallet grant), or another invoice's total. Recording the same TransactionID again with the same terms answers the first payment; with other terms it is billing.ErrIdempotencyKeyReused.",
+        "description": "RecordExternalPayment records money the merchant received outside OpenRails for one invoice: for a usage invoice any amount, which pays what it has due (the rest is the payer's: a charge.unexpected incident item for staff to refund it, never credit), or another invoice's total. Recording the same TransactionID again with the same terms answers the first payment; with other terms it is billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -24491,6 +24491,7 @@
                   "fraud_warning",
                   "fraudulent",
                   "other",
+                  "overpayment",
                   "requested_by_customer",
                   "unknown"
                 ]
@@ -27042,6 +27043,7 @@
               "fraud_warning",
               "fraudulent",
               "other",
+              "overpayment",
               "requested_by_customer",
               "unknown"
             ]
@@ -30795,7 +30797,6 @@
             "enum": [
               "grant",
               "import",
-              "overpayment",
               "promotion",
               "purchase",
               "recurring"

@@ -8,10 +8,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // SyncUsageReversals records, once each and in the order they were stored
@@ -22,12 +25,14 @@ import (
 // the cash back, so the debt stands again, a chargeback line on the
 // customer's usage invoice, issued at once whatever its minimum. Its won
 // dispute settles the reopened debt again, the invoices that claim it
-// oldest first; what it brings beyond that and the chargeback's loss is the
-// customer's, an overpayment grant naming the recovery. Each reversal
+// oldest first; what it brings beyond that and the chargeback's loss is an
+// overpayment, refunded to the payer through the payment's rail. Each reversal
 // records what it moved (payments.receivable_change), once: that is the
 // guard every replay meets. A merchant's refund reopens nothing. A payment
 // that settled nothing due has nothing to sync.
-func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uuid.UUID, now time.Time) error {
+func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uuid.UUID, clock clockwork.Clock) error {
+	clock = timeutil.FirstClock(clock)
+	now := clock.Now()
 	q := d.Gen(ctx)
 	p, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: merchantID, ID: paymentID})
 	if err != nil || p.RefundedPaymentID != nil || unit.IsUnitCode(p.Currency) {
@@ -47,7 +52,7 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 	if err != nil {
 		return err
 	}
-	s := reversalSync{d: d, q: q, book: NewBook(q, merchantID, func() time.Time { return now }), merchant: merchantID, p: p, now: now}
+	s := reversalSync{d: d, q: q, book: NewBook(q, merchantID, func() time.Time { return now }), merchant: merchantID, p: p, now: now, clock: clock}
 	// What the payment's chargebacks have reopened, its refunds given back
 	// and its chargebacks lost beyond what they reopened, as of each reversal
 	// in turn.
@@ -58,7 +63,8 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 			kind = *r.ReversalKind
 		}
 		switch {
-		case kind == "refund" && r.Amount < 0:
+		case kind == "refund" && r.Amount < 0 && (r.RefundReason == nil || *r.RefundReason != string(billing.RefundOverpayment)):
+			// An overpayment's refund gives back cash nothing settled.
 			refunded += -r.Amount
 		case kind == "chargeback" && r.Amount < 0:
 			owed := min(-r.Amount, max(paid-reopened-refunded, 0))
@@ -78,7 +84,7 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 			}
 			reversed := min(r.Amount-settled, lost)
 			if excess := r.Amount - settled - reversed; excess > 0 && !done {
-				if err := s.credit(ctx, r, excess); err != nil {
+				if err := s.refundExcess(ctx, excess); err != nil {
 					return err
 				}
 			}
@@ -95,6 +101,7 @@ type reversalSync struct {
 	merchant uuid.UUID
 	p        gen.BillingPayment
 	now      time.Time
+	clock    clockwork.Clock
 }
 
 // mark records once what reversal r moved of what is owed.
@@ -125,11 +132,16 @@ func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopen
 	return settled, s.mark(ctx, r, -settled)
 }
 
-// credit gives the customer the cash a won dispute brought beyond the debt
-// and the loss: an overpayment grant, paid at face, naming the recovery.
-func (s reversalSync) credit(ctx context.Context, r gen.BillingPayment, excess int64) error {
-	currency := s.p.Currency
-	_, err := s.book.Issue(ctx, Issue{Customer: s.p.CustomerID, Currency: currency, Amount: excess, Funding: Overpayment,
-		PaidAmount: excess, PaidCurrency: &currency, Source: "dispute_won_credit", SourceID: r.ID.String(), Invoker: s.p.CustomerID.String(), Payment: &r.ID})
-	return err
+// RefundOverpaid refunds, in d's transaction, excess of a usage invoice
+// payment through its rail, or records it for staff where no rail can; the
+// money module installs it (intents.RefundOverpayment).
+var RefundOverpaid func(ctx context.Context, d *db.DB, paymentID uuid.UUID, excess int64, clock clockwork.Clock) error
+
+// refundExcess returns to the payer what a won dispute brought beyond the
+// debt and the chargeback's loss: cash, never credit.
+func (s reversalSync) refundExcess(ctx context.Context, excess int64) error {
+	if RefundOverpaid == nil {
+		return errors.New("ledger: no overpayment refunder is installed")
+	}
+	return RefundOverpaid(ctx, s.d, s.p.ID, excess, s.clock)
 }

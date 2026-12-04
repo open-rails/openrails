@@ -39,7 +39,7 @@ type GetPurchasedWalletGrantParams struct {
 	PaymentID  uuid.UUID
 }
 
-// The grant a payment bought; an overpayment grant is not bought.
+// The grant a payment bought.
 func (q *Queries) GetPurchasedWalletGrant(ctx context.Context, arg GetPurchasedWalletGrantParams) (BillingWalletGrant, error) {
 	row := q.db.QueryRow(ctx, getPurchasedWalletGrant, arg.MerchantID, arg.PaymentID)
 	var i BillingWalletGrant

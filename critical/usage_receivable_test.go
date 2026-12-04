@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -173,12 +174,12 @@ func TestUsageReceivable(t *testing.T) {
 			require.False(t, billed, "nothing is left to bill")
 		})
 	})
-	t.Run("OR-J40-S28/a-chargeback-of-a-usage-payment-reopens-owed-and-its-won-dispute-credits-what-the-customer-paid-again", func(t *testing.T) {
+	t.Run("OR-J40-S28/a-chargeback-of-a-usage-payment-reopens-owed-and-its-won-dispute-refunds-what-the-customer-paid-again", func(t *testing.T) {
 		a, customer, payment, fleet := surplusCollectedUsage(t)
 		w := a.world
 
 		// The network takes the whole $14.33 back: the owed is reopened, the
-		// change the grant holds is a loss, and nothing leaves unapplied cash.
+		// rounding the charge kept is a loss, and nothing leaves unapplied cash.
 		ctx, service := paymentService(t, w)
 		chargeback, err := service.Refund(ctx, payment.UUID(), "surplus-chargeback", 14_330_000, payments.ReversalChargeback)
 		require.NoError(t, err)
@@ -211,17 +212,14 @@ func TestUsageReceivable(t *testing.T) {
 		owedIsReceivable(t, a, customer, 0)
 
 		// Then the dispute is won: the chargeback's $0.009 loss comes back
-		// first (the change grant is still the customer's), and the customer,
-		// having paid twice, is credited the other $14.321 at face.
-		recovery := win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
+		// first, and the customer, having paid twice, is refunded the other
+		// $14.321 on the first charge: $14.32, the rounding staying with it.
+		win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, reopenedDebt(t, w), "nothing is owed again")
-		balance(t, a.alpha, customer, 14_339_000, 0, 14_339_000)
-		var credited int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(amount), 0) FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
-			w.alpha.MerchantID().UUID(), recovery.String()).Scan(&credited))
-		require.EqualValues(t, 14_321_000, credited)
-		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the change's loss given back; paying twice is credit, not revenue")
+		require.Equal(t, []int64{14_320_000}, overpaymentRefunds(t, w, payment), "refunded through the rail")
+		noGrants(t, a.alpha, customer)
+		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the loss given back; paying twice is refunded, not revenue")
 		require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 		booksAudited(t, w)
 	})
@@ -264,7 +262,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("refund-chargeback-then-won", func(t *testing.T) {
 			// The dispute after the refund is won: it settles the reopened
 			// $9.321 again and gives back the $0.009 loss; nothing is left to
-			// credit.
+			// refund.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
 			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
@@ -275,7 +273,8 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 9_321_000)
 			win(t, w, service, payment, chargeback.ID, 9_330_000, "won-recovery")
 			owedIsReceivable(t, a, customer, 0)
-			balance(t, a.alpha, customer, 9_000, 0, 9_000)
+			require.Empty(t, overpaymentRefunds(t, w, payment))
+			noGrants(t, a.alpha, customer)
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
 		})
@@ -430,7 +429,7 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 
 // surplusCollectedUsage is alice's $10.00 of usage and a running charge's
 // 12 h 10 s at $0.36 an hour, $14.321, billed at the bill date, which her
-// card pays as $14.33: the change is a wallet grant of $0.009.
+// card pays as $14.33: the $0.009 rounding stays with the charge.
 func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
 	a, p, customer := usageBillingWorldAt(t, false, 11*time.Hour)
@@ -449,7 +448,7 @@ func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, b
 	require.EqualValues(t, 14_321_000, invoice.Total)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	p.money(t, 1, 1433)
-	balance(t, a.alpha, customer, 9_000, 0, 9_000)
+	noGrants(t, a.alpha, customer)
 	return a, customer, *invoice.Payment.PaymentID, fleet
 }
 
@@ -500,13 +499,33 @@ func owedOf(w any) int64 {
 }
 
 // usageSettlements are what each of alpha's usage invoice payments settled
-// of what was due (its amount less its overpayment grant), in the order made.
+// of what was due, in the order made.
 func usageSettlements(t *testing.T, w *world) []int64 {
 	t.Helper()
-	return int64s(t, w, "SELECT p.amount - COALESCE(g.amount, 0) FROM "+booksTable(w, "payments")+" p JOIN "+booksTable(w, "invoices")+
-		" i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage' LEFT JOIN "+booksTable(w, "wallet_grants")+
-		" g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'"+
+	return int64s(t, w, "SELECT -p.receivable_change FROM "+booksTable(w, "payments")+" p JOIN "+booksTable(w, "invoices")+
+		" i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'"+
 		" WHERE p.merchant_id = $1 AND p.reversal_kind IS NULL ORDER BY p.created_at, p.id")
+}
+
+// overpaymentRefunds are the overpayment refunds of alpha's payment, in the
+// order reserved, whatever their status.
+func overpaymentRefunds(t *testing.T, w *world, payment billing.PaymentID) []int64 {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT -amount FROM "+booksTable(w, "payments")+
+		" WHERE merchant_id = $1 AND refunded_payment_id = $2 AND refund_reason = 'overpayment' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), payment.UUID())
+	require.NoError(t, err)
+	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
+	return out
+}
+
+// noGrants checks the customer holds no wallet grant: nothing paid is ever
+// credit.
+func noGrants(t *testing.T, client *openrails.Client, customer billing.CustomerID) {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
 }
 
 // writtenOff is what alpha's voided usage invoices still had due.

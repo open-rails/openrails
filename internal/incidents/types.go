@@ -306,4 +306,7 @@ const (
 	ChargeAfterCancel  = "after_cancel"
 	ChargeLateInvoice  = "late_invoice"
 	ChargeLateCheckout = "late_checkout"
+	// ChargeOverpaid: a payment brought more than its invoice had due and no
+	// rail can refund the rest.
+	ChargeOverpaid = "overpaid"
 )

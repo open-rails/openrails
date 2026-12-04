@@ -546,6 +546,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			ID: p.PaymentID, MerchantID: intent.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID,
 			Channel: string(models.ChannelRail), Rail: &rail, PspID: &p.Instrument.PSPID, TransactionID: transactionID,
 			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: optionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
+			Settled: p.Amount,
 		}); err != nil {
 			return fmt.Errorf("record invoice payment: %w", err)
 		}
@@ -554,9 +555,9 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		}
 		// The card paid what the invoice had due when the collection began
 		// (p.Amount, frozen by the collection's claim); what it charged beyond
-		// is the customer's credit.
-		if err := overpay(ctx, q, intent.MerchantID, p.CustomerID, currency, chargedAmount-p.Amount, p.PaymentID, now); err != nil {
-			return fmt.Errorf("credit collection rounding surplus: %w", err)
+		// is the payer's: refunded, but for the rail's rounding.
+		if err := refundOverpaid(ctx, h.DB.NewWithPgxTx(tx), p.PaymentID, chargedAmount-p.Amount, h.Clock); err != nil {
+			return fmt.Errorf("refund collection surplus: %w", err)
 		}
 		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 			return err

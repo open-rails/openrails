@@ -1881,9 +1881,9 @@ CREATE TABLE billing.payments (
     CONSTRAINT payments_reversal_status_check CHECK ((status IS NULL) = (reversal_kind IS NULL)),
     CHECK (reversal_kind IS NULL OR reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')),
     CHECK (token_type IS NULL OR token_type IN ('network_token', 'pan_via_proxy', 'psp_token')),
-    CONSTRAINT payments_refund_reason_check CHECK ((refund_reason IS NULL) OR (refund_reason IN ('requested_by_customer', 'duplicate', 'fraudulent', 'fraud_warning', 'dispute_prevention', 'charged_after_cancel', 'other', 'unknown'))),
+    CONSTRAINT payments_refund_reason_check CHECK ((refund_reason IS NULL) OR (refund_reason IN ('requested_by_customer', 'duplicate', 'fraudulent', 'fraud_warning', 'dispute_prevention', 'charged_after_cancel', 'overpayment', 'other', 'unknown'))),
     CONSTRAINT payments_refund_reason_kind_check CHECK ((refund_reason IS NOT NULL) = ((reversal_kind IS NOT NULL) AND (reversal_kind = 'refund'))),
-    CONSTRAINT payments_receivable_change_check CHECK (receivable_change IS NULL
+    CONSTRAINT payments_receivable_change_check CHECK (receivable_change IS NULL OR reversal_kind IS NULL AND receivable_change <= 0
         OR reversal_kind = 'chargeback' AND receivable_change >= 0 OR reversal_kind = 'dispute_reversal' AND receivable_change <= 0)
 );
 COMMENT ON TABLE billing.payments IS 'Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: its collection and payment attempts are the record of trying, and of a decline. What a payment bought is its invoice''s lines. Retention: permanent, never pruned.';
@@ -1898,7 +1898,7 @@ COMMENT ON COLUMN billing.payments.deleted_at IS 'Soft delete: set, the row is i
 COMMENT ON COLUMN billing.payments.invoice_id IS 'The bill a payment or reversal belongs to; exactly one of it and checkout_session_id is set.';
 COMMENT ON COLUMN billing.payments.checkout_session_id IS 'Money that landed on an expired checkout session it could not complete, held for refund; exactly one of it and invoice_id is set.';
 COMMENT ON COLUMN billing.payments.refund_reason IS 'Why a refund was made: requested_by_customer, duplicate, fraudulent, fraud_warning (an issuer''s fraud report), dispute_prevention (resolved before a dispute was filed), charged_after_cancel, other or unknown (a provider dashboard refund that names none). Set exactly on refund rows.';
-COMMENT ON COLUMN billing.payments.receivable_change IS 'What a usage invoice payment''s chargeback reopened of what the customer owes (positive), or its won dispute settled again (negative), written once when the reversal is synced; NULL before, and on every other payment.';
+COMMENT ON COLUMN billing.payments.receivable_change IS 'What the payment moved of what the customer owes: a usage invoice payment what it settled (negative, at its insert; beyond it is refunded or rounding), its chargeback what it reopened (positive) and its won dispute what it settled again (negative), each written once when the reversal is synced; NULL before, and on every other payment.';
 COMMENT ON COLUMN billing.payments.payment_method_id IS 'The saved card a charge was taken from, when its writer knows it; NULL on reversals, off-rail payments and charges no saved card names.';
 
 CREATE UNIQUE INDEX payments_channel_transaction_id_key ON billing.payments (merchant_id, channel, transaction_id)
@@ -2126,7 +2126,7 @@ CREATE TABLE billing.wallet_grants (
     amount bigint NOT NULL CHECK (amount > 0),
     remaining bigint NOT NULL,
     priority smallint NOT NULL CHECK (priority BETWEEN 0 AND 255),
-    funding_source text NOT NULL CHECK (funding_source IN ('purchase', 'recurring', 'overpayment', 'grant', 'promotion', 'import')),
+    funding_source text NOT NULL CHECK (funding_source IN ('purchase', 'recurring', 'grant', 'promotion', 'import')),
     paid_amount bigint NOT NULL CHECK (paid_amount >= 0),
     paid_currency text CHECK (paid_currency ~ '^[A-Z0-9]{3,12}$'),
     source text NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 512),
@@ -2148,22 +2148,21 @@ CREATE TABLE billing.wallet_grants (
     CONSTRAINT wallet_grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
     CONSTRAINT wallet_grants_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines (merchant_id, id),
     CONSTRAINT wallet_grants_paid_check CHECK ((paid_amount > 0) = (paid_currency IS NOT NULL)),
-    CONSTRAINT wallet_grants_funding_check CHECK ((funding_source IN ('purchase', 'recurring', 'overpayment')) = (paid_amount > 0) OR funding_source = 'import'),
-    CONSTRAINT wallet_grants_overpayment_check CHECK (funding_source <> 'overpayment' OR payment_id IS NOT NULL),
+    CONSTRAINT wallet_grants_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount > 0) OR funding_source = 'import'),
     CONSTRAINT wallet_grants_remaining_check CHECK (remaining BETWEEN 0 AND amount),
     CONSTRAINT wallet_grants_emptied_check CHECK ((remaining = 0) = (emptied_at IS NOT NULL)),
     CONSTRAINT wallet_grants_valid_window_check CHECK (expires_at IS NULL OR effective_at < expires_at),
     CONSTRAINT wallet_grants_paid_currency_registry_check CHECK (paid_currency IS NULL
         OR paid_currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: prepaid money or units added to a customer''s wallet (bought, given, imported, paid beyond what was due, or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: prepaid money or units added to a customer''s wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.wallet_grants.currency IS 'The wallet the grant is in: a registry currency, or a merchant-defined unit.';
 COMMENT ON COLUMN billing.wallet_grants.unit_scale IS 'The decimal scale the grant''s amounts were written at: the registry''s for a currency, the merchant''s declaration for its own unit when the grant was made. A configuration that later rescales a unit with grants is caught at load.';
 COMMENT ON COLUMN billing.wallet_grants.amount IS 'The face value the grant delivered, in its currency.';
 COMMENT ON COLUMN billing.wallet_grants.remaining IS 'What is left: amount plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.';
 COMMENT ON COLUMN billing.wallet_grants.priority IS 'Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.';
 COMMENT ON COLUMN billing.wallet_grants.emptied_at IS 'When remaining reached zero; NULL while any is left.';
-COMMENT ON COLUMN billing.wallet_grants.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle), overpayment is a payment beyond what was due (payment_id names it); grant and promotion were given; import came from another system and may declare what was paid.';
+COMMENT ON COLUMN billing.wallet_grants.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle); grant and promotion were given; import came from another system and may declare what was paid.';
 COMMENT ON COLUMN billing.wallet_grants.paid_amount IS 'What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). A grant of usage given back (source usage_reversal) is worth its amount at face.';
 COMMENT ON COLUMN billing.wallet_grants.source IS 'The label the funding named, part of its once-only key; usage_reversal for usage given back.';
 COMMENT ON COLUMN billing.wallet_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the grant. Unique per customer.';
@@ -2184,7 +2183,7 @@ CREATE UNIQUE INDEX wallet_grants_customer_id_source_id_key ON billing.wallet_gr
 COMMENT ON INDEX billing.wallet_grants_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
 CREATE UNIQUE INDEX wallet_grants_payment_id_key ON billing.wallet_grants (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
-COMMENT ON INDEX billing.wallet_grants_payment_id_key IS 'A payment funds at most one grant: what it bought, or what it paid beyond what was due.';
+COMMENT ON INDEX billing.wallet_grants_payment_id_key IS 'A payment funds at most one grant: what it bought.';
 CREATE INDEX wallet_grants_customer_id_created_at_idx ON billing.wallet_grants (merchant_id, customer_id, created_at, id);
 CREATE INDEX wallet_grants_created_at_idx ON billing.wallet_grants (merchant_id, created_at);
 CREATE INDEX wallet_grants_product_id_idx ON billing.wallet_grants (merchant_id, product_id)

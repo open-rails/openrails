@@ -119,7 +119,7 @@ A settled refund or chargeback of a credit purchase withdraws live units (`refun
 
 `POST /v1/admin/payments` records money received outside OpenRails for one
 engine-collected invoice: any amount for a usage invoice (`RecordUsageRemittance`),
-which pays what it has due and keeps the rest as an `overpayment` wallet grant, or exactly another invoice's total
+which pays what it has due (the rest is the payer's, a `charge.unexpected` item for staff to refund), or exactly another invoice's total
 (`invoices.Service.RecordRemittance`). `transaction_id` is its identity
 (`payments_channel_transaction_id_key`). Its `channel` is `manual`: it moved no
 money at a rail, so it is never refundable through OpenRails.

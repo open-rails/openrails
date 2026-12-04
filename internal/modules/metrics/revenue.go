@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -183,14 +184,14 @@ WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.tota
     JOIN billing.invoices i ON i.merchant_id = r.merchant_id AND i.id = r.invoice_id AND i.origin = 'usage'
     WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
 )
-SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at, abs(COALESCE(r.receivable_change, 0))::bigint
+SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at, abs(COALESCE(r.receivable_change, 0))::bigint,
+       COALESCE(r.refund_reason, '')
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
 ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
 
-	// revenueGrantsSQL: the grants with money (bought, paid beyond what was
-	// due, or usage given back in a currency) open at $2, with their
-	// movements before $3.
+	// revenueGrantsSQL: the grants with money (bought, or usage given back in
+	// a currency) open at $2, with their movements before $3.
 	revenueGrantsSQL = `SELECT grant.id, grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''), x.amount, x.occurred_at
 FROM billing.wallet_grants grant
 JOIN billing.wallet_transactions x ON x.merchant_id = grant.merchant_id AND x.grant_id = grant.id AND x.occurred_at < $3
@@ -221,11 +222,6 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount
     SELECT x.currency, x.amount, x.occurred_at FROM billing.wallet_transactions x
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
     WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND x.type = 'spend'
-    UNION ALL
-    SELECT p.currency, -(p.amount - COALESCE(g.amount, 0)), p.occurred_at FROM billing.payments p
-    JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'
-    LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
-    WHERE p.merchant_id = $1 AND p.occurred_at >= $3 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
     UNION ALL
     SELECT r.currency, r.receivable_change, r.occurred_at FROM billing.payments r
     WHERE r.merchant_id = $1 AND r.occurred_at >= $3 AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0
@@ -519,7 +515,8 @@ func grantMoney(paid, amount int64, source, currency string, before, after int64
 // usage invoice had due is a discount when the grant is worth less than its
 // face, usage revenue when worth more. A lapse or a withdrawal from a grant
 // other than the reversed purchase's own is breakage, and usage given back
-// is in its invoice's falling lines. A usage payment's refund is contra, its
+// is in its invoice's falling lines. A usage payment's refund is contra (but
+// an overpayment's, which returns cash no invoice billed), its
 // chargeback's loss beyond the debt it reopened too, given back when its
 // dispute is won.
 func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[string]*group) error {
@@ -635,17 +632,18 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	var lost int64
 	for revRows.Next() {
 		var original uuid.UUID
-		var currency, kind string
+		var currency, kind, reason string
 		var amount, owed int64
 		var at time.Time
-		if err := revRows.Scan(&original, &currency, &kind, &amount, &at, &owed); err != nil {
+		if err := revRows.Scan(&original, &currency, &kind, &amount, &at, &owed, &reason); err != nil {
 			return err
 		}
 		if original != payment {
 			payment, lost = original, 0
 		}
 		switch {
-		case kind == "refund" && amount < 0:
+		case kind == "refund" && amount < 0 && reason != string(billing.RefundOverpayment):
+			// An overpayment's refund returns cash no invoice billed.
 			post(currency, "", at, ledger.Refunds, amount)
 		case kind == "chargeback" && amount < 0:
 			loss := -amount - owed

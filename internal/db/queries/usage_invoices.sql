@@ -335,16 +335,18 @@ SELECT count(*)::bigint FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid;
 
 -- name: InsertInvoicePayment :exec
--- A payment that paid a usage invoice: a settled collection charge or a
--- recorded remittance. What it paid beyond what was due is its overpayment
--- grant.
+-- A payment that paid a usage invoice: a settled collection charge, an
+-- observed provider payment or a recorded remittance, with what it settled
+-- of what was due (receivable_change, negative). What it brought beyond is
+-- refunded, or is the rail's rounding.
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
-    amount, currency, occurred_at, created_at, token_type
+    amount, currency, occurred_at, created_at, token_type, receivable_change
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(invoice_id)::uuid,
     sqlc.arg(channel)::text, sqlc.narg(rail)::text, sqlc.narg(psp_id)::uuid, sqlc.arg(transaction_id)::text,
-    sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(paid_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.narg(token_type)::text
+    sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(paid_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.narg(token_type)::text,
+    -sqlc.arg(settled)::bigint
 );
 
 -- name: GetInvoicePayment :one
@@ -387,22 +389,20 @@ LIMIT 2;
 
 -- name: UsageRecoveryAllocationTotal :one
 -- The invoice's retained paid amount must be explained by its payments: what
--- each paid less what it paid beyond what was due (its overpayment grant,
--- native rounding included).
-SELECT COALESCE(sum(p.amount - COALESCE(g.amount, 0)), 0)::bigint AS amount,
-  COALESCE(bool_and(p.currency = sqlc.arg(currency)::text AND p.amount >= COALESCE(g.amount, 0)), true)::boolean AS consistent
+-- each settled of what was due.
+SELECT COALESCE(sum(-p.receivable_change), 0)::bigint AS amount,
+  COALESCE(bool_and(p.currency = sqlc.arg(currency)::text AND p.receivable_change IS NOT NULL AND p.amount >= -p.receivable_change), true)::boolean AS consistent
 FROM billing.payments p
-LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
 
 -- name: GetPaymentSettledDue :one
--- What a usage invoice payment settled of what was due: its amount less what
--- it paid beyond (its overpayment grant). No row for another payment.
-SELECT (p.amount - COALESCE(g.amount, 0))::bigint AS settled
+-- What a usage invoice payment settled of what was due. No row for another
+-- payment.
+SELECT (-p.receivable_change)::bigint AS settled
 FROM billing.payments p
 JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'
-LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(payment_id)::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(payment_id)::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.receivable_change IS NOT NULL;
 
 -- name: UsageRecoveryAccounts :many
 -- A different chosen card does not hide a prior account's paid invoice, even

@@ -16,7 +16,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // A customer's wallet holds what it was given or bought, spent in priority
@@ -27,7 +29,8 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J22-S303/free-grants-are-spent-before-paid-ones-whatever-their-expiry", freeBeforePaid)
 	t.Run("OR-J22-S304/each-transaction-ends-at-the-wallets-balance-through-concurrent-writes", endingBalanceUnderConcurrency)
 	t.Run("OR-J40-S69/a-settlement-past-what-is-due-leaves-nothing-owed-and-never-less", settlementPastDue)
-	t.Run("OR-J40-S70/an-overpayment-lands-in-the-wallet-as-a-grant-naming-its-payment", overpaymentIsAGrant)
+	t.Run("OR-J40-S70/an-overpayment-is-refunded-through-the-payments-rail-and-nothing-is-granted", overpaymentIsRefunded)
+	t.Run("OR-J40-S72/a-remittances-overpayment-is-recorded-for-staff-to-refund-and-nothing-is-granted", remittanceOverpaidForStaff)
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
 	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
@@ -121,31 +124,58 @@ func settlementPastDue(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// The $15 a $45 remittance brings beyond a $30 invoice is the customer's
-// credit: an overpayment grant, paid at face, naming the payment, once.
-func overpaymentIsAGrant(t *testing.T) {
+// Alice's $30.00 usage invoice is paid by card, charged back, its reopened
+// $30 collected from her card again, and the dispute then won: the network's
+// $30 pays the one debt twice, an overpayment. It is refunded on the first
+// charge through its rail, once, and nothing is granted.
+func overpaymentIsRefunded(t *testing.T) {
+	a, customer, payment, fleet := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s70-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	owedIsReceivable(t, a, customer, 30_000_000)
+	runUsageDue(t, fleet)
+	eventually(t, func() bool {
+		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+		return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
+	}, 15*time.Second, 20*time.Millisecond, "the reopened debt is collected again")
+	owedIsReceivable(t, a, customer, 0)
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s70-won")
+	owedIsReceivable(t, a, customer, 0)
+	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, payment), "refunded on the charge, through its rail")
+	noGrants(t, a.alpha, customer)
+	// Replayed, the chargeback syncs again and refunds nothing more.
+	_, err = service.Refund(ctx, payment.UUID(), "s70-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, payment))
+	require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "an overpayment's refund is no contra")
+	booksAudited(t, w)
+}
+
+// $45 remitted for Alice's $30 usage invoice settles the $30. The $15
+// beyond is hers, and no rail can return money received by hand: it is a
+// charge.unexpected item naming the payment, for staff to refund, and
+// nothing is granted. Recorded again, the remittance records nothing more.
+func remittanceOverpaidForStaff(t *testing.T) {
 	a, customer, invoice := openUsageInvoice(t)
 	w := a.world
-	remit(t, a, invoice, 45_000_000, "s70-past-due")
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
-	require.NoError(t, err)
-	require.Len(t, grants.Items, 1)
-	grant := grants.Items[0]
-	require.Equal(t, billing.WalletFundingOverpayment, grant.FundingSource)
-	require.EqualValues(t, 15_000_000, grant.Amount)
-	require.EqualValues(t, 15_000_000, grant.PaidAmount, "paid at face")
-	require.Equal(t, 2, grant.Priority, "paid credit")
-	var payment uuid.UUID
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "payments")+" WHERE merchant_id = $1 AND transaction_id = 's70-past-due'",
-		w.alpha.MerchantID().UUID()).Scan(&payment))
-	require.NotNil(t, grant.SourceID)
-	require.Equal(t, billing.PaymentID(payment).String(), *grant.SourceID, "it names its payment")
-	balance(t, a.alpha, customer, 15_000_000, 0, 15_000_000)
-	// Recorded again, the remittance answers its payment and grants nothing more.
-	remit(t, a, invoice, 45_000_000, "s70-past-due")
-	balance(t, a.alpha, customer, 15_000_000, 0, 15_000_000)
+	remit(t, a, invoice, 45_000_000, "s72-past-due")
 	owedIsReceivable(t, a, customer, 0)
-	require.EqualValues(t, 15_000_000, balanceAgrees(t, w, customer, "USD"))
+	require.Equal(t, []int64{30_000_000}, usageSettlements(t, w))
+	var payment uuid.UUID
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "payments")+" WHERE merchant_id = $1 AND transaction_id = 's72-past-due'",
+		w.alpha.MerchantID().UUID()).Scan(&payment))
+	overpaid := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeOverpaid, "")
+	require.Len(t, overpaid, 1)
+	require.Equal(t, payment.String(), overpaid[0].ItemKey)
+	require.True(t, overpaid[0].NeedsPerson)
+	require.Contains(t, *overpaid[0].Action, "refund refund_amount to the payer the way it was received")
+	require.Empty(t, overpaymentRefunds(t, w, billing.PaymentID(payment)), "no rail refunds a remittance")
+	noGrants(t, a.alpha, customer)
+	remit(t, a, invoice, 45_000_000, "s72-past-due")
+	require.Len(t, incidentItems(t, a.alpha, overpaid[0].ID), 1)
+	noGrants(t, a.alpha, customer)
 	booksAudited(t, w)
 }
 

@@ -495,11 +495,11 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 }
 
 const getPaymentSettledDue = `-- name: GetPaymentSettledDue :one
-SELECT (p.amount - COALESCE(g.amount, 0))::bigint AS settled
+SELECT (-p.receivable_change)::bigint AS settled
 FROM billing.payments p
 JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'
-LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
 WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.receivable_change IS NOT NULL
 `
 
 type GetPaymentSettledDueParams struct {
@@ -507,8 +507,8 @@ type GetPaymentSettledDueParams struct {
 	PaymentID  uuid.UUID
 }
 
-// What a usage invoice payment settled of what was due: its amount less what
-// it paid beyond (its overpayment grant). No row for another payment.
+// What a usage invoice payment settled of what was due. No row for another
+// payment.
 func (q *Queries) GetPaymentSettledDue(ctx context.Context, arg GetPaymentSettledDueParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getPaymentSettledDue, arg.MerchantID, arg.PaymentID)
 	var settled int64
@@ -668,11 +668,12 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 const insertInvoicePayment = `-- name: InsertInvoicePayment :exec
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
-    amount, currency, occurred_at, created_at, token_type
+    amount, currency, occurred_at, created_at, token_type, receivable_change
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::text, $6::text, $7::uuid, $8::text,
-    $9::bigint, $10::text, $11::timestamptz, $12::timestamptz, $13::text
+    $9::bigint, $10::text, $11::timestamptz, $12::timestamptz, $13::text,
+    -$14::bigint
 )
 `
 
@@ -690,11 +691,13 @@ type InsertInvoicePaymentParams struct {
 	PaidAt        time.Time
 	Now           time.Time
 	TokenType     *string
+	Settled       int64
 }
 
-// A payment that paid a usage invoice: a settled collection charge or a
-// recorded remittance. What it paid beyond what was due is its overpayment
-// grant.
+// A payment that paid a usage invoice: a settled collection charge, an
+// observed provider payment or a recorded remittance, with what it settled
+// of what was due (receivable_change, negative). What it brought beyond is
+// refunded, or is the rail's rounding.
 func (q *Queries) InsertInvoicePayment(ctx context.Context, arg InsertInvoicePaymentParams) error {
 	_, err := q.db.Exec(ctx, insertInvoicePayment,
 		arg.ID,
@@ -710,6 +713,7 @@ func (q *Queries) InsertInvoicePayment(ctx context.Context, arg InsertInvoicePay
 		arg.PaidAt,
 		arg.Now,
 		arg.TokenType,
+		arg.Settled,
 	)
 	return err
 }
@@ -1897,10 +1901,9 @@ func (q *Queries) UsageRecoveryAccounts(ctx context.Context, arg UsageRecoveryAc
 }
 
 const usageRecoveryAllocationTotal = `-- name: UsageRecoveryAllocationTotal :one
-SELECT COALESCE(sum(p.amount - COALESCE(g.amount, 0)), 0)::bigint AS amount,
-  COALESCE(bool_and(p.currency = $1::text AND p.amount >= COALESCE(g.amount, 0)), true)::boolean AS consistent
+SELECT COALESCE(sum(-p.receivable_change), 0)::bigint AS amount,
+  COALESCE(bool_and(p.currency = $1::text AND p.receivable_change IS NOT NULL AND p.amount >= -p.receivable_change), true)::boolean AS consistent
 FROM billing.payments p
-LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
 WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `
 
@@ -1916,8 +1919,7 @@ type UsageRecoveryAllocationTotalRow struct {
 }
 
 // The invoice's retained paid amount must be explained by its payments: what
-// each paid less what it paid beyond what was due (its overpayment grant,
-// native rounding included).
+// each settled of what was due.
 func (q *Queries) UsageRecoveryAllocationTotal(ctx context.Context, arg UsageRecoveryAllocationTotalParams) (UsageRecoveryAllocationTotalRow, error) {
 	row := q.db.QueryRow(ctx, usageRecoveryAllocationTotal, arg.Currency, arg.MerchantID, arg.InvoiceID)
 	var i UsageRecoveryAllocationTotalRow

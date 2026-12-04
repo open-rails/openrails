@@ -29,7 +29,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND source_id = sqlc.arg(source_id)::text;
 
 -- name: GetPurchasedWalletGrant :one
--- The grant a payment bought; an overpayment grant is not bought.
+-- The grant a payment bought.
 SELECT * FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
   AND funding_source IN ('purchase', 'recurring');
