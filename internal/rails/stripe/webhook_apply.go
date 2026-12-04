@@ -851,8 +851,7 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 		return fmt.Errorf("payment service is required for stripe refund")
 	}
 	if refundReturned(refund.Status) {
-		s.raiseStripeRefundReturned(ctx, refund)
-		return nil
+		return s.raiseStripeRefundReturned(ctx, refund)
 	}
 	if !stripeRefundSucceeded(refund.Status) {
 		s.Log.InfoContext(ctx, "Stripe refund is not succeeded; skipping ledger and entitlement changes", "refund_id", refund.ID, "status", refund.Status)

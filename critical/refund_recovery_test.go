@@ -445,8 +445,17 @@ func TestRefundRecovery(t *testing.T) {
 		require.Equal(t, reversal.String(), meta["reversal_id"])
 		require.Equal(t, "30000000", meta["amount"])
 		require.Equal(t, "USD", meta["currency"])
-		require.Equal(t, true, meta["access_revoked"])
+		require.Equal(t, true, meta["payment_access_revoked_by_refunds"])
 		require.Equal(t, false, meta["units_withdrawn"])
+
+		// A person corrects the book and resolves it; a late notice never
+		// reopens it.
+		_, err = invoke[*billing.Incident](t.Context(), a.remote(t, a.alpha.MerchantID(), a.aliceToken), "ResolveIncident", item.ID, billing.ResolveIncidentParams{Reason: "booked the returned refund by hand"})
+		require.NoError(t, err)
+		_, err = p.core.SendEvent(t.Context(), "refund.updated", returned)
+		require.NoError(t, err)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen), "a resolved repair stays resolved")
+		require.Len(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentResolved), 1)
 	})
 	t.Run("OR-J20-S07/an-nmi-refund-nmi-refuses-is-released-not-held", func(t *testing.T) {
 		for _, profile := range []string{"already-refunded", "gateway-refusal", "duplicate", "unparsed-4xx", "redirect", "rate-limited"} {

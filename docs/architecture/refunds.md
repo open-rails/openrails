@@ -272,6 +272,7 @@ Checks:
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
 - CCBill refunds through DataLink: OR-J38-S145 a duplicate FlexForm sale refunded and canceled once and booked from CCBill's notice; OR-J38-S146 a rebilled one refused with its repair; OR-J38-S147 a `-7` read back, never resent; OR-J20-S210 a staff refund of a one-charge subscription, a partial or rebilled one unsupported; OR-J15-S32 a duplicate subscription's one charge (`TestCCBillDuplicateRefund`, `TestCCBillAdminRefund`). OR-J38-S150 a stalled claim's late fence sends nothing; S151 a refused refund made in CCBill's admin clears its repair; S152 a notice naming no recorded charge books by subscription, and a day unbooked raises the repair; S153 an operator releases or confirms a refund the reads never showed, and the reads stop after three days (`TestCCBillRefundRecovery`).
 - OR-J20-S211: a refund the posture gate held is released by a chargeback and never sent once armed (`TestRefundSendFence`).
+- OR-J20-S213: a Stripe refund booked as succeeded that Stripe then fails changes no payment, wallet or access and raises one `ledger.unbooked` item naming it, which no repeated notice adds to or reopens once resolved (`TestRefundRecovery`).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 
 Gaps:
