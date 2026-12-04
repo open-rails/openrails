@@ -20,11 +20,13 @@
 -- the TTL; 7 days here), whole days at a time: usage dated back to the late
 -- window still reaches the rollups. Reads by ingest time (the rollup job,
 -- the tail it has not rolled up yet) skip the parts whose ingested_at range
--- misses theirs. by_event, a bloom filter on event_id, keeps intake's lookup
--- of an earlier copy under whichever customer to the granules holding it. No
--- projection: ClickHouse checks a projection's built-in merge pool settings
--- (up to 25 tasks), not the server's, so one refuses a small server. What
--- varies per event compresses with ZSTD.
+-- misses theirs, and by_ingest (its minmax) the granules: event ids are
+-- hashes, so only a granule of customers idle then is skipped. by_event, a
+-- bloom filter on event_id, keeps intake's lookup of an earlier copy under
+-- whichever customer to the granules holding it. No projection: ClickHouse
+-- checks a projection's built-in merge pool settings (up to 25 tasks), not
+-- the server's, so one refuses a small server. What varies per event
+-- compresses with ZSTD.
 CREATE TABLE IF NOT EXISTS {database}.usage_events (
     merchant_id UUID,
     event_id UUID,
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     `limits.window_ends_at` Array(Nullable(DateTime64(6, 'UTC'))),
     `limits.units` Array(Int64),
     version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
+    INDEX by_ingest ingested_at TYPE minmax GRANULARITY 1,
     INDEX by_event event_id TYPE bloom_filter(0.001) GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
