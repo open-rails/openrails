@@ -4,15 +4,25 @@ import type {
   Price,
   RatePrice,
 } from "#orck/client/generated/wire"
-import { isAmount } from "#orck/lib/money"
 import type { UsageMeterRequest } from "#orck/admin/lib/api/endpoints"
 import {
+  amountFromInput,
   currencyScale,
   formatNativeAmount,
-  nativeAmountFromInput,
-  nativeAmountToInput,
   supportedCurrencies,
+  unitsToDecimal,
+  type MerchantUnits,
 } from "#orck/admin/lib/format"
+
+// Money is a price's currency as its amounts are entered: in major units, at
+// the registry's scale or, for one of the merchant's units, the scale it
+// declares (undefined: a unit the merchant does not declare).
+type Money = { code: string; scale: number | undefined }
+
+function moneyOf(code: string, units: MerchantUnits): Money {
+  const c = code.trim().toUpperCase()
+  return { code: c, scale: currencyScale(c) ?? units[c]?.scale }
+}
 
 export interface KeyValueRow {
   key: string
@@ -132,7 +142,8 @@ export function buildMeterRequest(values: MeterFormValues): {
 }
 
 export function meteredPriceFormValues(
-  price?: Price | null
+  price?: Price | null,
+  units: MerchantUnits = {}
 ): MeteredPriceFormValues {
   const card = price?.metered
   const pricing = card?.pricing
@@ -141,20 +152,21 @@ export function meteredPriceFormValues(
   const allowanceMode: AllowanceMode =
     included !== undefined ? "included" : "none"
   const currency = price ? (price.currency ?? "") : "USD"
+  const money = moneyOf(currency, units)
   return {
     productId: price?.product_id ?? "",
     model: pricing?.model ?? "per_unit",
     currency,
-    unitAmount: moneyToInput(currency, pricing?.per_unit?.unit_amount),
+    unitAmount: moneyToInput(money, pricing?.per_unit?.unit_amount),
     divideBy: integerToInput(pricing?.per_unit?.divide_by, "1"),
     round: pricing?.per_unit?.round ?? "half_up",
-    maximumAmount: moneyToInput(currency, pricing?.per_unit?.maximum_amount),
+    maximumAmount: moneyToInput(money, pricing?.per_unit?.maximum_amount),
     matrixEnabled: Boolean(matrix),
     matrixDimension: matrix?.dimension ?? "",
     matrixCells: Object.entries(matrix?.cells ?? {}).map(([key, cell]) => ({
       key,
-      unitAmount: moneyToInput(currency, cell.unit_amount),
-      maximumAmount: moneyToInput(currency, cell.maximum_amount),
+      unitAmount: moneyToInput(money, cell.unit_amount),
+      maximumAmount: moneyToInput(money, cell.maximum_amount),
     })),
     tierMode: pricing?.tiered?.mode ?? "graduated",
     tiers: (
@@ -163,10 +175,10 @@ export function meteredPriceFormValues(
       ]
     ).map((tier) => ({
       upTo: tier.up_to === null ? "" : String(tier.up_to),
-      unitAmount: moneyToInput(currency, tier.unit_amount),
-      flatAmount: moneyToInput(currency, tier.flat_amount),
+      unitAmount: moneyToInput(money, tier.unit_amount),
+      flatAmount: moneyToInput(money, tier.flat_amount),
     })),
-    packageAmount: moneyToInput(currency, pricing?.package?.amount),
+    packageAmount: moneyToInput(money, pricing?.package?.amount),
     packageSize: integerToInput(pricing?.package?.package_size, "1"),
     freeUnits: integerToInput(pricing?.package?.free_units),
     filters: Object.entries(card?.filter ?? {}).map(([key, values]) => ({
@@ -185,7 +197,8 @@ export type MeteredPriceDraft = {
 }
 
 export function buildMeteredPriceRequest(
-  values: MeteredPriceFormValues
+  values: MeteredPriceFormValues,
+  units: MerchantUnits = {}
 ): MeteredPriceDraft {
   if (!values.productId) meteredPriceError("rate-product", "Select a product.")
   const currency = values.currency.trim().toUpperCase()
@@ -206,7 +219,7 @@ export function buildMeteredPriceRequest(
     )
   }
 
-  const price = buildPrice(values, currency)
+  const price = buildPrice(values, moneyOf(currency, units))
   const included =
     values.model === "dynamic" ? undefined : buildIncluded(values)
   return {
@@ -222,7 +235,7 @@ export function buildMeteredPriceRequest(
 
 function buildPrice(
   values: MeteredPriceFormValues,
-  currency: string
+  currency: Money
 ): RatePrice {
   if (values.model === "dynamic") return { model: "dynamic" }
   if (values.model === "per_unit") {
@@ -439,19 +452,19 @@ function filterRowsToMap(rows: KeyValueRow[]): Record<string, string[]> {
 }
 
 function requiredMoney(
-  currency: string,
+  currency: Money,
   value: string,
   label: string,
   fieldId: string,
   allowZero = false
 ): string {
-  const raw = value.trim()
-  const amount =
-    currencyScale(currency) === undefined
-      ? isAmount(raw)
-        ? raw
-        : null
-      : nativeAmountFromInput(raw, currency)
+  if (currency.scale === undefined) {
+    meteredPriceError(
+      "rate-currency",
+      `Declare ${currency.code} in the merchant's currencies before pricing in it.`
+    )
+  }
+  const amount = amountFromInput(value.trim(), currency.scale)
   if (
     amount === null ||
     BigInt(amount) < 0n ||
@@ -459,14 +472,14 @@ function requiredMoney(
   ) {
     meteredPriceError(
       fieldId,
-      `${label} must be ${allowZero ? "zero or more" : "greater than zero"}.`
+      `${label} must be ${allowZero ? "zero or more" : "greater than zero"}, in major units with at most ${currency.scale} decimal places.`
     )
   }
   return amount
 }
 
 function optionalMoney(
-  currency: string,
+  currency: Money,
   value: string,
   label: string,
   fieldId: string
@@ -503,11 +516,9 @@ function meteredPriceError(fieldId: string, message: string): never {
   throw new MeteredPriceFormError(fieldId, message)
 }
 
-function moneyToInput(currency: string, value?: string): string {
-  if (!value || value === "0") return ""
-  return currencyScale(currency) === undefined
-    ? value
-    : nativeAmountToInput(value, currency)
+function moneyToInput(currency: Money, value?: string): string {
+  if (!value || value === "0" || currency.scale === undefined) return ""
+  return unitsToDecimal(value, currency.scale) ?? ""
 }
 
 function integerToInput(value?: number, fallback = ""): string {
@@ -515,23 +526,29 @@ function integerToInput(value?: number, fallback = ""): string {
 }
 
 export function summarizeMeteredPrice(
-  price?: Pick<Price, "metered" | "currency"> | null
+  price?: Pick<Price, "metered" | "currency"> | null,
+  units: MerchantUnits = {}
 ): string {
   if (!price?.metered) return "Not priced"
   const { pricing } = price.metered
   const currency = price.currency ?? "event currency"
+  const money = moneyOf(price.currency ?? "", units)
+  const amount = (value: string) =>
+    money.scale === undefined
+      ? formatNativeAmount(value, currency)
+      : `${unitsToDecimal(value, money.scale) ?? value} ${money.code}`
   if (pricing.model === "dynamic") return `Event amount · ${currency}`
   if (pricing.model === "per_unit" && pricing.per_unit) {
     if (pricing.per_unit.matrix) {
       return `${Object.keys(pricing.per_unit.matrix.cells ?? {}).length} matrix rates · ${currency}`
     }
-    return `${formatNativeAmount(pricing.per_unit.unit_amount ?? "0", currency)} per ${pricing.per_unit.divide_by || 1} units`
+    return `${amount(pricing.per_unit.unit_amount ?? "0")} per ${pricing.per_unit.divide_by || 1} units`
   }
   if (pricing.model === "tiered" && pricing.tiered) {
     return `${pricing.tiered.tiers?.length ?? 0} ${pricing.tiered.mode} tiers · ${currency}`
   }
   if (pricing.model === "package" && pricing.package) {
-    return `${formatNativeAmount(pricing.package.amount ?? "0", currency)} per ${(pricing.package.package_size ?? 1).toLocaleString()} units`
+    return `${amount(pricing.package.amount ?? "0")} per ${(pricing.package.package_size ?? 1).toLocaleString()} units`
   }
   return `Unsupported price · ${currency}`
 }

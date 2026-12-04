@@ -194,7 +194,10 @@ type ApplyProduct struct {
 }
 
 // ApplyPrice declares the price its map key names: OpenRails vaults the card
-// and bills it, on no provider's catalog. Its money terms are its identity: a declaration with other terms under the same key is a new
+// and bills it, on no provider's catalog. A document writes each amount in
+// major units with its currency ("9.99 USD"); the declaration holds native
+// units of Currency, a merchant's unit's millionths (UnitScale) rather than
+// its declared scale. Its money terms are its identity: a declaration with other terms under the same key is a new
 // version of the price, and the previous one is archived. ID pins the
 // declaration to one existing price. Currency is fiat or SOL, never a
 // stablecoin.

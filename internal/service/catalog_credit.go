@@ -24,6 +24,18 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 	if (out.Amount != nil) == out.FromPayment {
 		return nil, apperr.Invalidf("credit_grant requires exactly one of amount or from_payment")
 	}
+	if price := out.UnitPrice; price != nil {
+		code := moneyutil.NormalizeCurrency(string(price.Currency))
+		switch {
+		case !out.FromPayment:
+			return nil, apperr.Invalidf("credit_grant.unit_price: only a from_payment grant takes one")
+		case moneyutil.ValidateCurrency(code) != nil:
+			return nil, apperr.Invalidf("credit_grant.unit_price is in a currency, never a merchant's unit")
+		case price.Amount <= 0:
+			return nil, apperr.Invalidf("credit_grant.unit_price must be positive")
+		}
+		out.UnitPrice = &catalogwire.UnitPrice{Amount: price.Amount, Currency: catalogwire.Currency(code)}
+	}
 	if unit && out.FromPayment {
 		return nil, apperr.Invalidf("credit_grant.from_payment credits the payment's own currency: a pack of a merchant's unit names its amount")
 	}

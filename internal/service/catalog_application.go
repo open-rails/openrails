@@ -80,7 +80,8 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	if err != nil {
 		return nil, err
 	}
-	if err := s.documentUnits(ctx, &params, true); err != nil {
+	scales, err := s.documentUnits(ctx, &params, true)
+	if err != nil {
 		return nil, err
 	}
 	id := fmt.Sprintf("sha256:%x", digest)
@@ -95,7 +96,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			if err := s.publishSolanaPlans(ctx, prepared); err != nil {
 				return nil, err
 			}
-			return s.commitCatalogApplication(ctx, id, params, prepared)
+			return s.commitCatalogApplication(ctx, id, params, prepared, scales)
 		})
 		if errors.Is(err, errCatalogSnapshotMoved) {
 			if attempt == maxCatalogSnapshotAttempts {
@@ -118,7 +119,7 @@ const maxCatalogSnapshotAttempts = 3
 
 // commitCatalogApplication applies the declarations approved from the same
 // locked snapshot, each object in a savepoint of its own.
-func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
+func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation, scales map[string]int) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
@@ -139,6 +140,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		plan := prepared.plan
 		// A settings edit that removes a unit also takes this lock.
 		if err := scoped.checkCatalogUnits(ctx, document); err != nil {
+			return nil, err
+		}
+		if err := scoped.sameUnitScales(ctx, scales); err != nil {
 			return nil, err
 		}
 		if err := q.SetCatalogBatchMerchant(ctx, mid.String()); err != nil {

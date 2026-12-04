@@ -24,14 +24,7 @@ func readWritten(field, owner string, raw json.RawMessage, in *Field[Currency]) 
 		text = strings.TrimSpace(text)
 	}
 	if text != "" && digits(text) {
-		if in.Set && !in.Null && in.Value != "" {
-			if n, err := json.Number(text).Int64(); err == nil {
-				if _, err := AmountScale(in.Value); err == nil {
-					return 0, fmt.Errorf("%s %q needs a currency: write %q", field, text, Amount{Value: n, Currency: in.Value}.String())
-				}
-			}
-		}
-		return 0, fmt.Errorf("%s %q needs a currency: write it in major units, as in \"0.001 USD\"", field, text)
+		return 0, integerForm(field, text, in)
 	}
 	a, err := ParseAmount(text)
 	if err != nil {
@@ -45,6 +38,24 @@ func readWritten(field, owner string, raw json.RawMessage, in *Field[Currency]) 
 		return 0, fmt.Errorf("%s %q is in %s, but its %s is in %s", field, a.String(), a.Currency, owner, strings.ToUpper(string(in.Value)))
 	}
 	return a.Value, nil
+}
+
+// integerForm refuses an amount in native units, naming the written amount
+// it means in a registry currency. A merchant's unit counts its own scale, so
+// none is computed for it.
+func integerForm(field, text string, in *Field[Currency]) error {
+	if in.Set && !in.Null && in.Value != "" {
+		code := Currency(strings.ToUpper(string(in.Value)))
+		if _, registered := code.Units(); registered {
+			if n, err := json.Number(text).Int64(); err == nil {
+				return fmt.Errorf("%s %q needs a currency: write %q", field, text, Amount{Value: n, Currency: code}.String())
+			}
+		}
+		if _, err := AmountScale(code); err == nil {
+			return fmt.Errorf("%s %q needs a currency: write the amount in %s, as in \"100 %s\"", field, text, code, code)
+		}
+	}
+	return fmt.Errorf("%s %q needs a currency: write it in major units, as in \"0.001 USD\"", field, text)
 }
 
 // written is native units of cur as a document writes them.
@@ -72,6 +83,9 @@ func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, err
 			if err != nil {
 				return nil, err
 			}
+			if text := strings.Trim(string(raw), `"`); digits(text) && (!in.Set || in.Null || in.Value == "") {
+				return nil, fmt.Errorf("%s %q: a metered price with amounts names its currency: declare the price's currency and write its amounts in it, as in \"0.001 USD\"", path, text)
+			}
 			n, err := readWritten(path, "price", raw, in)
 			return json.Number(fmt.Sprint(n)).String(), err
 		}); err != nil {
@@ -91,7 +105,9 @@ func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, err
 	return &out, nil
 }
 
-// encodeMetered writes a metered price as a document does.
+// encodeMetered writes a metered price as a document does. One with amounts
+// and no currency, which only an earlier build could store, keeps its native
+// integers, which applying refuses naming the fix.
 func encodeMetered(m MeteredPrice, cur Currency) (json.RawMessage, error) {
 	native, err := json.Marshal(m)
 	if err != nil {
@@ -109,7 +125,7 @@ func encodeMetered(m MeteredPrice, cur Currency) (json.RawMessage, error) {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}
 			if cur == "" {
-				return nil, fmt.Errorf("%s: a metered price with amounts names its currency", path)
+				return text, nil
 			}
 			return written(n, cur)
 		}); err != nil {

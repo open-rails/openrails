@@ -4337,6 +4337,7 @@ pkg openrails/catalog, func ParseApplicationYAML([]byte) (*Application, error)
 pkg openrails/catalog, func ParseCurrency(string) (Currency, error)
 pkg openrails/catalog, func ReadFile(string) (*Application, error)
 pkg openrails/catalog, func Value[T any](T) Field[T]
+pkg openrails/catalog, method (*Application) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyLimit) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyProduct) UnmarshalJSON([]byte) error
@@ -4440,6 +4441,7 @@ pkg openrails/catalog, type CreditGrantSpec struct, Amount *int64 `json:"amount,
 pkg openrails/catalog, type CreditGrantSpec struct, Currency Currency `json:"currency"`
 pkg openrails/catalog, type CreditGrantSpec struct, ExpiresAfterDays *int `json:"expires_after_days,omitempty"`
 pkg openrails/catalog, type CreditGrantSpec struct, FromPayment bool `json:"from_payment,omitempty"`
+pkg openrails/catalog, type CreditGrantSpec struct, UnitPrice *UnitPrice `json:"unit_price,omitempty"`
 pkg openrails/catalog, type Currency string
 pkg openrails/catalog, type CurrencyUnits struct
 pkg openrails/catalog, type CurrencyUnits struct, Code Currency `json:"code"`
@@ -4506,6 +4508,9 @@ pkg openrails/catalog, type TierMode string
 pkg openrails/catalog, type TieredPrice struct
 pkg openrails/catalog, type TieredPrice struct, Mode TierMode `json:"mode,omitempty"`
 pkg openrails/catalog, type TieredPrice struct, Tiers []RateTier `json:"tiers,omitempty"`
+pkg openrails/catalog, type UnitPrice struct
+pkg openrails/catalog, type UnitPrice struct, Amount int64 `json:"amount,string"`
+pkg openrails/catalog, type UnitPrice struct, Currency Currency `json:"currency"`
 pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authtest.Cases)
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)
 pkg openrails/openrailstest, method (*UserInfo) Get(context.Context, []string) (map[string]userinfo.User, error)

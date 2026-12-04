@@ -15463,10 +15463,20 @@
       "ApplyFixedPrice": {
         "type": "object",
         "properties": {
-          "unit_amount": {
+          "amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "access_duration": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "string",
+                "description": "A positive whole number of hours, days, or weeks, normalized to access_duration_hours. Calendar units are not fixed durations."
               },
               {
                 "type": "null"
@@ -15476,7 +15486,20 @@
           "access_duration_hours": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A positive fixed duration (30 days) or calendar interval (1 month, 1 year). Calendar years normalize to twelve months; month anchors use UTC and clamp only the target month."
               },
               {
                 "type": "null"
@@ -15486,7 +15509,9 @@
           "billing_interval_hours": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
               },
               {
                 "type": "null"
@@ -15496,7 +15521,9 @@
           "billing_interval_months": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1200
               },
               {
                 "type": "null"
@@ -15506,7 +15533,7 @@
           "customer_amount": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/CustomerAmount"
+                "$ref": "#/components/schemas/CustomerAmountDocument"
               },
               {
                 "type": "null"
@@ -15540,7 +15567,34 @@
               }
             ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "access_duration",
+                "access_duration_hours"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "billing_interval",
+                "billing_interval_hours"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "billing_interval",
+                "billing_interval_months"
+              ]
+            }
+          }
+        ],
+        "description": "Omitted fields preserve existing terms on updates. amount is written with the price's currency, which it gives a price naming none. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive."
       },
       "ApplyLimit": {
         "type": "object",
@@ -15725,118 +15779,8 @@
           },
           "metered": {
             "$ref": "#/components/schemas/MeteredPrice"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A non-negative plain decimal followed by its required registered currency. Uses the currency's native precision exactly, without rounding or currency conversion. Cannot be combined with unit_amount or currency.",
-            "examples": [
-              "9.99 USD",
-              "1 SOL",
-              "10 USDC"
-            ]
-          },
-          "access_duration": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A positive whole number of hours, days, or weeks, normalized to access_duration_hours. Calendar units are not fixed durations."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A positive fixed duration (30 days) or calendar interval (1 month, 1 year). Calendar years normalize to twelve months; month anchors use UTC and clamp only the target month."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "access_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_months": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 1200
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
-        "allOf": [
-          {
-            "not": {
-              "required": [
-                "access_duration",
-                "access_duration_hours"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "billing_interval",
-                "billing_interval_hours"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "billing_interval",
-                "billing_interval_months"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "amount",
-                "unit_amount"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "amount",
-                "currency"
-              ]
-            }
-          }
-        ],
-        "description": "Omitted fields preserve existing terms on updates. amount supplies both unit_amount and currency and cannot be null. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive.",
         "required": [
           "kind"
         ]
@@ -15924,7 +15868,7 @@
           "credit_grant": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/CreditGrantSpec"
+                "$ref": "#/components/schemas/CreditGrantDocument"
               },
               {
                 "type": "null"
@@ -15966,12 +15910,30 @@
           "currency": {
             "type": "string"
           },
-          "unit_amount": {
+          "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "billing_interval": {
+            "type": "string"
           },
           "billing_interval_hours": {
             "type": "integer"
+          },
+          "access_duration": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "access_duration_hours": {
             "oneOf": [
@@ -18379,6 +18341,38 @@
           "replayed"
         ]
       },
+      "CreditGrantDocument": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "from_payment": {
+            "type": "boolean"
+          },
+          "unit_price": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "expires_after_days": {
+            "type": "integer"
+          }
+        }
+      },
       "CreditGrantSpec": {
         "type": "object",
         "properties": {
@@ -18391,6 +18385,9 @@
           },
           "from_payment": {
             "type": "boolean"
+          },
+          "unit_price": {
+            "$ref": "#/components/schemas/UnitPrice"
           },
           "expires_after_days": {
             "type": "integer"
@@ -18634,6 +18631,33 @@
           "max_amount": {
             "type": "string",
             "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "min_amount",
+          "max_amount"
+        ]
+      },
+      "CustomerAmountDocument": {
+        "type": "object",
+        "properties": {
+          "min_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "max_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
           }
         },
         "required": [
@@ -29661,6 +29685,22 @@
           }
         },
         "required": [
+          "currency"
+        ]
+      },
+      "UnitPrice": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
           "currency"
         ]
       },

@@ -55,8 +55,11 @@ const (
 )
 
 // RatePrice is a charge model: Model names the one block that is set, except
-// dynamic, which takes the amount from the event and has no block.
-// Amounts are native units of Currency.
+// dynamic, which takes the amount from the event and has no block. Amounts
+// are native units of the price's currency: a currency's registry scale, or a
+// merchant's unit's declared scale (as a Price the API reads holds them). In
+// a document's declaration (ApplyPrice) a merchant's unit's amounts count its
+// millionths (UnitScale) instead, until units count millionths everywhere.
 type RatePrice struct {
 	Model Model `json:"model"`
 

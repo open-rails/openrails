@@ -4,22 +4,40 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 )
 
-// CreditGrantSpec describes the prepaid currency balance delivered by a
-// successful payment. Exactly one of Amount and FromPayment is required.
-// The accepted terms are frozen at purchase; later catalog edits do not
-// alter a purchased lot. Expiry starts when the credits become available.
+// CreditGrantSpec describes the prepaid balance delivered by a successful
+// payment. Exactly one of Amount and FromPayment is required. Amount counts
+// native units of Currency: a currency's registry scale, or a merchant's
+// unit's declared scale, except in a document's declaration (ApplyProduct),
+// where a unit's amount counts millionths (UnitScale) until units count
+// millionths everywhere. The accepted terms are frozen at purchase; later
+// catalog edits do not alter a purchased lot. Expiry starts when the credits
+// become available.
 type CreditGrantSpec struct {
-	Currency         Currency `json:"currency"`
-	Amount           *int64   `json:"amount,omitempty,string"`
-	FromPayment      bool     `json:"from_payment,omitempty"`
-	ExpiresAfterDays *int     `json:"expires_after_days,omitempty"`
+	Currency    Currency `json:"currency"`
+	Amount      *int64   `json:"amount,omitempty,string"`
+	FromPayment bool     `json:"from_payment,omitempty"`
+	// UnitPrice is what one unit of a from_payment grant in a merchant's
+	// unit costs, in a currency.
+	UnitPrice        *UnitPrice `json:"unit_price,omitempty"`
+	ExpiresAfterDays *int       `json:"expires_after_days,omitempty"`
+}
+
+// UnitPrice is one unit's price: Amount native units of Currency, a currency
+// of OpenRails' registry, never a merchant's unit.
+type UnitPrice struct {
+	Amount   int64    `json:"amount,string"`
+	Currency Currency `json:"currency"`
 }
 
 // CustomerAmount is an immutable, inclusive range, in native units of the
-// price's currency, that a customer may choose for a one-off credit deposit.
-// The price's UnitAmount is zero; purchase requires an amount within it.
+// price's currency (as CreditGrantSpec.Amount counts them), that a customer
+// may choose for a one-off credit deposit. The price's UnitAmount is zero;
+// purchase requires an amount within it.
 type CustomerAmount struct {
 	MinAmount int64 `json:"min_amount,string"`
 	MaxAmount int64 `json:"max_amount,string"`
@@ -32,6 +50,7 @@ func (c *CreditGrantSpec) UnmarshalJSON(raw []byte) error {
 		Currency         Currency     `json:"currency"`
 		Amount           Field[int64] `json:"amount"`
 		FromPayment      bool         `json:"from_payment"`
+		UnitPrice        *UnitPrice   `json:"unit_price"`
 		ExpiresAfterDays *int         `json:"expires_after_days"`
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -39,7 +58,7 @@ func (c *CreditGrantSpec) UnmarshalJSON(raw []byte) error {
 	if err := d.Decode(&value); err != nil {
 		return err
 	}
-	*c = CreditGrantSpec{Currency: value.Currency, FromPayment: value.FromPayment, ExpiresAfterDays: value.ExpiresAfterDays}
+	*c = CreditGrantSpec{Currency: value.Currency, FromPayment: value.FromPayment, UnitPrice: value.UnitPrice, ExpiresAfterDays: value.ExpiresAfterDays}
 	if value.Amount.Set && !value.Amount.Null {
 		c.Amount = &value.Amount.Value
 	}
@@ -60,23 +79,75 @@ func (c *CustomerAmount) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// creditGrantDocument is a credit grant as a document writes it: its amount
-// written with its currency ("25 USD", "500 CREDITS"), which it takes from
-// it, or, granting what was paid, its currency and from_payment.
+// creditGrantDocument is a credit grant as a document writes it. Credits are
+// the merchant's own unit, never a currency: a grant's amount is written in
+// one ("500 CREDITS"), which gives its currency, or, granting what was paid,
+// it names its currency, from_payment and the unit's price in a currency
+// (unit_price: "1 USD").
 type creditGrantDocument struct {
 	Currency         Field[Currency] `json:"currency,omitzero"`
 	Amount           json.RawMessage `json:"amount,omitempty"`
 	FromPayment      bool            `json:"from_payment,omitempty"`
+	UnitPrice        json.RawMessage `json:"unit_price,omitempty"`
 	ExpiresAfterDays *int            `json:"expires_after_days,omitempty"`
 }
 
-// UnmarshalJSON reads a product as a document writes it: its credit grant's
-// amount written with its currency.
+func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
+	cur := d.Currency
+	spec := CreditGrantSpec{FromPayment: d.FromPayment, ExpiresAfterDays: d.ExpiresAfterDays}
+	if present(d.Amount) {
+		amount, err := readWritten("credit_grant.amount", "credit grant", d.Amount, &cur)
+		if _, registered := d.Currency.Value.Units(); err != nil && d.Currency.Set && registered {
+			return spec, fmt.Errorf("credit_grant: credits are the merchant's own unit, never a currency (%s): declare one in the merchant configuration's currencies and write the grant's amount in it, as in \"100 CREDITS\"", d.Currency.Value)
+		}
+		if err != nil {
+			return spec, fmt.Errorf("%w, with no separate currency", err)
+		}
+		written := Amount{Value: amount, Currency: cur.Value}
+		if _, registered := cur.Value.Units(); registered {
+			return spec, fmt.Errorf("credit_grant.amount %q: credits are the merchant's own unit, never a currency: declare one in the merchant configuration's currencies and write its amount in it, as in \"%s CREDITS\"", written.String(), strings.TrimSuffix(written.String(), " "+string(cur.Value)))
+		}
+		if d.Currency.Set {
+			return spec, fmt.Errorf("credit_grant takes its currency from its amount: write amount: %q, with no separate currency", written.String())
+		}
+		spec.Amount = &amount
+	}
+	spec.Currency = cur.Value
+	if present(d.UnitPrice) {
+		if !d.FromPayment {
+			return spec, fmt.Errorf("credit_grant.unit_price: only a from_payment grant takes one: it prices the units a payment buys")
+		}
+		var text string
+		if err := json.Unmarshal(d.UnitPrice, &text); err != nil {
+			return spec, fmt.Errorf("credit_grant.unit_price must be written with its currency, as in \"1 USD\"")
+		}
+		price, err := ParseAmount(text)
+		if err != nil {
+			return spec, fmt.Errorf("credit_grant.unit_price: %w", err)
+		}
+		if _, registered := price.Currency.Units(); !registered {
+			return spec, fmt.Errorf("credit_grant.unit_price %q is in a currency, never a merchant's unit, as in \"1 USD\"", text)
+		}
+		if price.Value <= 0 {
+			return spec, fmt.Errorf("credit_grant.unit_price must be positive")
+		}
+		if _, registered := spec.Currency.Units(); registered || spec.Currency == "" {
+			return spec, fmt.Errorf("credit_grant.unit_price prices a merchant's unit: the grant's currency is one")
+		}
+		spec.UnitPrice = &UnitPrice{Amount: price.Value, Currency: price.Currency}
+	}
+	return spec, nil
+}
+
+// UnmarshalJSON reads a product as a document writes it: its credit grant
+// written as creditGrantDocument, each price's amounts with their currency.
 func (p *ApplyProduct) UnmarshalJSON(raw []byte) error {
 	type product ApplyProduct
 	var decoded struct {
 		product
-		CreditGrant Field[creditGrantDocument] `json:"credit_grant,omitzero"`
+		CreditGrant    Field[creditGrantDocument] `json:"credit_grant,omitzero"`
+		Prices         map[string]json.RawMessage `json:"prices,omitempty"`
+		ProviderPrices map[string]json.RawMessage `json:"provider_prices,omitempty"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -88,27 +159,43 @@ func (p *ApplyProduct) UnmarshalJSON(raw []byte) error {
 	case grant.Null:
 		decoded.product.CreditGrant = Null[CreditGrantSpec]()
 	default:
-		cur := grant.Value.Currency
-		spec := CreditGrantSpec{FromPayment: grant.Value.FromPayment, ExpiresAfterDays: grant.Value.ExpiresAfterDays}
-		if present(grant.Value.Amount) {
-			amount, err := readWritten("credit_grant.amount", "credit grant", grant.Value.Amount, &cur)
-			if err != nil {
-				return fmt.Errorf("%w, with no separate currency", err)
-			}
-			if grant.Value.Currency.Set {
-				return fmt.Errorf("credit_grant takes its currency from its amount: write amount: %q, with no separate currency", Amount{Value: amount, Currency: cur.Value}.String())
-			}
-			spec.Amount = &amount
+		spec, err := grant.Value.spec()
+		if err != nil {
+			return err
 		}
-		spec.Currency = cur.Value
 		decoded.product.CreditGrant = Value(spec)
+	}
+	var err error
+	if decoded.product.Prices, err = decodeKeyed[ApplyPrice]("price", decoded.Prices); err != nil {
+		return err
+	}
+	if decoded.product.ProviderPrices, err = decodeKeyed[ApplyProviderPrice]("provider price", decoded.ProviderPrices); err != nil {
+		return err
 	}
 	*p = ApplyProduct(decoded.product)
 	return nil
 }
 
+// decodeKeyed decodes each declaration of a map, an error naming its key.
+func decodeKeyed[T any](noun string, raw map[string]json.RawMessage) (map[string]T, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	out := make(map[string]T, len(raw))
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		var v T
+		decoder := json.NewDecoder(bytes.NewReader(raw[key]))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&v); err != nil {
+			return nil, fmt.Errorf("%s %q: %w", noun, key, err)
+		}
+		out[key] = v
+	}
+	return out, nil
+}
+
 // MarshalJSON writes the product as a document does: its credit grant's
-// amount written with its currency.
+// amounts written with their currency.
 func (p ApplyProduct) MarshalJSON() ([]byte, error) {
 	type product ApplyProduct
 	out := struct {
@@ -129,6 +216,13 @@ func (p ApplyProduct) MarshalJSON() ([]byte, error) {
 			doc.Amount = json.RawMessage(fmt.Sprintf("%q", amount))
 		} else {
 			doc.Currency = Value(grant.Value.Currency)
+		}
+		if price := grant.Value.UnitPrice; price != nil {
+			text, err := written(price.Amount, price.Currency)
+			if err != nil {
+				return nil, fmt.Errorf("credit_grant.unit_price: %w", err)
+			}
+			doc.UnitPrice = json.RawMessage(fmt.Sprintf("%q", text))
 		}
 		out.CreditGrant = Value(doc)
 	}

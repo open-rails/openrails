@@ -20,16 +20,16 @@ products:
     prices:
       work:
         kind: metered
-        currency: USD
+        currency: CREDITS # the merchant's own unit
         metered:
           meter: work
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: 0.0001 USD # a unit of work
-  credits-10:
-    display_name: $10 of usage
-    credit_grant: {amount: 10 USD} # a balance usage draws down; expires after 365 days
+              unit_amount: 0.01 CREDITS # a unit of work
+  credits-1000:
+    display_name: 1,000 credits
+    credit_grant: {amount: 1000 CREDITS} # a balance usage draws down; expires after 365 days
     prices:
       purchase:
         kind: fixed

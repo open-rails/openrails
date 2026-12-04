@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -125,6 +124,9 @@ func (m *model) memberSchema(f field) *obj {
 	if f.quoted {
 		s = newObj("type", "string", "description", "A number as a decimal string.")
 	}
+	if f.written {
+		s = newObj("type", "string", "description", "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).", "examples", []string{"9.99 USD", "1 SOL", "500 CREDITS"})
+	}
 	if f.nullable {
 		return newObj("oneOf", []any{s, newObj("type", "null")})
 	}
@@ -141,7 +143,7 @@ func (m *model) objectSchema(o *object) *obj {
 		}
 	}
 	s := newObj("type", "object", "properties", props)
-	if o.t == reflect.TypeFor[catalog.ApplyPrice]() {
+	if o.t == reflect.TypeFor[ApplyFixedPrice]() {
 		var aliases []any
 		for _, name := range []string{"access_duration", "billing_interval"} {
 			description := "A positive whole number of hours, days, or weeks, normalized to " + name + "_hours. Calendar units are not fixed durations."
@@ -160,12 +162,8 @@ func (m *model) objectSchema(o *object) *obj {
 		}
 		props.set("billing_interval_months", newObj("oneOf", []any{newObj("type", "integer", "minimum", 1, "maximum", 1200), newObj("type", "null")}))
 		aliases = append(aliases, newObj("not", newObj("required", []string{"billing_interval", "billing_interval_months"})))
-		props.set("amount", newObj("type", "string", "description", "A non-negative plain decimal followed by its required registered currency. Uses the currency's native precision exactly, without rounding or currency conversion. Cannot be combined with unit_amount or currency.", "examples", []string{"9.99 USD", "1 SOL", "10 USDC"}))
-		for _, name := range []string{"unit_amount", "currency"} {
-			aliases = append(aliases, newObj("not", newObj("required", []string{"amount", name})))
-		}
 		s.set("allOf", aliases)
-		s.set("description", "Omitted fields preserve existing terms on updates. amount supplies both unit_amount and currency and cannot be null. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive.")
+		s.set("description", "Omitted fields preserve existing terms on updates. amount is written with the price's currency, which it gives a price naming none. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive.")
 	}
 	if len(required) > 0 {
 		s.set("required", required)

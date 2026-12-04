@@ -23,6 +23,7 @@ func TestWrittenAmounts(t *testing.T) {
 	t.Run("OR-J05-S38/the-integer-form-of-an-amount-is-refused-with-the-written-amount-it-means", integerAmountRefused)
 	t.Run("OR-J05-S39/an-amount-in-another-currency-than-its-price-is-refused", foreignAmountRefused)
 	t.Run("OR-J48-S21/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
+	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-own-unit-never-a-currency", creditGrantInUnit)
 }
 
 // callsCatalog prices each call at 0.001 USD.
@@ -81,14 +82,15 @@ func applyRaw(t *testing.T, a *authorityWorld, document string) (int, string) {
 }
 
 // unit_amount "1000", what a price's native units once read, is refused
-// naming "0.001 USD"; so are a fixed price's unit_amount and a credit
-// grant's integer amount beside a currency.
+// naming "0.001 USD", and a fixed price's unit_amount naming "9.99 USD"; a
+// credit grant's integer amount beside a currency is refused because credits
+// are the merchant's own unit.
 func integerAmountRefused(t *testing.T) {
 	a := newAuthorityWorld(t)
 	for document, hint := range map[string]string{
 		`{"schema_version":1,"meters":{"calls":{"event_type":"call","aggregation":"count"}},"products":{"api":{"display_name":"API","prices":{"calls":{"kind":"metered","currency":"USD","metered":{"meter":"calls","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1000"}}}}}}}}`: `unit_amount \"1000\" needs a currency: write \"0.001 USD\"`,
 		`{"schema_version":1,"products":{"plan":{"display_name":"Plan","prices":{"monthly":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"9990000","billing_interval":"1 month"}}}}}}`:                                                                                            `unit_amount \"9990000\" needs a currency: write \"9.99 USD\"`,
-		`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"currency":"USD","amount":"25000000"},"prices":{"buy":{"kind":"fixed","fixed":{"amount":"25 USD"}}}}}}`:                                                                                              `credit_grant.amount \"25000000\" needs a currency: write \"25 USD\"`,
+		`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"currency":"USD","amount":"25000000"},"prices":{"buy":{"kind":"fixed","fixed":{"amount":"25 USD"}}}}}}`:                                                                                              `credit_grant: credits are the merchant's own unit, never a currency (USD)`,
 	} {
 		status, raw := applyRaw(t, a, document)
 		require.Equal(t, http.StatusBadRequest, status, raw)
@@ -99,8 +101,8 @@ func integerAmountRefused(t *testing.T) {
 	require.Empty(t, products.Items, "nothing applied")
 }
 
-// A USD price's rate card in EUR, and a credit grant naming another currency
-// than its amount's, are refused.
+// A USD price's rate card in EUR and a fixed amount in another currency than
+// its price's are refused.
 func foreignAmountRefused(t *testing.T) {
 	a := newAuthorityWorld(t)
 	for document, refusal := range map[string]string{
@@ -114,8 +116,8 @@ func foreignAmountRefused(t *testing.T) {
 }
 
 // CREDITS counts two decimal places. A rate card of 0.5 CREDITS a call is
-// stored as 50 and reads back written; 0.005 CREDITS, past its scale, is
-// refused.
+// stored as 50, reads back written and applies back unchanged; 0.005
+// CREDITS, past its scale, is refused.
 func writtenUnitAmounts(t *testing.T) {
 	w := newWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
@@ -143,6 +145,48 @@ products:
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"unit_amount":"0.5 CREDITS"`)
 
+	again, err := declare(t, w.alpha, document)
+	require.NoError(t, err)
+	require.Empty(t, again.Changes, "the written unit catalog applies back unchanged")
+
 	_, err = declare(t, w.alpha, unitCatalog("0.005 CREDITS"))
 	require.ErrorContains(t, err, "CREDITS counts 2 decimal places")
+}
+
+// A pack of 100 CREDITS for 10 USD is stored at the unit's two places and
+// reads back written. A grant in a currency, even sold 1:1, is refused naming
+// a unit, and so is a unit price on a grant that is not from_payment.
+func creditGrantInUnit(t *testing.T) {
+	w := newWorld(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	receipt, err := declare(t, w.alpha, catalogFile(t, `schema_version: 1
+products:
+  pack:
+    display_name: Pack
+    credit_grant: {amount: 100 CREDITS}
+    prices:
+      buy: {kind: fixed, fixed: {amount: 10 USD}}
+`))
+	require.NoError(t, err)
+	require.Empty(t, receipt.Failed)
+	pack := productByKey(t, w.alpha, "pack")
+	require.EqualValues(t, "CREDITS", pack.CreditGrant.Currency)
+	require.EqualValues(t, 10_000, *pack.CreditGrant.Amount, "100 at two decimal places")
+	document, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
+	require.NoError(t, err)
+	raw, err := json.Marshal(document.Products["pack"])
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"credit_grant":{"amount":"100 CREDITS"`)
+
+	for document, refusal := range map[string]string{
+		"schema_version: 1\nproducts:\n  usd: {display_name: USD, credit_grant: {amount: 25 USD}}\n":                        `credit_grant.amount "25 USD": credits are the merchant's own unit, never a currency: declare one in the merchant configuration's currencies and write its amount in it, as in "25 CREDITS"`,
+		"schema_version: 1\nproducts:\n  usd: {display_name: USD, credit_grant: {currency: USD, from_payment: true}}\n":     `credits are the merchant's own unit, never a currency`,
+		"schema_version: 1\nproducts:\n  priced: {display_name: P, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n": `credit_grant.unit_price: only a from_payment grant takes one`,
+	} {
+		_, err := catalog.ParseApplicationYAML([]byte(document))
+		require.ErrorContains(t, err, refusal, document)
+	}
 }

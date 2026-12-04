@@ -80,11 +80,13 @@ export type Application = {
 }
 
 export type ApplyFixedPrice = {
-  unit_amount?: string | null
+  amount?: string
+  access_duration?: string | null
   access_duration_hours?: number | null
+  billing_interval?: string | null
   billing_interval_hours?: number | null
   billing_interval_months?: number | null
-  customer_amount?: CustomerAmount | null
+  customer_amount?: CustomerAmountDocument | null
   quantity?: Quantity | null
   sell_via?: ("card" | "solana")[] | null
 }
@@ -114,9 +116,6 @@ export type ApplyPrice = {
   archived?: boolean | null
   fixed?: ApplyFixedPrice
   metered?: MeteredPrice
-  amount?: string
-  access_duration?: string | null
-  billing_interval?: string | null
 }
 
 export type ApplyProduct = {
@@ -128,7 +127,7 @@ export type ApplyProduct = {
   ownership?: "consumable" | "extend" | "unique" | null
   entitlements?: string[]
   required_entitlements?: string[]
-  credit_grant?: CreditGrantSpec | null
+  credit_grant?: CreditGrantDocument | null
   prices?: Record<string, ApplyPrice>
   provider_prices?: Record<string, ApplyProviderPrice>
 }
@@ -140,8 +139,10 @@ export type ApplyProviderPrice = {
   flex_id?: string
   recurring_billing_option_id?: string
   currency?: string
-  unit_amount?: string
+  amount?: string
+  billing_interval?: string
   billing_interval_hours?: number
+  access_duration?: string | null
   access_duration_hours?: number | null
   one_off?: boolean
   archived?: boolean | null
@@ -654,10 +655,19 @@ export type CreditGrant = {
   replayed: boolean
 }
 
+export type CreditGrantDocument = {
+  currency?: string
+  amount?: string
+  from_payment?: boolean
+  unit_price?: string
+  expires_after_days?: number
+}
+
 export type CreditGrantSpec = {
   currency: string
   amount?: string
   from_payment?: boolean
+  unit_price?: UnitPrice
   expires_after_days?: number
 }
 
@@ -709,6 +719,11 @@ export type CustomerAccount = {
 }
 
 export type CustomerAmount = {
+  min_amount: string
+  max_amount: string
+}
+
+export type CustomerAmountDocument = {
   min_amount: string
   max_amount: string
 }
@@ -2790,6 +2805,11 @@ export type TrustTierRequirement = {
   currency: string
   net_paid_amount?: string
   days_since_first_payment?: number
+}
+
+export type UnitPrice = {
+  amount: string
+  currency: string
 }
 
 export type UpdateCustomerParams = {

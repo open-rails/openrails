@@ -136,7 +136,7 @@ products:
   modes-pack:
     display_name: Pack
     ownership: consumable
-    credit_grant: {amount: 5 USD, expires_after_days: 30}
+    credit_grant: {amount: 5 CREDITS, expires_after_days: 30}
     prices:
       once: {kind: fixed, currency: USD, fixed: {amount: 5 USD}}
 `
@@ -150,7 +150,12 @@ type modesWorld struct {
 
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
-	s := newCreditShop(t)
+	// Credits are the merchant's own unit.
+	s := newCreditShop(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = append(m.Currencies, billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: 2})
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
 	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)
