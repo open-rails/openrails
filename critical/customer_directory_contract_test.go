@@ -20,6 +20,9 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -567,16 +570,35 @@ func TestCustomerDirectory(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, read.Contact, "OpenRails holds no contact of a customer its endpoint tells")
 
-		// The merchant moves every customer to an endpoint: a process loading
-		// that configuration forgets the contacts it kept; the erasure's mark
-		// stays, so an import cannot restore what was erased.
-		newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		// The merchant moves every customer to an endpoint. A process loading
+		// that configuration forgets nothing (another may still serve the old
+		// one and email from the copy): the change, recorded, queues the
+		// forget an hour later.
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
 			endpoint := httptest.NewServer(http.NotFoundHandler())
 			t.Cleanup(endpoint.Close)
 			m := cfgMerchant(*cfg, "alpha")
 			m.Notifications = &billing.NotificationsConfig{URL: endpoint.URL + "/inbox", Secrets: billing.NotificationsSecrets{SigningSecret: webhook.NewSecret()}}
 			setCfgMerchant(cfg, "alpha", m)
 		})
+		var forget []*rivertype.JobRow
+		eventually(t, func() bool {
+			forget = jobsOfKind(t, a.world, "openrails.notifier_contacts_forget")
+			return len(forget) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the recorded change queues one forget")
+		require.Greater(t, forget[0].ScheduledAt.Sub(a.clock.Now()), 55*time.Minute, "an hour after the change")
+		require.ElementsMatch(t, []uuid.UUID{alice.UUID(), bob.UUID(), erased.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()),
+			"a load forgets nothing")
+
+		// An hour on, it runs where the change is served, reading it fresh:
+		// the contacts go; the erasure's mark stays, so an import cannot
+		// restore what was erased.
+		second := set.replicas[1]
+		second.river = engineRiver(t, second.engine, billingWorkers(2))
+		second.river.PeriodicJobs().Clear()
+		require.NoError(t, second.engine.Start(t.Context()))
+		_, err = second.river.JobRetry(t.Context(), forget[0].ID)
+		require.NoError(t, err)
 		eventually(t, func() bool {
 			kept := notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID())
 			return len(kept) == 1 && kept[0] == erased.UUID()
@@ -672,6 +694,16 @@ func declareContact(t *testing.T, client *openrails.Client, customer billing.Cus
 		Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: username, Email: email}}}})
 	require.NoError(t, err)
 	require.Empty(t, res.Reasons, "the book lands the contact")
+}
+
+// jobsOfKind lists the world's River jobs of kind.
+func jobsOfKind(t *testing.T, w *world, kind string) []*rivertype.JobRow {
+	t.Helper()
+	client, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: w.schema + "_river"})
+	require.NoError(t, err)
+	jobs, err := client.JobList(t.Context(), river.NewJobListParams().Kinds(kind).First(200))
+	require.NoError(t, err)
+	return jobs.Jobs
 }
 
 // notifierContacts are the customers merchant's notifier keeps a contact for.

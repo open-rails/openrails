@@ -441,15 +441,25 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, jobs(target), "the restore queues no message")
 	})
-	t.Run("OR-J39-S03/a-customer-without-an-address-is-sent-nothing-and-the-fact-is-emitted", func(t *testing.T) {
+	t.Run("OR-J39-S03/a-customer-without-an-address-is-held-until-one-appears-and-the-fact-is-emitted", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		stranger := billing.CustomerID(uuid.New())
 		paidExternally(t, a, stranger, messageSale(t, a), "stranger-receipt")
-		startFleet(t, a.world)
-		messageJobsSettled(t, a.world, 1)
+		fleet := startFleet(t, a.world)
+		eventually(t, func() bool {
+			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled, rivertype.JobStateRetryable)
+			return len(held) == 1 && held[0].Attempt >= 1
+		}, 20*time.Second, 20*time.Millisecond, "the message waits for an address, never dropped")
 		require.Empty(t, mail.all())
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, stranger), "the event is emitted whether or not a message is sent")
+		// The merchant's import names the customer's address: the held
+		// message is sent there, once.
+		declareContact(t, a.alpha, stranger, "stranger", "stranger@directory.invalid")
+		retryNotices(t, fleet, a.world)
+		eventually(t, func() bool { return len(mail.to("stranger@directory.invalid")) == 1 }, 20*time.Second, 20*time.Millisecond, "sent once it has an address")
+		noticesDelivered(t, a.world)
+		require.Len(t, mail.all(), 1)
 	})
 	t.Run("OR-J39-S04/a-fact-on-a-test-psp-sends-nothing-and-is-emitted", func(t *testing.T) {
 		mail := &alertMailbox{}

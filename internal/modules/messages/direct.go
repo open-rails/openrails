@@ -27,7 +27,8 @@ import (
 // at most RateCap a RateWindow (past it the job waits for the next window,
 // with the merchant's messages.rate_limited incident), and a destination the
 // sender refuses for good is not retried. A failed lookup of the contact is
-// returned as is, held; a failed send is ErrSendFailed. It has no SMS
+// returned as is, held, as is a customer neither source gives an address
+// (ErrNoContact); a failed send is ErrSendFailed. It has no SMS
 // sender, so it sends email only.
 type direct struct{ s *Service }
 
@@ -74,7 +75,7 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	}
 	to := found[customer]
 	if _, err := mail.ParseAddress(to.Email); err != nil {
-		return nil
+		return fmt.Errorf("%w: %s", ErrNoContact, customer)
 	}
 	m := greet(c.message(p.Kind), to.Name)
 	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: to.Email}, del.From

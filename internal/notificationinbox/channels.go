@@ -92,16 +92,21 @@ func (c *Channels) Publishes(ctx context.Context, merchant billing.MerchantID, i
 	if err != nil {
 		return false, err
 	}
-	return c.PublishesUnder(n, merchant, issuer), nil
-}
-
-// PublishesUnder is Publishes with merchant's notifications configuration n.
-func (c *Channels) PublishesUnder(n *billing.NotificationsConfig, merchant billing.MerchantID, issuer string) bool {
 	if _, ok := endpointOf(n, issuer); ok {
-		return true
+		return true, nil
 	}
 	h := c.hosted(merchant)
-	return h != nil && h.Addresses(issuer)
+	return h != nil && h.Addresses(issuer), nil
+}
+
+// PublishesAny reports whether any of merchant's customers has a publishing
+// destination: an endpoint its document names, or the host's channel.
+func (c *Channels) PublishesAny(ctx context.Context, merchant billing.MerchantID) (bool, error) {
+	n, err := c.destination(ctx, merchant)
+	if err != nil {
+		return false, err
+	}
+	return n != nil && (n.URL != "" || len(n.Issuers) > 0) || c.hosted(merchant) != nil, nil
 }
 
 // endpointEntry is one endpoint of a merchant document.

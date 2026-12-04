@@ -1,6 +1,7 @@
 package openrails
 
 import (
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -72,8 +73,11 @@ type Deps struct {
 	// sent, and never copied. A customer it does not hold is sent to the
 	// contact OpenRails keeps for customers no publishing destination takes
 	// (what imports declared, and verified token claims where there is no
-	// UserInfo). Nil reads only those. User Intelligence takes the same
-	// value.
+	// UserInfo); a customer with neither is held until one appears, or the
+	// message is too old to send. Nil reads only those: a host with a
+	// directory passes it, or
+	// New refuses Email (ErrContactsRequired). User Intelligence takes the
+	// same value.
 	Contacts message.Contacts
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
@@ -133,6 +137,11 @@ type Deps struct {
 	Clock                clockwork.Clock
 	ProviderEndpoints    ProviderEndpoints
 }
+
+// ErrContactsRequired is New refusing a host that passes Email and
+// UserInfo but no Contacts: its built-in notifier would read only the
+// contacts OpenRails keeps, and send nothing to the host's own users.
+var ErrContactsRequired = errors.New("openrails: Deps.Email reaches customers through Deps.Contacts: pass your directory's message.Contacts (AuthKit's Client.Contacts()) beside Deps.UserInfo")
 
 // ProviderEndpoints are loopback fakes the provider clients reach instead
 // of the providers (Deps.ProviderEndpoints). Each URL is absolute http(s)

@@ -221,6 +221,12 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.SettingsFollowWorker{DB: r.DB, Money: r.MoneyService, Clock: clock, Reload: r.reloadMerchantConfig}); err != nil {
 		return fmt.Errorf("add settings follow worker: %w", err)
 	}
+	// A merchant's notifications change, its kept contacts forgotten an hour
+	// later as the configuration then served says; the change's history entry
+	// queued it.
+	if err := addWorker(workers, &riverjobs.ContactsForgetWorker{DB: r.DB, Destinations: r.NoticeChannels, Reload: r.reloadMerchantConfig}); err != nil {
+		return fmt.Errorf("add contacts forget worker: %w", err)
+	}
 	// Customer notices: each fact's job, queued with it, told through the
 	// merchant's destination.
 	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{Messages: r.Messages, Log: r.Log}); err != nil {

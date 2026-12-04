@@ -899,6 +899,18 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "nothing is copied")
 	})
 
+	t.Run("OR-J39-S89/new-refuses-a-host-that-emails-with-a-directory-but-passes-no-contacts", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		deps := a.deps
+		deps.Email, deps.Contacts = &alertMailbox{}, nil
+		e, err := openrails.New(t.Context(), a.cfg, deps)
+		if e != nil {
+			require.NoError(t, e.Close(context.Background()))
+		}
+		require.ErrorIs(t, err, openrails.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
+		require.Contains(t, err.Error(), "Deps.Contacts")
+	})
+
 	t.Run("OR-J39-S87/replicas-on-two-configurations-keep-one-circuit-and-its-age", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		mid := a.alpha.MerchantID()
