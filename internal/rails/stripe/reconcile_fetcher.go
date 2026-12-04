@@ -1,4 +1,4 @@
-package reconcile
+package stripe
 
 import (
 	"context"
@@ -15,14 +15,15 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/booktag"
 
-	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
-// StripeFetcher pulls Stripe state with raw GETs, always through the stripeapi
+// Fetcher pulls Stripe state with raw GETs, always through the stripeapi
 // read-only transport so any write on this path fails before the network.
 // Sources: /v1/subscriptions (status=all), /v1/charges, /v1/refunds and
 // /v1/disputes over [Since,Until].
@@ -32,7 +33,7 @@ import (
 // subscription id needs an invoice expansion, so SubscriptionID stays empty and
 // the invoice id stays in Raw. Vault entries come from the expanded
 // default_payment_method, not an N+1 /v1/payment_methods sweep.
-type StripeFetcher struct {
+type Fetcher struct {
 	SecretKey string
 	// HTTPClient defaults to stripeapi.ReadOnlyClient.
 	HTTPClient *http.Client
@@ -40,19 +41,19 @@ type StripeFetcher struct {
 	PageLimit int
 }
 
-// NewStripeFetcher builds a fetcher from a Stripe secret key, on the
+// NewFetcher builds a fetcher from a Stripe secret key, on the
 // unconditionally write-blocked stripeapi client.
-func NewStripeFetcher(secretKey string) *StripeFetcher {
-	return &StripeFetcher{
+func NewFetcher(secretKey string) *Fetcher {
+	return &Fetcher{
 		SecretKey:  secretKey,
 		HTTPClient: stripeapi.ReadOnlyClient(30 * time.Second),
 	}
 }
 
-func (f *StripeFetcher) Name() string { return string(ProviderStripe) }
+func (f *Fetcher) Name() string { return string(reconcile.ProviderStripe) }
 
-func (f *StripeFetcher) Capabilities() Capabilities {
-	return Capabilities{
+func (f *Fetcher) Capabilities() reconcile.Capabilities {
+	return reconcile.Capabilities{
 		Subscriptions: true,
 		Transactions:  true,
 		Refunds:       true,
@@ -61,10 +62,10 @@ func (f *StripeFetcher) Capabilities() Capabilities {
 	}
 }
 
-func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteSnapshot, error) {
-	snap := &RemoteSnapshot{
-		Provider:     ProviderStripe,
-		FetchedAt:    fetchObservedAt(params),
+func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	snap := &reconcile.RemoteSnapshot{
+		Provider:     reconcile.ProviderStripe,
+		FetchedAt:    reconcile.FetchObservedAt(params),
 		Capabilities: f.Capabilities(),
 	}
 	if params.Reversals {
@@ -72,8 +73,8 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	}
 	snap.Coverage.TransactionsExhaustive = true
 	snap.Coverage.TransactionsPaginatedComplete = true
-	snap.Coverage.TransactionWindowSince = timePtrIfSet(params.Since)
-	snap.Coverage.TransactionWindowUntil = timePtrIfSet(params.Until)
+	snap.Coverage.TransactionWindowSince = reconcile.TimePtrIfSet(params.Since)
+	snap.Coverage.TransactionWindowUntil = reconcile.TimePtrIfSet(params.Until)
 
 	subPages, err := f.listSubscriptions(ctx, params)
 	if err != nil {
@@ -117,7 +118,7 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 					}
 				}
 			}
-			snap.Transactions = append(snap.Transactions, stripeBillFact(bill))
+			snap.Transactions = append(snap.Transactions, reconcile.StripeBillFact(bill))
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
@@ -133,7 +134,7 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	}
 
 	// /v1/disputes does not accept a customer filter.
-	cases, err := f.listRaw(ctx, "/v1/disputes", FetchParams{Since: params.Since, Until: params.Until}, nil)
+	cases, err := f.listRaw(ctx, "/v1/disputes", reconcile.FetchParams{Since: params.Since, Until: params.Until}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("stripe disputes: %w", err)
 	}
@@ -150,16 +151,16 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 // fetchReversals reads the window's refunds and disputes, and the charge each
 // names so the diff checks it against its PaymentIntent as a full read does.
 // It reads no roster, vault or bills and claims no coverage.
-func (f *StripeFetcher) fetchReversals(ctx context.Context, params FetchParams, snap *RemoteSnapshot) (*RemoteSnapshot, error) {
+func (f *Fetcher) fetchReversals(ctx context.Context, params reconcile.FetchParams, snap *reconcile.RemoteSnapshot) (*reconcile.RemoteSnapshot, error) {
 	snap.Capabilities.Subscriptions, snap.Capabilities.Vault = false, false
-	refunds, err := f.listRaw(ctx, "/v1/refunds", FetchParams{Since: params.Since, Until: params.Until}, nil)
+	refunds, err := f.listRaw(ctx, "/v1/refunds", reconcile.FetchParams{Since: params.Since, Until: params.Until}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("stripe refunds: %w", err)
 	}
 	for _, obj := range refunds {
 		snap.Transactions = append(snap.Transactions, normalizeStripeRefund(obj))
 	}
-	cases, err := f.listRaw(ctx, "/v1/disputes", FetchParams{Since: params.Since, Until: params.Until}, nil)
+	cases, err := f.listRaw(ctx, "/v1/disputes", reconcile.FetchParams{Since: params.Since, Until: params.Until}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("stripe disputes: %w", err)
 	}
@@ -171,7 +172,7 @@ func (f *StripeFetcher) fetchReversals(ctx context.Context, params FetchParams, 
 	}
 	read := map[string]bool{}
 	for _, t := range snap.Transactions {
-		charge := decodeBreadcrumbs(t.Raw).Charge
+		charge := reconcile.DecodeBreadcrumbs(t.Raw).Charge
 		if charge == "" || read[charge] {
 			continue
 		}
@@ -185,14 +186,14 @@ func (f *StripeFetcher) fetchReversals(ctx context.Context, params FetchParams, 
 	return snap, nil
 }
 
-func (f *StripeFetcher) client() *http.Client {
+func (f *Fetcher) client() *http.Client {
 	if f.HTTPClient != nil {
 		return f.HTTPClient
 	}
 	return stripeapi.ReadOnlyClient(30 * time.Second)
 }
 
-func (f *StripeFetcher) pageLimit() int {
+func (f *Fetcher) pageLimit() int {
 	if f.PageLimit > 0 && f.PageLimit <= 100 {
 		return f.PageLimit
 	}
@@ -219,7 +220,7 @@ func stripeID(obj json.RawMessage) string {
 // listRaw cursor-paginates a Stripe list endpoint, applying created[gte/lte]
 // from Since/Until and a customer filter when set. extra adds endpoint-
 // specific query params.
-func (f *StripeFetcher) listRaw(ctx context.Context, path string, params FetchParams, extra url.Values) ([]json.RawMessage, error) {
+func (f *Fetcher) listRaw(ctx context.Context, path string, params reconcile.FetchParams, extra url.Values) ([]json.RawMessage, error) {
 	var (
 		all           []json.RawMessage
 		startingAfter string
@@ -268,7 +269,7 @@ func (f *StripeFetcher) listRaw(ctx context.Context, path string, params FetchPa
 // listSubscriptions pages /v1/subscriptions?status=all with the price, default
 // payment method and latest invoice expanded; a SubscriptionID filter is a
 // single GET. The roster is point-in-time state, so it takes no created window.
-func (f *StripeFetcher) listSubscriptions(ctx context.Context, params FetchParams) ([]json.RawMessage, error) {
+func (f *Fetcher) listSubscriptions(ctx context.Context, params reconcile.FetchParams) ([]json.RawMessage, error) {
 	if params.SubscriptionID != "" {
 		body, err := f.get(ctx, "/v1/subscriptions/"+url.PathEscape(params.SubscriptionID)+"?expand[]=default_payment_method&expand[]=latest_invoice")
 		if err != nil {
@@ -282,10 +283,10 @@ func (f *StripeFetcher) listSubscriptions(ctx context.Context, params FetchParam
 	extra.Add("expand[]", "data.default_payment_method")
 	extra.Add("expand[]", "data.latest_invoice")
 	// No created window for the roster: pass only the customer filter.
-	return f.listRaw(ctx, "/v1/subscriptions", FetchParams{CustomerID: params.CustomerID}, extra)
+	return f.listRaw(ctx, "/v1/subscriptions", reconcile.FetchParams{CustomerID: params.CustomerID}, extra)
 }
 
-func (f *StripeFetcher) get(ctx context.Context, pathAndQuery string) ([]byte, error) {
+func (f *Fetcher) get(ctx context.Context, pathAndQuery string) ([]byte, error) {
 	body, _, err := f.getStatus(ctx, pathAndQuery)
 	return body, err
 }
@@ -293,9 +294,9 @@ func (f *StripeFetcher) get(ctx context.Context, pathAndQuery string) ([]byte, e
 // StripeGet reads one object by its path (/v1/prices/price_…); found is
 // false only when Stripe answers that the object is missing (404
 // resource_missing). Any other 404 is an error, not evidence of deletion.
-func (f *StripeFetcher) StripeGet(ctx context.Context, path string) (json.RawMessage, bool, error) {
+func (f *Fetcher) StripeGet(ctx context.Context, path string) (json.RawMessage, bool, error) {
 	body, _, err := f.getStatus(ctx, path)
-	var apiErr *StripeAPIError
+	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.Code == "resource_missing" {
 		return nil, false, nil
 	}
@@ -305,7 +306,7 @@ func (f *StripeFetcher) StripeGet(ctx context.Context, path string) (json.RawMes
 	return body, true, nil
 }
 
-func (f *StripeFetcher) getStatus(ctx context.Context, pathAndQuery string) ([]byte, int, error) {
+func (f *Fetcher) getStatus(ctx context.Context, pathAndQuery string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+pathAndQuery, nil)
 	if err != nil {
 		return nil, 0, err
@@ -329,18 +330,18 @@ func (f *StripeFetcher) getStatus(ctx context.Context, pathAndQuery string) ([]b
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(body, &envelope)
-		return nil, resp.StatusCode, &StripeAPIError{Status: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message}
+		return nil, resp.StatusCode, &APIError{Status: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message}
 	}
 	return body, resp.StatusCode, nil
 }
 
-// StripeAPIError is a Stripe refusal: its status and error code.
-type StripeAPIError struct {
+// APIError is a Stripe refusal: its status and error code.
+type APIError struct {
 	Status        int
 	Code, Message string
 }
 
-func (e *StripeAPIError) Error() string {
+func (e *APIError) Error() string {
 	if e.Message != "" {
 		return fmt.Sprintf("stripe API error (%d): %s", e.Status, e.Message)
 	}
@@ -348,7 +349,7 @@ func (e *StripeAPIError) Error() string {
 }
 
 // Is makes a busy or failing Stripe (429, 5xx) transient.ErrUnavailable.
-func (e *StripeAPIError) Is(target error) bool {
+func (e *APIError) Is(target error) bool {
 	return target == transient.ErrUnavailable && transient.Status(e.Status)
 }
 
@@ -391,43 +392,6 @@ type stripePaymentMethodJSON struct {
 	} `json:"card"`
 }
 
-// stripeRemoteStatus maps a Stripe-owned subscription's status. Stripe runs
-// the retries of the subscriptions it owns, so its word is final: unpaid
-// grants nothing, and past_due is live only while Stripe will still retry the
-// open invoice. A paused subscription is not ended (a payment method resumes
-// it): neither live nor terminal, so nothing is decided from it (Paused).
-func stripeRemoteStatus(status string, retryExhausted bool) SubscriptionStatus {
-	switch status {
-	case "active", "trialing":
-		return SubscriptionStatusActive
-	case "canceled":
-		return SubscriptionStatusCanceled
-	case "incomplete_expired", "unpaid":
-		return SubscriptionStatusExpired
-	case "past_due":
-		if retryExhausted {
-			return SubscriptionStatusExpired
-		}
-		return SubscriptionStatusPastDue
-	default: // incomplete, anything new
-		return SubscriptionStatusUnknown
-	}
-}
-
-// stripeCancelKind is why Stripe says a subscription ended, in OpenRails'
-// cancel vocabulary; "" when it does not say.
-func stripeCancelKind(reason string) string {
-	switch reason {
-	case "cancellation_requested":
-		return string(models.CancelTypeUser)
-	case "payment_failed":
-		return string(models.CancelTypeExpired)
-	case "payment_disputed":
-		return string(models.CancelTypeChargeback)
-	}
-	return ""
-}
-
 // stripeInvoiceRetryExhausted reports an expanded latest invoice that is open
 // with no further payment attempt scheduled: Stripe has stopped retrying. An
 // unexpanded (string) invoice proves nothing.
@@ -443,13 +407,13 @@ func stripeInvoiceRetryExhausted(raw json.RawMessage) bool {
 	return inv.Status == "open" && inv.NextPaymentAttempt == 0
 }
 
-func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *RemotePaymentMethod) {
+func normalizeStripeSubscription(obj json.RawMessage) (reconcile.RemoteSubscription, *reconcile.RemotePaymentMethod) {
 	var s stripeSubscriptionJSON
 	_ = json.Unmarshal(obj, &s)
 
-	sub := RemoteSubscription{
+	sub := reconcile.RemoteSubscription{
 		RailSubscriptionID: s.ID,
-		Status:             stripeRemoteStatus(s.Status, stripeInvoiceRetryExhausted(s.LatestInvoice)),
+		Status:             reconcile.StripeRemoteStatus(s.Status, stripeInvoiceRetryExhausted(s.LatestInvoice)),
 		RawStatus:          s.Status,
 		Paused:             s.Status == "paused",
 		CustomerID:         s.Customer,
@@ -471,7 +435,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 			at := time.Unix(s.CanceledAt, 0).UTC()
 			sub.CanceledAt = &at
 		}
-		sub.CancelKind = stripeCancelKind(s.CancellationDetails.Reason)
+		sub.CancelKind = reconcile.StripeCancelKind(s.CancellationDetails.Reason)
 	}
 	periodStart, periodEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
 	sub.Items = len(s.Items.Data)
@@ -498,11 +462,11 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 		sub.NextBillingAt = &t
 	}
 
-	var vault *RemotePaymentMethod
+	var vault *reconcile.RemotePaymentMethod
 	if len(s.DefaultPaymentMethod) > 0 && string(s.DefaultPaymentMethod) != "null" {
 		var pm stripePaymentMethodJSON
 		if err := json.Unmarshal(s.DefaultPaymentMethod, &pm); err == nil && pm.ID != "" {
-			entry := RemotePaymentMethod{
+			entry := reconcile.RemotePaymentMethod{
 				RailCustomerRef: s.Customer,
 				CardLast4:       pm.Card.Last4,
 				Raw:             s.DefaultPaymentMethod,
@@ -516,7 +480,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 	return sub, vault
 }
 
-func normalizeStripeCharge(obj json.RawMessage) RemoteTransaction {
+func normalizeStripeCharge(obj json.RawMessage) reconcile.RemoteTransaction {
 	var c struct {
 		ID             string            `json:"id"`
 		Amount         int64             `json:"amount"`
@@ -531,9 +495,9 @@ func normalizeStripeCharge(obj json.RawMessage) RemoteTransaction {
 	}
 	_ = json.Unmarshal(obj, &c)
 
-	txn := RemoteTransaction{
+	txn := reconcile.RemoteTransaction{
 		TransactionID: c.ID,
-		Type:          TransactionTypeSale,
+		Type:          reconcile.TransactionTypeSale,
 		Success:       c.Status == "succeeded",
 		AmountCents:   c.Amount,
 		Currency:      strings.ToUpper(c.Currency),
@@ -544,16 +508,16 @@ func normalizeStripeCharge(obj json.RawMessage) RemoteTransaction {
 		txn.OccurredAt = time.Unix(c.Created, 0).UTC()
 	}
 	if c.Status == "failed" {
-		txn.Type = TransactionTypeDecline
+		txn.Type = reconcile.TransactionTypeDecline
 		txn.DeclineReason = strings.TrimSpace(strings.TrimSpace(c.FailureCode + " " + c.FailureMessage))
 		txn.DeclineCode = strings.TrimSpace(c.FailureCode)
 	} else if c.Status == "succeeded" && !c.Captured {
-		txn.Type = TransactionTypeAuth
+		txn.Type = reconcile.TransactionTypeAuth
 	}
 	return txn
 }
 
-func normalizeStripeRefund(obj json.RawMessage) RemoteTransaction {
+func normalizeStripeRefund(obj json.RawMessage) reconcile.RemoteTransaction {
 	var r struct {
 		ID       string            `json:"id"`
 		Amount   int64             `json:"amount"`
@@ -564,9 +528,9 @@ func normalizeStripeRefund(obj json.RawMessage) RemoteTransaction {
 	}
 	_ = json.Unmarshal(obj, &r)
 
-	txn := RemoteTransaction{
+	txn := reconcile.RemoteTransaction{
 		TransactionID: r.ID,
-		Type:          TransactionTypeRefund,
+		Type:          reconcile.TransactionTypeRefund,
 		Success:       r.Status == "succeeded",
 		AmountCents:   r.Amount,
 		Currency:      strings.ToUpper(r.Currency),
@@ -579,15 +543,15 @@ func normalizeStripeRefund(obj json.RawMessage) RemoteTransaction {
 	return txn
 }
 
-// StripeChargeback is a Stripe dispute's chargeback transaction; false for an
+// Chargeback is a Stripe dispute's chargeback transaction; false for an
 // inquiry or a prevented dispute, which moved no money back.
-func StripeChargeback(obj json.RawMessage) (RemoteTransaction, bool) {
+func Chargeback(obj json.RawMessage) (reconcile.RemoteTransaction, bool) {
 	return normalizeStripeDispute(obj)
 }
 
 // normalizeStripeDispute is a chargeback's transaction; an inquiry or a
 // prevented dispute moved no money back and is not one (false).
-func normalizeStripeDispute(obj json.RawMessage) (RemoteTransaction, bool) {
+func normalizeStripeDispute(obj json.RawMessage) (reconcile.RemoteTransaction, bool) {
 	var d struct {
 		ID                   string `json:"id"`
 		Amount               int64  `json:"amount"`
@@ -602,12 +566,12 @@ func normalizeStripeDispute(obj json.RawMessage) (RemoteTransaction, bool) {
 	}
 	_ = json.Unmarshal(obj, &d)
 	if disputerules.StripeKind(d.Status, d.PaymentMethodDetails.Card.CaseType) != billing.DisputeChargeback {
-		return RemoteTransaction{}, false
+		return reconcile.RemoteTransaction{}, false
 	}
 
-	txn := RemoteTransaction{
+	txn := reconcile.RemoteTransaction{
 		TransactionID: d.ID,
-		Type:          TransactionTypeChargeback,
+		Type:          reconcile.TransactionTypeChargeback,
 		// A dispute exists => the chargeback event happened, whatever its
 		// current lifecycle status; the status is preserved in Raw.
 		Success:     true,
@@ -623,12 +587,12 @@ func normalizeStripeDispute(obj json.RawMessage) (RemoteTransaction, bool) {
 
 // StripeRoster reads the account's subscriptions in every status, each
 // normalized beside its raw object.
-func (f *StripeFetcher) StripeRoster(ctx context.Context) ([]RemoteSubscription, []json.RawMessage, error) {
-	raws, err := f.listSubscriptions(ctx, FetchParams{})
+func (f *Fetcher) StripeRoster(ctx context.Context) ([]reconcile.RemoteSubscription, []json.RawMessage, error) {
+	raws, err := f.listSubscriptions(ctx, reconcile.FetchParams{})
 	if err != nil {
 		return nil, nil, err
 	}
-	subs := make([]RemoteSubscription, 0, len(raws))
+	subs := make([]reconcile.RemoteSubscription, 0, len(raws))
 	for _, raw := range raws {
 		sub, _ := normalizeStripeSubscription(raw)
 		subs = append(subs, sub)
@@ -638,13 +602,13 @@ func (f *StripeFetcher) StripeRoster(ctx context.Context) ([]RemoteSubscription,
 
 // StripeList pages one Stripe list endpoint: objects created in [since,
 // until] (zero bounds read everything), for one customer when set.
-func (f *StripeFetcher) StripeList(ctx context.Context, path string, since, until time.Time, customer string, extra url.Values) ([]json.RawMessage, error) {
-	return f.listRaw(ctx, path, FetchParams{Since: since, Until: until, CustomerID: customer}, extra)
+func (f *Fetcher) StripeList(ctx context.Context, path string, since, until time.Time, customer string, extra url.Values) ([]json.RawMessage, error) {
+	return f.listRaw(ctx, path, reconcile.FetchParams{Since: since, Until: until, CustomerID: customer}, extra)
 }
 
-// StripeCharges normalizes charges and refunds as the pull reads them.
-func StripeCharges(charges, refunds []json.RawMessage) []RemoteTransaction {
-	out := make([]RemoteTransaction, 0, len(charges)+len(refunds))
+// Charges normalizes charges and refunds as the pull reads them.
+func Charges(charges, refunds []json.RawMessage) []reconcile.RemoteTransaction {
+	out := make([]reconcile.RemoteTransaction, 0, len(charges)+len(refunds))
 	for _, c := range charges {
 		out = append(out, normalizeStripeCharge(c))
 	}
@@ -655,6 +619,30 @@ func StripeCharges(charges, refunds []json.RawMessage) []RemoteTransaction {
 }
 
 // Bills is the fetcher's invoice reader.
-func (f *StripeFetcher) Bills() *subscriptions.HTTPStripeLivenessProber {
+func (f *Fetcher) Bills() *subscriptions.HTTPStripeLivenessProber {
 	return &subscriptions.HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
+}
+
+// OperationOf reads the metadata of a Stripe charge's PaymentIntent, which
+// every PaymentIntent OpenRails creates carries.
+func (f *Fetcher) OperationOf(ctx context.Context, t *reconcile.RemoteTransaction) (uuid.UUID, error) {
+	pi := reconcile.DecodeBreadcrumbs(t.Raw).PaymentIntent
+	if pi == "" {
+		return uuid.Nil, nil
+	}
+	body, err := f.get(ctx, "/v1/payment_intents/"+url.PathEscape(pi))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var intent struct {
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &intent); err != nil {
+		return uuid.Nil, err
+	}
+	id, err := uuid.Parse(strings.TrimSpace(intent.Metadata[subscriptions.StripeOperationMetadata]))
+	if err != nil {
+		return uuid.Nil, nil
+	}
+	return id, nil
 }

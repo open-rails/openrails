@@ -42,7 +42,7 @@ import (
 // (usage_periods) are the record: pending usage is their price less what
 // postings took, and a posting takes the total less that. A failed item is
 // not priced either: what its grace leaves is charged at once, with its own
-// balance transactions.
+// wallet transactions.
 //
 // Intake is two steps per sync in the caller's transaction, gathered in its
 // UsageSettlement: PrepareUsageTx validates, stamps and locates, writing

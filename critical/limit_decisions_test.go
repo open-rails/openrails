@@ -214,7 +214,7 @@ func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
 	t.Helper()
-	_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
 	require.NoError(t, err)
 }
 
@@ -484,7 +484,7 @@ func TestLimitDecisions(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 300_000_000)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 			CustomerID: customer, Currency: "EUR", Amount: 300_000_000, Source: "critical", SourceID: "funded-eur",
 		}})
 		require.NoError(t, err)

@@ -152,7 +152,7 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 	return svc.Calendar(), ended, access, true, nil
 }
 
-// creditLine reports a line that buys credit: its money is its credit lot's.
+// creditLine reports a line that buys credit: its money is its wallet grant's.
 func creditLine(ctx context.Context, q *gen.Queries, line gen.BillingInvoiceLine) (bool, error) {
 	if granted(line.CreditGrant) {
 		return true, nil

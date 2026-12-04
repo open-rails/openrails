@@ -108,7 +108,7 @@ type ProductListParams struct {
 // AccessDurationHours of access (null: no scheduled expiry). BillingIntervalHours
 // or BillingIntervalMonths separately sets its cadence (both null: one-time).
 // On an own calendar price, absent access duration follows each billing period.
-// A credit-only product delivers a credit lot instead of product ownership. A
+// A credit-only product delivers a wallet grant instead of product ownership. A
 // price's terms never change; Key names its current version, and selling on
 // other terms means a new price under the same key.
 //

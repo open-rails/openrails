@@ -36,12 +36,12 @@ type UsageCollectibility func(ctx context.Context, q *gen.Queries, merchantID, c
 // customer as prepaid.
 var errNoUsageCollectibility = errors.New("ledger: this service was built without usage collectibility and cannot judge it")
 
-// creditLots binds the merchant's balances to the query handle on the
-// service clock, its spends drawing the lots a posting's instant allows.
-func (s *Service) creditLots(q *gen.Queries, tenantID uuid.UUID) *Book {
-	lots := NewBook(q, tenantID, s.now)
-	lots.DrawLiveAt(s.lotsLiveAt())
-	return lots
+// walletGrants binds the merchant's balances to the query handle on the
+// service clock, its spends drawing the grants a posting's instant allows.
+func (s *Service) walletGrants(q *gen.Queries, tenantID uuid.UUID) *Book {
+	grants := NewBook(q, tenantID, s.now)
+	grants.DrawLiveAt(s.grantsLiveAt())
+	return grants
 }
 
 // balances binds the merchant's balances to the query handle on the service
@@ -188,7 +188,7 @@ func (c AdmissionCapacity) CreditLine() int64 {
 // Standing is what the customer may spend before its pending usage: the
 // balance and credit line less what it owes (prepaid; the credit line has
 // it already) and its running charges' accrual. It is PostgreSQL's alone and
-// moves only with a posting, payment, grant or lot; admission takes pending
+// moves only with a posting, payment, grant or grant; admission takes pending
 // usage off it.
 func (c AdmissionCapacity) Standing() int64 {
 	s := satAdd(satSub(c.Balance, c.Accrued), c.CreditLine())
@@ -209,10 +209,10 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued 
 	}
 }
 
-// ListBalanceTransactions lists a customer's balance transactions in one currency,
+// ListWalletTransactions lists a customer's wallet transactions in one currency,
 // newest first.
-func (s *Service) ListBalanceTransactions(ctx context.Context, customer billing.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
-	var page billing.ListPage[billing.BalanceTransaction]
+func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.WalletTransactionListParams) (billing.ListPage[billing.WalletTransaction], error) {
+	var page billing.ListPage[billing.WalletTransaction]
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("ledger service not initialized")
 	}
@@ -221,12 +221,12 @@ func (s *Service) ListBalanceTransactions(ctx context.Context, customer billing.
 		if err != nil {
 			return page, err
 		}
-		rows, err := s.db.Gen(ctx).ListBalanceTransactionsByIDs(ctx, gen.ListBalanceTransactionsByIDsParams{MerchantID: tid.UUID(), CustomerID: customer.UUID(), Ids: uuidutil.Of(params.IDs)})
+		rows, err := s.db.Gen(ctx).ListWalletTransactionsByIDs(ctx, gen.ListWalletTransactionsByIDsParams{MerchantID: tid.UUID(), CustomerID: customer.UUID(), Ids: uuidutil.Of(params.IDs)})
 		if err != nil {
 			return page, err
 		}
 		for _, r := range rows {
-			page.Items = append(page.Items, balanceTransactionFrom(r))
+			page.Items = append(page.Items, walletTransactionFrom(r))
 		}
 		return page, nil
 	}
@@ -246,18 +246,18 @@ func (s *Service) ListBalanceTransactions(ctx context.Context, customer billing.
 	if err != nil {
 		return page, err
 	}
-	rows, err := s.db.Gen(ctx).ListBalanceTransactionsByCustomer(ctx, gen.ListBalanceTransactionsByCustomerParams{
+	rows, err := s.db.Gen(ctx).ListWalletTransactionsByCustomer(ctx, gen.ListWalletTransactionsByCustomerParams{
 		MerchantID: tid.UUID(), CustomerID: customer.UUID(), Currency: cur,
 		AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
 	})
 	if err != nil {
 		return page, err
 	}
-	items := make([]billing.BalanceTransaction, 0, len(rows))
+	items := make([]billing.WalletTransaction, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, balanceTransactionFrom(r))
+		items = append(items, walletTransactionFrom(r))
 	}
-	return pagination.Cut(items, limit, func(t billing.BalanceTransaction) any {
+	return pagination.Cut(items, limit, func(t billing.WalletTransaction) any {
 		return pagination.TimeID{At: t.CreatedAt, ID: t.ID.UUID()}
 	}), nil
 }
@@ -290,7 +290,7 @@ type DepositParams struct {
 	ExpiresAt   *time.Time // nil is permanent; expiry is an immutable operation term
 	Description *string
 	// Funding is where the units came from; zero is a grant, and a replay
-	// that leaves it zero matches whatever the lot recorded. A purchase here
+	// that leaves it zero matches whatever the grant recorded. A purchase here
 	// is change from a charge, paid at face.
 	Funding FundingSource
 	// RepayOwed applies the new credit to outstanding owed first.
@@ -420,9 +420,9 @@ func ensureCustomer(ctx context.Context, q *gen.Queries, tenantID, tsid uuid.UUI
 	return db.EnsureCustomerRowQ(ctx, q, tenantID, tsid)
 }
 
-// DepositTx records a money-in as a credit lot with its deposit inside the
+// DepositTx records a money-in as a wallet grant with its deposit inside the
 // caller's transaction. Idempotent on (merchant, customer, source_id) via the
-// lot lookup. Runs under the customers-row lock so deposits serialize per
+// grant lookup. Runs under the customers-row lock so deposits serialize per
 // customer.
 func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams) (*models.MoneyTransaction, error) {
 	q := d.Gen(ctx)
@@ -449,10 +449,10 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 	if err != nil {
 		return nil, err
 	}
-	// Idempotency: (merchant, customer, source_id) is the deposit key. A credit grant
+	// Idempotency: (merchant, customer, source_id) is the deposit key. A wallet grant
 	// already carrying this source_id means the deposit happened — return it.
 	if params.SourceID != nil && strings.TrimSpace(*params.SourceID) != "" {
-		existing, gerr := q.GetCreditGrantBySourceID(ctx, gen.GetCreditGrantBySourceIDParams{
+		existing, gerr := q.GetWalletGrantBySourceID(ctx, gen.GetWalletGrantBySourceIDParams{
 			MerchantID: tenantID, CustomerID: customerID, SourceID: *params.SourceID,
 		})
 		if gerr == nil {
@@ -478,7 +478,7 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
 					Field: "funding_source", Committed: existing.FundingSource, Retried: string(params.Funding)}
 			}
-			replayed := creditGrantTxn(existing)
+			replayed := walletGrantTxn(existing)
 			replayed.Replayed = true
 			return replayed, nil
 		}
@@ -510,7 +510,7 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 	if funding.Paid() {
 		issue.PaidAmount, issue.PaidCurrency = &params.Amount, &cur
 	}
-	lot, err := s.creditLots(q, tenantID).Issue(ctx, issue)
+	grant, err := s.walletGrants(q, tenantID).Issue(ctx, issue)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "22003" {
@@ -519,11 +519,11 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 		return nil, err
 	}
 	if params.RepayOwed {
-		if _, err := RepayOwed(ctx, d, tenantID, lot, params.Amount, now); err != nil {
+		if _, err := RepayOwed(ctx, d, tenantID, grant, params.Amount, now); err != nil {
 			return nil, err
 		}
 	}
-	return creditGrantTxn(lot), nil
+	return walletGrantTxn(grant), nil
 }
 
 func (p DepositParams) expiryAt(start time.Time) (*time.Time, error) {
@@ -549,30 +549,30 @@ func sameDepositExpiry(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// creditGrantTxn is the public MoneyTransaction of a deposit: its lot.
-func creditGrantTxn(lot gen.BillingCreditLot) *models.MoneyTransaction {
+// walletGrantTxn is the public MoneyTransaction of a deposit: its grant.
+func walletGrantTxn(grant gen.BillingWalletGrant) *models.MoneyTransaction {
 	return &models.MoneyTransaction{
-		ID:              lot.ID,
-		MerchantID:      lot.MerchantID,
-		CustomerID:      lot.CustomerID,
-		Currency:        lot.Unit,
-		Invoker:         lot.Invoker,
-		Amount:          lot.Units,
+		ID:              grant.ID,
+		MerchantID:      grant.MerchantID,
+		CustomerID:      grant.CustomerID,
+		Currency:        grant.Unit,
+		Invoker:         grant.Invoker,
+		Amount:          grant.Units,
 		TransactionType: "deposit",
 		Status:          "posted",
-		Source:          lot.Source,
-		SourceID:        lot.SourceID,
-		ExpiresAt:       lot.ExpiresAt,
-		Description:     lot.Description,
-		CreatedAt:       lot.CreatedAt,
-		UpdatedAt:       lot.CreatedAt,
+		Source:          grant.Source,
+		SourceID:        grant.SourceID,
+		ExpiresAt:       grant.ExpiresAt,
+		Description:     grant.Description,
+		CreatedAt:       grant.CreatedAt,
+		UpdatedAt:       grant.CreatedAt,
 	}
 }
 
 // withdrawBalanceAndBlocks debits amount from the customer's prepaid balance by
-// spending credit lots FIFO (soonest-expiring first), one credit_spend transfer
-// per lot at the caller's coordinate. The available/credit-line gate is the
-// caller's job; this fails only if the lots cannot cover amount. Returns the
+// spending wallet grants FIFO (soonest-expiring first), one credit_spend transfer
+// per grant at the caller's coordinate. The available/credit-line gate is the
+// caller's job; this fails only if the grants cannot cover amount. Returns the
 // derived balance after the debit.
 func (s *Service) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string, key IdempotencyKey, amount int64) (newBalance int64, applied bool, err error) {
 	cur := normalizeCurrency(currency)
@@ -594,7 +594,7 @@ func (s *Service) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, 
 	if s.posting != nil && s.posting.invoice != uuid.Nil {
 		into = &SpendLine{Invoice: s.posting.invoice}
 	}
-	applied, err = s.creditLots(q, tenantID).SpendInto(ctx, customerID, cur, amount, invokerID, "", key.Coord(), into)
+	applied, err = s.walletGrants(q, tenantID).SpendInto(ctx, customerID, cur, amount, invokerID, "", key.Coord(), into)
 	if err != nil {
 		if errors.Is(err, ErrInsufficientCredits) {
 			return 0, false, ErrInsufficientCredits

@@ -462,7 +462,7 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 }
 
 const getPaymentOwedPayment = `-- name: GetPaymentOwedPayment :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid AND type = 'owed_payment'
 ORDER BY created_at, id
 LIMIT 1
@@ -474,16 +474,16 @@ type GetPaymentOwedPaymentParams struct {
 }
 
 // The owed_payment transaction a usage invoice payment settled.
-func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedPaymentParams) (BillingBalanceTransaction, error) {
+func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedPaymentParams) (BillingWalletTransaction, error) {
 	row := q.db.QueryRow(ctx, getPaymentOwedPayment, arg.MerchantID, arg.PaymentID)
-	var i BillingBalanceTransaction
+	var i BillingWalletTransaction
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
 		&i.Currency,
 		&i.Type,
-		&i.LotID,
+		&i.GrantID,
 		&i.Amount,
 		&i.Owed,
 		&i.InvoiceID,
@@ -959,7 +959,7 @@ SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_
         AND l.operation = 'invoice_payment' AND l.type = 'owed_payment', false)::boolean AS owed_matches
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
-LEFT JOIN billing.balance_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
+LEFT JOIN billing.wallet_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
 WHERE i.merchant_id = $1::uuid AND i.intent_type = 'invoice_collection'
   AND ($2::uuid IS NULL OR i.id > $2::uuid)
 ORDER BY i.id
@@ -1854,7 +1854,7 @@ SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
     AND l.currency = p.currency AND l.currency = $1::text
     AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
     AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions x
+FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions x
     WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
 WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `

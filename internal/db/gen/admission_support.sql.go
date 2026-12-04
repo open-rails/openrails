@@ -16,7 +16,7 @@ const listMerchantUnitsInUse = `-- name: ListMerchantUnitsInUse :many
 SELECT DISTINCT u.code::text AS code
 FROM (
     SELECT b.currency AS code FROM billing.money_accounts b WHERE b.merchant_id = $1::uuid
-    UNION ALL SELECT l.unit FROM billing.credit_lots l WHERE l.merchant_id = $1::uuid
+    UNION ALL SELECT l.unit FROM billing.wallet_grants l WHERE l.merchant_id = $1::uuid
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = $1::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.credit_grant IS NOT NULL
 ) u
@@ -31,7 +31,7 @@ type ListMerchantUnitsInUseParams struct {
 
 // Admission-plane support: hierarchical budget-scope policies. Budget
 // accounting lives in the Redis spendgate.
-// The merchant's own units something counts: a balance or a lot, a price, a
+// The merchant's own units something counts: a balance or a grant, a price, a
 // product's credit or a rate card. Every code outside the registry is a
 // unit. A settings change may not remove or rescale one.
 func (q *Queries) ListMerchantUnitsInUse(ctx context.Context, arg ListMerchantUnitsInUseParams) ([]string, error) {

@@ -22,7 +22,7 @@ const (
 	creditExpiryBatch = 200
 )
 
-// CreditExpiryWorker scans elapsed lot deadlines with unspent credit. A
+// CreditExpiryWorker scans elapsed grant deadlines with unspent credit. A
 // failed balance stays due while the pass continues to other balances.
 type CreditExpiryWorker struct {
 	DB     *db.DB
@@ -59,7 +59,7 @@ func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 			seen[key] = true
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "credit expiry", func(ctx context.Context) error {
 				return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return w.Ledger.ExpireCreditLotsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
+					return w.Ledger.ExpireWalletGrantsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
 				})
 			})
 			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Unit), err)

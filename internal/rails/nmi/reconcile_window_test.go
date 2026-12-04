@@ -1,4 +1,4 @@
-package reconcile_test
+package nmi_test
 
 import (
 	"log/slog"
@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -32,7 +33,7 @@ func TestNMIWindowReadsAVoidByItsOwnDate(t *testing.T) {
 	client.UseTransport(gateway.Transport())
 	read := func(since, until time.Time) []reconcile.RemoteTransaction {
 		t.Helper()
-		snap, err := reconcile.NewNMIFetcher(client).Fetch(t.Context(), reconcile.FetchParams{Since: since, Until: until, ObservedAt: now})
+		snap, err := nmirail.NewFetcher(client).Fetch(t.Context(), reconcile.FetchParams{Since: since, Until: until, ObservedAt: now})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +81,7 @@ func TestNMIPagesReadAShiftedTransactionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.UseTransport(gateway.Transport())
-	txns, err := reconcile.NMIChangedTransactions(t.Context(), client, at.Add(-time.Hour), time.Time{}, time.Time{})
+	txns, err := nmirail.ChangedTransactions(t.Context(), client, at.Add(-time.Hour), time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestNMIPagesSkipNothingWhenATransactionLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.UseTransport(gateway.Transport())
-	txns, err := reconcile.NMIChangedTransactions(t.Context(), client, at.Add(-time.Minute), at.Add(time.Minute), time.Time{})
+	txns, err := nmirail.ChangedTransactions(t.Context(), client, at.Add(-time.Minute), at.Add(time.Minute), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestNMIPagesSkipNothingWhenAPageOfTransactionsLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.UseTransport(gateway.Transport())
-	txns, err := reconcile.NMIChangedTransactions(t.Context(), client, at.Add(-time.Minute), at.Add(time.Minute), time.Time{})
+	txns, err := nmirail.ChangedTransactions(t.Context(), client, at.Add(-time.Minute), at.Add(time.Minute), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestNMIOpenReadSkipsNothingWhateverTheOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.UseTransport(gateway.Transport())
-	txns, err := reconcile.NMIChangedTransactions(t.Context(), client, at.Add(-time.Minute), time.Time{}, now)
+	txns, err := nmirail.ChangedTransactions(t.Context(), client, at.Add(-time.Minute), time.Time{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

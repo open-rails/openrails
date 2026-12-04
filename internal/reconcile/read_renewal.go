@@ -18,6 +18,12 @@ import (
 // period (ApplyDecision). An earlier charge renews nothing, and a
 // subscription OpenRails collects renews by its own collection. txns are as
 // backfillSubscriptionPayments left them, each with its bill.
+// RenewFromRecordedCharges renews a live provider-run subscription from its
+// recorded renewal charges.
+func RenewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
+	return renewFromRecordedCharges(ctx, d, lc, id, txns, now)
+}
+
 func renewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, id)
 	if err != nil {

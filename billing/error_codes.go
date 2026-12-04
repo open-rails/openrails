@@ -247,7 +247,7 @@ const (
 
 // Credit and customer codes.
 const (
-	CodeCreditGrantNotFound            ErrorCode = "credit_grant_not_found"
+	CodeWalletGrantNotFound            ErrorCode = "wallet_grant_not_found"
 	CodeCurrencyUnsupported            ErrorCode = "currency_unsupported"
 	CodeMerchantUnitUnsupported        ErrorCode = "merchant_unit_unsupported"
 	CodeRunningChargeNotFound          ErrorCode = "running_charge_not_found"
@@ -474,7 +474,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeDefaultPaymentMethodInvalid, 400, invalid, "The card cannot be the customer's default."},
 
 	// Credits and admission.
-	{CodeCreditGrantNotFound, 404, invalid, "The credit grant does not exist."},
+	{CodeWalletGrantNotFound, 404, invalid, "The wallet grant does not exist."},
 	{CodeCurrencyUnsupported, 400, invalid, "The currency is not in OpenRails' registry."},
 	{CodeMerchantUnitUnsupported, 400, invalid, "The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry."},
 	{CodeRunningChargeNotFound, 404, invalid, "No running charge was started under this reference."},

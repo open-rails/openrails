@@ -100,7 +100,7 @@ func (e *IdempotencyConflict) Error() string {
 func (e *IdempotencyConflict) Unwrap() error { return ErrIdempotencyKeyReused }
 
 // committedAt reports the total already posted at this key and how many
-// movements carry it. A spend fans out one spend per lot drawn plus at most
+// movements carry it. A spend fans out one spend per grant drawn plus at most
 // one owed_accrual, so only the sum is the operation's amount.
 func (k IdempotencyKey) committedAt(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) (total int64, legs int64, err error) {
 	row, err := q.SumSpendAtKey(ctx, gen.SumSpendAtKeyParams{

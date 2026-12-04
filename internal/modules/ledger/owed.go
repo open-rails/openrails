@@ -15,23 +15,23 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 )
 
-// RepayOwed applies min(owed, funded) of a just-funded credit lot to what the
+// RepayOwed applies min(owed, funded) of a just-funded wallet grant to what the
 // customer owes, in the caller's transaction and under its customer lock:
-// one owed_repayment on the lot per invoice it pays, at the funding's key, so
-// the lot's own once-only deposit makes the repayment once-only too. It
+// one owed_repayment on the grant per invoice it pays, at the funding's key, so
+// the grant's own once-only deposit makes the repayment once-only too. It
 // returns the amount repaid.
-func RepayOwed(ctx context.Context, d *db.DB, merchantID uuid.UUID, lot gen.BillingCreditLot, funded int64, now time.Time) (int64, error) {
+func RepayOwed(ctx context.Context, d *db.DB, merchantID uuid.UUID, grant gen.BillingWalletGrant, funded int64, now time.Time) (int64, error) {
 	q := d.Gen(ctx)
-	currency, customer := lot.Unit, lot.CustomerID
+	currency, customer := grant.Unit, grant.CustomerID
 	book := NewBook(q, merchantID, func() time.Time { return now })
-	// The key the lot's deposit posts at.
-	coord := Coord{Operation: OpDeposit, Source: "grant", SourceID: lot.ID.String()}
+	// The key the grant's deposit posts at.
+	coord := Coord{Operation: OpDeposit, Source: "grant", SourceID: grant.ID.String()}
 	return settle(ctx, d, merchantID, customer, currency, funded, nil, now, func(amount int64, invoice *uuid.UUID) error {
 		legCoord := coord
 		if invoice != nil {
-			legCoord.SourceID = lot.ID.String() + ":" + invoice.String()
+			legCoord.SourceID = grant.ID.String() + ":" + invoice.String()
 		}
-		_, err := book.Repay(ctx, customer, currency, amount, legCoord, lot.ID, invoice)
+		_, err := book.Repay(ctx, customer, currency, amount, legCoord, grant.ID, invoice)
 		return err
 	})
 }

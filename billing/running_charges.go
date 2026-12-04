@@ -13,7 +13,7 @@ import (
 // instant. What it has accrued is taken off the customer's available balance
 // on every read (Balance.AccruedAmount), and reaches the balance in the usage
 // postings: once a day, through midnight in the merchant's
-// accounting.timezone, and before a usage invoice bills or a credit lot it
+// accounting.timezone, and before a usage invoice bills or a wallet grant it
 // draws is expired, revoked or refunded.
 
 // RunningChargeID names one running charge; on the wire "rch_<uuid>".

@@ -236,37 +236,6 @@ func (e *Engine) rosterBreaker() RosterBreaker {
 	return RosterBreaker{MinLocal: e.CircuitBreakerMinLocal, Ratio: e.CircuitBreakerRatio}
 }
 
-// providerTraits captures per-provider diff semantics that the capability
-// flags alone cannot express.
-type providerTraits struct {
-	// absenceMeansCanceled: the provider's subscription listing only contains
-	// LIVE subscriptions, so a local-live subscription that is absent remotely
-	// is dead at the rail (NMI recurring report). Guarded by the circuit
-	// breaker.
-	absenceMeansCanceled bool
-	// paymentMethodsExhaustive: the vault listing is the complete roster, so a local
-	// payment method missing from it no longer exists at the rail.
-	paymentMethodsExhaustive bool
-	// billsOnlyWhenPulled: the rail never bills on its own; OpenRails pulls
-	// each renewal (Solana), so a rail subscription left live after a local
-	// cancel charges nothing.
-	billsOnlyWhenPulled bool
-}
-
-func traitsFor(p Provider) providerTraits {
-	switch p {
-	case ProviderNMI:
-		return providerTraits{absenceMeansCanceled: true, paymentMethodsExhaustive: true}
-	case ProviderSolana:
-		return providerTraits{billsOnlyWhenPulled: true}
-	default:
-		// CCBill: absence from ACTIVEMEMBERS is inactive-or-out-of-window, NOT
-		// proof of termination — only CANCELLATION/EXPIRE rows assert death.
-		// Stripe/Solana list terminal statuses explicitly.
-		return providerTraits{}
-	}
-}
-
 // Run executes one reconcile run: fetch + diff (+ apply in enforce mode) for
 // every requested provider, persisting findings.
 func (e *Engine) Run(ctx context.Context, params RunParams) (*RunResult, error) {
@@ -490,8 +459,9 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	// state; a truncated report would otherwise cancel the whole roster as
 	// mass PS-2. It guards small books too, and only where the roster claims
 	// to be an absence proof (a non-exhaustive one yields no absence findings).
-	traits := traitsFor(provider)
-	if (params.Mutations == nil || params.Mutations.Overwrite) && traits.absenceMeansCanceled && snap.Capabilities.Subscriptions && snap.Coverage.SubscriptionsExhaustive {
+	traits := TraitsFor(provider)
+	unwrapped := UnwrapFetcher(fetcher)
+	if (params.Mutations == nil || params.Mutations.Overwrite) && traits.AbsenceMeansCanceled && snap.Capabilities.Subscriptions && snap.Coverage.SubscriptionsExhaustive {
 		tripped, reason := e.rosterBreaker().Implausible(provider, len(snap.Subscriptions), localLive)
 		// The ratio is emitted on every absence-capable pass, not only when it
 		// trips, so a roster degrading toward the threshold can be trended.
@@ -507,12 +477,8 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	// are placed. A failure leaves its finding open for the next pass; the
 	// window's own receipts do not wait on it.
 	if params.Mode == ModeEnforce && params.Mutations.allowsInsert() && snap.Capabilities.Subscriptions {
-		unwrapped := fetcher
-		if k, ok := fetcher.(keyedFetcher); ok {
-			unwrapped = k.RailFetcher
-		}
-		reader, _ := unwrapped.(*NMIFetcher)
-		exhaustive := snap.Coverage.SubscriptionsExhaustive && traits.absenceMeansCanceled
+		reader, _ := unwrapped.(TransactionByIDReader)
+		exhaustive := snap.Coverage.SubscriptionsExhaustive && traits.AbsenceMeansCanceled
 		res, err := e.Writer.AcceptProviderSchedules(ctx, binding.ID, snap, exhaustive, reader)
 		if err != nil {
 			e.Log.WarnContext(ctx, "reconcile: accepting provider schedules failed; their findings stay open", logx.Err(err), "provider", provider)
@@ -530,7 +496,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		return rep, nil, nil, nil, fmt.Errorf("load local payments: %w", err)
 	}
 	recoveryErrors := map[string]error{}
-	if provider == ProviderNMI && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && e.RecoverUsagePayment != nil && !params.Reversals {
+	if traits.RecoversUsagePayments && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && e.RecoverUsagePayment != nil && !params.Reversals {
 		known := make(map[string]bool, len(localPayments))
 		for _, payment := range localPayments {
 			known[payment.TransactionID] = true
@@ -562,10 +528,20 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	if e.Local != nil {
 		dunning = merchantDunningPolicy(ctx, e.Local.DB)
 	}
+	var resolveAliases func(*RemoteSnapshot, map[string]*LocalPayment) map[string]bool
+	if r, ok := unwrapped.(PaymentAliasResolver); ok {
+		resolveAliases = r.ResolvePaymentAliases
+	}
+	var diffRefund func(*RemoteTransaction, map[string]*LocalPayment, time.Time) (Finding, bool)
+	if r, ok := unwrapped.(RefundDiffer); ok {
+		diffRefund = r.DiffRefund
+	}
 	findings := diffProvider(provider, snap, local, localPayments, now, diffOptions{
-		Materialize:   params.Mode == ModeEnforce && params.Mutations.allowsInsert(),
-		EvidenceFloor: e.evidenceFloor(ctx),
-		Dunning:       dunning,
+		Materialize:           params.Mode == ModeEnforce && params.Mutations.allowsInsert(),
+		EvidenceFloor:         e.evidenceFloor(ctx),
+		Dunning:               dunning,
+		ResolvePaymentAliases: resolveAliases,
+		DiffRefund:            diffRefund,
 	})
 	for i := range findings {
 		finding := &findings[i]
@@ -581,9 +557,9 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	bindApplyActions(findings, binding.ID)
 	findings = e.classifyProvenance(ctx, binding.ID, snap, findings)
 
-	// CCBill callbacks are unsigned: each read confirms the rebills it lists.
-	if provider == ProviderCCBill && !params.Reversals {
-		unconfirmed, err := e.confirmCCBillCallbackRebills(ctx, binding.ID, snap, params.Until, now)
+	// Unsigned callbacks are confirmed against each read's listed rebills.
+	if confirmer, ok := unwrapped.(CallbackRebillConfirmer); ok && !params.Reversals {
+		unconfirmed, err := confirmer.ConfirmCallbackRebills(ctx, e.Local.DB, e.Store, binding.ID, snap, params.Until, now)
 		if err != nil {
 			return rep, nil, nil, nil, fmt.Errorf("confirm callback rebills: %w", err)
 		}
@@ -777,15 +753,15 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		rep.AutoResolved++
 	}
 
-	// What the read's DataLink rows state of subscriptions an import left
-	// without a price, a start or an end's reason, once the pass applied.
-	if provider == ProviderCCBill && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && !params.Reversals && e.Local != nil {
+	// Recover unknown subscription facts stated by the read's export rows once
+	// the enforcing pass has applied.
+	if applier, ok := unwrapped.(SnapshotHistoryApplier); ok && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && !params.Reversals && e.Local != nil {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return rep, records, planned, appliedChanges, err
 		}
-		if err := ApplyCCBillHistory(ctx, e.Local.DB, mid.UUID(), binding.ID, ccbillSnapshotRows(snap), now); err != nil {
-			return rep, records, planned, appliedChanges, fmt.Errorf("recover from ccbill rows: %w", err)
+		if err := applier.ApplySnapshotHistory(ctx, e.Local.DB, mid.UUID(), binding.ID, snap, now); err != nil {
+			return rep, records, planned, appliedChanges, fmt.Errorf("recover from snapshot rows: %w", err)
 		}
 	}
 	return rep, records, planned, appliedChanges, nil

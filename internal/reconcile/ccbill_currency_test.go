@@ -5,14 +5,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/stretchr/testify/require"
 )
 
 func TestCCBillReconciliationKeepsAccountingCurrency(t *testing.T) {
 	const subRef = "0123"
-	row := ccbill.DataLinkExportRow{TransactionType: ccbill.DataLinkTxnRebill, Fields: []string{"REBILL", "999999", "0001", subRef, "2026-11-28", "0425", "10.00"}}
-	rebill := CCBillRemoteTransaction(row)
+	rebill := RemoteTransaction{
+		TransactionID:      "0425",
+		SubscriptionID:     subRef,
+		Type:               TransactionTypeSale,
+		Success:            true,
+		Amount:             "10.00",
+		AccountingCurrency: CCBillAccountingCurrency,
+		OccurredAt:         time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
+	}
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	snap := &RemoteSnapshot{
 		Provider: ProviderCCBill, Transactions: []RemoteTransaction{rebill},

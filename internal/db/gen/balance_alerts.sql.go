@@ -42,7 +42,7 @@ const listBalanceDeadlineAccounts = `-- name: ListBalanceDeadlineAccounts :many
 SELECT customer_id, currency FROM billing.running_charges
 WHERE merchant_id=$1::uuid AND stopped_at IS NULL
 UNION
-SELECT customer_id, unit AS currency FROM billing.credit_lots
+SELECT customer_id, unit AS currency FROM billing.wallet_grants
 WHERE merchant_id=$1::uuid AND expires_at IS NOT NULL AND units_remaining > 0
 ORDER BY customer_id, currency
 `
@@ -128,7 +128,7 @@ SELECT b.customer_id::uuid FROM billing.money_accounts b
 WHERE b.merchant_id=$1::uuid AND b.customer_id=ANY($2::uuid[])
   AND b.currency=$3::text
   AND (EXISTS (
-      SELECT 1 FROM billing.balance_transactions x
+      SELECT 1 FROM billing.wallet_transactions x
       WHERE x.merchant_id=b.merchant_id AND x.customer_id=b.customer_id AND x.currency=b.currency AND x.amount > 0
   ) OR EXISTS (
       SELECT 1 FROM billing.running_charges r
@@ -181,7 +181,7 @@ func (q *Queries) LockBalanceCustomers(ctx context.Context, arg LockBalanceCusto
 }
 
 const nextBalanceCreditExpiry = `-- name: NextBalanceCreditExpiry :one
-SELECT expires_at FROM billing.credit_lots
+SELECT expires_at FROM billing.wallet_grants
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
   AND unit=$3::text AND expires_at IS NOT NULL AND units_remaining > 0
 ORDER BY expires_at LIMIT 1

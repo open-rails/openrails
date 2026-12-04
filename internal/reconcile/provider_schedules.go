@@ -25,7 +25,11 @@ import (
 
 // historyLookback leaves the provider's history unbounded: every receipt a
 // read names is in scope.
-const historyLookback = 200 * 365 * 24 * time.Hour
+// HistoryLookback leaves the provider's history unbounded: every receipt a
+// provider reports is recorded.
+const HistoryLookback = 200 * 365 * 24 * time.Hour
+
+const historyLookback = HistoryLookback
 
 // ScheduleUnproven is the subscription.terms subjects of live provider
 // schedules whose accepted terms the provider's own recurring record does
@@ -119,7 +123,7 @@ type acceptedSchedule struct {
 // unresolved imported schedule against this read of the provider's roster.
 // exhaustive says the roster proves absence. reader reads receipts by id; nil
 // leaves accepted subscriptions' receipts for a later pass.
-func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UUID, snap *RemoteSnapshot, exhaustive bool, reader *NMIFetcher) (ProviderScheduleResult, error) {
+func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UUID, snap *RemoteSnapshot, exhaustive bool, reader TransactionByIDReader) (ProviderScheduleResult, error) {
 	var res ProviderScheduleResult
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -329,7 +333,7 @@ func statedTerms(r RemoteSubscription, priceCurrency string) (recurringTerms, bo
 // it, then resolves each subscription's finding. A receipt the provider does
 // not report as a sale or decline stays unresolved, with why. A subscription
 // that fails is added to failed; the error is the whole chunk's.
-func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.UUID, accepted []acceptedSchedule, reader *NMIFetcher, now time.Time, failed *failures.Tally) (ProviderScheduleResult, error) {
+func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.UUID, accepted []acceptedSchedule, reader TransactionByIDReader, now time.Time, failed *failures.Tally) (ProviderScheduleResult, error) {
 	var res ProviderScheduleResult
 	q := w.DB.Gen(ctx)
 	ids := make([]string, len(accepted))
