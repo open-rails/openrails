@@ -39,6 +39,11 @@ type refundAdapter struct {
 	Resolver NMIClientResolver
 }
 
+// RefundReleaseWait is how long after its send an NMI refund the search does
+// not show may be released: a stalled send can still land, and NMI's search
+// can lag it.
+const RefundReleaseWait = 2 * time.Hour
+
 // NewRefundAdapter constructs the NMI RefundAdapter.
 func NewRefundAdapter(d *db.DB, resolver NMIClientResolver, clock clockwork.Clock) intents.RefundAdapter {
 	return &refundAdapter{
@@ -139,7 +144,8 @@ func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingProviderIn
 }
 
 // Resolve accepts a confirmed receipt of the refund on the original sale, or
-// an operator-attested release when NMI shows no unrecorded refunds of that sale.
+// an operator-attested release when NMI shows no unrecorded refunds of that sale
+// and RefundReleaseWait has passed since its send.
 // It never re-sends the refund.
 func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
 	ref, err := a.KnownReceipt(ctx, intent, p)
@@ -175,6 +181,11 @@ func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderI
 				return intents.Outcome{}, intents.RejectResolution("NMI shows refund %s of this sale that OpenRails has not recorded; if it is this refund, resolve with --receipt %s", id, id)
 			} else if err != nil {
 				return intents.Outcome{}, intents.RejectResolution("look up NMI refund %s: %v", id, err)
+			}
+		}
+		if sent, ok := intents.EvidenceTime(intent, intents.RefundSentKey); ok {
+			if after := sent.Add(RefundReleaseWait); a.Clock.Now().Before(after) {
+				return intents.Outcome{}, intents.RejectResolution("NMI's search may not show a refund sent at %s yet; release it after %s", sent.UTC().Format(time.RFC3339), after.UTC().Format(time.RFC3339))
 			}
 		}
 		return a.Terminally(ctx, intent, p, "operator attested release; NMI shows no unrecorded refund of the sale", map[string]any{"operator_resolution": intents.OperatorResolutionRecord(ctx)}), nil
