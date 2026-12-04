@@ -78,9 +78,10 @@ const HeldLate = 24 * time.Hour
 // publisher (Channels.Publisher), which takes it to the destination the
 // customer's issuer picks: a document endpoint, the embedded host's
 // publisher, or direct (Direct). Nothing is told of a fact erased or pruned,
-// a customer erased, an event type the merchant does not tell (Published), a
+// a customer erased (its row gone, or its erasure on the log: nothing
+// recorded after it is told), an event type the merchant does not tell (Published), a
 // one-time fact recorded or told while the merchant's writes are readonly,
-// or a one-time fact MaxWait old (a backlog's, logged). A notice carries the
+// or a one-time fact MaxWait old (a backlog's, logged; age). A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination
 // decides, and direct sends none not in livemode. A withdrawal is always
 // handed on, a customer's erasure's too (withdrawErased). A publication
@@ -102,7 +103,7 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	var fact gen.GetNoticeFactRow
 	err := s.deliver(ctx, args, &fact)
-	if fact.RecordedAt.IsZero() || s.Clock.Now().Sub(fact.RecordedAt) < HeldLate {
+	if fact.RecordedAt.IsZero() || age(fact) < HeldLate {
 		return err
 	}
 	var cancel *rivertype.JobCancelError
@@ -115,6 +116,10 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
 	}
 	return err
 }
+
+// age is how long ago fact was recorded, on the database's clock that
+// recorded it, as the notice circuits judge: never Deps.Clock.
+func age(fact gen.GetNoticeFactRow) time.Duration { return fact.ReadAt.Sub(fact.RecordedAt) }
 
 // heldFor is what a person may read of why a notice is held, when its own
 // item tells it: not a hold of readonly writes or of the rate cap, a direct
@@ -152,6 +157,9 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 		return err
 	}
 	*out = fact
+	if fact.CustomerErased {
+		return nil
+	}
 	customer, err := uuid.Parse(fact.CustomerID)
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: customer: %w", args.EventID, err))
@@ -168,9 +176,9 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if oneTime && args.ReadOnly {
 		return nil
 	}
-	if age := s.Clock.Now().Sub(fact.RecordedAt); oneTime && age >= MaxWait {
+	if old := age(fact); oneTime && old >= MaxWait {
 		s.Log.WarnContext(ctx, "customer notices: too old to tell; dropped", "merchant_id", mid, "event_id", args.EventID,
-			"event_type", fact.EventType, "age", age.Round(time.Minute).String())
+			"event_type", fact.EventType, "age", old.Round(time.Minute).String())
 		return nil
 	}
 	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: args.MerchantID, ID: customer})
@@ -180,7 +188,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if err != nil {
 		return err
 	}
-	delivery := notice.Delivery{EventID: args.EventID, RecordedAt: fact.RecordedAt}
+	delivery := notice.Delivery{EventID: args.EventID, Age: age(fact)}
 	if row.Issuer != nil {
 		delivery.Issuer = *row.Issuer
 	}
@@ -232,7 +240,7 @@ func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen
 	if err != nil {
 		return err
 	}
-	out.EventType, out.RecordedAt = string(billing.HostEventCustomerErased), fact.RecordedAt
+	out.EventType, out.RecordedAt, out.ReadAt = string(billing.HostEventCustomerErased), fact.RecordedAt, fact.ReadAt
 	customer, err := uuid.Parse(fact.CustomerID)
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("erasure %s: customer: %w", args.EventID, err))
@@ -244,7 +252,7 @@ func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen
 	if err != nil {
 		return err
 	}
-	delivery := notice.Delivery{EventID: args.EventID, RecordedAt: fact.RecordedAt}
+	delivery := notice.Delivery{EventID: args.EventID, Age: age(*out)}
 	if row.Issuer != nil {
 		delivery.Issuer = *row.Issuer
 	}

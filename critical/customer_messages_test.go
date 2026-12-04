@@ -449,8 +449,8 @@ func TestCustomerMessages(t *testing.T) {
 		paidExternally(t, a, stranger, messageSale(t, a), "stranger-receipt")
 		fleet := startFleet(t, a.world)
 		eventually(t, func() bool {
-			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled, rivertype.JobStateRetryable)
-			return len(held) == 1 && held[0].Attempt >= 1
+			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)
+			return len(held) == 1 && snoozed(held[0])
 		}, 20*time.Second, 20*time.Millisecond, "the message waits for an address, never dropped")
 		require.Empty(t, mail.all())
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, stranger), "the event is emitted whether or not a message is sent")
@@ -633,9 +633,7 @@ func TestCustomerMessages(t *testing.T) {
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "outage-expires")
 			args, service := messageJob(t, a)
 			require.Error(t, service.Deliver(t.Context(), args))
-			// The fact's age is read on the database's clock, which ran on
-			// while the scenario's stood still.
-			a.clock.Advance(messages.MaxWait + time.Hour)
+			agedFact(t, a.world, args.EventID, messages.MaxWait+time.Hour)
 			require.NoError(t, service.Deliver(t.Context(), args), "too old to retry, it is dropped and its job completes")
 			server.Outage("")
 			require.Empty(t, server.Messages())
@@ -658,7 +656,7 @@ func TestCustomerMessages(t *testing.T) {
 			var snooze *rivertype.JobSnoozeError
 			require.ErrorAs(t, service.Deliver(t.Context(), all[10]), &snooze, "past the cap it waits")
 			require.LessOrEqual(t, snooze.Duration, messages.RateWindow)
-			a.clock.Advance(messages.MaxWait + time.Hour)
+			agedFact(t, a.world, all[10].EventID, messages.MaxWait+time.Hour)
 			require.NoError(t, service.Deliver(t.Context(), all[10]), "past the cap and too old to wait, it is dropped")
 			require.Len(t, mail.to(a.alice.Email), 10)
 		})
@@ -1049,8 +1047,8 @@ func TestCustomerMessages(t *testing.T) {
 				return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &again)
 			}))
 		}
-		require.Equal(t, []notice.Args{{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(fact.ID)}}, messageArgs(t, a.world),
-			"one notice job, queued in the fact's transaction and keyed on it")
+		require.Equal(t, []notice.Args{{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(fact.ID), Livemode: true}}, messageArgs(t, a.world),
+			"one notice job, queued in the fact's transaction and keyed on it; a fact naming no test PSP is live")
 	})
 	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -1242,6 +1240,26 @@ func messageJob(t *testing.T, a *authorityWorld) (notice.Args, *messages.Service
 	all := messageArgs(t, a.world)
 	require.Len(t, all, 1)
 	return all[0], embedded.Graph(a.engine).Runtime.Messages
+}
+
+// agedFact moves alpha's fact eventID's recording back by d. A notice's age
+// is read on the database's clock, which a scenario cannot move, and the log
+// is immutable but for this.
+func agedFact(t *testing.T, w *world, eventID string, d time.Duration) {
+	t.Helper()
+	table := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+	tx, err := w.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER eventlog_immutable")
+	require.NoError(t, err)
+	tag, err := tx.Exec(t.Context(), "UPDATE "+table+" SET recorded_at = recorded_at - make_interval(secs => $3::float8) WHERE merchant_id = $1 AND id = $2",
+		w.alpha.MerchantID().UUID(), eventID, d.Seconds())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected(), "fact %s", eventID)
+	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER eventlog_immutable")
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(t.Context()))
 }
 
 // clearOfCapWindowEdge waits out the end of the current RateWindow when it
