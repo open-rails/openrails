@@ -449,8 +449,8 @@ func TestCustomerMessages(t *testing.T) {
 		paidExternally(t, a, stranger, messageSale(t, a), "stranger-receipt")
 		fleet := startFleet(t, a.world)
 		eventually(t, func() bool {
-			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled, rivertype.JobStateRetryable)
-			return len(held) == 1 && held[0].Attempt >= 1
+			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)
+			return len(held) == 1 && snoozed(held[0])
 		}, 20*time.Second, 20*time.Millisecond, "the message waits for an address, never dropped")
 		require.Empty(t, mail.all())
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, stranger), "the event is emitted whether or not a message is sent")
@@ -1047,8 +1047,8 @@ func TestCustomerMessages(t *testing.T) {
 				return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &again)
 			}))
 		}
-		require.Equal(t, []notice.Args{{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(fact.ID)}}, messageArgs(t, a.world),
-			"one notice job, queued in the fact's transaction and keyed on it")
+		require.Equal(t, []notice.Args{{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(fact.ID), Livemode: true}}, messageArgs(t, a.world),
+			"one notice job, queued in the fact's transaction and keyed on it; a fact naming no test PSP is live")
 	})
 	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
 		mail := &alertMailbox{}
