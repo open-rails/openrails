@@ -8170,7 +8170,7 @@
           "app"
         ],
         "operationId": "CreateUsageEvents",
-        "description": "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id): one sent again, by this route or a gate, counts once while the store keeps raw events, and is answered as its first copy was; an event with no id is given one, so its retry counts again. It answers the refused events by index, each kept with its code; every other event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
+        "description": "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one customer: one sent again, by this route or a gate, counts once per customer while the store keeps raw events, and is answered as its first copy was; the same id sent for two customers is a sender error and may count for both. An event with no id is given one, so its retry counts again. It answers the refused events by index, each kept with its code (an event that does not decode is refused alone); every other event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8219,9 +8219,11 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
+          "customer_not_found",
           "invalid_param",
           "service_unavailable",
-          "usage_not_priced"
+          "usage_not_priced",
+          "usage_value_missing"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -9036,7 +9038,7 @@
           "app"
         ],
         "operationId": "SyncUsage",
-        "description": "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it takes all of its events or none, and answers the events it refused by index (an event sent again, by any path, counts once and is answered as its first copy was; a resend marked so finds those copies), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before any other movement of the customer's balance.",
+        "description": "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it takes all of its events or none, and answers the events it refused by index (an event sent again, by either path, counts once per customer and is answered as its first copy was; a resend marked so finds those copies), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -9085,12 +9087,14 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
+          "customer_not_found",
           "invalid_param",
           "resource_conflict",
           "service_unavailable",
           "usage_expired",
           "usage_not_priced",
-          "usage_stream_not_found"
+          "usage_stream_not_found",
+          "usage_value_missing"
         ],
         "x-openrails-error-sets": [
           "tier:application",

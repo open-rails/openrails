@@ -1109,6 +1109,7 @@ pkg openrails/billing, method (*RunningChargeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*StatusError) Error() string
 pkg openrails/billing, method (*StatusError) Is(error) bool
 pkg openrails/billing, method (*SubscriptionID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*UsageEvent) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageProperties) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageStreamID) UnmarshalText([]byte) error
 pkg openrails/billing, method (BalanceTransactionID) IsZero() bool
@@ -1256,6 +1257,7 @@ pkg openrails/billing, method (SubscriptionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (SubscriptionID) String() string
 pkg openrails/billing, method (SubscriptionID) UUID() uuid.UUID
 pkg openrails/billing, method (UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error)
+pkg openrails/billing, method (UsageEvent) DecodeError() error
 pkg openrails/billing, method (UsageStreamID) IsZero() bool
 pkg openrails/billing, method (UsageStreamID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (UsageStreamID) String() string

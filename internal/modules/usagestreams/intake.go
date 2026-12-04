@@ -3,6 +3,8 @@ package usagestreams
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -47,7 +50,8 @@ func failedKey(u billing.UsageEvent) windowKey {
 
 // prepare reads what a batch's transaction needs first, each in one read:
 // its customers' keys, the currency of each event naming none, and its
-// failed events' grace windows. An event with no id is given a UUIDv7. A new
+// failed events' grace windows. An event with no id is given a UUIDv7, and
+// one that did not decode from JSON is refused early. A new
 // customer's accounts then open, and their postings queue, in a short
 // transaction of their own: syncs that carry its first usage wait on each
 // other only for that, never for each other's whole sync.
@@ -56,6 +60,9 @@ func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, events []billin
 	for i := range b.events {
 		if b.events[i].ID == "" {
 			b.events[i].ID = uuid.Must(uuid.NewV7()).String()
+		}
+		if err := b.events[i].DecodeError(); err != nil {
+			b.early[i] = decodeRefusal(err)
 		}
 	}
 	if err := s.customers(ctx, merchant, b); err != nil {
@@ -94,7 +101,7 @@ func (s Syncer) customers(ctx context.Context, merchant uuid.UUID, b *batch) err
 	var keys []string
 	for i, u := range b.events {
 		switch {
-		case u.CustomerKey == "":
+		case u.CustomerKey == "" || b.early[i] != nil:
 		case !u.CustomerID.IsZero():
 			b.early[i] = invalid("customer_key", "name the customer by customer_id or customer_key, not both")
 		default:
@@ -159,6 +166,8 @@ func (s Syncer) currencies(ctx context.Context, merchant uuid.UUID, b *batch) er
 			b.events[i].Currency = catalog.Currency(*in[0])
 		case len(in) == 0:
 			b.early[i] = invalid("currency", "currency is required: no metered price prices event type %q", u.EventType)
+		case slices.Contains(in, nil):
+			b.early[i] = invalid("currency", "currency is required: a metered price prices event type %q in any currency", u.EventType)
 		default:
 			b.early[i] = invalid("currency", "currency is required: event type %q is priced in more than one currency", u.EventType)
 		}
@@ -337,6 +346,38 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 	}
 	r.answerCopies(copyOf)
 	return r.ledger.FinishUsageActions(r.ctx, r.q, r.settled.Changed())
+}
+
+// decodeRefusal refuses an event that did not decode from JSON: a field of
+// the wrong type, one the event does not declare, or a value its type does
+// not parse (a customer id or a timestamp). It echoes no value, and no field
+// name that is a card number.
+func decodeRefusal(err error) error {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) && typeErr.Field != "" && !cardguard.ContainsPAN(typeErr.Field) {
+		return invalid(typeErr.Field, "%s is invalid", typeErr.Field)
+	}
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		field = strings.Trim(field, `"`)
+		if cardguard.ContainsPAN(field) {
+			return apperr.New(http.StatusBadRequest, billing.CodeUnknownField, "unknown field "+cardguard.Redacted)
+		}
+		return apperr.New(http.StatusBadRequest, billing.CodeUnknownField, "unknown field "+field).WithParam(field)
+	}
+	return apperr.Invalidf("the event is not a usage event: a field has the wrong type or format")
+}
+
+// withinTimeout is intake's last statement: one that ran past its timeout
+// less the margin rolls back.
+func (r *intake) withinTimeout() error {
+	elapsed, err := r.q.SyncElapsed(r.ctx)
+	if err != nil {
+		return err
+	}
+	if time.Duration(elapsed)*time.Microsecond > limits.SyncTimeout-commitMargin {
+		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the call ran too long to commit; retry it")
+	}
+	return nil
 }
 
 // answerCopies answers each later copy in the batch as its first copy was.
