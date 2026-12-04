@@ -8,11 +8,11 @@
 -- one. Grace has no key: each is a new grant.
 INSERT INTO billing.product_access (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    starts_at, ends_at, granted_ends_at, quantity, actor, grant_reason, note, deleted_at, provisional
+    starts_at, ends_at, granted_ends_at, requested_ends_at, quantity, actor, grant_reason, note, deleted_at, provisional
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
     sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
-    sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(ends_at)::timestamptz,
+    sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(requested_ends_at)::timestamptz,
     sqlc.narg(quantity)::int, sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(note)::text,
     sqlc.narg(deleted_at)::timestamptz, sqlc.arg(provisional)::boolean
 )
@@ -178,7 +178,8 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
 ORDER BY pa.starts_at, pa.id;
 
 -- name: MoveGrantWindow :many
--- Moves a live free grant to start at starts_at, its length kept.
+-- Moves a live free grant to start at starts_at, its length kept; the end its
+-- request named (requested_ends_at) stays.
 UPDATE billing.product_access pa SET
     starts_at = sqlc.arg(starts_at)::timestamptz,
     ends_at = pa.ends_at + (sqlc.arg(starts_at)::timestamptz - pa.starts_at),
