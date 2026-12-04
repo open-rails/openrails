@@ -934,7 +934,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", ""), "not raised before a day")
 
 		// A day later it is still held: its own item says why.
-		a.clock.Advance(messages.HeldLate + time.Hour)
+		agedFact(t, a.world, args.EventID, messages.HeldLate+time.Hour)
 		require.Error(t, service.Deliver(t.Context(), args))
 		held := incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
 		require.Len(t, held, 1)
