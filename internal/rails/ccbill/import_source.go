@@ -41,8 +41,14 @@ func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, opts
 	if r.deps.DataLinkURL != "" {
 		dl.BaseURL, dl.LoopbackFixture = r.deps.DataLinkURL, true
 	}
-	if wire, ok := opts.WireClient.(func(*ccbillint.DataLinkClient)); ok && wire != nil {
-		wire(dl)
+	if opts.WireClient != nil {
+		wire, ok := opts.WireClient.(func(*ccbillint.DataLinkClient))
+		if !ok {
+			return nil, fmt.Errorf("ccbill: NewImportSource WireClient has type %T, want func(*ccbill.DataLinkClient)", opts.WireClient)
+		}
+		if wire != nil {
+			wire(dl)
+		}
 	}
 	return &importSource{dl: dl}, nil
 }

@@ -6,15 +6,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchants"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
 // Deps supplies the runtime collaborators used by the Solana rail adapter.
 type Deps struct {
-	RPCResolver *solanamodule.MerchantRPCBuilder
+	DB           *db.DB
+	MerchantsFn  func() *merchants.Service
+	RPCResolver  *solanamodule.MerchantRPCBuilder
+	SolanaRPCURL string
+	Log          *slog.Logger
 }
 
 // Rail is the concrete Solana payment rail adapter.

@@ -23,14 +23,15 @@ const importPageSize = 100
 // NewImportSource builds a read-only NMI PSP import source for target.
 func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, opts rails.ImportSourceOptions) (rails.ImportSource, error) {
 	svc := r.merchants()
-	if r.deps.NMIClients == nil || svc == nil {
+	clients := r.nmiClients()
+	if clients == nil || svc == nil {
 		return nil, errors.New("nmi clients are not wired")
 	}
 	scope, err := r.resolveScope(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	client, err := r.deps.NMIClients.Client(ctx, svc.Secrets(), target.MerchantID, scope)
+	client, err := clients.Client(ctx, svc.Secrets(), target.MerchantID, scope)
 	if err != nil {
 		return nil, err
 	}

@@ -497,19 +497,16 @@ func (r *Runtime) buildRiverPeriodicJobs(cfg *river.Config) []*river.PeriodicJob
 // of the runtime's DataLinkPacing.
 func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefreshWorker, *riverjobs.PacedProviderRefreshWorker) {
 	refresh := &riverjobs.ProviderRefreshWorker{
-		StripeClients:  r.StripeClients,
-		DB:             r.DB,
-		Config:         r.Config,
-		Clock:          clock,
-		Merchants:      r.Merchants, // per-merchant store-armed pulls
-		DeferDelete:    r.DeferredDeletes,
-		Contacts:       r.Contacts,
-		NMIClients:     r.NMIClients,
-		Endpoints:      r.ProviderEndpoints,
-		DataLinkPacing: r.DataLinkPacing(),
-		Verifier:       r.Verifier,
-		Disputes:       r.Disputes,
-		Signals:        r.Signals,
+		Rails:       r.Rails,
+		DB:          r.DB,
+		Config:      r.Config,
+		Clock:       clock,
+		Merchants:   r.Merchants, // per-merchant store-armed pulls
+		DeferDelete: r.DeferredDeletes,
+		Contacts:    r.Contacts,
+		Verifier:    r.Verifier,
+		Disputes:    r.Disputes,
+		Signals:     r.Signals,
 		RecoverUsagePayment: func(ctx context.Context, psp uuid.UUID, transaction string) error {
 			mid, err := merchant.Require(ctx)
 			if err != nil {
@@ -539,5 +536,5 @@ func (r *Runtime) PullClients() reconcile.MerchantFetcherBuilder {
 	if r.Verifier != nil {
 		return r.Verifier.Builder
 	}
-	return reconcile.MerchantFetcherBuilder{StripeClients: r.StripeClients, Config: r.Config, Endpoints: r.ProviderEndpoints, Merchants: r.Merchants, DB: r.DB, NMIClients: r.NMIClients, DataLinkPacing: r.DataLinkPacing(), Log: r.Log}
+	return reconcile.MerchantFetcherBuilder{Rails: r.Rails, Config: r.Config, Merchants: r.Merchants, DB: r.DB, Log: r.Log}
 }

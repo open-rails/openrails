@@ -1,0 +1,156 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
+)
+
+// ArmedRail holds the read-only pull clients armed by a rail's FetcherProvider
+// for one merchant PSP.
+type ArmedRail struct {
+	Fetcher RailFetcher
+	Prober  SubscriptionProber
+	// ClearWarnKeys lists warnOnce categories cleared once the PSP arms.
+	ClearWarnKeys []string
+}
+
+// ArmOptions carries per-pass collaborators, logging/secret helpers, and
+// optional test seams from MerchantFetcherBuilder into a rail's
+// FetcherProvider.
+type ArmOptions struct {
+	DB        *db.DB
+	Merchants *merchants.Service
+	Log       *slog.Logger
+
+	// RequireSecret loads one scoped PSP secret. On missing secret it notes the
+	// psphold; on backend error it marks the rail unavailable and logs once.
+	RequireSecret func(ctx context.Context, key string) (string, bool)
+	// WarnOnce logs an unarmed state once per (what, merchant, subject) state.
+	WarnOnce func(ctx context.Context, what, subject, state, msg string, args ...any)
+	// WarnScopeError logs a PSP/secret resolution error once per rail.
+	WarnScopeError func(ctx context.Context, err error)
+	// MarkUnavailable records that the rail could not arm due to config
+	// unavailability.
+	MarkUnavailable func(err error)
+
+	// WireClient carries an optional rail-specific test seam callback (e.g.,
+	// func(*ccbill.DataLinkClient)).
+	WireClient any
+}
+
+// FetcherProvider arms one merchant PSP's read-only pull clients (RailFetcher
+// and optional SubscriptionProber). Concrete rail adapters in internal/rails/*
+// implement this interface and are discovered via rails.WithCapability /
+// rails.As.
+type FetcherProvider interface {
+	rails.Rail
+	// ArmPull builds the read-only fetcher and/or prober for scope. A rail that
+	// cannot arm (missing secret, missing DB, invalid account id) logs via opts
+	// and returns a zero ArmedRail.
+	ArmPull(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, opts ArmOptions) ArmedRail
+}
+
+// PacingInterval returns the minimum interval between read requests for a
+// paced RailFetcher, or zero when f is not paced.
+func PacingInterval(f RailFetcher) time.Duration {
+	if p, ok := f.(interface{ PacingInterval() time.Duration }); ok {
+		return p.PacingInterval()
+	}
+	return 0
+}
+
+// PacedWait reports how long err waits for a paced provider's next request
+// slot, when err is a pacing hold.
+func PacedWait(err error) (time.Duration, bool) {
+	var p interface{ PacedWait() time.Duration }
+	if err == nil || !errors.As(err, &p) {
+		return 0, false
+	}
+	return max(p.PacedWait(), time.Second), true
+}
+
+// ReaderRequest supplies the armed pull clients and run-scoped collaborators
+// needed to construct a batch PSPReader.
+type ReaderRequest struct {
+	Armed      MerchantPullClients
+	DB         *db.DB
+	MerchantID uuid.UUID
+	PSPID      uuid.UUID
+	Bootstrap  bool
+	Now        func() time.Time
+}
+
+// ReaderProvider builds a batch PSPReader for a rail (such as NMI's batched
+// subscription/transaction/card reader). Rails without a batch reader rely on
+// the generic SubscriptionProber fallback in Verifier.
+type ReaderProvider interface {
+	rails.Rail
+	NewPSPReader(req ReaderRequest) PSPReader
+}
+
+// HistoryStepRequest carries the armed pull clients and collaborators for one
+// backward transaction-history step on a PSP.
+type HistoryStepRequest struct {
+	Armed      MerchantPullClients
+	DB         *db.DB
+	Lifecycle  *subscriptions.SubscriptionLifecycleService
+	MerchantID uuid.UUID
+	PSPID      uuid.UUID
+	Now        time.Time
+}
+
+// HistoryProvider reads one PSP's transaction history backward in bounded
+// windows after its import's subscription reads drain.
+type HistoryProvider interface {
+	rails.Rail
+	StepHistory(ctx context.Context, req HistoryStepRequest) (time.Duration, error)
+}
+
+// TransactionsReadRequest carries the armed pull clients and collaborators for
+// reading a PSP's newly changed transactions forward from its watermark.
+type TransactionsReadRequest struct {
+	Armed      MerchantPullClients
+	DB         *db.DB
+	Lifecycle  *subscriptions.SubscriptionLifecycleService
+	MerchantID uuid.UUID
+	PSPID      uuid.UUID
+	Now        time.Time
+}
+
+// TransactionsWindowRequest carries the armed pull clients and collaborators
+// for re-reading one explicit [From, To) window of a PSP's transactions.
+type TransactionsWindowRequest struct {
+	Armed      MerchantPullClients
+	DB         *db.DB
+	Lifecycle  *subscriptions.SubscriptionLifecycleService
+	MerchantID uuid.UUID
+	PSPID      uuid.UUID
+	From       time.Time
+	To         time.Time
+	Now        time.Time
+}
+
+// TransactionsProvider reads a PSP's newly changed transactions on the daily
+// pass and supports explicit window re-reads.
+type TransactionsProvider interface {
+	rails.Rail
+	ReadNewTransactions(ctx context.Context, req TransactionsReadRequest) error
+	ReadTransactionsWindow(ctx context.Context, req TransactionsWindowRequest) error
+}
+
+// ChargeReader reads the current standing of one charge back at its provider
+// before an incident action executes.
+type ChargeReader interface {
+	rails.Rail
+	ReadCharge(ctx context.Context, armed MerchantPullClients, transactionID string, paidAt time.Time) (ChargeStanding, error)
+}

@@ -288,14 +288,31 @@ type FetchParams struct {
 	// roster, vault, charges or bills. A fetcher that cannot narrow may read
 	// more; the engine keeps only the reversals.
 	Reversals bool
-	// SkipSolanaPlanDiscovery skips per-plan subscription enumeration when a
-	// read is catching up transaction windows or comparing known subscriptions.
-	SkipSolanaPlanDiscovery bool
+	// Scope narrows which optional discovery passes a RailFetcher executes
+	// during the fetch. Zero runs the rail's default full fetch.
+	Scope FetchScope
 	// TransactionsOnly reads only the window's transactions, not the roster:
 	// a paced read (Paced) takes them a request at a time.
 	TransactionsOnly bool
 	// Chain places the window in a refresh's chain of windows to its horizon.
 	Chain Chain
+}
+
+// FetchScope narrows what a RailFetcher enumerates during a fetch. The zero
+// value performs the rail's default full fetch.
+type FetchScope uint8
+
+const (
+	// FetchScopeSkipPlanDiscovery skips per-plan subscription enumeration on
+	// rails that discover external subscriptions by plan (for example, leaving
+	// enumeration for the final window of a multi-window refresh or avoiding it
+	// during single-subscription probes).
+	FetchScopeSkipPlanDiscovery FetchScope = 1 << iota
+)
+
+// Has reports whether s includes flag.
+func (s FetchScope) Has(flag FetchScope) bool {
+	return s&flag != 0
 }
 
 // Chain places a window in the chain of windows a refresh reads to its
@@ -369,7 +386,17 @@ type keyedFetcher struct {
 	key string
 }
 
-func (k keyedFetcher) Paced() bool { return Paced(k.RailFetcher) }
+func (k keyedFetcher) Paced() bool                   { return Paced(k.RailFetcher) }
+func (k keyedFetcher) PacingInterval() time.Duration { return PacingInterval(k.RailFetcher) }
+
+// UnwrapFetcher returns the underlying RailFetcher if f is wrapped in a
+// builder-scoped key wrapper.
+func UnwrapFetcher(f RailFetcher) RailFetcher {
+	if k, ok := f.(keyedFetcher); ok {
+		return k.RailFetcher
+	}
+	return f
+}
 
 // Paced reports whether f's provider answers its account one request at a
 // time (a live CCBill account's DataLink, an hour apart): its roster and

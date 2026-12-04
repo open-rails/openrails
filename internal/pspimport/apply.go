@@ -189,7 +189,7 @@ func (l *lander) land(ctx context.Context, groups []customerGroup) error {
 		return err
 	}
 	if len(book.Customers) > 0 {
-		_, err = billingimport.Import(ctx, l.im.Log, billingimport.Options{DB: l.im.DB, MerchantID: billing.MerchantID(l.row.MerchantID), Book: book,
+		_, err = billingimport.Import(ctx, l.im.Log, billingimport.Options{DB: l.im.DB, Rails: l.im.Rails, MerchantID: billing.MerchantID(l.row.MerchantID), Book: book,
 			Clock: l.im.Clock, Import: l.row.ID})
 	}
 	var refusal *apperr.Error

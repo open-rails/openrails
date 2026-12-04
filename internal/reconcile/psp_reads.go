@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -128,11 +129,19 @@ type PSPCard struct {
 	Card            models.Card
 }
 
-// pspReader is the batch reader of a PSP's rail, nil for a rail without one
-// yet: its rows wait.
+// pspReader is the batch reader of a PSP's rail, falling back to a
+// single-subscription prober reader for rails without a batch reader; nil when
+// the rail supports neither.
 func (v *Verifier) pspReader(provider Provider, armed MerchantPullClients, merchantID, psp uuid.UUID, bootstrap bool) PSPReader {
-	if provider == ProviderNMI {
-		return v.nmiReader(armed, merchantID, psp, bootstrap)
+	if rp, ok := rails.As[ReaderProvider](v.Builder.Rails, models.Rail(provider)); ok {
+		return rp.NewPSPReader(ReaderRequest{
+			Armed:      armed,
+			DB:         v.DB,
+			MerchantID: merchantID,
+			PSPID:      psp,
+			Bootstrap:  bootstrap,
+			Now:        v.Clock.Now,
+		})
 	}
 	if prober := armed.Probers[provider]; prober != nil {
 		return probePSPReader{provider: provider, psp: psp, prober: prober, fetcher: armed.Fetchers[provider]}
@@ -176,8 +185,9 @@ func queuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason s
 }
 
 // QueueImportReads queues a read of each of ids an import landed whose rail
-// has a batch reader (NMI), in d's transaction, and answers the PSPs read.
-func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
+// provides a batch ReaderProvider capability (NMI), in d's transaction, and
+// answers the PSPs read.
+func QueueImportReads(ctx context.Context, d *db.DB, reg *rails.Registry, merchantID uuid.UUID, ids []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -187,7 +197,7 @@ func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids [
 	}
 	var queued []uuid.UUID
 	for _, r := range rows {
-		if r.Rail == string(models.RailNMI) && r.RailSubscriptionID != nil {
+		if _, ok := rails.As[ReaderProvider](reg, models.Rail(r.Rail)); ok && r.RailSubscriptionID != nil {
 			queued = append(queued, r.ID)
 		}
 	}
@@ -545,7 +555,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	for _, row := range gone {
 		settled[row.SubscriptionID] = true
 	}
-	resolving := resolveSchedules(ctx, v.DB, charged, charges, schedules, chargeErr, now)
+	resolving := resolveSchedules(ctx, v.DB, v.Builder.Rails, charged, charges, schedules, chargeErr, now)
 	var resolved []uuid.UUID
 	for id, err := range resolving {
 		if err != nil {

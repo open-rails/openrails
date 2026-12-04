@@ -284,8 +284,8 @@ func settleImport(t *testing.T, w *world) {
 			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
 		}
 	}
-	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
-		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Endpoints: rt.ProviderEndpoints, DataLinkPacing: rt.DataLinkPacing(), Verifier: verifier, Log: slog.Default()}
+	refresh := &riverjobs.ProviderRefreshWorker{Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
+		Verifier: verifier, Log: slog.Default()}
 	job := &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}}
 	for range 60 {
 		err := refresh.Work(t.Context(), job)
@@ -320,8 +320,7 @@ func drainReads(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp
 func worldVerifier(w *world) *reconcile.Verifier {
 	rt := embedded.Graph(w.engine).Runtime
 	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Log: slog.Default(),
-		Builder: reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
-			NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Log: slog.Default()}}
+		Builder: reconcile.MerchantFetcherBuilder{Rails: rt.Rails, Config: rt.Config, Merchants: rt.Merchants, DB: rt.DB, Log: slog.Default()}}
 }
 
 // verifyLanded reads and decides alpha's unverified subscriptions as the

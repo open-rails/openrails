@@ -49,11 +49,11 @@ const (
 	HistoryUnknownSchedule = "history_unknown_schedule"
 )
 
-// nmiHistoryStep reads the PSP's next windows of NMI history back from its
+// StepNMIHistory reads the PSP's next windows of NMI history back from its
 // cursor and records them; the cursor moves only past a window read and
 // recorded. It reads back until NMI answers nothing for historyQuiet before
 // the earliest window holding a transaction, or to historyFloor.
-func nmiHistoryStep(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
+func StepNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
 	q := d.Gen(ctx)
 	now = now.Truncate(time.Second)
 	setMark := func(domain string, at time.Time) error {

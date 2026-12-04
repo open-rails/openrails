@@ -134,9 +134,9 @@ func liveCCBillRefresh(t *testing.T, w *world) (uuid.UUID, func() error, func() 
 	// The refresh verifies unverified rows through the Verifier, as its
 	// worker is wired.
 	verifier := worldVerifier(w)
-	verifier.Builder.WireDataLink = liveDataLink
-	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
-		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Verifier: verifier, Log: slog.Default()}
+	verifier.Builder.WireClient = liveDataLink
+	refresh := &riverjobs.ProviderRefreshWorker{Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
+		WireDataLink: liveDataLink, Verifier: verifier, Log: slog.Default()}
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
@@ -417,8 +417,8 @@ func TestProviderTime(t *testing.T) {
 		p.core.Settle(sales[0].TransactionID)
 		a.clock.Advance(60 * time.Hour)
 		rt := embedded.Graph(a.engine).Runtime
-		refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: a.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
-			StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Batch: 24 * time.Hour, Overlap: time.Hour, Log: slog.Default()}
+		refresh := &riverjobs.ProviderRefreshWorker{Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Clock: a.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
+			Batch: 24 * time.Hour, Overlap: time.Hour, Log: slog.Default()}
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
@@ -693,7 +693,7 @@ func TestProviderTime(t *testing.T) {
 		psp, merchantPass, _ := liveCCBillRefresh(t, w)
 		require.NoError(t, merchantPass())
 		verifier := worldVerifier(w)
-		verifier.Builder.WireDataLink = liveDataLink
+		verifier.Builder.WireClient = liveDataLink
 		drainReads(t, verifier, w.alpha.MerchantID(), psp)
 		require.NotEmpty(t, dataLink.Calls())
 		for _, call := range dataLink.Calls() {

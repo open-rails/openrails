@@ -12,10 +12,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -72,18 +72,26 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 	return err
 }
 
-// daily queues the read of every armed NMI PSP, a page of merchants at a
-// time.
+// daily queues the read of every armed PSP on a rail with a registered
+// TransactionsProvider capability, a page of merchants at a time.
 func (w *PSPTransactionsWorker) daily(ctx context.Context) error {
 	services := w.Verifier.Builder.Merchants
 	if services == nil {
 		return nil
 	}
+	providers := rails.WithCapability[reconcile.TransactionsProvider](w.Verifier.Builder.Rails)
+	if len(providers) == 0 {
+		return nil
+	}
+	railNames := make([]string, 0, len(providers))
+	for _, tp := range providers {
+		railNames = append(railNames, string(tp.ID()))
+	}
 	var after *uuid.UUID
 	var errs error
 	for {
 		merchants, err := w.Verifier.DB.GenDirectory().ListRailArmedMerchants(ctx, gen.ListRailArmedMerchantsParams{
-			Rails: []string{string(models.RailNMI)}, MerchantLimit: pspTransactionsMerchantBatch, AfterMerchantID: after,
+			Rails: railNames, MerchantLimit: pspTransactionsMerchantBatch, AfterMerchantID: after,
 		})
 		if err != nil {
 			return errors.Join(errs, fmt.Errorf("psp transactions: list armed merchants: %w", err))
@@ -91,18 +99,23 @@ func (w *PSPTransactionsWorker) daily(ctx context.Context) error {
 		for _, id := range merchants {
 			after = &id
 			mid := billing.MerchantID(id)
-			scopes, err := services.ActivePSPScopesForRail(merchant.WithID(ctx, mid), mid, string(models.RailNMI))
-			if err == nil && len(scopes) > 0 {
-				psps := make([]uuid.UUID, 0, len(scopes))
+			var psps []uuid.UUID
+			for _, railName := range railNames {
+				scopes, serr := services.ActivePSPScopesForRail(merchant.WithID(ctx, mid), mid, railName)
+				if serr != nil {
+					errs = errors.Join(errs, fmt.Errorf("psp transactions: merchant %s rail %s: %w", mid, railName, serr))
+					continue
+				}
 				for _, s := range scopes {
 					psps = append(psps, s.ID)
 				}
-				err = w.Verifier.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
-					return reconcile.QueuePSPTransactions(ctx, w.Verifier.DB.NewWithPgxTx(tx), mid.UUID(), psps)
-				})
 			}
-			if err != nil {
-				errs = errors.Join(errs, fmt.Errorf("psp transactions: merchant %s: %w", mid, err))
+			if len(psps) > 0 {
+				if err := w.Verifier.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+					return reconcile.QueuePSPTransactions(ctx, w.Verifier.DB.NewWithPgxTx(tx), mid.UUID(), psps)
+				}); err != nil {
+					errs = errors.Join(errs, fmt.Errorf("psp transactions: merchant %s: %w", mid, err))
+				}
 			}
 		}
 		if len(merchants) < pspTransactionsMerchantBatch {

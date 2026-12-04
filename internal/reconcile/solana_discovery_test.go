@@ -66,7 +66,7 @@ func TestSolanaPlanDiscoveryOnBulkRead(t *testing.T) {
 		require.ElementsMatch(t, []string{first, second}, []string{<-scanned, <-scanned})
 	}
 
-	_, err := fetcher.Fetch(t.Context(), FetchParams{ObservedAt: morning, SkipSolanaPlanDiscovery: true})
+	_, err := fetcher.Fetch(t.Context(), FetchParams{ObservedAt: morning, Scope: FetchScopeSkipPlanDiscovery})
 	require.NoError(t, err)
 	require.Empty(t, scanned)
 

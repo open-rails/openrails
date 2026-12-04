@@ -153,7 +153,7 @@ func pruneTargets(ctx context.Context, logger *slog.Logger, rt *providerRuntime,
 	for _, r := range rails {
 		selected[reconcile.Provider(strings.ToLower(strings.TrimSpace(r)))] = true
 	}
-	builder := reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Merchants: rt.Merchants, DB: rt.DB, Log: logger}
+	builder := reconcile.MerchantFetcherBuilder{Rails: rt.Rails, Config: rt.Config, Merchants: rt.Merchants, DB: rt.DB, Log: logger}
 	if strings.TrimSpace(psp) != "" {
 		provider, binding, err := resolvePSPTarget(ctx, rt.DB, psp)
 		if err != nil {
