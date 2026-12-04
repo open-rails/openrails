@@ -140,7 +140,6 @@ pkg openrails, type Deps struct, DeploymentNotifications *DeploymentNotification
 pkg openrails, type Deps struct, Email message.Sender
 pkg openrails, type Deps struct, FXTransport http.RoundTripper
 pkg openrails, type Deps struct, Logger *slog.Logger
-pkg openrails, type Deps struct, MerchantGroups billing.MerchantGroupReader
 pkg openrails, type Deps struct, Meter metric.MeterProvider
 pkg openrails, type Deps struct, NMITransport http.RoundTripper
 pkg openrails, type Deps struct, Notifications NotificationChannels
@@ -244,8 +243,6 @@ pkg openrails, type UsageOutbox interface, Pending(context.Context) ([]billing.O
 pkg openrails, type UsageOutbox interface, Put(context.Context, []billing.OutboxItem) error
 pkg openrails, var ErrContactsRequired error
 pkg openrails, var ErrUnavailable error
-pkg openrails/adapters/authkit, func BindMerchant(context.Context, *pgxpool.Pool, billing.DatabaseConfig, *authkit.Client, billing.MerchantBinding) error
-pkg openrails/adapters/authkit, func MerchantGroups(*authkit.Client) billing.MerchantGroupReader
 pkg openrails/adapters/gin, func CheckoutOrigin(string, http.Handler) (gin.HandlerFunc, error)
 pkg openrails/adapters/gin, func Mount(*gin.Engine, *openrails.Engine, openrails.Routes) error
 pkg openrails/adapters/gin, func MountRoutes(*gin.Engine, []openrails.Route) error
@@ -361,7 +358,6 @@ pkg openrails/billing, const CodeCustomerKeyTaken ErrorCode = "customer_key_take
 pkg openrails/billing, const CodeCustomerNotFound ErrorCode = "customer_not_found"
 pkg openrails/billing, const CodeCustomerPaymentUnsupported ErrorCode = "customer_payment_unsupported"
 pkg openrails/billing, const CodeCustomerSessionRequired ErrorCode = "customer_session_required"
-pkg openrails/billing, const CodeCustomerTenantMismatch ErrorCode = "customer_tenant_mismatch"
 pkg openrails/billing, const CodeDashboardInvalid ErrorCode = "dashboard_invalid"
 pkg openrails/billing, const CodeDatabaseBusy ErrorCode = "database_busy"
 pkg openrails/billing, const CodeDefaultPaymentMethodInvalid ErrorCode = "default_payment_method_invalid"
@@ -2588,9 +2584,6 @@ pkg openrails/billing, type Merchant struct, RailsArmed []Rail `json:"rails_arme
 pkg openrails/billing, type Merchant struct, Slug string `json:"slug"`
 pkg openrails/billing, type Merchant struct, Status MerchantStatus `json:"status"`
 pkg openrails/billing, type Merchant struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type MerchantBinding struct
-pkg openrails/billing, type MerchantBinding struct, ID MerchantID
-pkg openrails/billing, type MerchantBinding struct, TenantID string
 pkg openrails/billing, type MerchantCheckoutSettings struct
 pkg openrails/billing, type MerchantCheckoutSettings struct, BillingFields *BillingFieldSettings `json:"billing_fields,omitempty"`
 pkg openrails/billing, type MerchantCheckoutSettings struct, EmbedOrigins []string `json:"embed_origins,omitempty"`
@@ -2615,8 +2608,8 @@ pkg openrails/billing, type MerchantCurrency struct, Name string `json:"name"`
 pkg openrails/billing, type MerchantCurrency struct, Scale int `json:"scale"`
 pkg openrails/billing, type MerchantCurrency struct, Symbol string `json:"symbol,omitempty"`
 pkg openrails/billing, type MerchantDeclaration struct
-pkg openrails/billing, type MerchantDeclaration struct, Binding *MerchantBinding `yaml:"-"`
 pkg openrails/billing, type MerchantDeclaration struct, Issuer string `yaml:"-"`
+pkg openrails/billing, type MerchantDeclaration struct, Tenants []string `yaml:"-"`
 pkg openrails/billing, type MerchantDeclaration struct, embedded MerchantDocument
 pkg openrails/billing, type MerchantDocument struct
 pkg openrails/billing, type MerchantDocument struct, Custodians Custodians `yaml:"custodians,omitempty"`
@@ -2628,13 +2621,6 @@ pkg openrails/billing, type MerchantDocument struct, PSPs PSPs `yaml:"psps,omite
 pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, SourceDigest string `yaml:"-"`
 pkg openrails/billing, type MerchantDocument struct, embedded MerchantSettings
-pkg openrails/billing, type MerchantGroup struct
-pkg openrails/billing, type MerchantGroup struct, Deleted bool
-pkg openrails/billing, type MerchantGroup struct, ID string
-pkg openrails/billing, type MerchantGroup struct, Persona string
-pkg openrails/billing, type MerchantGroup struct, TenantID string
-pkg openrails/billing, type MerchantGroupReader interface
-pkg openrails/billing, type MerchantGroupReader interface, LookupMerchantGroup(context.Context, MerchantBinding) (MerchantGroup, error)
 pkg openrails/billing, type MerchantID [16]byte
 pkg openrails/billing, type MerchantListParams struct
 pkg openrails/billing, type MerchantListParams struct, Query string

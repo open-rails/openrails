@@ -56,8 +56,9 @@ type Routes struct {
 	// nothing in the request names it: the merchant whose scope the
 	// Verified's BoundScope is (authkit/auth Bound: {Authority: RootScope's,
 	// ID: the merchant's id}), else the merchant that declares the
-	// Identity's Issuer (MerchantDeclaration.Issuer). A credential bound to
-	// neither is refused 403 merchant_unresolved.
+	// Identity's Issuer and, where merchants share it, its TenantID
+	// (MerchantDeclaration.Issuer, Tenants). A credential bound to neither is
+	// refused 403 merchant_unresolved.
 	//
 	// With a route group on, Auth is a authkit/auth Root, as AuthKit's
 	// ak.Authenticator() is. A route acting on merchant M admits its

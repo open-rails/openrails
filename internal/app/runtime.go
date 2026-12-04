@@ -318,17 +318,21 @@ func (r *Runtime) MerchantConfigManageable() bool {
 }
 
 // declaredMerchants are the merchants Config declares: their ids, and the
-// one each declared issuer binds.
+// one each declared issuer (and tenant) binds.
 type declaredMerchants struct {
 	ids     []billing.MerchantID
-	issuers map[string]billing.MerchantID
+	issuers map[IssuerTenant]billing.MerchantID
 }
 
+// IssuerTenant is a declared merchant's Issuer and one of its Tenants;
+// Tenant is empty for a merchant that takes every user of its issuer.
+type IssuerTenant struct{ Issuer, Tenant string }
+
 // DeclareMerchants records the merchants Config declares, before routes or
-// workers run: ids in declaration order, and for each MerchantDeclaration.
-// Issuer the merchant its credentials are bound to. Nothing else binds a
-// request to a merchant by default.
-func (r *Runtime) DeclareMerchants(ids []billing.MerchantID, issuers map[string]billing.MerchantID) {
+// workers run: ids in declaration order, and for each MerchantDeclaration's
+// Issuer and each of its Tenants the merchant its credentials are bound to.
+// Nothing else binds a request to a merchant by default.
+func (r *Runtime) DeclareMerchants(ids []billing.MerchantID, issuers map[IssuerTenant]billing.MerchantID) {
 	r.declared.Store(&declaredMerchants{ids: slices.Clone(ids), issuers: maps.Clone(issuers)})
 }
 
@@ -344,9 +348,10 @@ func (r *Runtime) DeclaredMerchants() []billing.MerchantID {
 	return nil
 }
 
-// IssuerMerchant is the merchant that declares issuer as its own: every
-// credential of that issuer bound to no scope acts at it.
-func (r *Runtime) IssuerMerchant(issuer string) (billing.MerchantID, bool) {
+// IssuerMerchant is the merchant that declares issuer as its own, naming
+// tenant or no tenants: every credential of that issuer and tenant bound to
+// no scope acts at it. New refuses a set where two could match.
+func (r *Runtime) IssuerMerchant(issuer, tenant string) (billing.MerchantID, bool) {
 	if r == nil || issuer == "" {
 		return billing.MerchantID{}, false
 	}
@@ -354,7 +359,10 @@ func (r *Runtime) IssuerMerchant(issuer string) (billing.MerchantID, bool) {
 	if d == nil {
 		return billing.MerchantID{}, false
 	}
-	id, ok := d.issuers[issuer]
+	id, ok := d.issuers[IssuerTenant{issuer, tenant}]
+	if !ok {
+		id, ok = d.issuers[IssuerTenant{Issuer: issuer}]
+	}
 	return id, ok && !id.IsZero()
 }
 
@@ -364,9 +372,9 @@ func (r *Runtime) MerchantIssuer(mid billing.MerchantID) string {
 		return ""
 	}
 	if d := r.declared.Load(); d != nil {
-		for issuer, id := range d.issuers {
+		for key, id := range d.issuers {
 			if id == mid {
-				return issuer
+				return key.Issuer
 			}
 		}
 	}
