@@ -8608,7 +8608,7 @@
           "catalog"
         ],
         "operationId": "SetLimit",
-        "description": "SetLimit declares the limit under key whole, creating it or changing it. A metered entitlement's balances settle under a change at their next read or spend.",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. Metered entitlements on one meter share a reset (allowance_reset_mismatch); one with balances keeps its meter, unit and reset, a session's length aside (resource_conflict), and its balances settle under a new capacity at their next read or spend.",
         "parameters": [
           {
             "name": "key",
@@ -8664,6 +8664,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "allowance_reset_mismatch",
           "catalog_managed_by_file",
           "catalog_revision_conflict",
           "invalid_param",
@@ -20006,6 +20007,7 @@
             "type": "string",
             "enum": [
               "allowance_not_granted",
+              "allowance_reset_mismatch",
               "already_owned",
               "application_required",
               "as_of_required",
@@ -31038,6 +31040,11 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The customer holds no metered entitlement on the limit's meter."
+    },
+    "allowance_reset_mismatch": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "Metered entitlements on one meter must share a reset: declare them alike, or on separate meters."
     },
     "already_owned": {
       "status": 409,

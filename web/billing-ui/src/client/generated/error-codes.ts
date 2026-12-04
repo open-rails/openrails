@@ -2,6 +2,7 @@
 
 export type OpenRailsErrorCode =
   | "allowance_not_granted"
+  | "allowance_reset_mismatch"
   | "already_owned"
   | "application_required"
   | "as_of_required"
@@ -205,6 +206,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   Record<OpenRailsErrorCode, { status: number; type: OpenRailsErrorType; meaning: string }>
 > = {
   allowance_not_granted: { status: 409, type: "invalid_request_error", meaning: "The customer holds no metered entitlement on the limit's meter." },
+  allowance_reset_mismatch: { status: 409, type: "invalid_request_error", meaning: "Metered entitlements on one meter must share a reset: declare them alike, or on separate meters." },
   already_owned: { status: 409, type: "invalid_request_error", meaning: "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume." },
   application_required: { status: 403, type: "authorization_error", meaning: "The route is your backend's: it takes an application's credential, never a person's." },
   as_of_required: { status: 400, type: "invalid_request_error", meaning: "The import needs as_of, its RFC 3339 evidence horizon." },
