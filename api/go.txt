@@ -2339,6 +2339,7 @@ pkg openrails/billing, type IncidentItem struct, Body map[string]any `json:"body
 pkg openrails/billing, type IncidentItem struct, ClearedAt *time.Time `json:"cleared_at"`
 pkg openrails/billing, type IncidentItem struct, DismissedAt *time.Time `json:"dismissed_at"`
 pkg openrails/billing, type IncidentItem struct, DismissedBy *string `json:"dismissed_by"`
+pkg openrails/billing, type IncidentItem struct, FailedOperations []ProviderIntentID `json:"failed_operation_ids"`
 pkg openrails/billing, type IncidentItem struct, FirstSeenAt time.Time `json:"first_seen_at"`
 pkg openrails/billing, type IncidentItem struct, Key string `json:"key"`
 pkg openrails/billing, type IncidentItem struct, LastSeenAt time.Time `json:"last_seen_at"`

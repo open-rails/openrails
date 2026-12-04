@@ -21191,6 +21191,12 @@
           "action_failed": {
             "type": "boolean"
           },
+          "failed_operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "actions": {
             "type": "array",
             "items": {
@@ -21211,6 +21217,7 @@
           "acted_at",
           "operation_ids",
           "action_failed",
+          "failed_operation_ids",
           "actions"
         ]
       },

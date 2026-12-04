@@ -71,16 +71,8 @@ func checkDuplicate(r *httprequest.Request, row gen.BillingIncident, item gen.Bi
 		return plan, factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
 	}
 	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.attempt != "" && plan.dup.Status == models.StatusCanceled {
-		live, err := scheduleBills(r, mid, plan.dup)
-		if err != nil {
+		if plan.stop, err = retryStop(r, row, item, mid, plan.dup, plan.attempt); err != nil {
 			return plan, err
-		}
-		if live {
-			stop, err := providerStop(ctx, row, item, incidents.ActionCancelAndRefund, mid, plan.dup, plan.attempt)
-			if err != nil {
-				return plan, err
-			}
-			plan.stop = &stop
 		}
 	}
 	since := kept.CreatedAt
@@ -115,6 +107,28 @@ func checkDuplicate(r *httprequest.Request, row gen.BillingIncident, item gen.Bi
 		}
 	}
 	return plan, nil
+}
+
+// retryStop is a retry's stop of dup, canceled already: none while another
+// stop of it may still run (a customer's deferred delete), or once its
+// provider no longer bills it.
+func retryStop(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, dup *models.Subscription, attempt string) (*destructive.Command, error) {
+	ctx := r.Request.Context()
+	var moved *factsMoved
+	if err := stopPending(ctx, r.State.DB.Gen(ctx), dup); errors.As(err, &moved) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	live, err := scheduleBills(r, mid, dup)
+	if err != nil || !live {
+		return nil, err
+	}
+	stop, err := providerStop(ctx, row, item, incidents.ActionCancelAndRefund, mid, dup, attempt)
+	if err != nil {
+		return nil, err
+	}
+	return &stop, nil
 }
 
 // executeCancelDuplicate cancels a subscription that bills one account a

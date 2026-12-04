@@ -999,3 +999,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
   AND intent_type = sqlc.arg(intent_type)::text
 ORDER BY id DESC
 LIMIT 1;
+
+-- name: PendingProviderStop :one
+-- The subscription's newest provider stop that may still run: waiting,
+-- claimed, retrying or not yet read back.
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND intent_type = 'provider_cancel' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY id DESC
+LIMIT 1;
