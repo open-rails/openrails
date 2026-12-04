@@ -26,12 +26,13 @@ type UsageAccountDue struct {
 }
 
 // openedAccounts are the accounts this replica opened and queued for
-// posting, so later syncs of them write nothing ahead of their own
-// transaction. A posting that dequeued one since has the sync's own
-// transaction queue it again. Past openedAccountsKept it starts over.
+// posting, each with the instant its posting falls due, so later syncs of
+// them write nothing ahead of their own transaction until then: a posting
+// may dequeue the account, or mark it checked, once it is due. Past
+// openedAccountsKept a random eighth is forgotten.
 type openedAccounts struct {
 	mu   sync.Mutex
-	seen map[openedAccount]struct{}
+	seen map[openedAccount]time.Time
 }
 
 type openedAccount struct {
@@ -42,8 +43,8 @@ type openedAccount struct {
 const openedAccountsKept = 200_000
 
 // NewUsageAccounts are the accounts items count in that this replica has
-// not opened and queued, each with its items' earliest instant (now for an
-// item naming none). It reads nothing.
+// not opened and queued, or whose posting has fallen due since, each with its
+// items' earliest instant (now for an item naming none). It reads nothing.
 func (s *Service) NewUsageAccounts(ctx context.Context, merchantID uuid.UUID, items []billing.UsageItem, now time.Time) []UsageAccountDue {
 	var out []UsageAccountDue
 	index := map[openedAccount]int{}
@@ -54,7 +55,7 @@ func (s *Service) NewUsageAccounts(ctx context.Context, merchantID uuid.UUID, it
 			continue
 		}
 		k := openedAccount{merchantID, it.CustomerID.UUID(), currency}
-		if s.opened.has(k) {
+		if s.opened.queued(k, now) {
 			continue
 		}
 		at := it.OccurredAt.UTC()
@@ -109,7 +110,7 @@ func (s *Service) OpenUsageAccounts(ctx context.Context, q *gen.Queries, merchan
 	}
 	mark := func(context.Context) {
 		for _, a := range queued {
-			s.opened.add(openedAccount{merchantID, a.customer, a.currency})
+			s.opened.add(openedAccount{merchantID, a.customer, a.currency}, due[a])
 		}
 	}
 	if !db.AfterCommit(q, mark) {
@@ -118,24 +119,33 @@ func (s *Service) OpenUsageAccounts(ctx context.Context, q *gen.Queries, merchan
 	return nil
 }
 
-func (o *openedAccounts) has(k openedAccount) bool {
+// queued reports that the replica queued k's posting, due after now.
+func (o *openedAccounts) queued(k openedAccount, now time.Time) bool {
 	if o == nil {
 		return false
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, ok := o.seen[k]
-	return ok
+	due, ok := o.seen[k]
+	return ok && now.Before(due)
 }
 
-func (o *openedAccounts) add(k openedAccount) {
+func (o *openedAccounts) add(k openedAccount, due time.Time) {
 	if o == nil {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.seen) >= openedAccountsKept {
-		o.seen = map[openedAccount]struct{}{}
+		// Map iteration order is random: this forgets a random eighth.
+		drop := openedAccountsKept / 8
+		for a := range o.seen {
+			if drop == 0 {
+				break
+			}
+			delete(o.seen, a)
+			drop--
+		}
 	}
-	o.seen[k] = struct{}{}
+	o.seen[k] = due
 }

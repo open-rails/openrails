@@ -79,7 +79,7 @@ type Service struct {
 }
 
 func NewService(database *db.DB, clocks ...clockwork.Clock) *Service {
-	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]struct{}{}}}
+	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]time.Time{}}}
 	s.views = newViewPending(s)
 	return s
 }

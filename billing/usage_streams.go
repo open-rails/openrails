@@ -91,10 +91,14 @@ type UsageHold struct {
 // stated amount a dynamic card charges. Roles and Resource describe the
 // invoker and request.
 // AdmittedAt places the usage in the limit windows current when its request
-// was admitted; null, in those current when it settles.
+// was admitted; null, in those current when it settles. An item names its
+// customer by CustomerID or by CustomerKey, the merchant's own key for it
+// (UpdateCustomerParams.Key), exactly one (invalid_param); a key no customer
+// of the merchant holds refuses the item customer_not_found.
 type UsageItem struct {
 	N           int64            `json:"n"`
 	CustomerID  CustomerID       `json:"customer_id"`
+	CustomerKey string           `json:"customer_key,omitempty"`
 	Invoker     string           `json:"invoker"`
 	InvokerType InvokerType      `json:"invoker_type"`
 	Roles       []uuid.UUID      `json:"roles"`
