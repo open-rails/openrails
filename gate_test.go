@@ -1565,6 +1565,46 @@ func TestGateCapturePreservesCaptureUsageResource(t *testing.T) {
 	})
 }
 
+// An evicted view's pricing goes with it: a gate keeps no customer's
+// pricing past its view.
+func TestGateEvictDropsAViewsPricing(t *testing.T) {
+	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f.pool(t, 1)
+	g := newTestGate(t, f, GateDeps{})
+	defer closeGate(t, g)
+	customer := billing.CustomerID(uuid.New())
+	warm(t, g, customer)
+	priced := func() bool {
+		g.g.vmu.RLock()
+		defer g.g.vmu.RUnlock()
+		for k := range g.g.prices {
+			if k.customer == customer {
+				return true
+			}
+		}
+		return false
+	}
+	if !priced() {
+		t.Fatal("the customer's view was priced")
+	}
+	g.g.vmu.RLock()
+	c := g.g.views[customer]
+	c.mu.Lock()
+	c.currencies["USD"].used = time.Now().Add(-(viewKeep + time.Hour))
+	c.mu.Unlock()
+	g.g.vmu.RUnlock()
+	g.g.evict()
+	g.g.vmu.RLock()
+	_, kept := g.g.views[customer]
+	g.g.vmu.RUnlock()
+	if kept {
+		t.Fatal("the stale view was not evicted")
+	}
+	if priced() {
+		t.Fatal("an evicted view's pricing is kept")
+	}
+}
+
 func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
 	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
 	f.pool(t, 1)

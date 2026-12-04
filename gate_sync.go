@@ -1021,12 +1021,25 @@ func (g *gateState) evict() {
 		view *custView
 		at   time.Time
 	}
+	dropped := map[viewKey]bool{}
 	drop := func(v *custView) {
 		delete(v.currencies, v.key.currency)
 		if len(v.currencies) == 0 {
 			delete(g.views, v.key.customer)
 		}
+		dropped[v.key] = true
 	}
+	// A dropped view's pricing goes with it.
+	defer func() {
+		if len(dropped) == 0 {
+			return
+		}
+		for k := range g.prices {
+			if dropped[viewKey{k.customer, k.currency}] {
+				delete(g.prices, k)
+			}
+		}
+	}()
 	var all []used
 	for _, c := range g.views {
 		c.mu.Lock()
