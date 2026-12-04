@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -307,7 +306,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		r.APIError(api.Coded(billing.CodeSubscriptionChangeProviderConflict, "the subscription has no paid period to finish"))
 		return
 	}
-	reference, err := solanarpc.GenerateReference()
+	reference, err := solanamodule.GenerateReference()
 	if err != nil {
 		r.InternalError("generate the change's reference", err)
 		return
