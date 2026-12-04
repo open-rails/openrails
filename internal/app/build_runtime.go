@@ -537,6 +537,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
+	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}

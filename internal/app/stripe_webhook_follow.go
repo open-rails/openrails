@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -22,14 +23,18 @@ import (
 // followStripeWebhooks queues the webhook endpoint pass of each Stripe PSP a
 // configuration change declared or changed, so Stripe reaches it at once. A
 // PSP this process loads for the first time is queued only when its endpoint
-// was not settled at this boot's configuration and its document
+// was not settled at this boot's configuration, database and document
 // (StripeWebhookDigest).
 func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current merchantdocs.Set) {
 	if r.DB == nil {
 		return
 	}
+	type document struct {
+		account, environment string
+		revision             int64
+	}
 	var changed []uuid.UUID
-	loaded := map[uuid.UUID]string{}
+	loaded := map[uuid.UUID]document{}
 	for key, doc := range current.PSPs {
 		p := doc.Value
 		if p.Rail != string(models.RailStripe) || p.Archived {
@@ -42,7 +47,7 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 		before, ok := previous.PSPs[key]
 		switch {
 		case !ok:
-			loaded[id] = riverjobs.StripeWebhookDigest(r.Config, p.AccountID, p.Environment, doc.Revision)
+			loaded[id] = document{p.AccountID, p.Environment, doc.Revision}
 		case !reflect.DeepEqual(before.Value, p):
 			changed = append(changed, id)
 		}
@@ -54,7 +59,12 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 		ctx = merchant.WithID(ctx, mid)
 		err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if len(loaded) > 0 {
-				settled, err := r.DB.NewWithPgxTx(tx).Gen(ctx).ListPSPWebhookDigests(ctx, gen.ListPSPWebhookDigestsParams{MerchantID: mid.UUID(), Rail: string(models.RailStripe)})
+				q := r.DB.NewWithPgxTx(tx).Gen(ctx)
+				database, err := booktag.Database(ctx, q)
+				if err != nil {
+					return err
+				}
+				settled, err := q.ListPSPWebhookDigests(ctx, gen.ListPSPWebhookDigestsParams{MerchantID: mid.UUID(), Rail: string(models.RailStripe)})
 				if err != nil {
 					return err
 				}
@@ -64,8 +74,8 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 						at[s.ID] = *s.WebhookDigest
 					}
 				}
-				for id, digest := range loaded {
-					if at[id] != digest {
+				for id, doc := range loaded {
+					if at[id] != riverjobs.StripeWebhookDigest(r.Config, database, doc.account, doc.environment, doc.revision) {
 						changed = append(changed, id)
 					}
 				}

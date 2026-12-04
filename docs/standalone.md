@@ -680,7 +680,7 @@ once per key; a retry elsewhere replays or answers 409.
 All instances serving a book share one PostgreSQL database with one writable
 primary. Independently writable copies using the same PSP accounts are
 unsupported: each would take its own locks and collect the same renewal. Keep
-instances NTP-synchronized. Two fences stop a copy from billing:
+instances NTP-synchronized. These fences stop a copy from billing:
 
 - **Book identity.** `billing.book_identity` records the cluster, database and
   schema the book was armed in. Anywhere else (a dump restored elsewhere, a
@@ -688,6 +688,7 @@ instances NTP-synchronized. Two fences stop a copy from billing:
   `openrails book status` says so; `openrails book arm --by NAME` arms it once
   every other copy is stopped. A promoted physical replica or a physical clone
   keeps the identity: rotate the PSP credentials before running a clone.
+- **Stripe endpoints.** Each managed Stripe webhook endpoint carries `openrails_database`, the digest of the database that manages it. An armed copy, or another deployment, finding another database's on its PSP's account raises a critical `config.foreign_database` incident and changes none of the account's endpoints until only one database uses it (clear the other's `openrails_database` at Stripe, or delete its endpoint).
 - **Merchant controls.** The merchant's `billing.merchants` row holds its writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT` and `openrails merchant rebills release`.
 
 Move a merchant only by a billing archive ([backup and restore](#backup-and-restore)),

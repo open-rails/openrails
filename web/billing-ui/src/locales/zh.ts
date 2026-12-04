@@ -192,6 +192,7 @@ export const zh: BillingUiMessageBundle = {
     usedBy: "用于 {names}",
     makeDefault: "设为默认",
     defaultUpdated: "默认银行卡已更新。",
+    keepDefault: "保留{card}作为默认银行卡",
     remove: "移除",
     removeLabel: "移除 {label}",
     removeTitle: "移除 {label}？",

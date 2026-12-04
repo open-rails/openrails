@@ -212,6 +212,7 @@ export const de: BillingUiMessageBundle = {
     usedBy: "Verwendet von {names}",
     makeDefault: "Als Standard festlegen",
     defaultUpdated: "Standardkarte aktualisiert.",
+    keepDefault: "{card} als meine Standardkarte behalten",
     remove: "Entfernen",
     removeLabel: "{label} entfernen",
     removeTitle: "{label} entfernen?",

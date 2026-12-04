@@ -269,6 +269,8 @@ interface PayInput {
   payment: PaymentInput
   expectedTotal: string
   reusable?: boolean
+  /** A card payment keeps the customer's default card instead of replacing it. */
+  keepDefault?: boolean
   idempotencyKey: string
 }
 
@@ -279,6 +281,7 @@ function paymentRequest(input: PayInput): RequestOptions {
       payment: input.payment,
       expected_total: input.expectedTotal,
       ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
+      ...(input.keepDefault ? { keep_default: true } : {}),
     },
     headers: { "Idempotency-Key": input.idempotencyKey },
   }

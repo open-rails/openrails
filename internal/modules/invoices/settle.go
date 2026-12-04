@@ -408,7 +408,7 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 		invoice.Origin != string(billing.InvoiceOriginCheckout) && invoice.Origin != string(billing.InvoiceOriginMerchant) {
 		return false, nil
 	}
-	card := subscriptions.PurchaseCard{Customer: invoice.CustomerID, Card: charge.PaymentMethodID, PSP: charge.PSPID, KeepDefault: charge.KeepDefault}
+	card := subscriptions.PurchaseCard{Customer: invoice.CustomerID, Card: charge.PaymentMethodID, PSP: charge.PSPID, KeepDefault: charge.KeepDefault, Swaps: s.Swaps}
 	if invoice.HasRecurring() {
 		recurring := *charge.lineage()
 		recurring.Kind = paycharge.AgreementRecurring

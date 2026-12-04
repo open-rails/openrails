@@ -27,11 +27,6 @@ import (
 // a checkout for a price with a BuyButton ("buy").
 func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*solanaWorld, billing.InvoiceID) {
 	t.Helper()
-	directory, err := filepath.Abs("../web/billing-ui")
-	require.NoError(t, err)
-	app := filepath.Join(directory, "test-results", "invoice-app", "app.js")
-	_, err = os.Stat(app)
-	require.NoError(t, err, "critical:build must build the invoice payment app")
 	s := newSolanaWorld(t, false)
 	product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
@@ -55,23 +50,36 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 		}
 	}
 
-	target, err := url.Parse(s.server.URL)
+	config := map[string]any{"invoiceId": invoice.ID.String(), "token": s.aliceToken}
+	switch {
+	case slices.Contains(mode, "given"):
+		config["invoice"] = created
+	case slices.Contains(mode, "buy"):
+		config["buy"] = price
+	}
+	invoicePage(t, s.authorityWorld, config, browserCase)
+	return s, invoice.ID
+}
+
+// invoicePage serves the built invoice payment app, its fixture config and
+// a's real router, and runs the browser case against it.
+func invoicePage(t *testing.T, a *authorityWorld, config map[string]any, browserCase string) {
+	t.Helper()
+	directory, err := filepath.Abs("../web/billing-ui")
+	require.NoError(t, err)
+	app := filepath.Join(directory, "test-results", "invoice-app", "app.js")
+	_, err = os.Stat(app)
+	require.NoError(t, err, "critical:build must build the invoice payment app")
+	target, err := url.Parse(a.server.URL)
 	require.NoError(t, err)
 	api := httputil.NewSingleHostReverseProxy(target)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /__fixture/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		config := map[string]any{"invoiceId": invoice.ID.String(), "token": s.aliceToken}
-		switch {
-		case slices.Contains(mode, "given"):
-			config["invoice"] = created
-		case slices.Contains(mode, "buy"):
-			config["buy"] = price
-		}
 		_ = json.NewEncoder(w).Encode(config)
 	})
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, app) })
-	mux.Handle("/v1/", browserSession(t, s.auth, api))
+	mux.Handle("/v1/", browserSession(t, a.auth, api))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.FileServer(http.Dir(filepath.Dir(app))).ServeHTTP(w, r)
@@ -107,7 +115,6 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	require.Zero(t, receipt.Stats.Unexpected)
 	require.Zero(t, receipt.Stats.Flaky)
 	require.Zero(t, receipt.Stats.Skipped)
-	return s, invoice.ID
 }
 
 // collections counts the invoice's collections.

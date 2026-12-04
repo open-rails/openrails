@@ -30,6 +30,8 @@ type ManagedStripeWebhookParams struct {
 	PspID               string
 	SecretKey           string
 	EnabledEvents       []string
+	// Database is this database's digest (booktag.Database).
+	Database string
 	// Posture is the merchant's write posture: below full the pass writes
 	// nothing.
 	Posture controls.Posture
@@ -187,6 +189,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		PublishSecret:            publish,
 
 		URL:           webhookURL,
+		Database:      p.Database,
 		AcceptURLs:    replicaWebhookURLs(p.ReplicaPublicURLs, p.PspID),
 		EnabledEvents: p.EnabledEvents,
 		HaveSecret:    haveSecret,
@@ -194,6 +197,9 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		Now:           p.Now,
 		RetireOverlap: p.RetireOverlap,
 	})
+	if err == nil && res.Action == WebhookForeign {
+		return ManagedStripeWebhookResult{Result: res, SecretName: secretName, WebhookURL: webhookURL}, nil
+	}
 	if errors.Is(err, ErrWebhookCreateForbidden) && cannotPersist {
 		// The operator registers the endpoint; until then it is theirs to do,
 		// not a failing pass.
@@ -231,7 +237,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		out.OperatorAction = supersededOperatorAction(webhookURL, res.Legacy, "the destructive-action kill switch is off, so nothing will be deleted automatically")
 		return out, nil
 	}
-	ret, rerr := svc.RetireSupersededWebhookEndpoints(ctx, RetireSupersededParams{Now: p.Now, Overlap: p.RetireOverlap})
+	ret, rerr := svc.RetireSupersededWebhookEndpoints(ctx, RetireSupersededParams{Database: p.Database, Now: p.Now, Overlap: p.RetireOverlap})
 	out.Retired, out.RetirePending = ret.Retired, ret.Pending
 	if rerr != nil {
 		out.OperatorAction = supersededOperatorAction(webhookURL, res.Legacy, rerr.Error())

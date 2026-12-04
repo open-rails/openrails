@@ -210,6 +210,7 @@ export const es: BillingUiMessageBundle = {
     usedBy: "Usada por {names}",
     makeDefault: "Usar como predeterminada",
     defaultUpdated: "Tarjeta predeterminada actualizada.",
+    keepDefault: "Mantener {card} como mi tarjeta predeterminada",
     remove: "Eliminar",
     removeLabel: "Eliminar {label}",
     removeTitle: "¿Eliminar {label}?",

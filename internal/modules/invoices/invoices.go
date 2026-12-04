@@ -91,6 +91,10 @@ type Service struct {
 	Clock clockwork.Clock
 	// Memberships creates the subscription a paid recurring line produces.
 	Memberships *subscriptions.SubscriptionLifecycleService
+	// Swaps queues the NMI schedule swaps a purchase's card becoming the
+	// default makes (adoptCard); without it such a card stays the purchase's
+	// own.
+	Swaps subscriptions.PaymentSourceSwapper
 	// Abandon closes, at the provider, the attempt of an invoice that closed
 	// while its payment awaited the customer.
 	Abandon func(ctx context.Context, attemptID uuid.UUID) error

@@ -549,7 +549,8 @@ func swapInProgress(err error) error {
 
 // EnqueueSwap records the swap of sub's schedule onto target, a card the
 // caller holds locked, in the caller's transaction d (subscriptions.
-// PaymentSourceSwapper); ExecuteSwap runs it once that commits.
+// PaymentSourceSwapper): ExecuteSwap runs it once that commits when
+// swap.Inline, else its River wake does.
 func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, d *db.DB, sub *models.Subscription, target gen.BillingPaymentMethod, swap subscriptions.PaymentSourceSwap) (uuid.UUID, error) {
 	if t == nil || t.Runner == nil || d == nil {
 		return uuid.Nil, errors.New("payment-source update intent runner not wired")
@@ -562,7 +563,7 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, d *db.DB, 
 	if gated := t.Runner.Store; gated != nil {
 		store = gated.withTxDB(d)
 	}
-	params.Inline = true
+	params.Inline = swap.Inline
 	row, err := store.Enqueue(ctx, params)
 	return row.ID, swapInProgress(err)
 }
