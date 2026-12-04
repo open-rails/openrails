@@ -1937,6 +1937,9 @@ CREATE INDEX product_access_closed_at_idx ON billing.product_access (merchant_id
 CREATE INDEX product_access_customer_created_idx ON billing.product_access (merchant_id, customer_id, id);
 CREATE INDEX product_access_customer_idx ON billing.product_access (merchant_id, customer_id, product_id) INCLUDE (starts_at, ends_at, quantity)
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
+-- When customers held products, revoked windows included: rating reads the plans held when usage occurred.
+CREATE INDEX product_access_customer_windows_idx ON billing.product_access (merchant_id, customer_id, product_id, starts_at) INCLUDE (ends_at, revoked_at)
+    WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX product_access_idempotency_key ON billing.product_access (merchant_id, source_id)
     WHERE source_type = 'grant' AND grant_reason <> 'migration';
 COMMENT ON INDEX billing.product_access_idempotency_key IS 'A free product grant permanently owns its source id.';
