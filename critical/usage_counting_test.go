@@ -148,6 +148,34 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 	return ran, slices.Sorted(maps.Keys(counter.carried))
 }
 
+// viewStatements counts the statements one sync asking for views runs,
+// by name.
+func viewStatements(t *testing.T, w *world, counter *statementCounter, views []billing.ViewParams) map[string]int {
+	t.Helper()
+	id := uuid.NewString()
+	counter.mu.Lock()
+	counter.ran, counter.carried = map[string]int{}, map[string]bool{}
+	counter.mu.Unlock()
+	counter.request.Store(&id)
+	defer counter.request.Store(nil)
+	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Views: views}})
+	body, err := json.Marshal(in)
+	require.NoError(t, err)
+	var out billing.SyncUsageResult
+	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
+	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
+		return json.NewDecoder(resp.Body).Decode(&out)
+	}))
+	require.Empty(t, out.RefusedViews)
+	require.Len(t, out.Views, len(views))
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	require.NotEmpty(t, counter.ran, "the sync's statements are counted")
+	ran := maps.Clone(counter.ran)
+	delete(ran, "PGNotifyMany")
+	return ran
+}
+
 // weeklyCompute is an allowance of compute units a week at plan's level,
 // tiled from the customer's subscription to a product granting plan;
 // compute is not priced.
@@ -411,6 +439,39 @@ func TestUsageCounting(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), usageInput(customers[0], "while-locked", 1))
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))
+	})
+
+	t.Run("OR-J24-S231/a-syncs-views-in-a-unit-bought-on-account-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
+		counter := &statementCounter{}
+		w := newWorld(t, traced(t, counter), func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.Currencies = []billing.MerchantCurrency{creditsUnit}
+			m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		// CREDITS' list price in USD: a shortfall is bought on account from
+		// the USD line, which each customer's view reads.
+		_, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
+		require.NoError(t, err)
+		priceMeter(t, w.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+		customers := make([]billing.CustomerID, billing.MaxSyncViews)
+		used := make([]billing.UsageEvent, len(customers))
+		for i := range customers {
+			customers[i] = billing.CustomerID(uuid.New())
+			used[i] = usageInput(customers[i], "first-use", 1)
+			used[i].Currency = "CREDITS"
+		}
+		settleUsage(t, w.alpha, newStream(), used...)
+		views := make([]billing.ViewParams, len(customers))
+		for i, c := range customers {
+			views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "CREDITS", EventType: ptr("compute")}
+		}
+		// The settings, trust tiers, receivables, collection agreements and
+		// unposted usage the lines read are read once for every customer.
+		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views)),
+			"views of ten customers and of a thousand run the same statements")
 	})
 
 	t.Run("OR-J24-S124/with-allowances-a-syncs-statements-do-not-grow-with-its-customers", func(t *testing.T) {
