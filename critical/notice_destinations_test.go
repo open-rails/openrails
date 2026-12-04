@@ -50,6 +50,9 @@ type signedEndpoint struct {
 	// poison answers 503 to every batch naming this recipient.
 	poison string
 	refuse bool
+	// refuseOrigin answers 400 invalid_request to every batch naming this
+	// notice.
+	refuseOrigin string
 	// deny answers every post with this status and error code.
 	deny     int
 	denyCode string
@@ -116,8 +119,9 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	failing := false
+	failing, refused := false, false
 	for _, m := range batch.Mutations {
+		refused = refused || e.refuseOrigin != "" && m.Origin.ID == e.refuseOrigin
 		e.tries[m.Origin.ID] = append(e.tries[m.Origin.ID], id)
 		if e.failing[m.Origin.ID] > 0 {
 			e.failing[m.Origin.ID]--
@@ -130,7 +134,7 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		inboxError(rw, e.deny, e.denyCode)
 	case failing || e.down:
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
-	case e.refuse:
+	case e.refuse || refused:
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(http.StatusBadRequest)
 		_, _ = rw.Write([]byte(`{"error":{"code":"invalid_request","message":"no such user"}}`))
