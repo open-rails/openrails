@@ -501,6 +501,17 @@ export const invoiceSchema = z.object({
 })
 export type Invoice = z.infer<typeof invoiceSchema>
 
+/** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
+export const lineRefusalSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  owned_by: z.string().nullish(),
+  hint: z.string().nullish(),
+  /** `entitlement_required`: the required keys the customer lacks. */
+  missing: z.array(z.string()).optional(),
+})
+export type LineRefusal = z.infer<typeof lineRefusalSchema>
+
 export const checkoutSessionSchema = invoiceSchema.pick({
   id: true,
   customer_id: true,
@@ -517,7 +528,8 @@ export const checkoutSessionSchema = invoiceSchema.pick({
   completed_at: true,
 }).extend({
   origin: z.enum(["customer", "merchant"]),
-  status: z.enum(["open", "complete", "expired"]),
+  status: z.enum(["draft", "open", "complete", "expired"]),
+  revision: z.number().int().nonnegative(),
   invoice_id: z.string().nullable(),
   expires_at: time,
   expired_at: time.nullish(),
@@ -526,10 +538,16 @@ export const checkoutSessionSchema = invoiceSchema.pick({
     source: true,
     subscription_id: true,
     product_access_id: true,
-  })),
+  }).extend({ price_id: z.string(), refusal: lineRefusalSchema.nullish() })),
 })
 
-/** A purchase whose invoice is issued when checkout completes. */
+/**
+ * A purchase whose invoice is issued when checkout completes. A `draft` is
+ * the customer's cart: one per customer of a merchant, priced on every read,
+ * each line's `refusal` saying why it cannot be bought; creating a checkout
+ * session with its `draft_id` and the `revision` read freezes it (`open`),
+ * keeping its id.
+ */
 export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
 
 /** The collection the original payment request made. */
@@ -549,17 +567,6 @@ export const collectionSchema = z.object({
 })
 export type Collection = z.infer<typeof collectionSchema>
 
-/** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
-export const lineRefusalSchema = z.object({
-  code: z.string(),
-  message: z.string(),
-  owned_by: z.string().nullish(),
-  hint: z.string().nullish(),
-  /** `entitlement_required`: the required keys the customer lacks. */
-  missing: z.array(z.string()).optional(),
-})
-export type LineRefusal = z.infer<typeof lineRefusalSchema>
-
 /** One line priced as a checkout would freeze it, or why it cannot be bought. */
 export const previewLineSchema = z.object({
   price_id: z.string(),
@@ -576,26 +583,11 @@ export const previewLineSchema = z.object({
 })
 export type PreviewLine = z.infer<typeof previewLineSchema>
 
-/**
- * The customer's cart, priced live: one per customer of a merchant, shared by
- * the merchant's sites. `last_changed_at` and `expires_at` are null while it
- * is empty.
- */
-export const cartSchema = z.object({
+export const checkoutPreviewSchema = z.object({
   currency: z.string(),
   total: amount,
   lines: z.array(previewLineSchema),
   payment_options: invoiceSchema.shape.payment_options,
-  last_changed_at: time.nullish(),
-  expires_at: time.nullish(),
-})
-export type Cart = z.infer<typeof cartSchema>
-
-export const checkoutPreviewSchema = cartSchema.pick({
-  currency: true,
-  total: true,
-  lines: true,
-  payment_options: true,
 })
 export type CheckoutPreview = z.infer<typeof checkoutPreviewSchema>
 

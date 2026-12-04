@@ -11,13 +11,14 @@
 // A selection (-case, -journey) runs only those scenarios and qualifies
 // nothing. -shard K/N runs the top-level tests critical/durations.json
 // balances onto shard K; the last shard runs every test the others do not, so
-// the shards cover the package once. Each run checks its own cases. prove
-// checks that the shards' reports together are one complete run.
-// durations rewrites the balance from complete-run reports, or with -run
-// takes it from a complete CI run's critical-durations artifact. next prints
-// a journey's next scenario id, past every origin branch's; scenarios lists
-// the checkout's scenario ids, or with -base those it adds (+) and removes
-// (-).
+// the shards cover the package once. A watchdog stops a top-level test that
+// outlives its limit (see limit) with a goroutine dump, fails it and runs the
+// rest. Each run checks its own cases. prove checks that the shards' reports
+// together are one complete run. durations updates the measurements from
+// reports, or with -run takes a complete CI run's critical-durations
+// artifact. next prints a journey's next scenario id, past every origin
+// branch's; scenarios lists the checkout's scenario ids, or with -base those
+// it adds (+) and removes (-).
 package main
 
 import (
@@ -27,7 +28,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const pkg = "github.com/open-rails/openrails/critical"
@@ -145,8 +147,26 @@ type selection struct {
 	shard           string
 	expected        map[string]bool
 	required        map[executable]bool
-	testArgs        []string
+	run             string          // go test -run; empty runs every test
+	skip            map[string]bool // top-level tests go test skips
 	scope           string
+}
+
+// testArgs selects the tests, skipping also those in done.
+func (sel selection) testArgs(done map[string]bool) []string {
+	var args []string
+	if sel.run != "" {
+		args = append(args, "-run", sel.run)
+	}
+	skip := maps.Clone(sel.skip)
+	if skip == nil {
+		skip = map[string]bool{}
+	}
+	maps.Copy(skip, done)
+	if len(skip) > 0 {
+		args = append(args, "-skip", alternation(skip))
+	}
+	return args
 }
 
 func load() (*suite, error) {
@@ -197,10 +217,10 @@ func (s *suite) plan(sel *selection) error {
 			}
 		}
 		owned := func(test string) bool { return !others[test] }
-		sel.testArgs = []string{"-skip", alternation(others)}
+		sel.skip = others
 		if index < count {
 			owned = func(test string) bool { return shards[index-1][test] }
-			sel.testArgs = []string{"-run", alternation(shards[index-1])}
+			sel.run, sel.skip = alternation(shards[index-1]), nil
 		}
 		for id, exes := range s.scenarios {
 			for _, e := range exes {
@@ -244,7 +264,7 @@ func (s *suite) plan(sel *selection) error {
 			sel.required[e], tops[top(e.name)] = true, true
 		}
 	}
-	sel.testArgs = []string{"-run", "^(" + strings.Join(sortedKeys(tops), "|") + ")$/^(" + strings.Join(sortedKeys(sel.expected), "|") + ")$"}
+	sel.run = "^(" + strings.Join(sortedKeys(tops), "|") + ")$/^(" + strings.Join(sortedKeys(sel.expected), "|") + ")$"
 	sel.scope = "focused: qualifies nothing"
 	return nil
 }
@@ -272,21 +292,26 @@ func (s *suite) runSuite(sel selection) error {
 	if err != nil {
 		return err
 	}
-	// A shard runs part of the suite: a hung test fails it, with its stack,
-	// well inside the job's limit.
-	timeout := "60m"
-	if sel.shard != "" {
-		timeout = "35m"
+	seconds, err := readDurations()
+	if err != nil {
+		return err
 	}
-	args := append([]string{"test", "-race", "-json", "-tags=integration", "-count=1", "-p", "2", "-parallel", "2", "-timeout", timeout}, sel.testArgs...)
+	// The run's own limit, behind the watchdog: a shard runs part of the suite.
+	deadline := time.Now().Add(60 * time.Minute)
+	if sel.shard != "" {
+		deadline = time.Now().Add(35 * time.Minute)
+	}
 	// critical is its own module, so the library never requires its dependencies.
-	cmd := exec.Command("go", append(args, ".")...)
-	cmd.Dir = "critical"
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, f), os.Stderr
-	ran := cmd.Run()
+	w := &watch{dir: "critical", report: f, out: os.Stdout, log: os.Stderr, limit: func(test string) time.Duration { return limit(seconds, test) }}
+	stopped, ran := w.run(func(timeout time.Duration, done map[string]bool) []string {
+		args := []string{"test", "-race", "-json", "-tags=integration", "-count=1", "-p", "2", "-parallel", "2", "-timeout", timeout.String()}
+		return append(append(args, sel.testArgs(done)...), ".")
+	}, deadline)
 	if err := f.Close(); err != nil {
 		return err
+	}
+	if stopped != nil {
+		ran = errors.Join(ran, fmt.Errorf("the watchdog stopped %s past its limit; each one's goroutine dump is in the log", strings.Join(stopped, ", ")))
 	}
 	return errors.Join(s.check(sel, []string{report}), ran)
 }
@@ -380,21 +405,33 @@ func (s *suite) check(sel selection, reports []string) error {
 	return nil
 }
 
-// durations rewrites critical/durations.json from complete-run reports.
+// durations updates critical/durations.json from reports: each top-level
+// test's longest passing run among them (a failing run measures nothing),
+// and drops the tests the source no longer declares.
 func durations(reports []string) error {
-	seconds := map[string]float64{}
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	seconds, err := readDurations()
+	if err != nil {
+		return err
+	}
+	measured := map[string]float64{}
 	for _, report := range reports {
 		err := eachEvent(report, func(e event) {
-			if e.Package == pkg && e.Test != "" && !strings.Contains(e.Test, "/") && (e.Action == "pass" || e.Action == "fail") {
-				seconds[e.Test] = float64(int(e.Elapsed*10+0.5)) / 10
+			if e.Package == pkg && e.Test != "" && !strings.Contains(e.Test, "/") && e.Action == "pass" {
+				measured[e.Test] = max(measured[e.Test], float64(int(e.Elapsed*10+0.5))/10)
 			}
 		})
 		if err != nil {
 			return err
 		}
 	}
+	maps.Copy(seconds, measured)
+	maps.DeleteFunc(seconds, func(test string, _ float64) bool { _, ok := s.tests[test]; return !ok })
 	out, err := json.MarshalIndent(map[string]any{
-		"meaning": "Seconds each top-level critical test took in a complete run; they balance the CI shards. Refresh with go -C tools run ./critical durations -run RUN",
+		"meaning": "Seconds each top-level critical test's longest measured pass took. They balance the CI shards and set each test's watchdog limit, three times them and at least 2m. Refresh with go -C tools run ./critical durations -run RUN",
 		"seconds": seconds,
 	}, "", "  ")
 	if err != nil {
@@ -488,8 +525,11 @@ func readDurations() (map[string]float64, error) {
 		Seconds map[string]float64 `json:"seconds"`
 	}
 	err := readJSON("critical/durations.json", &d)
+	if d.Seconds == nil {
+		d.Seconds = map[string]float64{}
+	}
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]float64{}, nil
+		return d.Seconds, nil
 	}
 	return d.Seconds, err
 }

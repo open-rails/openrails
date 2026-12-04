@@ -76,7 +76,7 @@ func checkoutPayable(session *checkout.Session) payable {
 		recurring = recurring || line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil
 	}
 	return payable{
-		id: session.ID, customer: session.CustomerID, currency: session.Currency, total: session.Total,
+		id: session.ID, customer: session.CustomerID, currency: models.DerefStr(session.Currency), total: models.DerefInt64(session.Total),
 		publicID: billing.CheckoutSessionID(session.ID).String(), items: strings.Join(items, ", "), session: session, recurring: recurring,
 	}
 }
@@ -212,7 +212,7 @@ func (s *CollectionService) lockPayable(ctx context.Context, d *db.DB, merchantI
 		if err != nil {
 			return p, err
 		}
-		if current.CustomerID != target.customer || current.Total != target.total || current.Currency != target.currency ||
+		if current.CustomerID != target.customer || models.DerefInt64(current.Total) != target.total || models.DerefStr(current.Currency) != target.currency ||
 			current.Status != string(billing.CheckoutSessionOpen) || !current.ExpiresAt.After(now) {
 			return p, checkout.ErrNotPayable
 		}

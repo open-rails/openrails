@@ -96,7 +96,7 @@ func writeInstruments(w io.Writer, rm metricdata.ResourceMetrics) {
 			for _, p := range points {
 				var labels []string
 				for _, kv := range p.Attributes.ToSlice() {
-					labels = append(labels, fmt.Sprintf("%s=%q", name.Replace(string(kv.Key)), kv.Value.Emit()))
+					labels = append(labels, fmt.Sprintf("%s=%q", name.Replace(string(kv.Key)), kv.Value.String()))
 				}
 				_, _ = fmt.Fprintf(w, "%s{%s} %d\n", metric, strings.Join(labels, ","), p.Value)
 			}

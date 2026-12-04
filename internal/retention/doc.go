@@ -17,7 +17,7 @@
 // expiry (the rest are permanent); resolved incidents 12 months, a kept provider
 // fact's body in an orphan item 540 days past its last sighting; expired
 // checkout sessions with no collection 397 days;
-// carts 30 days idle;
+// draft checkout sessions 30 days idle;
 // the event log 90 days; webhook_events
 // 90 days after completion; idempotency_keys at expiry; limit_windows a day after
 // window_ends_at, a staff reset 61 days after it started (usage settled after a

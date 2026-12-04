@@ -60,7 +60,7 @@ Checks:
 `balance_transactions` and `credit_lots` are `Permanent`; `money_accounts` is `State` (`internal/retention/tables.go`). All three tables move with the merchant archive (a money account without its earned tier, which the restore evaluates again), and a restore whose lot or balance disagrees with its transactions is refused at commit (`check_billing_restore_balances`).
 
 Checks:
-- `ownedTables` lists them (`internal/merchantarchive/owned_tables.go`).
+- `introspectSchema` discovers them via `pg_catalog` (`internal/merchantarchive/schema.go`).
 - OR-J31-S02 refuses a corrupt restore.
 
 ### 7. Work scales with activity

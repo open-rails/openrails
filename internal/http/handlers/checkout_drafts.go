@@ -1,0 +1,60 @@
+package handlers
+
+import (
+	"net/http"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
+	httprequest "github.com/open-rails/openrails/internal/http/request"
+)
+
+// GetMyDraftCheckoutSession handles GET /v1/me/checkout-sessions/draft.
+func GetMyDraftCheckoutSession(r *httprequest.Request) {
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	draft, err := svc.GetDraftCheckoutSession(r.Request.Context(), *actor)
+	writeDraft(r, draft, err)
+}
+
+// SetMyDraftLine handles PUT /v1/me/checkout-sessions/draft/lines/{price_id}.
+func SetMyDraftLine(r *httprequest.Request) {
+	var body billing.SetDraftLineParams
+	if !r.BindJSON(&body) {
+		return
+	}
+	price, err := billing.ParsePriceID(r.Param("price_id"))
+	if err != nil || price.IsZero() {
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "price not found"))
+		return
+	}
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	draft, err := svc.SetDraftLine(r.Request.Context(), *actor, price, body)
+	writeDraft(r, draft, err)
+}
+
+// DeleteMyDraftCheckoutSession handles DELETE /v1/me/checkout-sessions/draft.
+func DeleteMyDraftCheckoutSession(r *httprequest.Request) {
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	if err := svc.DeleteDraftCheckoutSession(r.Request.Context(), *actor); err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	r.NoContent()
+}
+
+func writeDraft(r *httprequest.Request, draft *billing.CheckoutSession, err error) {
+	if err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.JSON(http.StatusOK, draft)
+}
