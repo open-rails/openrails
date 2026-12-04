@@ -126,9 +126,10 @@ SELECT customer_id, currency FROM billing.usage_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND post_due_at IS NOT NULL
 ORDER BY customer_id, currency;
 
--- name: ListCustomerUnitUsageAccounts :many
--- The currencies a customer's usage counts in: what the line its policy
--- currency extends is shared across.
-SELECT currency FROM billing.usage_accounts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-ORDER BY currency;
+-- name: ListCustomersUsageAccountsIn :many
+-- The customers' usage accounts in the given units: the units whose
+-- shortfalls a line in a real currency is shared with.
+SELECT customer_id, currency FROM billing.usage_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND currency = ANY(sqlc.arg(currencies)::text[])
+ORDER BY currency, customer_id;

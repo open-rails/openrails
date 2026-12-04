@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -118,32 +119,51 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := q.ListCustomersWallets(ctx, gen.ListCustomersWalletsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
+	// A line per wallet (its units) and per receivable (a real currency's
+	// credit line), in currency order.
+	wallets, err := q.ListCustomersWallets(ctx, gen.ListCustomersWalletsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
+	if err != nil {
+		return nil, err
+	}
+	receivables, err := q.ListCustomersReceivables(ctx, gen.ListCustomersReceivablesParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
+	if err != nil {
+		return nil, err
+	}
+	currencies := make([]string, 0, len(wallets)+len(receivables))
+	for _, w := range wallets {
+		currencies = append(currencies, w.Currency)
+	}
+	for _, r := range receivables {
+		currencies = append(currencies, r.Currency)
+	}
+	slices.Sort(currencies)
+	currencies = slices.Compact(currencies)
+	reads, err := s.newLineReads(ctx, q, mid.UUID(), []uuid.UUID{customer})
 	if err != nil {
 		return nil, err
 	}
 	now := s.now()
 	held := s.balanceHeld(ctx, mid.UUID(), customer)
 	out := []billing.CustomerAllowance{}
-	for _, a := range accounts {
-		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
+	for _, currency := range currencies {
+		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
 		if err != nil {
 			return nil, err
 		}
-		accrued, err := Accrued(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}, now)
+		accrued, err := Accrued(ctx, q, mid.UUID(), currency, []uuid.UUID{customer}, now)
 		if err != nil {
 			return nil, err
 		}
-		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, a.Currency)
+		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, currency)
 		if err != nil {
 			return nil, err
 		}
-		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, pending, accrued[customer]))
+		capacity, err := s.admissionCapacity(ctx, q, reads, billing.CustomerID(customer), currency, admissionCapacityFromRow(row, pending, accrued[customer]), "")
 		if err != nil {
 			return nil, err
 		}
-		line := billing.CustomerAllowance{CustomerID: billing.CustomerID(customer), Allowance: catalog.BalanceAllowance, Unit: a.Currency,
-			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[a.Currency]}
+		line := billing.CustomerAllowance{CustomerID: billing.CustomerID(customer), Allowance: catalog.BalanceAllowance, Unit: currency,
+			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[currency]}
 		if capacity.BillingMode == BillingModeArrears && capacity.CreditLimit > 0 {
 			line.Capacity += capacity.CreditLimit
 		}

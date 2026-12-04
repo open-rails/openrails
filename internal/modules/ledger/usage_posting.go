@@ -824,7 +824,11 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		// What the wallet cannot pay is bought on account where the
 		// customer's policy has a line and a list price for the unit.
 		if need > spendable {
-			if account, err = s.unitOnAccount(ctx, q, a.merchant, a.customer, a.currency); err != nil {
+			reads, err := s.newLineReads(ctx, q, a.merchant, []uuid.UUID{a.customer})
+			if err != nil {
+				return err
+			}
+			if account, err = s.unitOnAccount(ctx, q, reads, a.merchant, a.customer, a.currency); err != nil {
 				return err
 			}
 		}

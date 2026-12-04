@@ -52,32 +52,39 @@ func (q *Queries) GetUsagePosting(ctx context.Context, arg GetUsagePostingParams
 	return due_at, err
 }
 
-const listCustomerUnitUsageAccounts = `-- name: ListCustomerUnitUsageAccounts :many
-SELECT currency FROM billing.usage_accounts
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-ORDER BY currency
+const listCustomersUsageAccountsIn = `-- name: ListCustomersUsageAccountsIn :many
+SELECT customer_id, currency FROM billing.usage_accounts
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND currency = ANY($3::text[])
+ORDER BY currency, customer_id
 `
 
-type ListCustomerUnitUsageAccountsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
+type ListCustomersUsageAccountsInParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currencies  []string
 }
 
-// The currencies a customer's usage counts in: what the line its policy
-// currency extends is shared across.
-func (q *Queries) ListCustomerUnitUsageAccounts(ctx context.Context, arg ListCustomerUnitUsageAccountsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listCustomerUnitUsageAccounts, arg.MerchantID, arg.CustomerID)
+type ListCustomersUsageAccountsInRow struct {
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// The customers' usage accounts in the given units: the units whose
+// shortfalls a line in a real currency is shared with.
+func (q *Queries) ListCustomersUsageAccountsIn(ctx context.Context, arg ListCustomersUsageAccountsInParams) ([]ListCustomersUsageAccountsInRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersUsageAccountsIn, arg.MerchantID, arg.CustomerIds, arg.Currencies)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListCustomersUsageAccountsInRow
 	for rows.Next() {
-		var currency string
-		if err := rows.Scan(&currency); err != nil {
+		var i ListCustomersUsageAccountsInRow
+		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
 			return nil, err
 		}
-		items = append(items, currency)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

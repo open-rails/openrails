@@ -135,9 +135,15 @@ func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers 
 		capacity.Pending = p
 		balances[c] = capacity
 	}
+	// One read of the list prices, and of each currency's unit shortfalls,
+	// for every customer of the sync.
+	reads, err := s.newLineReads(ctx, q, mid.UUID(), customers)
+	if err != nil {
+		return nil, nil, err
+	}
 	out, failed = make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
 	for c, capacity := range balances {
-		if capacity, err = s.usageAdmissionCapacity(ctx, q, billing.CustomerID(c), cur, capacity); err != nil {
+		if capacity, err = s.admissionCapacity(ctx, q, reads, billing.CustomerID(c), cur, capacity, ""); err != nil {
 			failed[c] = err
 			continue
 		}

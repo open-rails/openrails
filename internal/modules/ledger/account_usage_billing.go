@@ -555,14 +555,32 @@ func (s *Service) GetAdmissionBillingMode(ctx context.Context, customer billing.
 // customer's own mode stands, and a prepaid customer's line is unread. A
 // customer that revoked collection is prepaid in every currency. In a
 // merchant's unit, nothing is owed: the line is the units the customer may
-// buy on account (unitOnAccount), and none leaves it prepaid.
+// buy on account (unitOnAccount), and none leaves it prepaid. A real
+// currency's line is shared with the units bought on account in it: their
+// shortfalls hold part of it (lineLeft).
 func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return capacity, err
+	}
+	reads, err := s.newLineReads(ctx, q, mid.UUID(), []uuid.UUID{customer.UUID()})
+	if err != nil {
+		return capacity, err
+	}
+	return s.admissionCapacity(ctx, q, reads, customer, currency, capacity, "")
+}
+
+// admissionCapacity is usageAdmissionCapacity over reads, the sync's reads
+// of its customers' unit shortfalls, for spending in spend: the currency
+// itself (""), or a unit buying on account in it, whose own shortfall is
+// what it buys and never held against it.
+func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity, spend string) (AdmissionCapacity, error) {
 	if IsMerchantUnit(currency) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return capacity, err
 		}
-		account, err := s.unitOnAccount(ctx, q, mid.UUID(), customer.UUID(), currency)
+		account, err := s.unitOnAccount(ctx, q, reads, mid.UUID(), customer.UUID(), currency)
 		if err != nil {
 			return capacity, err
 		}
@@ -610,7 +628,7 @@ func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, cu
 	}
 	capacity.CreditLimit = terms.creditLimit
 	if cfg == nil {
-		return capacity, nil
+		return s.unitsHold(ctx, q, reads, customer, currency, capacity, spend)
 	}
 	if terms.creditLimit > 0 && terms.minimum > terms.creditLimit {
 		return capacity, fmt.Errorf("usage minimum invoice exceeds the credit limit for %s", currency)
@@ -625,13 +643,20 @@ func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, cu
 		capacity.BillingMode = BillingModePrepaid
 		return capacity, nil
 	}
-	// The line is shared with the units bought on account in this currency:
-	// their unposted shortfalls hold part of it.
-	held, err := s.unitShortfallsIn(ctx, q, mid.UUID(), customer.UUID(), currency, "")
+	return s.unitsHold(ctx, q, reads, customer, currency, capacity, spend)
+}
+
+// unitsHold takes off capacity's credit line what the customer's units but
+// spend hold of it.
+func (s *Service) unitsHold(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity, spend string) (AdmissionCapacity, error) {
+	if capacity.CreditLimit <= 0 {
+		return capacity, nil
+	}
+	holds, err := reads.in(ctx, s, q, currency)
 	if err != nil {
 		return capacity, err
 	}
-	capacity.CreditLimit = max(capacity.CreditLimit-held, 0)
+	capacity.CreditLimit = lineLeft(capacity.CreditLimit, holds[customer.UUID()], spend)
 	return capacity, nil
 }
 
