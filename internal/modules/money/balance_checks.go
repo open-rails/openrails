@@ -60,7 +60,7 @@ func (s *MoneyService) BalanceChecks() func(context.Context) {
 				case <-time.After(wait):
 				}
 			}
-			last = time.Now()
+			last = time.Now() //openrails:clock paces the replica's reads of the event store; decides nothing
 			for merchantID, p := range c.take() {
 				s.checkHanded(ctx, merchantID, p)
 			}
