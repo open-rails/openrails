@@ -5,8 +5,11 @@ package critical_test
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +19,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/hosttools"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
+	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -517,5 +523,36 @@ products:
 		require.NoError(t, err)
 		require.Empty(t, back.Failed)
 		require.Equal(t, "standard", active())
+	})
+	t.Run("OR-J05-S34/a-file-the-cli-applies-reads-its-new-stripe-provider-price-from-stripe", func(t *testing.T) {
+		iw := bootImportWorld(t, "stripe")
+		catalogFromFile(t, iw.world)
+		iw.stripe.AddProduct("prod_cli", "CLI plan")
+		iw.stripe.AddPrice(stripemock.Price{ID: "price_cli", Product: "prod_cli", Amount: 1250, Interval: "month"})
+		file := filepath.Join(t.TempDir(), "catalog.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`schema_version: 1
+products:
+  cli-plan:
+    display_name: CLI plan
+    entitlements: ["plan:cli"]
+    provider_prices:
+      stripe-monthly: {psp: stripe, price_id: price_cli}
+`), 0o600))
+		// The operator's CLI reads the merchant's PSPs from the manifest the
+		// host declares them in, and Stripe through the world's fake.
+		cfg := iw.cfg
+		manifest := &merchantbootstrap.BillingConfig{Version: 1, Merchants: map[string]billing.MerchantDocument{"alpha": cfgMerchant(cfg, "alpha").MerchantDocument}}
+		receipt, err := hosttools.ApplyMerchantCatalog(t.Context(), slog.Default(), hosttools.CatalogApplyOptions{Config: &cfg, PGXPool: iw.pool,
+			MerchantManifest: manifest, Merchant: "alpha", File: file, StripeTransport: iw.deps.StripeTransport})
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+		require.Positive(t, iw.stripe.Reads("/v1/prices/price_cli"), "the CLI reads the price's terms from Stripe")
+		price := priceByKey(t, iw.alphaRemote, "cli-plan", "stripe-monthly")
+		require.EqualValues(t, 12_500_000, price.UnitAmount)
+		require.Equal(t, catalog.Currency("USD"), price.Currency)
+		require.NotNil(t, price.BillingIntervalMonths)
+		require.Equal(t, 1, *price.BillingIntervalMonths)
+		require.NotNil(t, price.Provider)
+		require.False(t, price.Provider.Retired)
 	})
 }

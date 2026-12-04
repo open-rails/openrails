@@ -15,12 +15,15 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/rails"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	"github.com/open-rails/openrails/internal/retention"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
@@ -103,11 +106,16 @@ func TestAddWorkerWhileMerchantConfigLoads(t *testing.T) {
 func TestRegisteredWorkersPaceLiveDataLink(t *testing.T) {
 	clock := clockwork.NewFakeClock()
 	r := &Runtime{AbuseState: abusestate.New(slog.Default(), nil), Clock: clock, Log: slog.Default(), DB: &db.DB{Log: slog.Default()}}
+	r.WireRails()
 	refresh, paced := r.refreshWorkers(clock)
 	if paced.Refresh != refresh {
 		t.Fatal("the paced refresh runs another refresh's reads")
 	}
-	for name, pacing := range map[string]ccbill.Pacing{"refresh": refresh.DataLinkPacing, "import": r.PSPImporter().DataLinkPacing} {
+	rail, ok := rails.As[*ccbillrail.Rail](r.Rails, models.RailCCBill)
+	if !ok {
+		t.Fatal("the runtime registers no CCBill rail")
+	}
+	for name, pacing := range map[string]ccbill.Pacing{"refresh": refresh.DataLinkPacing, "import": rail.DataLinkPacing()} {
 		if pacing.Slots != ccbill.Slots(r.AbuseState) {
 			t.Errorf("%s: slots %v, want the runtime's abuse state", name, pacing.Slots)
 		}

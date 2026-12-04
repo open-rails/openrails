@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,6 +234,27 @@ func TestCCBillWebhookToken(t *testing.T) {
 		requireInvalidToken(t, status, body)
 		status, body = ccbillProbe(t, a, next)
 		require.Equal(t, http.StatusOK, status, body)
+	})
+	t.Run("OR-J28-S27/a-declared-source-never-sends-a-live-accounts-webhook-and-is-checked-before-the-body", func(t *testing.T) {
+		a := newAccountClassWorld(t, billing.PSPs{
+			"ccbill-live": openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
+		}, nil, func(w *world) {
+			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
+		})
+		const fromCCBill = "64.38.212.10"
+		pastCap := map[string]any{"padding": strings.Repeat("x", 16<<10)}
+		status, body := ccbillTokenNotice(t, a, "ccbill", ccbillToken, "", "UserReactivationProbe", nil)
+		require.Equal(t, http.StatusForbidden, status, "the declared source sends no live account's webhook: %s", body)
+		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, "", "UserReactivationProbe", pastCap)
+		require.Equal(t, http.StatusForbidden, status, "the source is refused before the body is read: %s", body)
+		require.Empty(t, webhookAccepted(t, a.world))
+		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, fromCCBill, "UserReactivationProbe", pastCap)
+		require.Equal(t, http.StatusRequestEntityTooLarge, status, "CCBill's own address is read up to 16 KiB: %s", body)
+		require.Contains(t, body, `"request_body_too_large"`)
+		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, fromCCBill, "UserReactivationProbe", nil)
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, []uuid.UUID{pspIDs(t, a.alpha)["ccbill-live"]}, webhookAccepted(t, a.world))
 	})
 	t.Run("OR-J28-S21/the-token-url-exists-only-for-ccbill", func(t *testing.T) {
 		a := ccbillTokenWorld(t, func(_ *world, psp *openrails.CCBillPSP) { psp.WebhookToken = ccbillToken })

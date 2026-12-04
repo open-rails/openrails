@@ -23,12 +23,14 @@ const (
 	ProtocolHyperSwitch Protocol = "hyperswitch"
 )
 
-// Custodian is one kind of card vault: which PSPs may charge a card it holds,
-// how a charge presents it, which operation erases it and whether it must be
-// asked for reissues. Of answers for a card's custodian kind; the operations
-// themselves are the ones it names.
-type Custodian interface {
+// Adapter is one kind of card vault: which PSPs may charge a card it holds,
+// how a charge presents it, which operation erases it, whether it must be
+// asked for reissues, and its full Descriptor. Concrete adapters under
+// internal/custodians/<kind> embed StaticAdapter and may implement additional
+// capabilities such as webhook ingestion.
+type Adapter interface {
 	Kind() string
+	Descriptor() Descriptor
 	// Bound reports a PSP's own vault: only the PSP it is bound to charges
 	// its cards.
 	Bound() bool
@@ -43,57 +45,44 @@ type Custodian interface {
 	AsksForUpdates() bool
 }
 
-// Of is the custodian of kind.
+// Custodian aliases Adapter for callers that speak in vault terms.
+type Custodian = Adapter
+
+// StaticAdapter implements Adapter purely from a Descriptor.
+type StaticAdapter struct {
+	desc Descriptor
+}
+
+// NewStaticAdapter wraps a Descriptor as a StaticAdapter.
+func NewStaticAdapter(desc Descriptor) StaticAdapter {
+	return StaticAdapter{desc: desc}
+}
+
+// StaticAdapterFor wraps the registered static Descriptor for kind. It panics
+// if kind is unknown.
+func StaticAdapterFor(kind string) StaticAdapter {
+	d, ok := DescriptorOf(kind)
+	if !ok {
+		panic("custodians: unknown custodian kind " + kind)
+	}
+	return StaticAdapter{desc: d}
+}
+
+func (a StaticAdapter) Kind() string                  { return a.desc.Kind }
+func (a StaticAdapter) Descriptor() Descriptor        { return a.desc }
+func (a StaticAdapter) Bound() bool                   { return a.desc.Bound }
+func (a StaticAdapter) Reaches(rail models.Rail) bool { return a.desc.SupportsRail(rail) }
+func (a StaticAdapter) Protocol() Protocol            { return a.desc.Protocol }
+func (a StaticAdapter) DeleteOperation() string       { return a.desc.DeleteOperation }
+func (a StaticAdapter) AsksForUpdates() bool          { return a.desc.AsksForUpdates }
+
+var _ Adapter = StaticAdapter{}
+
+// Of is the custodian of kind across all known custodian kinds (both PSP vaults
+// and neutral vaults).
 func Of(kind string) (Custodian, bool) {
-	c, ok := kinds[Normalize(kind)]
-	return c, ok
+	return DefaultStatic().Lookup(kind)
 }
-
-var kinds = map[string]Custodian{
-	models.CustodianNMI:         pspVault{rail: models.RailNMI, delete: DeleteNMIVault},
-	models.CustodianStripe:      pspVault{rail: models.RailStripe},
-	models.CustodianBasisTheory: basisTheory{kind: models.CustodianBasisTheory},
-	models.CustodianPlatform:    basisTheory{kind: models.CustodianPlatform},
-	models.CustodianHyperSwitch: hyperSwitch{},
-}
-
-// pspVault is a PSP's own vault: NMI's customer vault or a Stripe account's
-// customers. Its cards never leave the PSP.
-type pspVault struct {
-	rail   models.Rail
-	delete string
-}
-
-func (v pspVault) Kind() string                  { return string(v.rail) }
-func (pspVault) Bound() bool                     { return true }
-func (v pspVault) Reaches(rail models.Rail) bool { return rail == v.rail }
-func (pspVault) Protocol() Protocol              { return ProtocolPSP }
-func (v pspVault) DeleteOperation() string       { return v.delete }
-func (pspVault) AsksForUpdates() bool            { return false }
-
-// basisTheory is a Basis Theory tenant: the merchant's own or its partition of
-// the deployment's platform vault.
-type basisTheory struct{ kind string }
-
-func (b basisTheory) Kind() string { return b.kind }
-func (basisTheory) Bound() bool    { return false }
-func (basisTheory) Reaches(rail models.Rail) bool {
-	return registry[models.CustodianBasisTheory].SupportsRail(rail)
-}
-func (basisTheory) Protocol() Protocol      { return ProtocolBasisTheory }
-func (basisTheory) DeleteOperation() string { return DeletePlatformMethod }
-func (basisTheory) AsksForUpdates() bool    { return true }
-
-type hyperSwitch struct{}
-
-func (hyperSwitch) Kind() string { return models.CustodianHyperSwitch }
-func (hyperSwitch) Bound() bool  { return false }
-func (hyperSwitch) Reaches(rail models.Rail) bool {
-	return registry[models.CustodianHyperSwitch].SupportsRail(rail)
-}
-func (hyperSwitch) Protocol() Protocol      { return ProtocolHyperSwitch }
-func (hyperSwitch) DeleteOperation() string { return DeleteHyperSwitchMethod }
-func (hyperSwitch) AsksForUpdates() bool    { return false }
 
 // ProtocolOf is kind's protocol; "" for an unknown kind.
 func ProtocolOf(kind string) Protocol {

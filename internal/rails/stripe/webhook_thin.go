@@ -1,4 +1,4 @@
-package handlers
+package stripe
 
 import (
 	"context"
@@ -24,7 +24,7 @@ const stripeAPIBase = "https://api.stripe.com"
 // or enable the account's API-v1 thin private preview.
 const stripeThinEventAPIVersion = "2025-11-17.preview"
 
-type stripeThinEnvelope struct {
+type thinEnvelope struct {
 	ID            string          `json:"id"`
 	Object        string          `json:"object"`
 	Type          string          `json:"type"`
@@ -43,11 +43,11 @@ type stripeThinEnvelope struct {
 	} `json:"data"`
 }
 
-// hydrateThinStripeEvent runs only AFTER the original bytes pass HMAC
-// verification. Unknown/malformed thin events fail retryably; acknowledging an
-// unrecognized v1.* event would silently lose financial notifications.
-func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, body []byte, clients *stripeapi.Factory) ([]byte, error) {
-	var notice stripeThinEnvelope
+// hydrateThinEvent runs only AFTER the original bytes pass HMAC verification.
+// Unknown/malformed thin events fail retryably; acknowledging an unrecognized
+// v1.* event would silently lose financial notifications.
+func hydrateThinEvent(ctx context.Context, secretKey, accountID string, body []byte, clients *stripeapi.Factory) ([]byte, error) {
+	var notice thinEnvelope
 	if err := json.Unmarshal(body, &notice); err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 	if !thin {
 		// A signed snapshot can still name a foreign Connect account/context.
 		// The routed credential scope applies before either delivery format.
-		return nil, validateStripeEventScope(notice, accountID)
+		return nil, validateEventScope(notice, accountID)
 	}
 	eventType := strings.TrimPrefix(notice.Type, "v1.")
 	if !strings.HasPrefix(notice.Type, "v1.") || !slices.Contains(webhooks.HandledStripeEventTypes, eventType) {
@@ -64,10 +64,10 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 	if !stripeIdentifier(notice.ID, "evt_") || !stripeIdentifier(accountID, "acct_") || strings.TrimSpace(secretKey) == "" {
 		return nil, fmt.Errorf("thin stripe event requires event id and exact account credentials")
 	}
-	if err := validateStripeEventScope(notice, accountID); err != nil {
+	if err := validateEventScope(notice, accountID); err != nil {
 		return nil, err
 	}
-	if _, _, err := thinStripeResource(notice, eventType); err != nil {
+	if _, _, err := thinResource(notice, eventType); err != nil {
 		return nil, err
 	}
 
@@ -75,7 +75,7 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 	// a payload-supplied context to switch the authority of an organization key.
 	client := clients.ReadOnlyClient(15 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	account, err := fetchThinStripeJSON(ctx, client, secretKey, "/v1/account", "")
+	account, err := fetchThinJSON(ctx, client, secretKey, "/v1/account", "")
 	if err != nil {
 		return nil, err
 	}
@@ -86,21 +86,21 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 		return nil, fmt.Errorf("stripe credential account does not match webhook account")
 	}
 
-	raw, err := fetchThinStripeJSON(ctx, client, secretKey, "/v2/core/events/"+notice.ID, stripeThinEventAPIVersion)
+	raw, err := fetchThinJSON(ctx, client, secretKey, "/v2/core/events/"+notice.ID, stripeThinEventAPIVersion)
 	if err != nil {
 		return nil, err
 	}
-	var event stripeThinEnvelope
+	var event thinEnvelope
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return nil, err
 	}
 	if event.ID != notice.ID || event.Type != notice.Type || event.Context != notice.Context || event.Account != notice.Account {
 		return nil, fmt.Errorf("fetched stripe event does not match signed notification")
 	}
-	if err := validateStripeEventScope(event, accountID); err != nil {
+	if err := validateEventScope(event, accountID); err != nil {
 		return nil, err
 	}
-	resourcePath, resourceType, err := thinStripeResource(event, eventType)
+	resourcePath, resourceType, err := thinResource(event, eventType)
 	if err != nil {
 		return nil, err
 	}
@@ -116,38 +116,38 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 		if !stripeIdentifier(event.SnapshotEvent, "evt_") {
 			return nil, fmt.Errorf("invalid stripe snapshot event id")
 		}
-		snapshotRaw, err := fetchThinStripeJSON(ctx, client, secretKey, "/v1/events/"+event.SnapshotEvent, "")
+		snapshotRaw, err := fetchThinJSON(ctx, client, secretKey, "/v1/events/"+event.SnapshotEvent, "")
 		if err != nil {
 			return nil, err
 		}
-		var snapshot stripeThinEnvelope
+		var snapshot thinEnvelope
 		if err := json.Unmarshal(snapshotRaw, &snapshot); err != nil {
 			return nil, err
 		}
 		if snapshot.ID != event.SnapshotEvent || snapshot.Type != eventType {
 			return nil, fmt.Errorf("stripe snapshot correlation identity mismatch")
 		}
-		if err := validateStripeEventScope(snapshot, accountID); err != nil {
+		if err := validateEventScope(snapshot, accountID); err != nil {
 			return nil, err
 		}
-		if err := validateThinStripeResource(snapshot.Data.Object, event.RelatedObject.ID, resourceType); err != nil {
+		if err := validateThinResource(snapshot.Data.Object, event.RelatedObject.ID, resourceType); err != nil {
 			return nil, err
 		}
 		previous = snapshot.Data.PreviousAttributes
 		eventID = event.SnapshotEvent // Same dedup key as the snapshot destination.
 	}
-	// A catalog notice is only a wake-up: its job reads the object
-	// itself, and a deleted one answers 404 there.
+	// A catalog notice is only a wake-up: its job reads the object itself, and
+	// a deleted one answers 404 there.
 	object, _ := json.Marshal(map[string]string{"id": event.RelatedObject.ID, "object": resourceType})
 	if !thinWakeResource(resourceType) {
-		if object, err = fetchThinStripeJSON(ctx, client, secretKey, resourcePath, ""); err != nil {
+		if object, err = fetchThinJSON(ctx, client, secretKey, resourcePath, ""); err != nil {
 			return nil, err
 		}
-		if err := validateThinStripeResource(object, event.RelatedObject.ID, resourceType); err != nil {
+		if err := validateThinResource(object, event.RelatedObject.ID, resourceType); err != nil {
 			return nil, err
 		}
 	}
-	created, err := thinStripeCreated(event.Created)
+	created, err := thinCreated(event.Created)
 	if err != nil {
 		return nil, err
 	}
@@ -167,11 +167,11 @@ func hydrateThinStripeEvent(ctx context.Context, secretKey, accountID string, bo
 	return json.Marshal(result)
 }
 
-var errStripeWebhookAccountMismatch = errors.New("stripe event account/context does not match routed account")
+var errWebhookAccountMismatch = errors.New("stripe event account/context does not match routed account")
 
-func validateStripeEventScope(event stripeThinEnvelope, accountID string) error {
+func validateEventScope(event thinEnvelope, accountID string) error {
 	if (event.Account != "" && event.Account != accountID) || (event.Context != "" && event.Context != accountID) {
-		return errStripeWebhookAccountMismatch
+		return errWebhookAccountMismatch
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ func stripeIdentifier(id, prefix string) bool {
 
 // Never fetch an arbitrary signed URL, even on api.stripe.com. Derive the one
 // permitted read from a supported event type and validate the advertised path.
-func thinStripeResource(event stripeThinEnvelope, eventType string) (string, string, error) {
+func thinResource(event thinEnvelope, eventType string) (string, string, error) {
 	var kind, collection, prefix string
 	switch {
 	case strings.HasPrefix(eventType, "payment_intent."):
@@ -237,7 +237,7 @@ func thinWakeResource(kind string) bool {
 	return kind == "product" || kind == "price"
 }
 
-func validateThinStripeResource(raw []byte, id, kind string) error {
+func validateThinResource(raw []byte, id, kind string) error {
 	var resource struct {
 		ID     string `json:"id"`
 		Object string `json:"object"`
@@ -251,7 +251,7 @@ func validateThinStripeResource(raw []byte, id, kind string) error {
 	return nil
 }
 
-func thinStripeCreated(raw json.RawMessage) (int64, error) {
+func thinCreated(raw json.RawMessage) (int64, error) {
 	var timestamp string
 	if json.Unmarshal(raw, &timestamp) == nil {
 		value, err := time.Parse(time.RFC3339Nano, timestamp)
@@ -266,7 +266,7 @@ func thinStripeCreated(raw json.RawMessage) (int64, error) {
 	return 0, fmt.Errorf("stripe thin event has invalid creation time")
 }
 
-func fetchThinStripeJSON(ctx context.Context, client *http.Client, secretKey, path, version string) ([]byte, error) {
+func fetchThinJSON(ctx context.Context, client *http.Client, secretKey, path, version string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeAPIBase+path, nil)
 	if err != nil {
 		return nil, err
@@ -283,11 +283,11 @@ func fetchThinStripeJSON(ctx context.Context, client *http.Client, secretKey, pa
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("stripe thin hydration read failed (%d)", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxStripeWebhookBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxWebhookBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(raw)) > maxStripeWebhookBytes {
+	if int64(len(raw)) > maxWebhookBytes {
 		return nil, fmt.Errorf("stripe thin hydration response too large")
 	}
 	if !json.Valid(raw) {

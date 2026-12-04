@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -34,6 +35,10 @@ type CatalogApplyOptions struct {
 	// EventStore is the deployment's; nil refuses meters, limits and rate
 	// cards.
 	EventStore *eventstore.Store
+	// StripeTransport carries the run's Stripe requests to a fake Stripe (a
+	// test seam, as Deps.StripeTransport); nil is Stripe itself. No live PSP
+	// is served beside it.
+	StripeTransport http.RoundTripper
 }
 
 // ApplyMerchantCatalog applies opts' document to opts.Merchant with local
