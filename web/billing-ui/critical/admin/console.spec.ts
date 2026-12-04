@@ -1768,15 +1768,16 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one", async (
   ).toHaveCount(0)
   await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
 
-  // Its held work is canceled: the record says so and is offered again.
+  // Its held work is canceled: the record says so and is dismissed, never
+  // approved again (its provider cancel keeps its subscription's key).
   await act(page, "cancel")
   await page.reload()
   await expect(approve.locator('[data-item-state="failed"]')).toContainText(
-    "its work did not complete"
+    "its work did not complete. Dismiss it"
   )
   await expect(
     approve.getByRole("button", { name: "Cancel and refund" })
-  ).toBeVisible()
+  ).toHaveCount(0)
   await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
 })
 

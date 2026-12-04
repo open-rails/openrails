@@ -1575,4 +1575,6 @@ export const billingAdminMessages = {
   "Not acknowledged": "Not acknowledged",
   ": its work did not complete. Approve it again, or dismiss it.":
     ": its work did not complete. Approve it again, or dismiss it.",
+  ": its work did not complete. Dismiss it once you have handled it.":
+    ": its work did not complete. Dismiss it once you have handled it.",
 } as const

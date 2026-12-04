@@ -611,7 +611,7 @@ products:
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
 		// The approved item names who approved it and stays open; its held
-		// work canceled, it is offered again.
+		// work canceled, it is dismissed, never approved again.
 		open, items := w.duplicates(t, "")
 		require.Len(t, open, 1)
 		require.Len(t, items, 2)
@@ -628,7 +628,7 @@ products:
 			require.NotEmpty(t, item.Operations, "it clears once its refunds run")
 			require.Nil(t, item.ClearedAt, "its work did not run")
 			require.True(t, item.ActionFailed, "its operations were canceled")
-			require.Equal(t, []string{string(incidents.ActionCancelAndRefund)}, item.Actions, "offered again")
+			require.Empty(t, item.Actions, "a cancel and refund is not retried")
 		}
 	})
 

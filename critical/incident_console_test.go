@@ -118,36 +118,68 @@ func itemOf(t *testing.T, a *authorityWorld, token string, id billing.IncidentID
 }
 
 func TestIncidentItemActions(t *testing.T) {
-	t.Run("OR-J06-S171/an-item-is-offered-its-actions-until-approved-again-once-its-work-failed-and-never-when-closed-or-the-deployments", func(t *testing.T) {
-		a, _, incident, _ := refundIncident(t)
+	t.Run("OR-J06-S173/a-failed-refund-approval-is-offered-again-and-its-retry-sends-one-new-refund", func(t *testing.T) {
+		a, p, incident, payment := refundIncident(t)
 		refund := []string{string(incidents.ActionRefundCharge)}
+		approve := func() billing.IncidentActionDone {
+			t.Helper()
+			status, raw, err := refundAction(t, a, a.aliceToken, incident)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var out billing.IncidentActionResult
+			require.NoError(t, json.Unmarshal(raw, &out))
+			require.Len(t, out.Done, 1)
+			return out.Done[0]
+		}
 		// Undecided, it offers the refund its recommendation names.
 		require.Equal(t, refund, itemOf(t, a, a.aliceToken, incident).Actions)
 		// Approved while writes are read-only, its refund waits: nothing more
 		// is offered.
 		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
-		status, raw, err := refundAction(t, a, a.aliceToken, incident)
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, billing.IncidentActionQueued, approve().Outcome)
 		waiting := itemOf(t, a, a.aliceToken, incident)
-		require.NotEmpty(t, waiting.Operations)
-		require.Empty(t, waiting.Actions, "its work runs")
+		require.Len(t, waiting.Operations, 1)
+		require.Empty(t, waiting.Actions, "its work may still run")
 		require.False(t, waiting.ActionFailed)
 		// A person cancels the waiting refund: the approval failed, and the
 		// record is offered again.
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken,
+		status, raw := a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken,
 			billing.CancelProviderIntentsParams{IDs: waiting.Operations, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		failed := itemOf(t, a, a.aliceToken, incident)
 		require.True(t, failed.ActionFailed)
 		require.Equal(t, refund, failed.Actions)
-		require.Nil(t, failed.ClearedAt)
-		// A closed incident offers nothing.
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+incident.String()+"/dismiss", a.aliceToken,
+		// Approved again, it reserves a refund of its own; approved a third
+		// time while that one waits, it queues nothing more.
+		retry := approve()
+		require.Equal(t, billing.IncidentActionQueued, retry.Outcome)
+		require.Len(t, retry.Operations, 1)
+		require.NotEqual(t, waiting.Operations, retry.Operations, "a new refund, not the canceled one")
+		again := approve()
+		require.Equal(t, billing.IncidentActionQueued, again.Outcome)
+		require.Equal(t, retry.Operations, again.Operations, "the waiting retry answers as itself")
+		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions)
+		sent, queued := refundsAsked(t, a, p)
+		require.Zero(t, sent, "read-only: nothing is sent yet")
+		require.Equal(t, 2, queued, "the canceled refund and the retry's")
+		// Writes on, the retry's refund goes out once and the record clears.
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+		refundsRun(t, a, p, 1000)
+		sent, queued = refundsAsked(t, a, p)
+		require.Equal(t, 1, sent, "NMI is asked once")
+		require.Equal(t, 2, queued)
+		done := itemOf(t, a, a.aliceToken, incident)
+		require.NotNil(t, done.ClearedAt, "its refund succeeded")
+		require.Empty(t, done.Actions)
+		require.False(t, done.ActionFailed)
+		// A dismissed incident offers nothing on a record it holds open.
+		other := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+		require.Equal(t, refund, itemOf(t, a, a.aliceToken, other).Actions)
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+other.String()+"/dismiss", a.aliceToken,
 			billing.DismissIncidentParams{Reason: "settled with the customer"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions)
-		// Nor does the deployment's, even to root.
+		require.Empty(t, itemOf(t, a, a.aliceToken, other).Actions)
+		// The deployment's incident offers nothing, even to root.
 		database := incidentDB(t, a.world)
 		row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.ReplicasDisagree, Merchant: uuid.Nil},
 			incidents.Item{Key: "replica-1"})
@@ -156,7 +188,7 @@ func TestIncidentItemActions(t *testing.T) {
 		require.Empty(t, itemOf(t, a, a.aliceToken, billing.IncidentID(row.ID)).Actions)
 	})
 
-	t.Run("OR-J06-S172/a-record-raised-again-after-its-approval-cleared-is-approved-afresh", func(t *testing.T) {
+	t.Run("OR-J06-S174/a-record-raised-again-after-its-approval-cleared-is-approved-afresh", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "regranted", DisplayName: "Regranted"})
 		require.NoError(t, err)

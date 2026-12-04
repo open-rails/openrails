@@ -1353,7 +1353,7 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, "/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+a.alpha.MerchantID().String(), data["link"])
 	})
 
-	t.Run("OR-J06-S173/a-standalone-servers-incident-notice-links-its-consoles-incident-page", func(t *testing.T) {
+	t.Run("OR-J06-S175/a-standalone-servers-incident-notice-links-its-consoles-incident-page", func(t *testing.T) {
 		notices := filepath.Join(t.TempDir(), "notices.jsonl")
 		w := newStandaloneWorld(t, func(c map[string]any) { c["Console"], c["Notices"] = true, notices })
 		alpha := w.Merchants["alpha"].ID

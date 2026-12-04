@@ -455,9 +455,11 @@ function ItemState({ item }: { item: IncidentItem }) {
         {item.acted_by ?? "—"} · {formatDate(item.acted_at)}
         {!item.cleared_at &&
           text(
-            item.action_failed
-              ? ": its work did not complete. Approve it again, or dismiss it."
-              : ": it clears once its operations have run."
+            !item.action_failed
+              ? ": it clears once its operations have run."
+              : item.actions.length
+                ? ": its work did not complete. Approve it again, or dismiss it."
+                : ": its work did not complete. Dismiss it once you have handled it."
           )}
       </p>
     )
