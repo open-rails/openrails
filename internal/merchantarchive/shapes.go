@@ -21,12 +21,13 @@ const (
 	screened leafKind = iota
 	amount            // a canonical decimal integer: an amount, units, a count
 	digest            // a SHA-256 in lowercase hex
-	plan              // a Solana plan id, where the row or object's rail is solana
+	plan              // a Solana plan id, where the row's rail is solana
 	link              // a hosted page's link and its one SHA-256 signature
 	phone             // + and an E.164 number
+	vault             // an NMI vault or billing id a server card entry derived
 )
 
-var leafKinds = map[string]leafKind{"amount": amount, "digest": digest, "plan": plan, "link": link, "phone": phone}
+var leafKinds = map[string]leafKind{"amount": amount, "digest": digest, "plan": plan, "link": link, "phone": phone, "vault": vault}
 
 // keys is a strict object of the named keys, each "name" or "name:kind".
 func keys(names string) shape { return object(names, true) }
@@ -85,11 +86,12 @@ var columnShapes = func() map[string]shape {
 // operationShapes are what a provider operation retains, by intent type: the
 // custody it froze (instrument, mandate, a HyperSwitch binding), a card's
 // summary, the terms it accepted and the provider evidence it qualified. An
-// unknown key is data no writer of ours put there, so it refuses the export
-// and the restore. payload and result_evidence alone are every other type's.
+// unknown key there is data no writer of ours put there, so it refuses the
+// export and the restore. payload and result_evidence alone are every other
+// type's: instructions to a provider and what it answered, open and screened.
 var operationShapes = func() map[string]shape {
 	mandate := keys("id kind initial_transaction_id network_transaction_id transaction_link_id")
-	instrument := keys("psp_id custodian custodian_id rail_customer_ref rail_method_ref").with(map[string]shape{"mandate": mandate})
+	instrument := keys("psp_id custodian custodian_id rail_customer_ref:vault rail_method_ref:vault").with(map[string]shape{"mandate": mandate})
 	hyperswitch := keys("account_id profile_id api_base_url")
 	binding := keys("operation_id merchant_id psp_id kind payload_sha256:digest")
 	resolution := keys("actor reason resolved_at step not_executed provider_reference")
@@ -98,7 +100,7 @@ var operationShapes = func() map[string]shape {
 		"binding": binding,
 		"stripe_engine": keys("one_time customer_initiated refunded_amount_minor:amount refunded disputed payment_intent_id charge_id customer_ref method_ref " +
 			"amount_minor:amount currency merchant_id psp_id customer_id operation_id initial renewal_terms_sha256:digest"),
-		"nmi": keys("transaction_id order_reference customer_vault_id vault_billing_id amount:amount currency approved card_brand card_last4"),
+		"nmi": keys("transaction_id order_reference customer_vault_id:vault vault_billing_id:vault amount:amount currency approved card_brand card_last4"),
 		"stripe": keys("invoice_id status customer_id payment_method_id amount_paid:amount currency charge_id payment_intent_id collection_key " +
 			"charged_amount:amount charge_currency charge_customer_id charge_paid charge_captured charge_status charge_invoice_id charge_payment_intent_id"),
 	})
@@ -111,14 +113,16 @@ var operationShapes = func() map[string]shape {
 	refundEvidence := keys("provider_refund_id refund_status recovered_receipt verified_existing destructive_no_effect status_code response_code failure_reason").
 		with(map[string]shape{"operator_resolution": resolution})
 	return map[string]shape{
-		"payload": keys(""),
-		"result_evidence": keys("code transaction_id response_code retokenize verified_absent object_id already_inactive archived verified_inactive plan_pda " +
-			"already_sunset sunset signature verified_sunset push_sent_at").with(map[string]shape{"operator_resolution": resolution}),
+		"payload":         open(""),
+		"result_evidence": open(""),
+		// A server card entry's vault and billing ids, and a card update's.
+		"nmi_card_vault.result_evidence":    open("vault_id:vault billing_id:vault"),
+		"nmi_payment_source_update.payload": open("new_vault_id:vault old_vault_id:vault"),
 
-		"nmi_vault_delete.payload":          keys("billing_entry_only user_id payment_method_id rail_customer_ref rail_method_ref"),
-		"nmi_vault_delete.result_evidence":  keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id billing_id scoped_to_billing_entry"),
-		"nmi_vault_discard.payload":         keys("vault_id"),
-		"nmi_vault_discard.result_evidence": keys("deleted already_absent verified_absent vault_id"),
+		"nmi_vault_delete.payload":          keys("billing_entry_only user_id payment_method_id rail_customer_ref:vault rail_method_ref:vault"),
+		"nmi_vault_delete.result_evidence":  keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id:vault billing_id:vault scoped_to_billing_entry"),
+		"nmi_vault_discard.payload":         keys("vault_id:vault"),
+		"nmi_vault_discard.result_evidence": keys("deleted already_absent verified_absent vault_id:vault"),
 		"platform_method_delete.payload": keys("customer_id payment_method_id tenant_id environment").
 			with(map[string]shape{"instrument": instrument}),
 		"platform_method_delete.result_evidence": keys("verified_absent vendor_method_id"),
@@ -148,7 +152,7 @@ var operationShapes = func() map[string]shape {
 			"attempt failure_count amount_minor:amount").with(map[string]shape{"renewal": renewal, "instrument": instrument}),
 		"manual_rebill.result_evidence": keys("transaction_id rail verified_existing declined response_code not_executed submitted_at").with(map[string]shape{
 			"qualified_receipt": receipt, "operator_resolution": resolution, "rebill_decline": rebillDecline,
-			"rebill_preparation": keys("subscription_id customer_vault_id amount next_billing_date").with(map[string]shape{"binding": binding, "plan": nmiPlan}),
+			"rebill_preparation": keys("subscription_id customer_vault_id:vault amount next_billing_date").with(map[string]shape{"binding": binding, "plan": nmiPlan}),
 		}),
 		"nmi_sale.payload": keys("order_captcha_subjects request_fingerprint:digest provider psp amount:amount currency description user_id e2e_run_id " +
 			"payment_method_id payment_id accepted_at client_network order_id checkout_session_id recurring new_card token fingerprint reuse purchase_scoped").
@@ -176,8 +180,8 @@ var operationShapes = func() map[string]shape {
 			"qualified_initial_refusal": keys("kind response_code localization_id stripe_payment_intent_id stripe_failure_code stripe_decline_code advice_code " +
 				"network_advice_code network_decline_code").with(map[string]shape{"binding": binding}),
 			"qualified_receipt": receipt, "operator_resolution": resolution,
-			"qualified_enrollment": keys("").with(map[string]shape{"binding": binding, "facts": keys("vault_billing_id order_reference po_number next_charge_date").
-				with(map[string]shape{"subscription": keys("object id start_date next_billing_date amount customer_vault_id delayed_condition paused_subscription").
+			"qualified_enrollment": keys("").with(map[string]shape{"binding": binding, "facts": keys("vault_billing_id:vault order_reference po_number next_charge_date").
+				with(map[string]shape{"subscription": keys("object id start_date next_billing_date amount customer_vault_id:vault delayed_condition paused_subscription").
 					with(map[string]shape{"plan": nmiPlan})})}),
 		}),
 		"solana_pull.payload": keys("subscription_pda next_pull_at").with(map[string]shape{"agreement": keys("plan_fingerprint price_id product_id customer_id " +

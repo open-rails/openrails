@@ -335,6 +335,9 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateRetainedOperations(ctx, tx, id, "invalid_artifact"); err != nil {
 			return err
 		}
+		if err := validateHistoryPlans(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := usage.flush(ctx); err != nil {
 			return err
 		}

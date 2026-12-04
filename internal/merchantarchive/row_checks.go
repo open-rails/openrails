@@ -53,16 +53,10 @@ func checkCapture(r row) error {
 	return nil
 }
 
-// checkSubscription: a provider's schedule, and an engine Solana subscription's
-// chain account, is named by its binding (the CHECKs hold the rest of the
-// policy), and its terms' anchor counts their cadence to their first due.
-func checkSubscription(r row) error {
-	policy, bound := r.text("collection_policy"), r.value("rail_subscription_id") != nil
-	if !bound && (policy != string(models.CollectionPolicyEngine) || r.text("rail") == string(models.RailSolana)) {
-		return errors.New("subscriptions: a schedule without its binding")
-	}
-	return checkTimebase(r, "terms_")
-}
+// checkSubscription: its terms' anchor counts their cadence to their first
+// due. Its binding is the schema's (subscriptions_engine_binding_check): a
+// provider schedule an import names by a charge awaits its binding.
+func checkSubscription(r row) error { return checkTimebase(r, "terms_") }
 
 // checkTimebase refuses terms whose anchor does not count their cadence to
 // their first due: a subscription's (terms_) or those a change replaced

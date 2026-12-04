@@ -16,9 +16,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -180,15 +182,47 @@ func unicodeEscape(v string, at int) (int, bool) {
 	return int(n), err == nil
 }
 
+// pgNumbers reports whether every number in v is spelled as PostgreSQL's
+// jsonb writes one: digits, a sign and a fraction, never an exponent, so the
+// screen reads the digits PostgreSQL would store.
+func pgNumbers(v any) bool {
+	switch x := v.(type) {
+	case json.Number:
+		return numericPattern.MatchString(x.String())
+	case map[string]any:
+		for _, item := range x {
+			if !pgNumbers(item) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if !pgNumbers(item) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // opaque are JSON values an application writes and reads back unchanged.
 var opaque = map[string]bool{"payments.metadata": true}
 
 // identifiers are text columns that may hold an identifier the card scan
 // would misread; what is left of a value without it is screened.
 var identifiers = map[string]func(r row, v string) string{
-	"price_psp_bindings.plan_id":       func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
-	"provider_intents.idempotency_key": operationKey,
-	"balance_transactions.source_id":   collectionKey,
+	"price_psp_bindings.plan_id":        func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
+	"provider_intents.idempotency_key":  operationKey,
+	"balance_transactions.source_id":    collectionKey,
+	"payment_methods.rail_customer_ref": withoutVaultID,
+	"payment_methods.rail_method_ref":   withoutVaultID,
+}
+
+func withoutVaultID(r row, v string) string {
+	if derivedVaultID(r, v) {
+		return ""
+	}
+	return v
 }
 
 // customerKeyKinds are the kind of customer payment key (charge.CustomerPaymentKey)
@@ -205,6 +239,25 @@ var customerKeyKinds = map[string]string{
 // tail of a retry of its own invoice's collection. Any other key is text.
 func operationKey(r row, v string) string {
 	typ := r.text("intent_type")
+	switch typ {
+	case intents.TypeNMIRefund, intents.TypeStripeRefund, intents.TypeCCBillRefund:
+		// A refund's key ends in the digest of its caller's key, after the
+		// payment it refunds (intents.RefundIdempotencyKey).
+		payment, err := uuid.Parse(r.jsonText("payload", "original_payment_id"))
+		prefix := "refund:" + payment.String() + ":"
+		if err == nil && strings.HasPrefix(v, prefix) && sha256Hex(v[len(prefix):]) {
+			return prefix
+		}
+	case intents.TypeNMIDeleteSubscription:
+		// A delete's key digests the schedule it deletes
+		// (intents.NMIDeleteIdempotencyKey), perhaps for a destructive action.
+		subscription, _ := uuid.Parse(r.text("subscription_id"))
+		psp, _ := uuid.Parse(r.text("psp_id"))
+		key := intents.NMIDeleteIdempotencyKey(subscription, psp, r.jsonText("payload", "rail_subscription_id"))
+		if action, ok := strings.CutPrefix(v, key); ok && (action == "" || strings.HasPrefix(action, ":action:") && uuidPattern.MatchString(action[len(":action:"):])) {
+			return key[:len(key)-64] + action
+		}
+	}
 	customer, _ := uuid.Parse(r.text("customer_id"))
 	if customer == uuid.Nil {
 		// A subscription's collection names its customer in its renewal.
@@ -251,6 +304,7 @@ func screenedColumns() []string {
 
 var readColumns = []string{
 	"price_psp_bindings.rail", "provider_intents.intent_type", "provider_intents.rail", "provider_intents.customer_id", "provider_intents.invoice_id",
+	"provider_intents.subscription_id", "provider_intents.psp_id", "payment_methods.rail",
 	"balance_transactions.customer_id", "balance_transactions.invoice_id", "balance_transactions.source", "balance_transactions.operation", "balance_transactions.type",
 	"payment_methods.customer_id", "subscriptions.status", "subscriptions.rail", "subscriptions.collection_policy", "subscriptions.rail_subscription_id",
 	"prices.public_id", "prices.key", "prices.revision",
@@ -289,6 +343,9 @@ func (t *tablePlan) inspect(values []*string) error {
 		}
 		if kindOf(c.Type) == jsonText {
 			parsed, err := parseJSON(*values[i])
+			if err == nil && !pgNumbers(parsed) {
+				err = errors.New("a number PostgreSQL does not write so")
+			}
 			if err != nil {
 				return fmt.Errorf("%s.%s: %w", t.Name, c.Name, err)
 			}
@@ -369,6 +426,9 @@ func (r row) screenJSON(v any, s shape, parent map[string]any) error {
 			}
 		}
 	case []any:
+		if s.fields == nil && s.kind != screened {
+			return errors.New("an array where a value belongs")
+		}
 		for _, item := range x {
 			if err := r.screenJSON(item, s, parent); err != nil {
 				return err
@@ -406,11 +466,18 @@ func (r row) safeLeaf(k leafKind, v string, number bool, parent map[string]any) 
 			return true
 		}
 	case plan:
-		rail, _ := parent["rail"].(string)
-		if rail == "" {
-			rail = r.text("rail")
+		// A row's rail is bound to its PSP's by foreign key. A history entry
+		// has none: its link's rail is held to the PSP it names after COPY
+		// (validateHistoryPlans).
+		rail := r.text("rail")
+		if r.table.column("rail") < 0 {
+			rail, _ = parent["rail"].(string)
 		}
 		if withoutSolanaPlan(rail, v) == "" {
+			return true
+		}
+	case vault:
+		if !number && derivedVaultID(r, v) {
 			return true
 		}
 	case link:
@@ -425,6 +492,16 @@ func (r row) safeLeaf(k leafKind, v string, number bool, parent map[string]any) 
 		}
 	}
 	return safeText(v)
+}
+
+// derivedVaultPattern is the shape of the NMI vault and billing ids a server
+// card entry derives (intents.CardVaultID): 18 digits, about 3.9% of which
+// pass the card scan.
+var derivedVaultPattern = regexp.MustCompile(`^[1-9][0-9]{17}$`)
+
+// derivedVaultID reports a derived NMI gateway id in a row of an NMI rail.
+func derivedVaultID(r row, v string) bool {
+	return rails.IsNMI(models.Rail(r.text("rail"))) && derivedVaultPattern.MatchString(v)
 }
 
 // withoutSolanaPlan is a plan id without a Solana plan's: the Subscriptions

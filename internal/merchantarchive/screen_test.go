@@ -11,7 +11,9 @@ import (
 
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/catalogrev"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
@@ -344,7 +346,9 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 		{map[string]string{"intent_type": "invoice_collection", "payload": `{"hyperswitch": {"account_id": "a", "api_key": "snd_private"}}`}, false},
 		{map[string]string{"intent_type": "invoice_collection", "result_evidence": `{"qualified_receipt": {"nmi": {"transaction_id": "1", "raw": "x"}}}`}, false},
 		{map[string]string{"intent_type": "nmi_refund", "payload": `{"original_payment_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "refund_reason": "duplicate"}`, "result_evidence": `{"provider_refund_id": "re_1"}`}, true},
-		{map[string]string{"intent_type": "stripe_checkout", "payload": `{"original_payment_id": "01a236c1-2125-7548-9365-6da16ba0a9b9"}`}, false},
+		// Instructions to a provider and its answers are open, and screened.
+		{map[string]string{"intent_type": "nmi_delete_subscription", "payload": `{"user_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "rail_subscription_id": "100"}`}, true},
+		{map[string]string{"intent_type": "nmi_delete_subscription", "payload": `{"rail_subscription_id": "4111111111111111"}`}, false},
 		{map[string]string{"intent_type": "stripe_checkout", "payload": `{}`, "result_evidence": `{"code": "x"}`}, true},
 	} {
 		if err := inspectRow(operations, c.row); (err == nil) != c.ok {
@@ -353,9 +357,8 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 	}
 }
 
-// Where the schema's CHECKs stop, a row is held to what its engine reads: a
-// schedule names its binding, terms count their cadence from their anchor, a
-// price's public id is its own.
+// Where the schema's CHECKs stop, a row is held to what its engine reads:
+// terms count their cadence from their anchor, a price's public id is its own.
 func TestRowChecksHoldWhatTheEngineReads(t *testing.T) {
 	subs := testPlan("subscriptions", "status text", "rail text", "collection_policy text", "rail_subscription_id text",
 		"terms_due_at timestamp with time zone", "terms_anchor_at timestamp with time zone", "terms_cadence_hours integer", "terms_cadence_months integer")
@@ -365,11 +368,12 @@ func TestRowChecksHoldWhatTheEngineReads(t *testing.T) {
 		ok  bool
 	}{
 		{map[string]string{"status": "active", "rail": "nmi", "collection_policy": "nmi_schedule", "rail_subscription_id": "100"}, true},
-		{map[string]string{"status": "active", "rail": "nmi", "collection_policy": "nmi_schedule"}, false},
-		{map[string]string{"status": "active", "rail": "ccbill", "collection_policy": "provider"}, false},
+		// An import named by a charge awaits its schedule's binding; the
+		// schema's CHECKs hold the rest.
+		{map[string]string{"status": "unverified", "rail": "nmi", "collection_policy": "nmi_schedule"}, true},
+		{map[string]string{"status": "unverified", "rail": "ccbill", "collection_policy": "provider"}, true},
 		{map[string]string{"status": "active", "rail": "nmi", "collection_policy": "engine"}, true},
-		{map[string]string{"status": "active", "rail": "solana", "collection_policy": "engine"}, false},
-		{map[string]string{"status": "active", "rail": "solana", "collection_policy": "engine", "rail_subscription_id": "pda"}, true},
+		{map[string]string{"status": "active", "rail": "solana", "collection_policy": "engine"}, true},
 	} {
 		if err := inspectRow(subs, c.row); (err == nil) != c.ok {
 			t.Errorf("%v: %v", c.row, err)
@@ -426,5 +430,131 @@ func TestRestoreLineDerivesSubscriptionColumns(t *testing.T) {
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Code != "invalid_artifact" {
 		t.Errorf("a short row = %v", err)
+	}
+}
+
+// A JSON number is read as PostgreSQL stores it: one it does not write so,
+// an exponent above all, is refused in every JSON column.
+func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
+	customers := testPlan("customers", "invoice_tax jsonb", "low_balance_amounts jsonb")
+	payments := testPlan("payments", "metadata jsonb")
+	for _, c := range []struct {
+		t   *tablePlan
+		row map[string]string
+		ok  bool
+	}{
+		{customers, map[string]string{"invoice_tax": `{"a": 4.111111111111111e15}`}, false},
+		{customers, map[string]string{"invoice_tax": `{"a": 4111111111111111E0}`}, false},
+		{customers, map[string]string{"low_balance_amounts": `{"USD": 4.111111111111111e15}`}, false},
+		{payments, map[string]string{"metadata": `{"a": 1e3}`}, false},
+		{customers, map[string]string{"invoice_tax": `{"a": -3, "b": 1.50, "c": 0}`}, true},
+		{customers, map[string]string{"low_balance_amounts": `{"USD": ` + testCard + `}`}, true},
+	} {
+		if err := inspectRow(c.t, c.row); (err == nil) != c.ok {
+			t.Errorf("%s %v: %v", c.t.Name, c.row, err)
+		}
+	}
+}
+
+// An exempt leaf takes one value, never a list, and a plan id its row's own
+// rail.
+func TestExemptLeavesAreNotWidened(t *testing.T) {
+	customers := testPlan("customers", "low_balance_amounts jsonb")
+	operations := testPlan("provider_intents", "intent_type text", "rail text", "rail_state jsonb", "payload jsonb")
+	for _, c := range []struct {
+		t   *tablePlan
+		row map[string]string
+	}{
+		{customers, map[string]string{"low_balance_amounts": `{"USD": [` + testCard + `]}`}},
+		{operations, map[string]string{"intent_type": "solana_pay", "rail": "solana", "rail_state": `{"plan_id": ["` + testPlanID + `"]}`}},
+		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"request_fingerprint": ["` + testDigest + `"]}`}},
+		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"rail": "solana", "plan_id": "` + testPlanID + `"}`}},
+	} {
+		if err := inspectRow(c.t, c.row); err == nil {
+			t.Errorf("%s %v accepted", c.t.Name, c.row)
+		}
+	}
+}
+
+// The vault and billing ids a server card entry derives are 18 digits, some
+// card-like: exempt in their own shape, on an NMI row.
+func TestDerivedVaultIDsAreIdentifiers(t *testing.T) {
+	const derived = "411111111111111118"
+	if !cardguard.ContainsPAN(derived) {
+		t.Fatal("the fixture must pass the card scan")
+	}
+	methods := testPlan("payment_methods", "rail text", "rail_customer_ref text", "rail_method_ref text")
+	operations := testPlan("provider_intents", "intent_type text", "rail text", "payload jsonb", "result_evidence jsonb")
+	for _, c := range []struct {
+		t   *tablePlan
+		row map[string]string
+		ok  bool
+	}{
+		{methods, map[string]string{"rail": "nmi", "rail_customer_ref": derived, "rail_method_ref": derived}, true},
+		{methods, map[string]string{"rail": "stripe", "rail_customer_ref": derived}, false},
+		{methods, map[string]string{"rail": "nmi", "rail_customer_ref": testCard}, false},
+		{methods, map[string]string{"rail": "nmi", "rail_method_ref": "4111111111111111110"}, false},
+		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "payload": `{"instrument": {"rail_customer_ref": "` + derived + `", "rail_method_ref": "` + derived + `"}}`}, true},
+		{operations, map[string]string{"intent_type": "nmi_card_vault", "rail": "nmi", "result_evidence": `{"vault_id": "` + derived + `", "billing_id": "` + derived + `"}`}, true},
+		{operations, map[string]string{"intent_type": "nmi_card_vault", "rail": "nmi", "result_evidence": `{"note": "` + derived + `"}`}, false},
+		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "payload": `{"description": "` + derived + `"}`}, false},
+	} {
+		if err := inspectRow(c.t, c.row); (err == nil) != c.ok {
+			t.Errorf("%s %v: %v", c.t.Name, c.row, err)
+		}
+	}
+}
+
+// A refund's or an NMI delete's key loses its digest only as its row's own.
+func TestHashTailedKeysAreTheRowsOwn(t *testing.T) {
+	payment, subscription, psp := uuid.New(), uuid.New(), uuid.New()
+	operations := testPlan("provider_intents", "intent_type text", "subscription_id uuid", "psp_id uuid", "idempotency_key text", "payload jsonb")
+	refund := "refund:" + payment.String() + ":" + testDigest
+	for _, c := range []struct {
+		row map[string]string
+		ok  bool
+	}{
+		{map[string]string{"intent_type": "nmi_refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, true},
+		{map[string]string{"intent_type": "nmi_refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + uuid.NewString() + `"}`}, false},
+		{map[string]string{"intent_type": "nmi_sale", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, false},
+		{map[string]string{"intent_type": "nmi_delete_subscription", "subscription_id": subscription.String(), "psp_id": psp.String(),
+			"idempotency_key": intents.NMIDeleteIdempotencyKey(subscription, psp, "100") + ":action:" + uuid.NewString(), "payload": `{"rail_subscription_id": "100"}`}, true},
+	} {
+		if err := inspectRow(operations, c.row); (err == nil) != c.ok {
+			t.Errorf("%v: %v", c.row, err)
+		}
+	}
+	// A delete's digest is its schedule's: another one's stays text.
+	forged := intents.NMIDeleteIdempotencyKey(subscription, psp, "100")
+	forged = forged[:len(forged)-64] + testDigest
+	if err := inspectRow(operations, map[string]string{"intent_type": "nmi_delete_subscription", "subscription_id": subscription.String(), "psp_id": psp.String(),
+		"idempotency_key": forged, "payload": `{"rail_subscription_id": "100"}`}); err == nil {
+		t.Error("a delete keyed by another schedule's digest passed")
+	}
+}
+
+// An operation that never ran to its outcome keeps its request, read as its
+// engine reads one; one that did is read whole.
+func TestRetainedOperationsByOutcome(t *testing.T) {
+	payload := []byte(`{"user_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "payment_method_id": "01a236c1-2125-7548-9365-6da16ba0a9b8"}`)
+	op := func(status string) gen.BillingProviderIntent {
+		return gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeNMIPaymentMethodDelete, Rail: "nmi", Status: status, Payload: payload}
+	}
+	for _, status := range []string{intents.StatusSuperseded, intents.StatusExpired, intents.StatusFailedTerminal} {
+		if err := retainedChecks[intents.TypeNMIPaymentMethodDelete](op(status)); err != nil {
+			t.Errorf("a %s removal: %v", status, err)
+		}
+	}
+	if err := retainedChecks[intents.TypeNMIPaymentMethodDelete](op(intents.StatusSucceeded)); err == nil {
+		t.Error("a removal that succeeded with no evidence passed")
+	}
+	broken := op(intents.StatusSuperseded)
+	broken.Payload = []byte(`{}`)
+	if err := retainedChecks[intents.TypeNMIPaymentMethodDelete](broken); err == nil {
+		t.Error("a set-aside removal with no request passed")
+	}
+	confirmation := gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeNMIRecurringConfirmation, Status: intents.StatusSuperseded, Payload: []byte(`{}`)}
+	if err := retainedChecks[intents.TypeNMIRecurringConfirmation](confirmation); err == nil {
+		t.Error("a set-aside confirmation with no terms passed")
 	}
 }

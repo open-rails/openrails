@@ -19,23 +19,34 @@ import (
 // retainedChecks read each operation of their type as the engine reads it
 // once it ended: a Solana pull's key, agreement and chain receipt; a rebill's
 // or an NMI schedule confirmation's terms and outcome; a card removal's
-// decision; a refund's accepted terms. The sale, membership and collection
-// checks are validateReferences'.
+// decision; a refund's accepted terms. One that never ran to its outcome,
+// expired or was set aside keeps only its request. The sale, membership and
+// collection checks are validateReferences'.
 var retainedChecks = map[string]func(gen.BillingProviderIntent) error{
 	solanasubs.PullType:                  pull.ValidateRetained,
 	subscriptions.TypeManualRebill:       intents.ValidateManualRebillTerminal,
-	intents.TypeNMIRecurringConfirmation: intents.ValidateNMIRecurringConfirmationTerminal,
-	intents.TypeNMIPaymentMethodDelete:   deletedMethod,
-	intents.TypeHyperSwitchMethodDelete:  deletedMethod,
-	intents.TypePlatformMethodDelete:     deletedMethod,
+	intents.TypeNMIRecurringConfirmation: confirmation,
+	intents.TypeNMIPaymentMethodDelete:   removal,
+	intents.TypeHyperSwitchMethodDelete:  removal,
+	intents.TypePlatformMethodDelete:     removal,
 	intents.TypeNMIRefund:                refundTerms,
 	intents.TypeStripeRefund:             refundTerms,
 	intents.TypeCCBillRefund:             refundTerms,
 }
 
-func deletedMethod(op gen.BillingProviderIntent) error {
+func removal(op gen.BillingProviderIntent) error {
+	if op.Status != intents.StatusSucceeded {
+		return intents.DecodeMethodDeleteRequest(op)
+	}
 	_, _, err := intents.DeletedMethod(op)
 	return err
+}
+
+func confirmation(op gen.BillingProviderIntent) error {
+	if op.Status != intents.StatusSucceeded && op.Status != intents.StatusFailedTerminal {
+		return intents.DecodeNMIRecurringConfirmation(op)
+	}
+	return intents.ValidateNMIRecurringConfirmationTerminal(op)
 }
 
 func refundTerms(op gen.BillingProviderIntent) error {

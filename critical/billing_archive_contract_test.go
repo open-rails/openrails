@@ -1015,6 +1015,7 @@ func TestBillingArchive(t *testing.T) {
 			{"customers", "billing_policy", "vault hvs.CAESIcritical"},
 			{"customers", "invoice_tax", `{"amount": "4111111111111111"}`},
 			{"customers", "invoice_tax", `{"n": 4111111111111111}`},
+			{"customers", "invoice_tax", `{"n": 4.111111111111111e15}`},
 			{"customers", "invoice_tax", `{"rail": "solana", "plan_id": "4111111111111111"}`},
 			{"customers", "invoice_tax", `{"request_fingerprint": "4111111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
 			{"customers", "invoice_tax", `{"phone": "+4222222222222"}`},
@@ -1128,6 +1129,80 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT card_subscription FROM "+pgx.Identifier{target.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&card))
 		require.True(t, card, "the restore derives it from rail and collection policy")
+	})
+	t.Run("OR-J31-S30/an-imported-member-awaiting-its-schedule-moves-with-the-book", func(t *testing.T) {
+		// A member an import knows only by a charge keeps access while a read
+		// finds the schedule: its subscription has no binding yet.
+		c := newClaimWorld(t)
+		eve := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		charge := c.p.core.AddScheduleSale(eve.schedule, eve.start)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{{SourceID: "sub-eve", Customer: eve.customer, Price: c.price, Rail: "nmi", RailTransactionID: charge.TransactionID}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		waiting := onlySubscription(t, c.a.alpha, eve.customer)
+		require.Nil(t, waiting.RailSubscriptionID, "it awaits its schedule")
+		archive := archiveBytes(t, c.a.alpha)
+		_, client := archiveTarget(t, c.a.world, func(w *world) { w.deps.NMITransport = c.a.deps.NMITransport })
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		kept := onlySubscription(t, client, eve.customer)
+		require.Equal(t, waiting.ID, kept.ID)
+		require.Nil(t, kept.RailSubscriptionID)
+	})
+	t.Run("OR-J31-S31/a-card-removal-set-aside-moves-with-the-book", func(t *testing.T) {
+		// The merchant's writes hold a card's removal and an operator sets it
+		// aside: the removal never ran, and keeps only its request.
+		a, journal := newNMIWorld(t)
+		quietFleet(t, a.world)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{removal.Reference}, Reason: "set aside by hand"})
+		require.NoError(t, err)
+		require.Len(t, canceled.Canceled, 1)
+		operator(t, a.world, "writes", "full", "alpha", "review done")
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		var kept string
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+			client.MerchantID().UUID(), uuid.UUID(removal.Reference)).Scan(&kept))
+		require.Equal(t, "superseded", kept)
+	})
+	t.Run("OR-J31-S32/a-derived-vault-id-that-looks-like-a-card-moves-with-the-book", func(t *testing.T) {
+		// A server card entry derives its NMI vault and billing ids, 18 digits
+		// (intents.CardVaultID), about one in 26 of which passes the card scan.
+		a, journal := newNMIWorld(t)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		const derived = "411111111111111118"
+		require.True(t, cardguard.ContainsPAN(derived), "the fixture passes the card scan")
+		methods := func(w *world) string { return pgx.Identifier{w.schema, "payment_methods"}.Sanitize() }
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+methods(a.world)+" SET rail_customer_ref=$3, rail_method_ref=$3 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID(), derived)
+		require.NoError(t, err)
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		var vault, billingID string
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT rail_customer_ref, rail_method_ref FROM "+methods(target)+" WHERE merchant_id=$1 AND id=$2",
+			client.MerchantID().UUID(), method.ID.UUID()).Scan(&vault, &billingID))
+		require.Equal(t, []string{derived, derived}, []string{vault, billingID})
 	})
 	t.Run("OR-J31-S29/a-landed-archive-replays-after-its-schema-moves-and-a-new-one-is-refused", func(t *testing.T) {
 		source := newWorld(t)

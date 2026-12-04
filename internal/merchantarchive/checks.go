@@ -198,7 +198,9 @@ var referenceChecks = []rowCheck{
             AND COALESCE(m.rail_method_ref,'')=COALESCE(provider_intents.payload->>'rail_method_ref','')
             AND m.status IN ('removed','closed','replaced')
             AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text))`},
-	{"provider_intents", `intent_type='platform_method_delete' AND NOT EXISTS (
+	// A removal that ran names the card it removed; one set aside, expired or
+	// refused removed nothing.
+	{"provider_intents", `intent_type='platform_method_delete' AND status='succeeded' AND NOT EXISTS (
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=provider_intents.payload->>'payment_method_id'
  AND m.customer_id::text=provider_intents.payload->>'customer_id'
@@ -206,7 +208,7 @@ var referenceChecks = []rowCheck{
  AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
  AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`},
-	{"provider_intents", `intent_type='hyperswitch_method_delete' AND
+	{"provider_intents", `intent_type='hyperswitch_method_delete' AND status='succeeded' AND
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=provider_intents.payload->>'customer_id') OR
            EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
              (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
@@ -344,4 +346,16 @@ func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.Mercha
 		return &Error{Code: "unsupported_state", Table: table, Count: 1}
 	}
 	return nil
+}
+
+// validateHistoryPlans holds a restored configuration history's plan links to
+// the PSPs they name. The screen read a link's Solana plan id by the link's own
+// rail, as a history row has none: a link that says solana names a Solana PSP
+// of the merchant, as a binding's foreign key does.
+func validateHistoryPlans(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+	return refuseRowsAs(ctx, tx, id, "invalid_artifact", "merchant_config_changes", `EXISTS (
+ SELECT 1 FROM jsonb_each(CASE jsonb_typeof(changes->'fields'->'plans') WHEN 'object' THEN changes->'fields'->'plans' ELSE '{}'::jsonb END) side(name, links),
+  jsonb_each(CASE jsonb_typeof(side.links) WHEN 'object' THEN side.links ELSE '{}'::jsonb END) link(key, value)
+ WHERE link.value->>'rail' = 'solana' AND NOT EXISTS (
+  SELECT 1 FROM billing.psps p WHERE p.merchant_id=$1 AND p.id::text = link.value->>'psp_id' AND p.rail = 'solana'))`)
 }

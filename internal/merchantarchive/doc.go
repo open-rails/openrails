@@ -30,8 +30,9 @@
 // writes it, and a card number or a secret in any text refuses the export,
 // and the restore as invalid_artifact, with exemptions only at their own
 // column and JSON path (shapes.go). A card capture moves only once it ended,
-// a provider operation's payload and evidence only with its writers' keys,
-// and terminal operations as their engine reads them (retained_checks.go). Unsettled state refuses export and restore: unresolved
+// a custody or evidence operation's payload and evidence only with its
+// writers' keys, and terminal operations as their engine reads them
+// (retained_checks.go). Unsettled state refuses export and restore: unresolved
 // payments, attempts, admissions, provider intents, unfinished webhook
 // receipts, undelivered host events, running maintenance and platform-vault
 // cards (billing_archive_platform_cards). Host, AuthKit and River tables are
