@@ -658,6 +658,9 @@ COMMENT ON COLUMN billing.products.entitlements IS 'Keys the product grants, in 
 
 CREATE INDEX products_created_at_id_idx ON billing.products (merchant_id, created_at DESC, id DESC);
 CREATE INDEX products_entitlements_idx ON billing.products USING gin (entitlements) WITH (fastupdate = off);
+-- A unit has one list price per currency: its one live pay-any-amount product there.
+CREATE UNIQUE INDEX products_unit_list_price_key ON billing.products (merchant_id, (credit_grant ->> 'currency'), (credit_grant -> 'unit_price' ->> 'currency'))
+    WHERE deleted_at IS NULL AND NOT archived AND COALESCE((credit_grant ->> 'from_payment')::boolean, false);
 
 CREATE FUNCTION billing.guard_product_identity() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$

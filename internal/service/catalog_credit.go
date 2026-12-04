@@ -9,7 +9,6 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -150,25 +149,4 @@ func storedListPrices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		}
 	}
 	return out, nil
-}
-
-// checkListPrice refuses credit on product key when another live product is
-// already the list price of its unit in its currency.
-func (s *Service) checkListPrice(ctx context.Context, key string, credit *catalogwire.CreditGrantSpec) error {
-	k, ok := listPriceKey(credit)
-	if !ok {
-		return nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	held, err := storedListPrices(ctx, s.catalogDatabase().Gen(ctx), mid.UUID())
-	if err != nil {
-		return err
-	}
-	if holder, taken := held[k]; taken && holder != key {
-		return listPriceTaken(k, holder)
-	}
-	return nil
 }

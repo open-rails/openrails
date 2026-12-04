@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"time"
@@ -68,8 +69,13 @@ func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, pr
 		if err != nil {
 			return nil, err
 		}
-		if string(unitCurrency) != priceCurrency || unitPrice <= 0 || unitScale < 0 || unitScale > currency.MaxUnitScale {
-			return nil, errors.New("a top-up is paid in its unit price's currency")
+		switch {
+		case !strings.EqualFold(string(unitCurrency), priceCurrency):
+			return nil, fmt.Errorf("a top-up of %s is quoted in %s and paid in %s: it is paid in its unit price's currency", code, unitCurrency, priceCurrency)
+		case unitPrice <= 0:
+			return nil, fmt.Errorf("a top-up of %s has no positive unit price", code)
+		case unitScale < 0 || unitScale > currency.MaxUnitScale:
+			return nil, fmt.Errorf("a top-up of %s: scale %d is outside 0 to %d", code, unitScale, currency.MaxUnitScale)
 		}
 		units := new(big.Int).Mul(big.NewInt(priceAmount), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(unitScale)), nil))
 		units.Quo(units, big.NewInt(unitPrice))
