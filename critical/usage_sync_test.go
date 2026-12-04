@@ -174,11 +174,11 @@ func periodless(t *testing.T, at time.Time, invoice *billing.Invoice) []meteredL
 	return out
 }
 
-// usageDeductions are the customer's USD balance movements that posted usage,
+// usageDeductions are the customer's wallet movements that posted usage,
 // newest first: each names the usage invoice it billed.
 func usageDeductions(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.WalletTransaction {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 	require.NoError(t, err)
 	var out []billing.WalletTransaction
 	for _, tx := range page.Items {

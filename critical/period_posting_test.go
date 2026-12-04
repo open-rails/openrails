@@ -400,10 +400,10 @@ func invoicedByMeter(t *testing.T, client *openrails.Client, customer billing.Cu
 	return out
 }
 
-// ledgerAmounts are the customer's USD balance movements, newest first.
+// ledgerAmounts are the customer's wallet movements, newest first.
 func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.CustomerID) []int64 {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 	require.NoError(t, err)
 	out := make([]int64, 0, len(page.Items))
 	for _, item := range page.Items {

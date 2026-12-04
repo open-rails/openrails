@@ -153,7 +153,7 @@ func TestUsageEvents(t *testing.T) {
 		require.NoError(t, errors.Join(errs...))
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
-		balance(t, w.alpha, customer, 995, 5, 1000)
+		balance(t, w.alpha, customer, -5, 5, 0)
 		rollUp(t, w)
 		require.Equal(t, billedUsage{Requests: 1, Quantity: 5, PeriodQuantity: 5}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
 		require.EqualValues(t, 5, quotaTaken(t, w), "the metered entitlement is taken once")
@@ -539,8 +539,8 @@ products:
 		resendUsage(t, w.alpha, stream, event)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'keyed-work'"), "the resend took no second copy")
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
-		balance(t, w.alpha, first, 996, 4, 1000)
-		balance(t, w.alpha, second, 1000, 0, 1000)
+		balance(t, w.alpha, first, -4, 4, 0)
+		balance(t, w.alpha, second, 0, 0, 0)
 	})
 
 	t.Run("OR-J24-S168/a-jsonpath-value-and-dimension-count-through-a-limit-a-strict-admission-and-a-gate", func(t *testing.T) {
@@ -615,7 +615,7 @@ products:
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
 		require.EqualValues(t, 5, quotaTaken(t, w), "the metered entitlement is taken once")
 		// 300 of the failure past its hour's grace of 100, once.
-		balance(t, w.alpha, customer, 695, 5, 700)
+		balance(t, w.alpha, customer, -305, 5, 0)
 	})
 
 	t.Run("OR-J24-S186/an-event-that-does-not-decode-is-refused-alone-not-its-batch", func(t *testing.T) {
@@ -672,14 +672,14 @@ products:
 			backfill[d] = e
 		}
 		require.Empty(t, createEvents(t, w.alpha, backfill...).Refused)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		balance(t, w.alpha, customer, 0, 0, 0)
 		// Two failures of this hour share its grace: the second is charged.
 		now := []billing.UsageEvent{usageInput(customer, "now-1", 0), usageInput(customer, "now-2", 0)}
 		for i := range now {
 			now[i].Outcome, now[i].Amount = billing.UsageFailed, ptr(int64(100))
 		}
 		require.Empty(t, createEvents(t, w.alpha, now...).Refused)
-		balance(t, w.alpha, customer, 900, 0, 900)
+		balance(t, w.alpha, customer, -100, 0, 0)
 	})
 
 	t.Run("OR-J24-S169/a-meters-group-by-is-refused-naming-dimensions", func(t *testing.T) {

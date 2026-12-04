@@ -55,7 +55,7 @@ func TestCredits(t *testing.T) {
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 550, 0, 550)
-		transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, transactions.Items, 2)
 		amounts := []int64{transactions.Items[0].Amount, transactions.Items[1].Amount}
@@ -64,7 +64,7 @@ func TestCredits(t *testing.T) {
 		require.Len(t, deductions, 1, "the deduction names the period's usage invoice")
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.Equal(t, [2]any{int64(450), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
-		foreign, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.beta, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		foreign, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.beta, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items)
 	})

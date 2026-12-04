@@ -55,7 +55,7 @@ func TestUsageContracts(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 800, 0, 800)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and one usage deduction")
 		deductions := usageDeductions(t, w.alpha, customer)
@@ -233,7 +233,7 @@ func TestUsageContracts(t *testing.T) {
 		settleUsage(t, w.alpha, stream, first...)
 		// A charged failure posts its own legs at once: 300 past the 100 of grace.
 		walletBalance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
 

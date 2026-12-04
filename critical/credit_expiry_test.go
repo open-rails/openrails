@@ -46,7 +46,7 @@ func TestCreditExpiry(t *testing.T) {
 		// Usage after the lapse is pending against what is left.
 		spend(t, w.alpha, customer, "after-the-lapse", 100)
 		walletBalance(t, w.alpha, customer, 400, 100, 500)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		expiredEntries := 0
 		for _, entry := range ledger.Items {

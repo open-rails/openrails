@@ -162,7 +162,7 @@ func mixedPendingRefund(t *testing.T) {
 	grant = grantMatchesTransactions(t, a.world, grantID)
 	require.Equal(t, billing.WalletGrantSpent, grant.State)
 	require.EqualValues(t, 20_000_000, grant.RefundedAmount)
-	transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), a.alpha, "ListWalletTransactions", m.customer, billing.WalletTransactionListParams{Currency: "USD"})
+	transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), a.alpha, "ListWalletTransactions", m.customer, billing.WalletTransactionListParams{Currency: walletUnit})
 	require.NoError(t, err)
 	refundedUnits := int64(0)
 	for _, entry := range transactions.Items {

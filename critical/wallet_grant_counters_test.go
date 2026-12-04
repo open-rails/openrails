@@ -58,7 +58,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	a := m.a
 	w := a.world
 	payment := m.buy(t, "grant-counters")
-	purchased, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: "USD"})
+	purchased, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: walletUnit})
 	require.NoError(t, err)
 	require.Len(t, purchased.Items, 1)
 	pack := purchased.Items[0]
@@ -164,7 +164,7 @@ func refundedPackRaisesNoGrantIncident(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: "USD"})
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: walletUnit})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
 	require.Equal(t, billing.WalletGrantRefunded, grantMatchesTransactions(t, a.world, grants.Items[0].ID).State)

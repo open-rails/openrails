@@ -409,23 +409,35 @@ func staffOverpaymentReasonRefused(t *testing.T) {
 // onto the same line. Each part is usage revenue in its own month, and the
 // month that closed reads the same after the line grows.
 func lineGrowthByMonth(t *testing.T) {
-	a, _, customer := usageBillingAccount(t, false)
+	// A collection threshold of one native unit and a minimum invoice of
+	// the whole line: a check posts the period so far and issues nothing.
+	a, _, customer := usageBillingAccount(t, false, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		terms := *m.UsageBilling
+		terms.Currencies = append([]billing.UsageBillingCurrency(nil), terms.Currencies...)
+		terms.Currencies[0].CollectionThreshold, terms.Currencies[0].MinimumInvoiceAmount = ptr(int64(1)), terms.Currencies[0].CreditLimit
+		m.UsageBilling = &terms
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
 	w := a.world
 	a.clock.advanceTo(dayOfMonth(w.clock.Now(), 26))
 	start := w.clock.Now().UTC()
 	monthEnd := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
-	lapse := monthEnd.Add(-3 * time.Hour)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1,
-		Source: "critical", SourceID: "s76-lapsing", ExpiresAt: &lapse}})
-	require.NoError(t, err)
-	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s76-machine", CustomerID: customer, Currency: "USD", RatePerHour: 30_000})
+	check := monthEnd.Add(-2 * time.Hour)
+	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s76-machine", CustomerID: customer, Currency: "USD", RatePerHour: 30_000})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)
-	a.clock.advanceTo(lapse.Add(time.Hour))
-	require.False(t, runPass(t, fleet))
+	a.clock.advanceTo(check)
+	// Past its threshold, the account is due its check now: it posts what
+	// accrued so far onto the period's draft.
+	tag, err := w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "receivables")+" SET usage_due_at = $3 WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'",
+		w.alpha.MerchantID().UUID(), customer.UUID(), check)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected(), "the running charge opened the account")
+	runUsageDue(t, fleet)
 	month := instants(monthEnd.AddDate(0, -1, 0), monthEnd)
 	closed := revenueIn(t, a.alpha, month, "USD")["usage_revenue"]
-	require.Positive(t, closed, "what accrued before the lapse is this month's revenue")
+	require.Positive(t, closed, "what accrued before the check is this month's revenue")
 	closedDue := held(t, a.alpha, "usage_receivable", "USD", month)
 
 	// The period's end posts the rest onto the same line.

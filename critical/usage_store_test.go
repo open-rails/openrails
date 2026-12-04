@@ -171,10 +171,21 @@ UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND m
 // pricedMeter is the compute meter priced by price.
 func pricedMeter(t *testing.T, client *openrails.Client, pricing catalog.RatePrice) {
 	t.Helper()
+	pricedMeterIn(t, client, "USD", pricing)
+}
+
+// walletPricedMeter is pricedMeter in walletUnit.
+func walletPricedMeter(t *testing.T, client *openrails.Client, pricing catalog.RatePrice) {
+	t.Helper()
+	pricedMeterIn(t, client, walletUnit, pricing)
+}
+
+func pricedMeterIn(t *testing.T, client *openrails.Client, currency catalog.Currency, pricing catalog.RatePrice) {
+	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum},
-		billing.CreatePriceParams{ProductID: product.ID, Kind: catalog.PriceMetered, Currency: "USD",
+		billing.CreatePriceParams{ProductID: product.ID, Kind: catalog.PriceMetered, Currency: currency,
 			Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: pricing}}})
 	require.NoError(t, err)
 }
@@ -451,27 +462,27 @@ func TestUsageStore(t *testing.T) {
 	t.Run("OR-J24-S49/a-period-posts-the-price-of-its-total", func(t *testing.T) {
 		t.Run("graduated-across-two-postings", func(t *testing.T) {
 			w := newWorld(t, calendarMonthsAtMonthEnd)
-			pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
+			walletPricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
 			day := w.clock.Now().UTC()
-			settleUsage(t, w.alpha, stream, usageInput(customer, "first", 6))
-			balance(t, w.alpha, customer, 940, 60, 1000)
+			settleUsage(t, w.alpha, stream, walletInput(customer, "first", 6))
+			walletBalance(t, w.alpha, customer, 940, 60, 1000)
 			fleet := startFleet(t, w)
 			nextDay(w)
 			postDays(t, fleet)
-			balance(t, w.alpha, customer, 940, 0, 940)
+			walletBalance(t, w.alpha, customer, 940, 0, 940)
 			// Six more of the same day, reported late, are pending at their
 			// marginal price: 12 units cost 110.
-			second := usageInput(customer, "second", 6)
+			second := walletInput(customer, "second", 6)
 			second.Timestamp = day.Add(time.Hour)
 			settleUsage(t, w.alpha, stream, second)
-			balance(t, w.alpha, customer, 890, 50, 940)
+			walletBalance(t, w.alpha, customer, 890, 50, 940)
 			// The next period's end bills them on its invoice, on a line
 			// naming their period.
 			nextMonth(w)
 			postDays(t, fleet)
-			balance(t, w.alpha, customer, 890, 0, 890)
+			walletBalance(t, w.alpha, customer, 890, 0, 890)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 2)
 			require.EqualValues(t, -50, deductions[0].Amount, "12 units cost 110; the first posting took 60")
@@ -482,25 +493,25 @@ func TestUsageStore(t *testing.T) {
 		})
 		t.Run("a-volume-crossing-is-credited-at-the-posting-that-takes-it", func(t *testing.T) {
 			w := newWorld(t, calendarMonthsAtMonthEnd)
-			pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
+			walletPricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
 			day := w.clock.Now().UTC()
-			settleUsage(t, w.alpha, stream, usageInput(customer, "first", 8))
-			balance(t, w.alpha, customer, 920, 80, 1000)
+			settleUsage(t, w.alpha, stream, walletInput(customer, "first", 8))
+			walletBalance(t, w.alpha, customer, 920, 80, 1000)
 			fleet := startFleet(t, w)
 			nextDay(w)
 			postDays(t, fleet)
-			balance(t, w.alpha, customer, 920, 0, 920)
+			walletBalance(t, w.alpha, customer, 920, 0, 920)
 			// 12 units cost 60 at the cheaper band: 20 less than posted. Their
 			// marginal price is never below zero, so nothing is pending.
-			second := usageInput(customer, "second", 4)
+			second := walletInput(customer, "second", 4)
 			second.Timestamp = day.Add(time.Hour)
 			settleUsage(t, w.alpha, stream, second)
-			balance(t, w.alpha, customer, 920, 0, 920)
+			walletBalance(t, w.alpha, customer, 920, 0, 920)
 			nextMonth(w)
 			postDays(t, fleet)
-			balance(t, w.alpha, customer, 940, 0, 940)
+			walletBalance(t, w.alpha, customer, 940, 0, 940)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 2)
 			require.EqualValues(t, 20, deductions[0].Amount, "the posting that takes the crossing credits it")
@@ -510,7 +521,7 @@ func TestUsageStore(t *testing.T) {
 			// Its late window closing changes nothing.
 			w.clock.Advance(70 * 24 * time.Hour)
 			postDays(t, fleet)
-			balance(t, w.alpha, customer, 940, 0, 940)
+			walletBalance(t, w.alpha, customer, 940, 0, 940)
 			require.Len(t, usageDeductions(t, w.alpha, customer), 2)
 		})
 		t.Run("a-card-revision-mid-period-is-priced-card-by-card", func(t *testing.T) {
@@ -537,7 +548,7 @@ func TestUsageStore(t *testing.T) {
 
 	t.Run("OR-J24-S84/a-posting-takes-the-stores-total-less-what-posted-across-two-gates-and-a-resend", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
+		walletPricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
 		customer, _ := fundedCustomer(t, w)
 		positions := func() (rows, quantity int64) {
 			t.Helper()
@@ -547,12 +558,12 @@ func TestUsageStore(t *testing.T) {
 		}
 		// Two gates and a resend of the first gate's batch: the store counts
 		// 12 units once, priced on the period's total (10 at 10, 2 at 5).
-		first := []billing.UsageEvent{usageInput(customer, "first-gate", 6)}
+		first := []billing.UsageEvent{walletInput(customer, "first-gate", 6)}
 		gate := newStream()
 		settleUsage(t, w.alpha, gate, first...)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "second-gate", 6))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "second-gate", 6))
 		settleUsage(t, w.alpha, gate, first...)
-		balance(t, w.alpha, customer, 890, 110, 1000)
+		walletBalance(t, w.alpha, customer, 890, 110, 1000)
 		rows, _ := positions()
 		require.Zero(t, rows, "intake writes no running total: the store keeps it")
 
@@ -560,7 +571,7 @@ func TestUsageStore(t *testing.T) {
 		used := w.clock.Now()
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 890, 0, 890)
+		walletBalance(t, w.alpha, customer, 890, 0, 890)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -110, deductions[0].Amount, "R(12) less R(0)")
@@ -581,10 +592,10 @@ func TestUsageStore(t *testing.T) {
 		require.Zero(t, queued(), "nothing is left to post")
 
 		// Three more of that day, reported late: R(15) less R(12), once.
-		late := usageInput(customer, "late", 3)
+		late := walletInput(customer, "late", 3)
 		late.Timestamp = used.Add(time.Hour)
 		settleUsage(t, w.alpha, newStream(), late)
-		balance(t, w.alpha, customer, 875, 15, 890)
+		walletBalance(t, w.alpha, customer, 875, 15, 890)
 		nextMonth(w)
 		postDays(t, fleet)
 		postDays(t, fleet)

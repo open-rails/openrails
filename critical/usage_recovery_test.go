@@ -295,10 +295,10 @@ func TestUsageRecovery(t *testing.T) {
 		var conn *refusingInserts
 		w := newWorld(t, calendarMonthsAtMonthEnd, refusable(&conn))
 		// The first 100 units at 2, the rest at 1: 251 units cost 351.
-		pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 2, 1, 100))
+		walletPricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 2, 1, 100))
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		items := unitItems(customer, 1, 251)
+		items := walletItems(customer, 1, 251)
 		// The store refuses the sync's insert, its last step: the sync rolls
 		// back and answers 503.
 		conn.refuse.Store(1)
@@ -306,7 +306,7 @@ func TestUsageRecovery(t *testing.T) {
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the store took nothing")
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// The resend settles all of it at once: each item's price is pending
 		// once, priced from the period's start, as if the failed sync never
@@ -314,11 +314,11 @@ func TestUsageRecovery(t *testing.T) {
 		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.Equal(t, billedUsage{Requests: 251, Quantity: 251, PeriodQuantity: 251}, readUsage(t, w, w.alpha.MerchantID()))
-		balance(t, w.alpha, customer, 649, 351, 1000)
+		walletBalance(t, w.alpha, customer, 649, 351, 1000)
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 649, 0, 649)
+		walletBalance(t, w.alpha, customer, 649, 0, 649)
 	})
 
 	t.Run("OR-J24-S74/a-posting-before-the-resend-leaves-unsettled-usage-to-it", func(t *testing.T) {

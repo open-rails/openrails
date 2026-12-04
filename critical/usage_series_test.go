@@ -239,17 +239,17 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S81/a-volume-tiers-fall-is-its-own-discount-and-totals-equal-what-posted", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
+		walletPricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "first", 8))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "first", 8))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		// 12 units cost 60 at the cheaper band, 20 less than the 80 posted:
 		// the second item is taken at no price and a discount of 20.
-		second := usageInput(customer, "second", 4)
+		second := walletInput(customer, "second", 4)
 		second.Timestamp = day.Add(time.Hour)
 		settleUsage(t, w.alpha, stream, second)
 		nextMonth(w)
@@ -265,12 +265,12 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, -posted, moved, "and the balance paid it")
 
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: from, To: to})
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: from, To: to})
 		require.NoError(t, err)
 		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
 		require.Zero(t, report.Discount, "the fall within the day is netted in it")
 		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
-		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour, From: from, To: to})
+		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
 		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
