@@ -104,11 +104,11 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S07/a-new-process-resends-a-dead-streams-outbox-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		stream := newStream()
 		grantQuota(t, w, customer)
-		outbox := []billing.UsageEvent{usageInput(customer, "a", 1), usageInput(customer, "b", 2), usageInput(customer, "c", 3)}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox[:2], Views: []billing.ViewParams{computeView(customer)},
+		outbox := []billing.UsageEvent{walletInput(customer, "a", 1), walletInput(customer, "b", 2), walletInput(customer, "c", 3)}
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox[:2], Views: []billing.ViewParams{walletView(customer)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
 		balance(t, w.alpha, customer, 700, 300, 1000)
@@ -198,12 +198,12 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S11/a-period-posts-once-at-its-end-and-a-top-up-posts-nothing", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "a", 2))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "a", 2))
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		// Until it posts, the usage is pending: a view leaves what remains.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 800, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
 
 		// A top-up posts nothing: the usage stays pending.
@@ -211,7 +211,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		fund(t, w.alpha, customer, "top-up", 500)
 		balance(t, w.alpha, customer, 1300, 200, 1500)
 		require.Empty(t, usageDeductions(t, w.alpha, customer))
-		settleUsage(t, w.alpha, stream, usageInput(customer, "b", 1))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "b", 1))
 		balance(t, w.alpha, customer, 1200, 300, 1500)
 
 		// The period's usage posts once, at its end.
@@ -234,31 +234,29 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
 
-	t.Run("OR-J24-S71/usage-past-the-balance-is-pending-and-posts-as-owed", func(t *testing.T) {
+	t.Run("OR-J24-S71/usage-past-the-balance-is-pending-and-what-the-wallet-cannot-pay-is-forgiven", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		// Gates decide on views that lag settled usage by a few syncs: usage
 		// can settle past zero. It is pending, and the balance shows it.
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "past-zero", 15))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "past-zero", 15))
 		balance(t, w.alpha, customer, -500, 1500, 1000)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+		view := walletView(customer)
+		view.Currency = walletUnit
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
-		// The period's end posting takes the balance and leaves the rest owed,
-		// due on the period's invoice.
+		// The period's end posting takes the balance and forgives the rest:
+		// nothing is owed in a unit.
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 0, 0, 0)
-		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 		deductions := usageDeductions(t, w.alpha, customer)
-		require.Len(t, deductions, 2, "the grant's spend and the owed accrual")
-		// The owed leg's id adds its share (meter and period) to the posting's.
-		posting := func(id string) string { p, _, _ := strings.Cut(id, "/"); return p }
-		require.Equal(t, posting(deductions[0].SourceID), posting(deductions[1].SourceID), "one posting took it all")
-		require.ElementsMatch(t, []int64{-1000, 500}, []int64{deductions[0].Amount, deductions[1].Amount})
+		require.Len(t, deductions, 1, "the grant's spend")
+		require.EqualValues(t, -1000, deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
-		require.Equal(t, [3]any{int64(1500), billing.InvoiceOpen, int64(500)}, [3]any{invoice.Total, invoice.Status, invoice.Usage.AmountDue})
+		require.Equal(t, [2]any{int64(1000), int64(0)}, [2]any{invoice.Total, invoice.Usage.AmountDue}, "500 forgiven")
 	})
 
 	t.Run("OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled", func(t *testing.T) {
@@ -374,8 +372,9 @@ func TestUsageStreamSyncs(t *testing.T) {
 		setTierSpendLimit(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.LimitReset{
 			Kind: catalog.ResetRolling, WindowSeconds: 3600,
 		})
-		plain, _ := fundedCustomer(t, w)
-		gold, _ := fundedCustomer(t, w)
+		// Spend limits convert real money: these customers spend dollars,
+		// which no wallet holds.
+		plain, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		setCustomerTier(t, w, gold, "JPY", "gold")
 		settleUsage(t, w.alpha, newStream(), usageInput(plain, "plain", 1))
 
@@ -404,12 +403,12 @@ func TestUsageStreamSyncs(t *testing.T) {
 		stream := newStream()
 		items := []billing.UsageEvent{usageInput(gold, "gold", 2)}
 		settleUsage(t, w.alpha, stream, items...)
-		balance(t, w.alpha, gold, 800, 200, 1000)
+		pendingUSD(t, w, gold, 200)
 		fx.down.Store(false)
 		// The successful production refresh clears the cached upstream failure.
 		require.NoError(t, engine.Graph(w.engine).Runtime.FXProvider.Refresh(t.Context()))
 		settleUsage(t, w.alpha, stream, items...)
-		balance(t, w.alpha, gold, 800, 200, 1000)
+		pendingUSD(t, w, gold, 200)
 		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
 	})
 
@@ -417,7 +416,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
-		customer, _ := fundedCustomer(t, w)
+		customer := billing.CustomerID(uuid.New())
 		today := w.clock.Now().UTC().Truncate(24 * time.Hour)
 		boundary := today.AddDate(0, 0, 7-(int(today.Weekday())+6)%7)
 		w.clock.advanceTo(boundary.Add(2 * time.Second))
@@ -471,4 +470,21 @@ func (f *switchableFX) RoundTrip(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 	}
 	return f.RoundTripper.RoundTrip(r)
+}
+
+// walletView is computeView in walletUnit: the view of a wallet-funded
+// customer.
+func walletView(customer billing.CustomerID) billing.ViewParams {
+	v := computeView(customer)
+	v.Currency = walletUnit
+	return v
+}
+
+// pendingUSD checks what the customer's dollar usage has pending.
+func pendingUSD(t *testing.T, w *world, customer billing.CustomerID, pending int64) {
+	t.Helper()
+	b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	require.NoError(t, err)
+	require.Equal(t, pending, b.PendingAmount)
+	require.Zero(t, b.Balance, "no wallet holds dollars")
 }

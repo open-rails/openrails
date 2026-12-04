@@ -116,7 +116,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 			}
 			return out
 		}
-		require.Equal(t, []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(800))}}, set("USD", ptr(int64(800))))
+		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(800))}}, set(walletUnit, ptr(int64(800))))
 		spend(t, w.alpha, customer, "above-the-line", 150)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "850 is above the customer's own 800")
 		spend(t, w.alpha, customer, "to-the-line", 50)
@@ -135,15 +135,15 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].Receivable.BillingMode)
 
 		beforeZero := balanceFacts(t, w, customer, "balance.low")
-		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}, {Currency: "USD", Amount: ptr(int64(0))}}, set("USD", ptr(int64(0))))
+		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(0))}, {Currency: "EUR", Amount: ptr(int64(5))}}, set(walletUnit, ptr(int64(0))))
 		spend(t, w.alpha, customer, "under-the-merchant-line", 250)
 		require.Equal(t, beforeZero, balanceFacts(t, w, customer, "balance.low"), "zero disables the merchant's notice")
 
-		// Clearing USD inherits the merchant's amount and re-arms the alert.
-		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set("USD", nil))
+		// Clearing CREDITS inherits the merchant's amount and re-arms the alert.
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set(walletUnit, nil))
 		low = balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, len(beforeZero)+1)
-		require.Equal(t, "USD", low[len(beforeZero)]["currency"])
+		require.Equal(t, walletUnit, low[len(beforeZero)]["currency"])
 		require.Equal(t, "600", low[len(beforeZero)]["low_balance_amount"])
 	})
 	t.Run("OR-J25-S48/a-running-charge-is-low-at-the-amount-at-its-exact-instant-not-a-runway-ahead", func(t *testing.T) {

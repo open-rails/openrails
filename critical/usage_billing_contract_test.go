@@ -399,33 +399,37 @@ func TestUsageBillingContracts(t *testing.T) {
 			})
 		}
 	})
-	t.Run("OR-J26-S02/a-merchant-without-usage-terms-bills-usage-from-the-balance-and-never-charges-the-rest", func(t *testing.T) {
+	t.Run("OR-J26-S02/a-merchant-without-usage-terms-bills-usage-as-owed-and-never-charges-it", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false, calendarMonths, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.UsageBilling = nil
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
+		// Credit in a unit pays none of a real currency's usage.
 		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
 		require.NoError(t, err)
-		oneUsage(t, a.alpha, walletInput(customer, "debt-without-opt-in", 3))
+		oneUsage(t, a.alpha, usageInput(customer, "debt-without-opt-in", 3))
 		fleet := startFleet(t, a.world)
 		nextMonth(a.world)
 		postDays(t, fleet)
 		runUsageDue(t, fleet)
-		// The period's invoice takes what the balance holds; the rest is due,
-		// sent to the customer: the saved card is never charged.
+		// The period's invoice is all due, sent to the customer: the saved
+		// card is never charged.
 		invoice := oneUsageInvoice(t, a, customer)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		require.EqualValues(t, 30_000_000, invoice.Total)
-		require.Equal(t, [2]int64{10_000_000, 20_000_000}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
+		require.Equal(t, [2]int64{0, 30_000_000}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
 		require.Equal(t, billing.CollectSendInvoice, invoice.Usage.CollectionMethod)
 		require.Nil(t, invoice.Usage.NextCollectionAttemptAt)
 		runUsageDue(t, fleet)
 		p.money(t, 0, 0)
 		funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, owedOf(funds))
+		require.EqualValues(t, 30_000_000, owedOf(funds))
 		require.Zero(t, funds.Balance)
+		held, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		require.NoError(t, err)
+		require.EqualValues(t, 10_000_000, held.Balance, "the credit is untouched")
 	})
 	t.Run("OR-J26-S03", func(t *testing.T) {
 		for _, disposition := range []string{"paid", "waived", "uncollectible"} {
@@ -1112,21 +1116,20 @@ func TestUsageBillingContracts(t *testing.T) {
 	})
 	t.Run("OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("USDC"))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-			{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "merchant", SourceID: "held-usd"},
-			{CustomerID: customer, Currency: "USDC", Amount: 1_000_000, Source: "merchant", SourceID: "held-usdc"},
-		})
-		require.NoError(t, err)
 		// A card charges fiat only: the default extends credit in dollars,
-		// none in USDC, under the same usage terms.
-		require.Equal(t, map[catalog.Currency]billing.BillingMode{"USD": billing.BillingModeArrears, "USDC": billing.BillingModePrepaid}, myBillingModes(t, a))
-		usdc, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", customer, billing.GetWalletParams{Currency: "USDC"})
-		require.NoError(t, err)
-		require.Equal(t, billing.BillingModePrepaid, usdc.Receivable.BillingMode)
+		// none in USDC, under the same usage terms; no wallet holds USDC.
+		mode := func(currency catalog.Currency) billing.BillingMode {
+			t.Helper()
+			w, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", customer, billing.GetWalletParams{Currency: currency})
+			require.NoError(t, err)
+			return w.Receivable.BillingMode
+		}
+		require.Equal(t, billing.BillingModeArrears, mode("USD"))
+		require.Equal(t, billing.BillingModePrepaid, mode("USDC"))
 		over := reservation(customer, "usdc-over", 5_000_000)
 		over.Currency = "USDC"
 		refused := admitOne(t, a.alpha, over)
-		require.False(t, refused.Allowed(), "only the USDC it holds")
+		require.False(t, refused.Allowed(), "no line and no wallet in USDC")
 		require.Contains(t, []billing.DenyCode{billing.DenyInsufficientBalance, billing.DenyInsufficientCredit}, refused.Refusal().DenyCode)
 		require.True(t, admitOne(t, a.alpha, reservation(customer, "usd-over", 5_000_000)).Allowed(), "the dollar line takes it")
 		p.money(t, 0, 0)
@@ -1209,29 +1212,22 @@ func TestUsageBillingContracts(t *testing.T) {
 			{bob, a.bobToken, billing.BillingModePrepaid, 0},
 			{alice, a.aliceToken, billing.BillingModeArrears, 30_000_000},
 		} {
+			// No wallet holds dollars: what the customer may spend in USD is its
+			// line, in the mode admission takes.
 			admin, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", customer.id, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.Equal(t, customer.mode, admin.Receivable.BillingMode)
-			require.EqualValues(t, 1_000_000, admin.Balance)
+			require.Zero(t, admin.Balance)
 			status, raw := a.request(t, http.MethodGet, "/v1/me", customer.token, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var me billing.CustomerAccount
 			require.NoError(t, json.Unmarshal(raw, &me))
 			require.Len(t, me.Wallets, 1)
-			require.Equal(t, catalog.Currency("USD"), me.Wallets[0].Currency)
-			require.Equal(t, customer.mode, me.Wallets[0].Receivable.BillingMode)
-			limits, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alphaRemote, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer.id})
-			require.NoError(t, err)
-			require.Empty(t, limits.Next)
-			var balanceLine billing.CustomerLimit
-			for _, line := range limits.Items {
-				if line.Limit == catalog.BalanceLimit && line.Unit == "USD" {
-					balanceLine = line
-					break
-				}
+			require.Equal(t, catalog.Currency(walletUnit), me.Wallets[0].Currency, "the wallet the grant opened")
+			require.Nil(t, me.Wallets[0].Receivable, "nothing is owed in a unit")
+			if customer.creditLine > 0 {
+				require.True(t, admitOne(t, a.alpha, reservation(customer.id, "usd-line", customer.creditLine/2)).Allowed(), "the dollar line admits")
 			}
-			require.Equal(t, catalog.BalanceLimit, balanceLine.Limit)
-			require.Equal(t, admin.Balance+customer.creditLine, balanceLine.Capacity)
 		}
 	})
 }

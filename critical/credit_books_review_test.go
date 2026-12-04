@@ -26,7 +26,7 @@ import (
 // merchant units.
 func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-gift-restores-their-grants-and-revenue", restoresCreditBooks)
-	t.Run("OR-J40-S15/a-credit-reversal-leaves-repaid-usage-owed-closed", wonDisputeAfterOwedRepaidAgain)
+	t.Run("OR-J40-S15/a-won-reversal-of-spent-credit-leaves-nothing-owed", wonDisputeAfterOwedRepaidAgain)
 	t.Run("OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units", partialRecoveriesEndExact)
 	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-grant-refunds-in-its-paid-currency", piecedAndUnitRefunds)
 	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive", packsMoveByArchive)
@@ -156,13 +156,13 @@ func restoresCreditBooks(t *testing.T) {
 func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
-	s.owes(t, 11_000_000, "owed-before-the-pack")
 	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "spend"), "the pack paid what was due: a spend naming the usage invoice")
+	s.spend(t, 11_000_000, "before-the-chargeback")
+	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "spend"), "11 credits spent")
 
 	dispute, reversal := s.chargeback(t, payment, "dp_owed_again", 5_000)
 	require.EqualValues(t, 44_000_000, creditAdjustmentUnits(t, w, reversal))
-	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)), "the repaid usage is not owed again")
+	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)), "nothing is owed")
 	balance(t, a.alpha, s.customer, 0, 0, 0)
 	require.EqualValues(t, -10_000_000, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"], "the consumed credit's money is contra")
 
@@ -170,7 +170,7 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_dp_owed_again_won", "charge.dispute.closed", dispute)
 	require.Equal(t, []int64{-44_000_000}, grantTransactions(t, w, grant, "refund"), "the won dispute issues no units")
 	balance(t, a.alpha, s.customer, 0, 0, 0)
-	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$11 accrued, repaid by 11 credits worth $10")
+	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "11 credits spent, worth $10")
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	booksAudited(t, w)
@@ -179,22 +179,13 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 // Each partial recovery records its cash. The wallet grant and the
 // customer's balance still reflect the original adjustment.
 func partialRecoveriesEndExact(t *testing.T) {
-	for _, withOwed := range []bool{false, true} {
-		name := "after-usage"
-		if withOwed {
-			name = "after-repaying-owed"
-		}
+	// Credit never repays what is owed, so the one way 11 credits go is spent.
+	for _, name := range []string{"after-usage"} {
 		t.Run(name, func(t *testing.T) {
 			s := newCreditShop(t)
-			if withOwed {
-				s = newPostingShop(t)
-				s.owes(t, 11_000_000, "owed-before-the-pack")
-			}
 			w := s.a.world
 			payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-			if !withOwed {
-				s.spend(t, 11_000_000, "before-the-chargeback")
-			}
+			s.spend(t, 11_000_000, "before-the-chargeback")
 			_, chargeback := s.chargeback(t, payment, "dp_halves", 5_000)
 			require.EqualValues(t, 44_000_000, creditAdjustmentUnits(t, w, chargeback))
 			require.EqualValues(t, -10_000_000, revenueIn(t, s.a.alpha, window(w), "USD")["chargebacks"], "the 11 consumed credits' money is contra, the 44 withdrawn left deferral")
@@ -359,6 +350,6 @@ func packsMoveByArchive(t *testing.T) {
 		require.EqualValues(t, 100_000_000, creditsSoldIn(t, c, window(w), "USD"))
 		require.EqualValues(t, 100_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)))
 		require.EqualValues(t, 110_000_000, held(t, c, "customer_units", "USD", window(w)))
-		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, "USD"))
+		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, walletUnit))
 	}
 }

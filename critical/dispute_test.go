@@ -1382,14 +1382,14 @@ func disputeOtherCardCredits(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, readB.Refunds)
 	require.EqualValues(t, 1_000_000, grantUnits(t, w, grantB.UUID()))
-	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: "USD"})
+	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.EqualValues(t, 1_000_000, after.Balance)
 	require.EqualValues(t, 1_000_000, after.AvailableAmount)
 	require.Zero(t, after.PendingAmount)
 	require.Zero(t, owedOf(after))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 18_000_000, billing.WalletTransactionSpend: -7_000_000,
-		billing.WalletTransactionRefund: -10_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+		billing.WalletTransactionRefund: -10_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 	require.EqualValues(t, 4_000_000, revenueIn(t, a.alpha, window(w), "USD")["breakage_revenue"], "B's money for the credits it covered")
 	require.EqualValues(t, 1_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's last credit")
 	booksAudited(t, w)
@@ -1428,12 +1428,12 @@ func disputeCreditsOneBalance(t *testing.T) {
 	require.EqualValues(t, 3_000_000, creditAdjustmentUnits(t, w, second), "4 owed back, 3 left to take")
 	require.Zero(t, grantUnits(t, w, grantLate.UUID()))
 	require.Zero(t, grantUnits(t, w, gift[0].ID.UUID()))
-	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: "USD"})
+	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.Zero(t, after.Balance)
 	require.Zero(t, owedOf(after))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 20_000_000, billing.WalletTransactionSpend: -7_000_000,
-		billing.WalletTransactionRefund: -13_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+		billing.WalletTransactionRefund: -13_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 	booksAudited(t, w)
 }
 

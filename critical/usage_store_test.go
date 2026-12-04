@@ -187,7 +187,7 @@ func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
 // owed is the customer's owed USD.
 func owed(t *testing.T, client *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
 	return owedOf(b)
 }
@@ -327,10 +327,10 @@ func TestUsageStore(t *testing.T) {
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		computeQuota(t, w.alpha)
 		stream := newStream()
-		items := unitItems(customer, 1, 3)
+		items := walletItems(customer, 1, 3)
 		// The sync commits and the process dies before it answers: the store
 		// took its usage before the commit, so it counts at once.
 		failAfterCommit(t, stream)
@@ -340,7 +340,7 @@ func TestUsageStore(t *testing.T) {
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 
 		// Another stream's views of its customer and of another answer at once.
-		views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer), computeView(other)}})
+		views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer), walletView(other)}})
 		require.NotNil(t, views.LimitSets[0])
 		require.NotNil(t, views.LimitSets[1])
 		require.Len(t, views.Views, 2)
@@ -350,7 +350,7 @@ func TestUsageStore(t *testing.T) {
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		settleUsage(t, w.alpha, stream, usageInput(customer, "next", 1))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "next", 1))
 		require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w))
 		fleet := quietFleet(t, w)
 		nextDay(w)

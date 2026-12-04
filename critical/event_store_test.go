@@ -202,7 +202,7 @@ func noStorePurchases(t *testing.T) {
 func noStoreUsageInvoices(t *testing.T) {
 	a, p, customer := usageBillingAccount(t, false, withoutEventStore)
 	ctx := t.Context()
-	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: walletUnit, RatePerHour: 10_000_000}
+	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: 10_000_000}
 	_, err := a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)

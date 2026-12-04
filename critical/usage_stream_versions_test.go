@@ -350,9 +350,9 @@ func TestUsageStreamVersions(t *testing.T) {
 	t.Run("OR-J24-S20/views-price-with-the-cards-in-force-and-gate-usage-settles-at-them", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		_, params := usageMeter(t, w.alpha, 100)
+		_, params := walletMeter(t, w.alpha, 100)
 		stream := newStream()
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 100, boundOf(t, out, "compute"))
 
 		// A price change reaches the gate with its next view; usage admitted
@@ -360,9 +360,9 @@ func TestUsageStreamVersions(t *testing.T) {
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
-		admitted := usageInput(customer, "before-the-edit", 1)
+		admitted := walletInput(customer, "before-the-edit", 1)
 		admitted.AdmittedAt = ptr(w.clock.Now().Add(-time.Second))
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{admitted}, Views: []billing.ViewParams{computeView(customer)}})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{admitted}, Views: []billing.ViewParams{walletView(customer)}})
 		require.Empty(t, out.Refused)
 		require.EqualValues(t, 300, boundOf(t, out, "compute"))
 		require.EqualValues(t, 700, lineOf(t, viewOf(t, out, customer), "balance").Remaining, "the view shows what the sync's own usage settled")
@@ -398,10 +398,17 @@ func TestUsageStreamVersions(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Zero(t, b.Balance, "the grant paid for the usage before it lapsed and expired with the rest")
-		require.EqualValues(t, 300, owedOf(b), "usage after the lapse is owed, never drawn from the lapsed grant")
+		require.Zero(t, owedOf(b), "nothing is owed in a unit")
+		var forgiven int64
+		for _, invoice := range periodUsageInvoices(t, w.alpha, customer) {
+			for _, l := range meteredLines(t, invoice) {
+				forgiven += l.forgiven
+			}
+		}
+		require.EqualValues(t, 300, forgiven, "usage after the lapse is forgiven, never drawn from the lapsed grant")
 	})
 
 	t.Run("OR-J24-S23/a-resend-of-a-refused-event-answers-the-same-refusal-and-the-store-keeps-it-once-with-its-code", func(t *testing.T) {

@@ -106,13 +106,13 @@ func TestSettingsFollow(t *testing.T) {
 		setLines := func(amount int64) {
 			t.Helper()
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: amount}}}}})
+				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: amount}}}}})
 			require.NoError(t, err)
 		}
 		setLines(600)
 		inherits, _ := fundForBalance(t, a.world, 1000, nil)
 		own, _ := fundForBalance(t, a.world, 1000, nil)
-		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
+		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(500))}}})
 		require.NoError(t, err)
 		spend(t, a.alpha, inherits, "above-600", 300)
 		spend(t, a.alpha, own, "above-500", 300)
@@ -209,7 +209,7 @@ func TestSettingsFollow(t *testing.T) {
 	t.Run("OR-J26-S79/a-changed-billing-day-moves-inheriting-accounts-and-their-pricing-from-their-next-bill", func(t *testing.T) {
 		a, _, customer := usageBillingAccount(t, false)
 		graduatedMeter(t, a.alpha)
-		oneUsage(t, a.alpha, walletInput(customer, "before-the-change", 1))
+		oneUsage(t, a.alpha, usageInput(customer, "before-the-change", 1))
 		bill := billDate(a.clock.Now())
 		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC())
 		c, err := a.alpha.Customers().Get(t.Context(), customer)
@@ -226,7 +226,7 @@ func TestSettingsFollow(t *testing.T) {
 			setCfgMerchant(cfg, "alpha", m)
 		})
 		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
-		oneUsage(t, a.alpha, walletInput(customer, "after-the-change", 1))
+		oneUsage(t, a.alpha, usageInput(customer, "after-the-change", 1))
 		a.clock.advanceTo(bill.Add(time.Second))
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
@@ -238,19 +238,19 @@ func TestSettingsFollow(t *testing.T) {
 		// period it belongs to: its third unit.
 		available := func() int64 {
 			t.Helper()
-			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b.AvailableAmount
 		}
 		before := available()
-		late := walletInput(customer, "late-before-the-bill", 1)
+		late := usageInput(customer, "late-before-the-bill", 1)
 		dated := bill.Add(-10 * time.Minute)
 		late.Timestamp, late.AdmittedAt = dated, ptr(dated)
 		a.clock.Advance(10 * time.Minute)
 		settleUsage(t, a.alpha, streamMintedAt(dated), late)
 		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in the period the bill ended, past the first band")
 
-		oneUsage(t, a.alpha, walletInput(customer, "after-the-bill", 1))
+		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
 		sameInstant(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
 	})
 

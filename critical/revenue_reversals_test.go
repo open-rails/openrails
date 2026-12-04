@@ -250,7 +250,7 @@ func TestRevenueReversals(t *testing.T) {
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"cash_kind"}, Range: window(a.world),
 				Filters: map[string][]string{"cash_kind": {"payment", "refund", "chargeback", "dispute_won"}}}), "cash", "cash_kind"), "each dollar once")
 		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionRefund: -25_000_000},
-			balanceMoves(t, a.alpha, m.customer, "USD"))
+			balanceMoves(t, a.alpha, m.customer, walletUnit))
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the credit line's 10.00 was deferred, not revenue; the won chargeback nets to nothing")
 		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))

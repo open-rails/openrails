@@ -170,7 +170,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 55_000_000, billing.WalletTransactionSpend: -55_000_000},
-		balanceMoves(t, s.a.alpha, s.customer, "USD"))
+		balanceMoves(t, s.a.alpha, s.customer, walletUnit))
 	booksAudited(t, w)
 }
 
@@ -199,7 +199,7 @@ func creditBreakage(t *testing.T) {
 		"one credit spent at the rate, the ten lapsed are breakage; the gift breaks nothing")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 16_000_000, billing.WalletTransactionSpend: -1_000_000,
-		billing.WalletTransactionExpire: -15_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+		billing.WalletTransactionExpire: -15_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 	booksAudited(t, w)
 }
 
@@ -258,6 +258,6 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 55_000_000, billing.WalletTransactionSpend: -27_500_000,
-		billing.WalletTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+		billing.WalletTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 	booksAudited(t, w)
 }

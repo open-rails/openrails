@@ -130,7 +130,7 @@ func mixedPendingRefund(t *testing.T) {
 	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
 	)
 	require.NoError(t, err)
-	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(m.customer)}})
+	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(m.customer)}})
 	require.EqualValues(t, 30_000_000, lineOf(t, viewOf(t, out, m.customer), catalog.BalanceLimit).Remaining)
 	spend(t, a.alpha, m.customer, "unrefunded", 5_000_000)
 	// The usage is pending; a top-up does not post it.
@@ -173,7 +173,7 @@ func mixedPendingRefund(t *testing.T) {
 	require.EqualValues(t, 25_000_000, refundedUnits)
 	require.Equal(t, []int64{-20_000_000}, grantTransactions(t, a.world, grantID, "refund"), "the pack's 20 left; the gift gave the other 5")
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 31_000_000, billing.WalletTransactionSpend: -5_000_000,
-		billing.WalletTransactionRefund: -25_000_000}, balanceMoves(t, a.alpha, m.customer, "USD"))
+		billing.WalletTransactionRefund: -25_000_000}, balanceMoves(t, a.alpha, m.customer, walletUnit))
 	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "usage_revenue": 2_000_000, "refunds": -2_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 		"five credits spent at the pack's rate, then refunded with the rest")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
@@ -271,7 +271,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 		"from the lapse on, the lapsed pack; its sale was a year before")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionExpire: -25_000_000},
-		balanceMoves(t, a.alpha, m.customer, "USD"))
+		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }
 
 func mixedArrearsRefusedRefund(t *testing.T) {
@@ -326,7 +326,7 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	require.Zero(t, grant.RemainingAmount)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionExpire: -25_000_000},
-		balanceMoves(t, a.alpha, m.customer, "USD"))
+		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }
 
 func mixedRefundExcessAcrossLapse(t *testing.T) {
@@ -410,7 +410,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, instants(*grant.ExpiresAt, a.clock.Now().Add(time.Hour)), "USD"),
 		"from the lapse on, the pack lapsed whole, then both refunds settled against it; its sale was a year before")
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 7, billing.WalletTransactionExpire: -7},
-		balanceMoves(t, a.alpha, m.customer, "USD"))
+		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }
 
 func mixedArrearsRefundExcess(t *testing.T) {
@@ -480,7 +480,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	require.Zero(t, grant.RemainingAmount)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 7, billing.WalletTransactionRefund: -4, billing.WalletTransactionExpire: -3},
-		balanceMoves(t, a.alpha, m.customer, "USD"))
+		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }
 
 func mixedReversals(t *testing.T) {
@@ -585,5 +585,5 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionRefund: -25_000_000},
-		balanceMoves(t, a.alpha, m.customer, "USD"))
+		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }

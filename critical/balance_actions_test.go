@@ -17,7 +17,7 @@ import (
 // lowAt600 sets a merchant low-balance line of 600 USD units.
 func lowAt600(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 600}}}
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: 600}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -227,7 +227,7 @@ func TestBalanceActions(t *testing.T) {
 		// A changed low line re-tells low at it, and never depleted.
 		setLine := func(amount *int64) {
 			t.Helper()
-			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: amount}}})
+			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: amount}}})
 			require.NoError(t, err)
 		}
 		setLine(ptr(int64(700)))

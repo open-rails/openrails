@@ -338,7 +338,7 @@ func TestBillingPass(t *testing.T) {
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining
 		}
 		w.clock.advanceTo(midnight.Add(-time.Second))

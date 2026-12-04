@@ -86,25 +86,28 @@ func TestUsageRecovery(t *testing.T) {
 		}
 		t.Run("usage-after-the-lapse-holds-back-nothing", func(t *testing.T) {
 			w := newWorld(t, earlyInMonth, calendarMonths)
-			usageMeter(t, w.alpha, 1)
+			walletMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
 			grantID, lapse := lapsing(t, w, customer, 100)
 			stream := newStream()
-			settleUsage(t, w.alpha, stream, usageInput(customer, "before", 70))
+			settleUsage(t, w.alpha, stream, walletInput(customer, "before", 70))
 			w.clock.advanceTo(lapse.Add(10 * time.Minute))
-			settleUsage(t, w.alpha, stream, usageInput(customer, "after", 50))
+			settleUsage(t, w.alpha, stream, walletInput(customer, "after", 50))
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
 			grant := expired(t, w, grantID)
 			require.EqualValues(t, 70, grant.SpentAmount, "the grant funds all the usage before its lapse")
 			require.EqualValues(t, 30, grant.ExpiredAmount)
-			require.Zero(t, owed(t, w.alpha, customer), "the usage after the lapse waits for the period's end")
 			nextMonth(w)
 			require.False(t, runPass(t, fleet))
-			require.EqualValues(t, 50, owed(t, w.alpha, customer), "only the usage after the lapse is owed")
 			invoices := periodUsageInvoices(t, w.alpha, customer)
 			require.Len(t, invoices, 1, "the lapse and the period's end bill one invoice")
-			require.Equal(t, [3]any{int64(120), billing.InvoiceOpen, int64(50)}, [3]any{invoices[0].Total, invoices[0].Status, invoices[0].Usage.AmountDue})
+			var forgiven int64
+			for _, l := range meteredLines(t, invoices[0]) {
+				forgiven += l.forgiven
+			}
+			require.EqualValues(t, 50, forgiven, "only the usage after the lapse is forgiven, nothing owed in a unit")
+			require.Zero(t, invoices[0].Usage.AmountDue)
 		})
 		t.Run("a-running-charge-posted-at-the-lapse-draws-it-too", func(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
@@ -152,7 +155,13 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 40, grant.ExpiredAmount)
 		nextMonth(w)
 		require.False(t, runPass(t, fleet))
-		require.EqualValues(t, 25, owed(t, w.alpha, customer), "the usage after the lapse is owed")
+		var forgiven int64
+		for _, invoice := range periodUsageInvoices(t, w.alpha, customer) {
+			for _, l := range meteredLines(t, invoice) {
+				forgiven += l.forgiven
+			}
+		}
+		require.EqualValues(t, 25, forgiven, "the usage after the lapse is forgiven, never owed in a unit")
 	})
 
 	t.Run("OR-J24-S65/a-merchants-configuration-first-read-inside-credit-expiry-loads", func(t *testing.T) {
