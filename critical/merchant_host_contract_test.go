@@ -765,9 +765,9 @@ products:
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		// Vault holds the merchant's configuration: its policy is set there.
+		windows := []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}
 		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-			BillingPolicies:       []billing.BillingPolicy{{Name: "metered", BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}},
-			BillingPolicyBindings: []billing.BillingPolicyBinding{{PolicyName: "metered"}},
+			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}},
 		}})
 		require.NoError(t, err)
 		usageMeter(t, a.alpha, 100)
