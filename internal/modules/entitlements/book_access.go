@@ -8,9 +8,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/servicelog"
 )
 
 // ShortenedAccess is a window a book supplied that a read ended earlier.
@@ -62,7 +62,7 @@ func (s *EntitlementService) SettleBookAccess(ctx context.Context, subscriptionI
 				out = append(out, ShortenedAccess{ID: w.ID, Customer: w.CustomerID, Product: w.ProductID, BookEnd: w.EndsAt, EndsAt: end})
 			}
 		}
-		return accesslog.Changed(ctx, q, mid.UUID(), changed)
+		return servicelog.EndAccess(ctx, q, mid.UUID(), changed)
 	})
 	return out, err
 }

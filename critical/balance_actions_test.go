@@ -78,26 +78,18 @@ func TestBalanceActions(t *testing.T) {
 		return billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item)}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
-		t.Run("usage-awaiting-delivery-counts-at-once-and-alerts-once-delivered", func(t *testing.T) {
+		t.Run("a-sync-whose-answer-was-lost-alerts-once-and-its-resend-not-again", func(t *testing.T) {
 			w := setup(t)
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
 			failAfterCommit(t, request.StreamID)
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 			require.Error(t, err)
-			// Its usage is not in the store yet: the balance counts it from
-			// its envelope, and the alert follows its delivery's check.
+			// It committed with its usage stored: the balance counts it, and
+			// the check after its commit records the crossing.
 			balance(t, w.alpha, customer, 500, 500, 1000)
-			checkLowActions(t, w, customer, 0)
-			pendingDelivery := func() bool {
-				var pending bool
-				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(w, "usage_deliveries")+
-					" WHERE merchant_id=$1 AND stream_id=$2)", w.alpha.MerchantID().UUID(), request.StreamID.UUID()).Scan(&pending))
-				return pending
-			}
-			require.True(t, pendingDelivery(), "the delivery commits with settlement")
+			eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
 			settleUsage(t, w.alpha, request.StreamID, request.Usage...)
-			require.False(t, pendingDelivery(), "retry delivers the original envelope")
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 		})

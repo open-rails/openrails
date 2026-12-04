@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-
-	"github.com/open-rails/openrails/internal/shared/sigverify"
 )
 
 // WebhookEventType is the normalized, rail-agnostic classification of an
@@ -84,7 +82,7 @@ func (r *WebhookHandlerRegistry) Register(h WebhookHandler) {
 }
 
 // Handler resolves the registered handler for a rail. The rail value is already
-// canonical (webhookutil.CanonicalRail).
+// canonical (the HTTP handler's canonicalWebhookRail).
 func (r *WebhookHandlerRegistry) Handler(rail string) (WebhookHandler, bool) {
 	if r == nil {
 		return nil, false
@@ -112,7 +110,7 @@ func (h StripeWebhookHandler) Verify(msg *WebhookMessage) error {
 	}
 	// Tolerance is the replay window; the queued path may pass 0 to skip it
 	// while still checking the HMAC.
-	return sigverify.VerifyStripe(h.Secret, msg.Signature, msg.Payload, h.Tolerance)
+	return VerifyStripe(h.Secret, msg.Signature, msg.Payload, h.Tolerance)
 }
 
 func (h StripeWebhookHandler) Normalize(msg *WebhookMessage) (WebhookEvent, error) {
@@ -203,7 +201,7 @@ func (h NMIWebhookHandler) Verify(msg *WebhookMessage) error {
 	if secret == "" {
 		return fmt.Errorf("nmi webhook secret not configured")
 	}
-	return sigverify.VerifyNMI(secret, msg.Signature, msg.Payload)
+	return VerifyNMI(secret, msg.Signature, msg.Payload)
 }
 
 func (h NMIWebhookHandler) Normalize(msg *WebhookMessage) (WebhookEvent, error) {

@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/incidents"
 )
 
@@ -54,7 +55,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, dup.Status)
 
 		fleet := quietFleet(t, a.world)
-		_, err = fleet.Insert(t.Context(), convergejob.Args{MerchantID: a.alpha.MerchantID().UUID(), CustomerID: alice.UUID()}, nil)
+		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: a.alpha.MerchantID().UUID(), CustomerID: alice.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")
 		found := incidentsOf(t, a.alpha, incidents.BillingDuplicate, "subscription", "")

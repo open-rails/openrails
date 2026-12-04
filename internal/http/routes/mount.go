@@ -19,10 +19,10 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
-	"github.com/open-rails/openrails/internal/http/routesurface"
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -41,7 +41,7 @@ type Options struct {
 	// ProviderRoutes controls provider-specific public routes. Nil preserves the
 	// broad standalone surface; embedded single-merchant mounts pass an explicit
 	// value derived from configured PSPs.
-	ProviderRoutes *routesurface.ProviderRoutes
+	ProviderRoutes *ProviderRoutes
 
 	// AdminLimiter is the per-human-admin operation limiter. It runs after
 	// the staff gate, so counters key the authorized actor rather than an
@@ -83,7 +83,7 @@ type Env struct {
 	resolveCustomer         func(*http.Request, billingauth.Verified) (config.CustomerBinding, error)
 	customerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
 	// providers is ProviderRoutes resolved.
-	providers routesurface.ProviderRoutes
+	providers ProviderRoutes
 	// admit pins a customer to the issuer of its subject and records its own
 	// sign-in (db.AdmitCustomer);
 	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
@@ -99,7 +99,7 @@ type Env struct {
 }
 
 func newEnv(logger *slog.Logger, rt *app.Runtime, opts Options) *Env {
-	env := &Env{Options: opts, Runtime: rt, providers: routesurface.AllProviderRoutes(), admit: admitCustomer(rt), live: opts.live, Log: logger}
+	env := &Env{Options: opts, Runtime: rt, providers: AllProviderRoutes(), admit: admitCustomer(rt), live: opts.live, Log: logger}
 	if env.live == nil {
 		env.live = liveMerchant(rt)
 	}
@@ -249,13 +249,16 @@ func (e *Env) checkoutSubmission(route Route) []router.Middleware {
 	}}
 }
 
-// eventStore answers event_store_required, after the route's gates, on a
-// deployment without the event store.
+// eventStore refuses usage routes when their store is missing or unavailable.
 func (e *Env) eventStore(route Route) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
 			if err := e.Runtime.RequireEventStore(route.Key()); err != nil {
-				r.AbortAPIError(api.Coded(billing.CodeEventStoreRequired, err.Error()))
+				code := billing.CodeEventStoreRequired
+				if errors.Is(err, eventstore.ErrUnavailable) {
+					code = billing.CodeServiceUnavailable
+				}
+				r.AbortAPIError(api.Coded(code, err.Error()))
 				return
 			}
 			next(r)
@@ -470,7 +473,7 @@ func payURLScope(route Route) router.Middleware {
 type CustomerMount struct {
 	AdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
 	Auth            billingauth.Authenticator
-	Providers       routesurface.ProviderRoutes
+	Providers       ProviderRoutes
 
 	// live is Options.live.
 	live func(context.Context, billing.MerchantID) (bool, error)

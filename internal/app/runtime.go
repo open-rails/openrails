@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/replicaset"
 
 	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/identity"
@@ -136,7 +137,6 @@ type Runtime struct {
 	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
-	NotificationService      *subscriptions.NotificationService
 	PaymentService           *payments.PaymentService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their
@@ -185,9 +185,8 @@ type Runtime struct {
 	// class's published key, fetched over the Basis Theory wire.
 	BasisTheoryWebhooks *basistheory.WebhookVerifiers
 
-	MoneyCharger        *money.ScopedCharger
-	RailCustomerService *payments.RailCustomerService
-	Merchants           *merchants.Service
+	MoneyCharger *money.ScopedCharger
+	Merchants    *merchants.Service
 	// Vault is the runtime's Vault connection: the merchant configuration
 	// mount when one is named, and Transit signing.
 	Vault *vaultconn.Connection
@@ -211,7 +210,6 @@ type Runtime struct {
 	// merchant's psps row + scoped secrets through it.
 	RailConfigs railresolve.Source
 
-	SolanaPayService         *solanamodule.SolanaPayService
 	SolanaPayPoller          *solanamodule.SolanaPayPoller
 	SolanaTransactionService *solanamodule.SolanaTransactionService
 	// SolanaRPCResolver is the store-armed per-merchant RPC builder
@@ -225,10 +223,9 @@ type Runtime struct {
 	// here. Armed over SolanaRPCResolver's merchant-scoped chain reader.
 	SolanaMintDecimals  *solanamodule.MintDecimals
 	SolanaPriceProvider solanamodule.TokenPriceProvider
-	FXProvider          *fx.Rates
-	// FXRates is FXProvider: rates held in memory, refreshed from the
-	// process's first cross-currency quote until Close.
-	FXRates *fx.Rates
+	// FXProvider holds live FX rates in memory, refreshed from the process's
+	// first cross-currency quote until Close.
+	FXProvider *fx.Rates
 	// SolanaCrankers are the deployment's listed crankers; nil with none.
 	SolanaCrankers *recurring.Crankers
 	// SolanaCranker drives recurring Solana pulls. Injected by the
@@ -271,6 +268,9 @@ type Runtime struct {
 	// lockouts, captcha challenges and spent DPoP proofs: in Redis, else in
 	// memory.
 	AbuseState *abusestate.Store
+	// Admission keeps usage holds and rate limits' counts: in Redis, else in
+	// memory.
+	Admission *admissionstate.Store
 	// CaptchaStore is the process's one captcha challenge store, shared by the
 	// card-abuse guard and every HTTP surface so a solve clears it everywhere.
 	CaptchaStore *captcha.ChallengeStore
@@ -422,8 +422,8 @@ func (r *Runtime) Close(ctx context.Context) error {
 		r.Verifier.Close()
 	}
 
-	if r.FXRates != nil {
-		r.FXRates.Close()
+	if r.FXProvider != nil {
+		r.FXProvider.Close()
 	}
 
 	// Stop Solana Pay poller
@@ -614,33 +614,6 @@ func (r *Runtime) BindRiverProducer(ctx context.Context) error {
 	r.insertProducer, r.RiverProducer = producer, producer
 	r.DB.SetRiverJobInserter(producer)
 	return nil
-}
-
-// SetSolanaCranker injects the recurring Solana cranker built once the merchant
-// secret store is available (composition root). It must be called before
-// InitRiver so the cranker worker picks it up.
-func (r *Runtime) SetSolanaCranker(cranker *recurring.CrankService) {
-	r.SolanaCranker = cranker
-}
-
-// SetSolanaPlanService injects the plan-publish service built once the
-// merchant secret store is available (composition root).
-func (r *Runtime) SetSolanaPlanService(plan *recurring.PlanService) {
-	r.SolanaPlanService = plan
-}
-
-// SetSolanaPrepareCancelService injects the on-chain cancel-tx builder,
-// built once the merchant secret store + RPC are available (composition root).
-func (r *Runtime) SetSolanaPrepareCancelService(svc *recurring.PrepareCancelService) {
-	r.SolanaPrepareCancelService = svc
-}
-
-// SetSolanaPrepareTierChangeService injects the atomic co-signed tier-change tx
-// builder, built once the merchant secret store + RPC are available
-// (composition root). It uses the SAME per-merchant signer + RPC + network as the
-// cranker so the cranker slot it co-signs is the merchant's own key.
-func (r *Runtime) SetSolanaPrepareTierChangeService(svc *recurring.PrepareTierChangeService) {
-	r.SolanaPrepareTierChangeService = svc
 }
 
 // CheckoutOrigin is safe to read from provider posture hooks started

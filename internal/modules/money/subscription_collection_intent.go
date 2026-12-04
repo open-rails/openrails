@@ -508,7 +508,7 @@ func (h *SubscriptionCollectionHandler) completeEvidence(ctx context.Context, in
 	return intents.Outcome{}, false
 }
 func (h *SubscriptionCollectionHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLifecycleService {
-	lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, nil, payments.NewPaymentService(d, h.Clock), h.Clock)
+	lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, payments.NewPaymentService(d, h.Clock), h.Clock)
 	lc.SetConfig(h.Config)
 	return lc
 }

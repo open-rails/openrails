@@ -45,12 +45,11 @@ var (
 
 // CustomerSubscriptionService handles a customer's own subscription operations.
 type CustomerSubscriptionService struct {
-	SubscriptionRepo    *SubscriptionRepo
-	ProductService      *catalog.ProductService
-	PriceService        *catalog.PriceService
-	PaymentService      *payments.PaymentService
-	NotificationService *NotificationService
-	EntitlementService  *entitlements.EntitlementService
+	SubscriptionRepo   *SubscriptionRepo
+	ProductService     *catalog.ProductService
+	PriceService       *catalog.PriceService
+	PaymentService     *payments.PaymentService
+	EntitlementService *entitlements.EntitlementService
 	// NMIResolver arms store-scoped NMI clients per merchant.
 	NMIResolver railresolve.NMIClientResolver
 	// Breaker admits a customer's own cancel against the destructive-action
@@ -86,11 +85,6 @@ type ProviderCancelScheduler interface {
 // SetProviderCancelScheduler injects the provider-cancel scheduler.
 func (s *CustomerSubscriptionService) SetProviderCancelScheduler(c ProviderCancelScheduler) {
 	s.providerCancel = c
-}
-
-// SetClock sets the clock for this service. Used for testing.
-func (s *CustomerSubscriptionService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
 }
 
 func (s *CustomerSubscriptionService) Clock() clockwork.Clock {
@@ -283,7 +277,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 
 	// OpenRails collects these renewals itself: the local cancel stops them.
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana {
-		lifecycle := NewSubscriptionLifecycleService(s.SubscriptionRepo.Database(), s.ProductService, s.PriceService, s.EntitlementService, s.NotificationService, s.PaymentService, s.Clock())
+		lifecycle := NewSubscriptionLifecycleService(s.SubscriptionRepo.Database(), s.ProductService, s.PriceService, s.EntitlementService, s.PaymentService, s.Clock())
 		var held *destructive.HeldError
 		err := s.SubscriptionRepo.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := s.admitCancel(ctx, tx, subscription); err != nil {
@@ -398,7 +392,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err := txEntSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
 			return fmt.Errorf("failed to bound subscription access windows: %w", err)
 		}
-		if err := NewNotificationService(txdb).CreateIfAbsent(ctx, &models.NotificationEvent{
+		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
 			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationPremiumEnded, CreatedAt: now,
 			Data: billing.NotificationData{Reason: string(PremiumEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		}); err != nil {
@@ -493,22 +487,20 @@ func NewCustomerSubscriptionService(logger *slog.Logger,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
-	notificationService *NotificationService,
 	entitlementService *entitlements.EntitlementService,
 	nmiResolver railresolve.NMIClientResolver,
 	postures controls.View,
 	clocks ...clockwork.Clock,
 ) *CustomerSubscriptionService {
 	return &CustomerSubscriptionService{
-		NMIResolver:         nmiResolver,
-		SubscriptionRepo:    subscriptionRepo,
-		ProductService:      productService,
-		PriceService:        priceService,
-		PaymentService:      paymentService,
-		postures:            postures,
-		NotificationService: notificationService,
-		EntitlementService:  entitlementService,
-		clock:               timeutil.FirstClock(clocks...),
-		Log:                 logger,
+		NMIResolver:        nmiResolver,
+		SubscriptionRepo:   subscriptionRepo,
+		ProductService:     productService,
+		PriceService:       priceService,
+		PaymentService:     paymentService,
+		postures:           postures,
+		EntitlementService: entitlementService,
+		clock:              timeutil.FirstClock(clocks...),
+		Log:                logger,
 	}
 }

@@ -24,7 +24,7 @@ import (
 // DERIVE / CON / NOTIFY planes and the merchant's health incidents (its
 // records' problems; rates and silences are internal/signals' rules). A
 // customer's job runs it after each mutation that changed the customer
-// (convergejob, queued in that mutation's transaction); a provider pull runs
+// (jobargs.QueueCustomerConverge, in that mutation's transaction); a provider pull runs
 // it merchant-wide, and the hourly health pass runs Health for merchants with
 // activity. A converged scope emits nothing and every repair is a no-op, so
 // re-running changes nothing.

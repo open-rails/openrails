@@ -14,12 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/logx"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/shared/opsmetric"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -233,7 +234,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt())
 		// A gate's usage stream that stopped syncing; it is kept 61 days past its last sync.
 		streams := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
-		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at) VALUES ($1, $2, $3, $3, 0, now())",
 			w.alpha.MerchantID().UUID(), uuid.New(), w.clock.Now())
 		require.NoError(t, err)
 		streamCount := func() int {
@@ -290,13 +291,13 @@ func TestBackgroundJobs(t *testing.T) {
 		for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
 			var record entry
 			require.NoError(t, json.Unmarshal([]byte(line), &record))
-			if record.Metric == opsmetric.MetricRetentionSweep {
+			if record.Metric == logx.MetricRetentionSweep {
 				sweeps = append(sweeps, record)
 			}
 		}
 		require.Equal(t, []entry{
-			{Metric: opsmetric.MetricRetentionSweep, Level: "DEBUG"},
-			{Metric: opsmetric.MetricRetentionSweep, Level: "INFO", Incidents: 1},
+			{Metric: logx.MetricRetentionSweep, Level: "DEBUG"},
+			{Metric: logx.MetricRetentionSweep, Level: "INFO", Incidents: 1},
 		}, sweeps, "a pass that deleted nothing is routine; one that deleted reports its totals")
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {

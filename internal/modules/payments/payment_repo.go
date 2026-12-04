@@ -10,11 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/paymentlog"
@@ -166,7 +165,7 @@ func (s *PaymentService) insert(ctx context.Context, payment *models.Payment) er
 	if err := s.queueSaleMonitor(ctx, params); err != nil {
 		return err
 	}
-	return convergejob.Queue(ctx, s.db, tid, payment.CustomerID)
+	return jobargs.QueueCustomerConverge(ctx, s.db, tid, payment.CustomerID)
 }
 
 // queueSaleMonitor re-evaluates the PSP's flagged dispute programs once a
@@ -175,7 +174,7 @@ func (s *PaymentService) queueSaleMonitor(ctx context.Context, p gen.CreatePayme
 	if p.PspID == nil || p.ReversalKind != nil || p.Amount <= 0 {
 		return nil
 	}
-	return disputejob.QueueMonitorIfFlagged(ctx, s.db, p.MerchantID, *p.PspID, p.OccurredAt)
+	return jobargs.QueueDisputeMonitorIfFlagged(ctx, s.db, p.MerchantID, *p.PspID, p.OccurredAt)
 }
 
 func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.Payment) (bool, error) {
@@ -209,7 +208,7 @@ func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.
 	if err := s.queueSaleMonitor(ctx, params); err != nil {
 		return false, err
 	}
-	return true, convergejob.Queue(ctx, s.db, tid, payment.CustomerID)
+	return true, jobargs.QueueCustomerConverge(ctx, s.db, tid, payment.CustomerID)
 }
 
 func (s *PaymentService) GetByID(ctx context.Context, id uuid.UUID) (*models.Payment, error) {

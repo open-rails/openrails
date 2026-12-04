@@ -12,7 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -75,6 +75,6 @@ func SchedulePull(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) error
 			// operator's.
 			return nil
 		}
-		return wake.Queue(ctx, td, tx, op)
+		return jobargs.QueueProviderOperation(ctx, td, tx, op)
 	})
 }

@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/redact"
 )
 
 // CustomerCancelSubscriptionParams is the customer's cancel, at period end.
@@ -282,7 +281,7 @@ func solanaResumeRefusal(ctx context.Context, r *httprequest.Request, sub *model
 		if refusal := solanaUnavailable(r.Log, err); refusal != nil {
 			return refusal
 		}
-		r.Log.WarnContext(ctx, "solana: resume could not read the on-chain subscription", "detail", redact.Secrets(err.Error()))
+		r.Log.WarnContext(ctx, "solana: resume could not read the on-chain subscription", "detail", logx.RedactSecrets(err.Error()))
 		return api.Coded(billing.CodeSolanaRPCUnavailable, "Solana RPC is temporarily unavailable; please retry")
 	}
 	if !renewable {

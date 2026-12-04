@@ -43,26 +43,6 @@ func (q *Queries) AddBalance(ctx context.Context, arg AddBalanceParams) error {
 	return err
 }
 
-const customerEverFunded = `-- name: CustomerEverFunded :one
-SELECT EXISTS (SELECT 1 FROM billing.balance_transactions
-    WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-      AND currency = $3::text AND amount > 0)::boolean AS funded
-`
-
-type CustomerEverFundedParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Whether anything was ever added to the customer's balance in the currency.
-func (q *Queries) CustomerEverFunded(ctx context.Context, arg CustomerEverFundedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, customerEverFunded, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var funded bool
-	err := row.Scan(&funded)
-	return funded, err
-}
-
 const drawCreditLot = `-- name: DrawCreditLot :execrows
 UPDATE billing.credit_lots
 SET units_remaining = units_remaining - $1::bigint,
@@ -124,61 +104,6 @@ func (q *Queries) GetBalanceTransactionAtKey(ctx context.Context, arg GetBalance
 		arg.SourceID,
 		arg.Type,
 		arg.LotID,
-	)
-	var i BillingBalanceTransaction
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.Type,
-		&i.LotID,
-		&i.Amount,
-		&i.Owed,
-		&i.InvoiceID,
-		&i.PaymentID,
-		&i.Operation,
-		&i.Source,
-		&i.SourceID,
-		&i.Invoker,
-		&i.Resource,
-		&i.OccurredAt,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const getLatestBalanceTransactionAtKey = `-- name: GetLatestBalanceTransactionAtKey :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND currency = $3::text AND type = $4::text
-  AND operation = $5::text AND source = $6::text AND source_id = $7::text
-ORDER BY created_at DESC, id DESC
-LIMIT 1
-`
-
-type GetLatestBalanceTransactionAtKeyParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Type       string
-	Operation  string
-	Source     string
-	SourceID   string
-}
-
-// The latest movement of a type at an operation's key: operation keeps a
-// capture and a wasted-spend usage charge sharing one (source, source_id)
-// apart.
-func (q *Queries) GetLatestBalanceTransactionAtKey(ctx context.Context, arg GetLatestBalanceTransactionAtKeyParams) (BillingBalanceTransaction, error) {
-	row := q.db.QueryRow(ctx, getLatestBalanceTransactionAtKey,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.Type,
-		arg.Operation,
-		arg.Source,
-		arg.SourceID,
 	)
 	var i BillingBalanceTransaction
 	err := row.Scan(
@@ -688,57 +613,6 @@ func (q *Queries) ListLotUnitScales(ctx context.Context, arg ListLotUnitScalesPa
 	for rows.Next() {
 		var i ListLotUnitScalesRow
 		if err := rows.Scan(&i.Unit, &i.Scale); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPaymentBalanceTransactions = `-- name: ListPaymentBalanceTransactions :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
-WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
-ORDER BY created_at, id
-`
-
-type ListPaymentBalanceTransactionsParams struct {
-	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
-}
-
-// The movements a payment records: the owed a usage invoice payment paid, or
-// the units a reversal's adjustment withdrew.
-func (q *Queries) ListPaymentBalanceTransactions(ctx context.Context, arg ListPaymentBalanceTransactionsParams) ([]BillingBalanceTransaction, error) {
-	rows, err := q.db.Query(ctx, listPaymentBalanceTransactions, arg.MerchantID, arg.PaymentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingBalanceTransaction
-	for rows.Next() {
-		var i BillingBalanceTransaction
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.CustomerID,
-			&i.Currency,
-			&i.Type,
-			&i.LotID,
-			&i.Amount,
-			&i.Owed,
-			&i.InvoiceID,
-			&i.PaymentID,
-			&i.Operation,
-			&i.Source,
-			&i.SourceID,
-			&i.Invoker,
-			&i.Resource,
-			&i.OccurredAt,
-			&i.CreatedAt,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // declaredLimit is a limit declaration whole: its unit defaults to its
@@ -93,13 +92,6 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 			return err
 		}
 		if store := db.EventStoreOf(q); !used && store != nil {
-			pending, err := q.HasPendingUsageDeliveries(ctx, merchantID)
-			if err != nil {
-				return err
-			}
-			if pending {
-				return usagedelivery.ErrPending
-			}
 			if used, err = store.LimitUsed(ctx, next.Key); err != nil {
 				return err
 			}

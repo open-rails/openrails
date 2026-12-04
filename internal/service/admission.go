@@ -67,7 +67,7 @@ func (s *Service) customerWastedWindows(ctx context.Context, customer billing.Cu
 	if err != nil {
 		return nil, err
 	}
-	pol, err := admission.NewBillingPolicyStore(s.rt.DB).Resolve(ctx, customer, level.TrustLevel)
+	pol, err := admission.ResolveBillingPolicy(ctx, s.rt.DB, customer, level.TrustLevel)
 	if err != nil {
 		return nil, err
 	}

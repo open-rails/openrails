@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
-	"github.com/open-rails/openrails/internal/http/routesurface"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
@@ -25,7 +24,7 @@ type Options struct {
 	// Groups are the staff groups that are on and, with Programmatic, the
 	// programmatic routes (/v1/app).
 	Groups         config.RouteGroups
-	ProviderRoutes *routesurface.ProviderRoutes
+	ProviderRoutes *httproutes.ProviderRoutes
 	// Capabilities is what GET /v1/config reports; nil derives it.
 	Capabilities *Capabilities
 }
@@ -143,7 +142,7 @@ func (s *Assembler) chain(entry router.Entry, limiter middleware.HTTPMiddleware)
 	)
 }
 
-func (s *Assembler) providerRoutes(override *routesurface.ProviderRoutes) routesurface.ProviderRoutes {
+func (s *Assembler) providerRoutes(override *httproutes.ProviderRoutes) httproutes.ProviderRoutes {
 	if s == nil {
 		return ProviderRoutesForRuntime(nil, override)
 	}

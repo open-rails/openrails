@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 )
 
 const (
@@ -59,7 +59,7 @@ func (w *OperationWakes) Pass(ctx context.Context) error {
 		if len(overdue) > 0 {
 			err := w.DB.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				for _, op := range overdue {
-					inserted, err := wake.Requeue(ctx, w.DB, tx, op.MerchantID, op.ID)
+					inserted, err := jobargs.RequeueProviderOperation(ctx, w.DB, tx, op.MerchantID, op.ID)
 					if err != nil {
 						return fmt.Errorf("operation %s: %w", op.ID, err)
 					}

@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/intents/wake"
-	"github.com/open-rails/openrails/internal/pspreads"
 )
 
 // releaseBatch bounds one release statement and the wakes it inserts.
@@ -25,7 +25,7 @@ const releaseBatch = 500
 // they were created, and its PSP reads due now with their PSPs' jobs woken.
 // A process with no River producer leaves their wakes to the overdue scan.
 func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
-	opts := wake.Opts(time.Time{})
+	opts := jobargs.ProviderOperationOpts(time.Time{})
 	for {
 		rows, err := q.ReleaseHeldOperations(ctx, gen.ReleaseHeldOperationsParams{IncidentID: id, RowLimit: releaseBatch})
 		if err != nil {
@@ -40,7 +40,7 @@ func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
 		})
 		jobs := make([]river.InsertManyParams, 0, len(rows))
 		for _, r := range rows {
-			jobs = append(jobs, river.InsertManyParams{Args: wake.Args{MerchantID: r.MerchantID, IntentID: r.ID, Released: true}, InsertOpts: opts})
+			jobs = append(jobs, river.InsertManyParams{Args: jobargs.ProviderOperationArgs{MerchantID: r.MerchantID, IntentID: r.ID, Released: true}, InsertOpts: opts})
 		}
 		if _, err := db.InsertManyRiverJobsWith(ctx, q, jobs); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return fmt.Errorf("release incident %s: wake its operations: %w", id, err)
@@ -54,7 +54,7 @@ func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
 		return fmt.Errorf("release incident %s: reads: %w", id, err)
 	}
 	for _, r := range reads {
-		if err := pspreads.Wake(ctx, q, r.MerchantID, r.PspID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+		if err := jobargs.WakePSPReads(ctx, q, r.MerchantID, r.PspID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return fmt.Errorf("release incident %s: wake the reads of %s: %w", id, r.PspID, err)
 		}
 	}

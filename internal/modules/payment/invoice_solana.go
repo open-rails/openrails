@@ -211,7 +211,7 @@ func (s *CollectionService) openCheckoutSolana(ctx context.Context, d *db.DB, me
 // quote_expires_at. A mint with a transfer hook is refused: OpenRails builds
 // the transfer and resolves no hook accounts.
 func (s *CollectionService) quoteSolana(ctx context.Context, total int64, currency, token string) (map[string]any, time.Time, error) {
-	if s.solanaTransactionService == nil || s.solanaPayService == nil {
+	if s.solanaTransactionService == nil {
 		return nil, time.Time{}, fmt.Errorf("%w: solana is unavailable", ErrCollectionValidation)
 	}
 	rail, err := solanamodule.RequireSolanaRailConfig(ctx, s.rails)

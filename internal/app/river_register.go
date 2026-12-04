@@ -52,7 +52,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	intentRegistry := r.buildIntentRegistry(clock)
 	if r.Verifier == nil {
 		r.Verifier = &reconcile.Verifier{
-			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes, Notifications: r.NotificationService,
+			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes,
 			Builder: r.PullClients(),
 			Log:     r.Log,
 		}
@@ -97,10 +97,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &webhooks.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
 		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
-	usageDelivery := &riverjobs.UsageDeliveryWorker{DB: r.DB, Clock: clock}
-	if err := addWorker(workers, usageDelivery); err != nil {
-		return fmt.Errorf("add usage delivery worker: %w", err)
-	}
 	if err := addWorker(workers, &riverjobs.UsageErasureWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage erasure worker: %w", err)
 	}
@@ -137,6 +133,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
 		return fmt.Errorf("add signal rules worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.UsageRollupWorker{DB: r.DB}); err != nil {
+		return fmt.Errorf("add usage rollup worker: %w", err)
+	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
 		DB: r.DB, Config: r.Config, Clock: clock,
@@ -165,7 +164,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
-		RailCustomerService:          r.RailCustomerService,
 		CollectionService:            r.CollectionService,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
@@ -268,7 +266,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	scans := []riverjobs.Scan{
 		// A day's usage posts once its day ends, before anything bills it.
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
-		{Kind: riverjobs.KindUsageDeliverySweep, Run: usageDelivery.Pass, DueBy: usageDelivery.DueBy},
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
@@ -340,17 +337,17 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
-		intents.NewNMIRecurringConfirmationHandler(r.DB, r.Config, r.CollectionResolver, clock),
-		intents.NewNMIDeleteHandler(r.DB, r.Config, r.CollectionResolver, clock),
+		intents.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
+		intents.NewNMIDeleteHandler(r.DB, r.CollectionResolver, clock),
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		ccbillCancel,
 		ccbillRefund,
 		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
-		intents.NewStripeRefundHandler(r.DB, r.Config, r.RailConfigs, clock, r.StripeClients),
-		intents.NewStripeCancelHandler(r.DB, r.Config, r.RailConfigs, r.StripeClients, clock),
-		intents.NewStripeResumeHandler(r.DB, r.Config, r.RailConfigs, r.StripeClients, clock),
-		intents.NewStripePaymentMethodDomainHandler(r.Config, r.RailConfigs, r.StripeClients),
+		intents.NewStripeRefundHandler(r.DB, r.RailConfigs, clock, r.StripeClients),
+		intents.NewStripeCancelHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
+		intents.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
+		intents.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
@@ -370,7 +367,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewNMIPaymentMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
 		intents.NewNMIVaultDiscardHandler(r.CollectionResolver),
-		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
+		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.Config, clock),
 		intents.NewPlatformMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		intents.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
 	)

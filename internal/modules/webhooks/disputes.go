@@ -14,9 +14,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -114,10 +114,10 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 			if err != nil {
 				return fmt.Errorf("attach dispute payment: %w", err)
 			}
-			if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputeID); err != nil {
+			if err := jobargs.QueueDisputeProtection(ctx, txDB, mid.UUID(), disputeID); err != nil {
 				return err
 			}
-			return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), dispute.PspID)
+			return jobargs.QueueDisputeMonitor(ctx, txDB, mid.UUID(), dispute.PspID)
 		}); err != nil {
 			return err
 		}

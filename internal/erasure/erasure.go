@@ -68,7 +68,8 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		return fmt.Errorf("erasure: an erasure names no customer: %w", err)
 	}
 	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var eraseNow bool
+	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		// Its imported records are found by its email too, before that goes.
 		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
@@ -87,14 +88,20 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		if err := q.EraseCustomerInvoiceBillingContacts(ctx, gen.EraseCustomerInvoiceBillingContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
-		if err := eraseUsage(ctx, q, action.MerchantID, customer); err != nil {
+		inline, err := eraseUsage(ctx, q, action.MerchantID, customer)
+		if err != nil {
 			return err
 		}
+		eraseNow = inline
 		if err := a.FinishTx(ctx, tx, action.MerchantID, action.ID, destructive.OutcomeSucceeded, ""); err != nil {
 			return err
 		}
 		return eventlog.EraseCustomer(ctx, q, action.MerchantID, customer)
 	})
+	if err != nil || !eraseNow {
+		return err
+	}
+	return usageerasure.Erase(ctx, d.EventStore(), customer)
 }
 
 // Drain runs the merchant's waiting erasures as far as its erasure scope's
@@ -120,15 +127,14 @@ func Drain(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing
 // eraseUsage queues the erasure of the customer's usage from the event
 // store with the rest: its events keep their quantities and money, and lose
 // who invoked them and what they carried. Without a River producer it runs
-// at once.
-func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID) error {
-	store := db.EventStoreOf(q)
-	if store == nil {
-		return nil
+// once the erasure committed (inline).
+func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID) (inline bool, err error) {
+	if db.EventStoreOf(q) == nil {
+		return false, nil
 	}
-	_, err := db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer}, nil)
+	_, err = db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer}, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
-		return usageerasure.Erase(ctx, q, store, mid, customer)
+		return true, nil
 	}
-	return err
+	return false, err
 }

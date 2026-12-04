@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	safecast "github.com/ccoveille/go-safecast/v2"
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -188,7 +188,7 @@ func (r *SubscriptionRepo) create(ctx context.Context, s *models.Subscription) e
 	}
 	s.RowVersion = 0
 	s.RememberLifecycle()
-	return convergejob.Queue(ctx, r.db, tid, s.CustomerID)
+	return jobargs.QueueCustomerConverge(ctx, r.db, tid, s.CustomerID)
 }
 
 // Update saves s dated by the repo clock.
@@ -310,12 +310,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		stopped := s.StoppedBilling()
 		s.RowVersion++
 		s.RememberLifecycle()
-		if err := convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
+		if err := jobargs.QueueCustomerConverge(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
 			return err
 		}
 		// A duplicate matched by email is the other customer's record: its
 		// run clears it.
-		return convergejob.QueueEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
+		return jobargs.QueueCustomerConvergeEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
 	}
 	rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.UpdateSubscriptionAt(ctx, p)
@@ -634,40 +634,6 @@ func (r *SubscriptionRepo) GetByProviderOrderRef(ctx context.Context, orderRef s
 	return r.oneWithDetails(ctx, row)
 }
 
-// GetPaginatedByUserID is one page of the customer's subscriptions with their
-// details, and how many they hold.
-func (r *SubscriptionRepo) GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, 0, err
-	}
-	q := r.db.Gen(ctx)
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, 0, scopeErr
-	}
-	total, err := q.CountSubscriptionsByCustomer(ctx, gen.CountSubscriptionsByCustomerParams{MerchantID: scopeMerchantID.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, 0, err
-	}
-	pageSize32, _ := safecast.Convert[int32](pageSize)
-	pageOffset32, _ := safecast.Convert[int32]((page - 1) * pageSize)
-	rows, err := q.ListSubscriptionsByCustomerPaged(ctx, gen.ListSubscriptionsByCustomerPagedParams{
-		MerchantID: scopeMerchantID.UUID(),
-		CustomerID: tsid,
-		PageLimit:  pageSize32,
-		PageOffset: pageOffset32,
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	subs, err := r.manyWithDetails(ctx, rows)
-	if err != nil {
-		return nil, 0, err
-	}
-	return derefSubs(subs), int(total), nil
-}
-
 // filterArgs are a list's filters as query arguments.
 func (r *SubscriptionRepo) filterArgs(f SubscriptionFilters) (customer *uuid.UUID, status, rail *string, price *uuid.UUID, err error) {
 	if f.UserID != "" {
@@ -829,14 +795,6 @@ func (r *SubscriptionRepo) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*m
 		return nil, err
 	}
 	return r.manyWithDetails(ctx, rows)
-}
-
-func derefSubs(subs []*models.Subscription) []models.Subscription {
-	out := make([]models.Subscription, 0, len(subs))
-	for _, s := range subs {
-		out = append(out, *s)
-	}
-	return out
 }
 
 // DueDunningBatch is one page of a merchant's dunning pass: each row can

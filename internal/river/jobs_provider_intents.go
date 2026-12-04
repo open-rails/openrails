@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -28,7 +28,7 @@ func workerNow(c clockwork.Clock) time.Time { return timeutil.FirstClock(c).Now(
 // financial operation is terminal. River owns waking/retrying; the ledger owns
 // authorization, submission fences, provider evidence, and final accounting.
 type ProviderOperationWorker struct {
-	WorkerDefaults[wake.Args]
+	WorkerDefaults[jobargs.ProviderOperationArgs]
 	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
@@ -39,14 +39,14 @@ type ProviderOperationWorker struct {
 	Log    *slog.Logger
 }
 
-func (ProviderOperationWorker) Kind() string { return wake.Kind }
+func (ProviderOperationWorker) Kind() string { return jobargs.KindProviderOperation }
 
 const operationInfrastructureRetry = time.Minute
 
 // unresolvedNoted is each operation's unresolved cause last logged.
 var unresolvedNoted logx.States
 
-func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.Args]) (result error) {
+func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobargs.ProviderOperationArgs]) (result error) {
 	var successorCommitted bool
 	// A handler panic is still unresolved money. River snoozing leaves the job
 	// active without spending its finite infrastructure-crash rescue attempts.

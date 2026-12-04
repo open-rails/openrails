@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/servicelog"
 )
 
 // Access writes one merchant's access grants on a query handle. Each grant
@@ -149,7 +149,7 @@ func (a *Access) Retract(ctx context.Context, id uuid.UUID, at time.Time, reason
 	if err != nil {
 		return err
 	}
-	return accesslog.Changed(ctx, a.q, a.merchant, changed)
+	return servicelog.EndAccess(ctx, a.q, a.merchant, changed)
 }
 
 // Bound keeps a live window only before at: a started window ends there, one
@@ -159,7 +159,7 @@ func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, e
 	if err != nil {
 		return false, err
 	}
-	return len(changed) > 0, accesslog.Changed(ctx, a.q, a.merchant, changed)
+	return len(changed) > 0, servicelog.EndAccess(ctx, a.q, a.merchant, changed)
 }
 
 // MoveGrantsAfter moves the free time a paid window [from, to) of a
@@ -216,7 +216,7 @@ func (a *Access) MoveGrantsAfter(ctx context.Context, customer, product uuid.UUI
 		}
 		cursor = cursor.Add(remaining)
 	}
-	return accesslog.Changed(ctx, a.q, a.merchant, changed)
+	return servicelog.EndAccess(ctx, a.q, a.merchant, changed)
 }
 
 // LockCustomer takes the per-customer spend lock (the customers row FOR NO

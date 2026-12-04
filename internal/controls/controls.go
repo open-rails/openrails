@@ -22,9 +22,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -282,7 +282,7 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 		return Controls{}, false, err
 	}
 	if after.Writes != before.Writes || after.DestructiveArmed != before.DestructiveArmed {
-		if err := disputejob.Wake(ctx, q); err != nil {
+		if err := jobargs.WakeDisputeResponses(ctx, q); err != nil {
 			return Controls{}, false, err
 		}
 	}
@@ -353,7 +353,7 @@ func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error
 	if err := q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: &by, ArmedAt: &armedAt}); err != nil {
 		return err
 	}
-	if err := disputejob.Wake(ctx, q); err != nil {
+	if err := jobargs.WakeDisputeResponses(ctx, q); err != nil {
 		return err
 	}
 	// A copy of the book held every merchant's writes: each merchant's that

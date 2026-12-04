@@ -272,51 +272,6 @@ func (q *Queries) ListRunningChargesByCustomer(ctx context.Context, arg ListRunn
 	return items, nil
 }
 
-const listRunningChargesByIDs = `-- name: ListRunningChargesByIDs :many
-SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
-`
-
-type ListRunningChargesByIDsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-func (q *Queries) ListRunningChargesByIDs(ctx context.Context, arg ListRunningChargesByIDsParams) ([]BillingRunningCharge, error) {
-	rows, err := q.db.Query(ctx, listRunningChargesByIDs, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingRunningCharge
-	for rows.Next() {
-		var i BillingRunningCharge
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Reference,
-			&i.CustomerID,
-			&i.Currency,
-			&i.RatePerHour,
-			&i.OverdraftAmount,
-			&i.Resource,
-			&i.StartedAt,
-			&i.StoppedAt,
-			&i.PostedThroughAt,
-			&i.PostedAmount,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUnpostedRunningCharges = `-- name: ListUnpostedRunningCharges :many
 SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid

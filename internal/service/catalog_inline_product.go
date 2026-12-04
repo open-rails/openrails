@@ -15,8 +15,8 @@ import (
 )
 
 func (s *Service) catalogDatabase() *db.DB {
-	if s.catalogTx != nil {
-		return s.catalogTx
+	if s.catalog.tx != nil {
+		return s.catalog.tx
 	}
 	return s.rt.DB
 }
@@ -46,8 +46,8 @@ func (s *Service) createPriceWithProduct(ctx context.Context, req billing.Create
 	var out *billing.Price
 	err = s.catalogDatabase().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		scoped := *s
-		scoped.catalogTx = s.catalogDatabase().NewWithPgxTx(tx)
-		scoped.localCatalogOnly = true
+		scoped.catalog.tx = s.catalogDatabase().NewWithPgxTx(tx)
+		scoped.catalog.localOnly = true
 		product, err := scoped.EnsureProduct(ctx, billing.CreateProductParams{Key: data.Key, DisplayName: data.DisplayName, Description: data.Description})
 		if err != nil {
 			return err

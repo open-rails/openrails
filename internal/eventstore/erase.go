@@ -16,24 +16,29 @@ var usageTables = []string{"usage_events", "usage_periods", "usage_history", "li
 // exec runs a statement that names the context's merchant, waiting for a
 // mutation to finish.
 func (s *Store) mutate(ctx context.Context, what, stmt string) error {
-	return fail(what, s.conn.Exec(ctx, s.resolve(stmt)+" SETTINGS mutations_sync = 2"))
+	return s.fail(ctx, what, s.conn.Exec(ctx, s.resolve(stmt)+" SETTINGS mutations_sync = 2"))
 }
 
 // EraseCustomer clears the invoker and metadata of a customer's usage
 // events; quantities, charges and what posted stay. The rollups name no
-// invoker, so they keep the customer's usage as it is. The update is
-// idempotent: a run stopped part way is run again to the same end.
+// invoker, so they keep the customer's usage as it is. A redacted copy of
+// each event is taken first: it keeps the copy's ingested_at, so it wins over
+// the original (the later of equal versions) and over any later copy, and
+// the update then clears the rest. Run again, it ends the same.
 func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) error {
+	if err := s.Availability(); err != nil {
+		return err
+	}
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return err
 	}
 	who := fmt.Sprintf("merchant_id = %s AND customer_id = %s", mid, uuidLiteral(uuid.UUID(customer)))
 	personal := who + " AND (invoker != '' OR metadata != '')"
-	stmt := "INSERT INTO {database}.usage_events SELECT * REPLACE ('' AS invoker, '' AS metadata, toUInt8(1) AS redacted) " +
+	stmt := "INSERT INTO {database}.usage_events SELECT * REPLACE ('' AS invoker, '' AS metadata) " +
 		"FROM (SELECT * FROM {database}.usage_events FINAL WHERE " + personal + ")"
 	if err := s.conn.Exec(ctx, s.resolve(stmt)); err != nil {
-		return fail("record usage erasure", err)
+		return s.fail(ctx, "record usage erasure", err)
 	}
 	return s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', metadata = '' WHERE "+personal)
 }

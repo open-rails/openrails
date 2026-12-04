@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	sharedformat "github.com/open-rails/openrails/internal/shared/format"
 )
 
 // StripeTierChangeKeyMetadata stamps the tier-change operation id on the
@@ -296,7 +294,7 @@ func schedulePhasesForm(current StripeSchedulePhase, newPriceID string, billingC
 			interval, intervalCount = "month", *billingIntervalMonths
 		}
 	case billingCycleDays != nil && *billingCycleDays > 0:
-		interval, intervalCount = sharedformat.BillingCycleDaysToStripeRecurring(*billingCycleDays)
+		interval, intervalCount = billingCycleDaysToStripeRecurring(*billingCycleDays)
 	}
 	seats := strconv.FormatInt(max(current.Quantity, 1), 10)
 	values := url.Values{}
@@ -311,6 +309,27 @@ func schedulePhasesForm(current StripeSchedulePhase, newPriceID string, billingC
 	values.Set("phases[1][duration][interval]", interval)
 	values.Set("phases[1][duration][interval_count]", strconv.Itoa(intervalCount))
 	return values
+}
+
+func billingCycleDaysToStripeRecurring(days int) (string, int) {
+	switch {
+	case days == 1:
+		return "day", 1
+	case days == 7:
+		return "week", 1
+	case days >= 28 && days <= 31:
+		return "month", 1
+	case days >= 365 && days <= 366:
+		return "year", 1
+	case days%365 == 0:
+		return "year", days / 365
+	case days%30 == 0:
+		return "month", days / 30
+	case days%7 == 0:
+		return "week", days / 7
+	default:
+		return "day", days
+	}
 }
 
 // SetSchedulePhases writes the frozen phases under the operation's

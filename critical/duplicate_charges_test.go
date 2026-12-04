@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -53,7 +54,7 @@ func newChargedTwice(t *testing.T) *chargedTwice {
 
 func (w *chargedTwice) converge(t *testing.T) {
 	t.Helper()
-	_, err := w.fleet.Insert(t.Context(), convergejob.Args{MerchantID: w.a.alpha.MerchantID().UUID(), CustomerID: w.m.customer.UUID()}, nil)
+	_, err := w.fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: w.a.alpha.MerchantID().UUID(), CustomerID: w.m.customer.UUID()}, nil)
 	require.NoError(t, err)
 	settle(t, w.fleet, "openrails.customer_converge")
 }

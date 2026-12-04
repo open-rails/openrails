@@ -11,7 +11,3 @@ SELECT key,
 FROM billing.catalog_meters
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY key;
-
--- name: DeleteCatalogMeter :execrows
-DELETE FROM billing.catalog_meters
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND key = sqlc.arg(meter_key)::text;

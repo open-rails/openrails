@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/crypto"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -36,18 +35,18 @@ var ErrCardCaptureUnavailable = errors.New("custodian capture is unavailable")
 
 // captureSealer seals the SDK authorization at rest under a key derived from
 // the custodian's API key; rotating the key strands only open setups.
-func captureSealer(custodian merchants.CustodianScope) (*crypto.Sealer, error) {
-	sealer, err := crypto.NewSealer(custodian.Secret(custodians.SecretAPIKey), "purchase-capture/v1")
+func captureSealer(custodian merchants.CustodianScope) (*secretSealer, error) {
+	sealer, err := newSecretSealer(custodian.Secret(custodians.SecretAPIKey), "purchase-capture/v1")
 	if err != nil {
 		return nil, ErrCardCaptureUnavailable
 	}
 	return sealer, nil
 }
-func captureAAD(owner billing.MerchantID, id uuid.UUID, state models.CardCapture) crypto.AAD {
+func captureAAD(owner billing.MerchantID, id uuid.UUID, state models.CardCapture) secretAAD {
 	// Bind both the physical row and accepted authority; copying or editing
 	// customer/custodian/session/expiry metadata cannot relocate a credential.
 	parts, _ := json.Marshal([]string{id.String(), state.CustomerID.String(), state.PSPID.String(), state.CustodianID.String(), state.AccountID, state.Environment, state.ProfileID, state.PublicAPIKey, state.APIBaseURL, state.SDKURL, state.VendorCustomerID, state.VendorSessionID, state.ExpiresAt.UTC().Format(time.RFC3339Nano)})
-	return crypto.SecretAAD(owner, "card_capture/v1/"+string(parts))
+	return makeSecretAAD(owner, "card_capture/v1/"+string(parts))
 }
 func captureTokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -100,7 +99,7 @@ func (s *CollectionService) captureAccounts(ctx context.Context, owner billing.M
 	}
 	return psp, custodian, nil
 }
-func (s *CollectionService) resolveCapture(ctx context.Context, pspID uuid.UUID) (models.CardCapture, *hyperswitch.Client, *crypto.Sealer, error) {
+func (s *CollectionService) resolveCapture(ctx context.Context, pspID uuid.UUID) (models.CardCapture, *hyperswitch.Client, *secretSealer, error) {
 	var state models.CardCapture
 	owner, err := merchant.Require(ctx)
 	if err != nil {

@@ -68,7 +68,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	cleanup = func() { opened.Close(); previous() }
 	rt.Merchants, rt.MerchantConfig = opened.Service, opened.Service.Config()
 	rt.StripeClients = rt.Merchants.StripeClients // the one its load registered Stripe posture with
-	rt.RailConfigs = railresolve.NewMerchantsSource(cfg, func() *merchants.Service { return rt.Merchants })
+	rt.RailConfigs = railresolve.NewMerchantsSource(func() *merchants.Service { return rt.Merchants })
 	rt.SolanaRPCResolver = &solanamodule.MerchantRPCBuilder{MerchantsFn: func() *merchants.Service { return rt.Merchants }, Postures: controls.View{DB: database}, Log: logger}
 	// Catalog application publishes recurring plans with the deployment's
 	// first cranker only when the merchant's write posture is full; otherwise

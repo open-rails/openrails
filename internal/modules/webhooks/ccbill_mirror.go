@@ -107,7 +107,7 @@ func (s *CCBillWebhookService) recordNotices(ctx context.Context, d *db.DB, note
 		}
 		n.ID = uuidutil.DerivedV7(uuidutil.TimeOf(n.Data.SubscriptionID.UUID()), db.PSPIDFromContext(ctx), s.Data.EventType+":"+s.stableDedupeEventKey()+":"+n.CustomerID.String()+":"+string(n.EventType)+":"+n.Data.SubscriptionID.String())
 		n.CreatedAt = s.now()
-		if err := subscriptions.NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
+		if err := subscriptions.CreateNotificationIfAbsent(ctx, d, n); err != nil {
 			return fmt.Errorf("record CCBill notification: %w", err)
 		}
 	}
@@ -142,11 +142,7 @@ func raiseCCBillIncident(ctx context.Context, d *db.DB, sub *models.Subscription
 // lifecycleIn is the lifecycle service bound to the caller's transaction, so a
 // core writer runs under the row lock the handler already holds.
 func (s *CCBillWebhookService) lifecycleIn(d *db.DB) *subscriptions.SubscriptionLifecycleService {
-	var notices *subscriptions.NotificationService
-	if s.SubscriptionLifecycleService != nil {
-		notices = s.SubscriptionLifecycleService.NotificationService
-	}
-	lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, notices, payments.NewPaymentService(d, s.Clock), s.Clock)
+	lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, payments.NewPaymentService(d, s.Clock), s.Clock)
 	if s.SubscriptionLifecycleService != nil {
 		lc.SetConfig(s.SubscriptionLifecycleService.Config)
 	}

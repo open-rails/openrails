@@ -237,27 +237,27 @@ func loadTables(p func(string, ...any), steps []Step) {
 	p("")
 	p("Write transactions are those assigned a transaction id; commits count reads too. Tuples written are inserted, updated and deleted. Per event is per usage event stored in ClickHouse in the step, every merchant's.")
 	p("")
-	p("| hot events/s | stored events/s (hot) | warm p99 ms (step) | write xacts | commits | tuples written (ins / upd / del) | tuples per event | write xacts per 1k events | WAL MB/s | WAL B per event | full-page images | connections (active, waiting) at most | lock waits > 100 ms (longest ms) |")
-	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	p("| hot events/s | stored events/s (hot) | warm p99 ms (step) | decision p99 ms (step, every path) | write xacts | commits | tuples written (ins / upd / del) | tuples per event | write xacts per 1k events | WAL MB/s | WAL B per event | full-page images | connections (active, waiting) at most | lock waits > 100 ms (longest ms) |")
+	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, s := range metered {
 		l := s.Load
 		waits := "not measured"
 		if l.PGLockWaits >= 0 {
 			waits = fmt.Sprintf("%d (%.0f)", l.PGLockWaits, l.PGLockWaitMaxMS)
 		}
-		p("| %d | %.0f (%.0f) | %s | %.1f | %.1f | %.0f (%.0f / %.0f / %.0f) | %s | %s | %.2f | %s | %.1f | %d (%d, %d) | %s |", s.Rate, l.Stored, s.HotStored, ms(s.WarmP99US), l.PGWriteXacts, l.PGCommits,
+		p("| %d | %.0f (%.0f) | %s | %s | %.1f | %.1f | %.0f (%.0f / %.0f / %.0f) | %s | %s | %.2f | %s | %.1f | %d (%d, %d) | %s |", s.Rate, l.Stored, s.HotStored, ms(s.WarmP99US), ms(s.DecisionP99US), l.PGWriteXacts, l.PGCommits,
 			l.tuples(), l.PGInserted, l.PGUpdated, l.PGDeleted, per(l.tuples(), l.Stored), per(1000*l.PGWriteXacts, l.Stored), l.PGWALBytes/(1<<20), per(l.PGWALBytes, l.Stored),
 			l.PGWALFPI, l.PGConns, l.PGActive, l.PGLockWaiters, waits)
 	}
 	p("")
-	p("### ClickHouse at each step")
+	p("### ClickHouse and Redis at each step")
 	p("")
-	p("| hot events/s | insert queries | insert p50 / p99 ms | failed inserts | new parts (by table) | merges | most active parts in a partition | flushes | rows flushed | flush wait p50 / p99 / max ms | failed flushes | rows read by views |")
+	p("| hot events/s | usage inserts | usage insert p50 / p99 ms | failed usage inserts | new parts (by table) | merges | most active parts in a partition | flushes | rows flushed | flush wait p50 / p99 / max ms | failed flushes | Redis commands |")
 	p("|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, s := range metered {
 		l := s.Load
-		p("| %d | %.1f | %.0f / %.0f | %d | %s | %.1f | %d | %.1f | %.0f | %.0f / %.0f / %.0f | %d | %s |", s.Rate, l.CHInserts, l.CHInsertP50MS, l.CHInsertP99MS, l.CHInsertErrors,
-			rates(l.CHNewParts), l.CHMerges, l.CHMaxParts, l.CHFlushes, l.CHFlushRows, l.CHFlushP50MS, l.CHFlushP99MS, l.CHFlushMaxMS, l.CHFlushErrors, rates(l.CHViewRows))
+		p("| %d | %.1f | %.0f / %.0f | %d | %s | %.1f | %d | %.1f | %.0f | %.0f / %.0f / %.0f | %d | %.0f |", s.Rate, l.CHInserts, l.CHInsertP50MS, l.CHInsertP99MS, l.CHInsertErrors,
+			rates(l.CHNewParts), l.CHMerges, l.CHMaxParts, l.CHFlushes, l.CHFlushRows, l.CHFlushP50MS, l.CHFlushP99MS, l.CHFlushMaxMS, l.CHFlushErrors, l.RedisCommands)
 	}
 	p("")
 	for _, s := range metered {

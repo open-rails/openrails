@@ -25,8 +25,8 @@ func (s *Service) runtime() (*app.Runtime, error) {
 }
 
 func (s *Service) requireProductService() (*catalog.ProductService, error) {
-	if s != nil && s.catalogTx != nil {
-		return catalog.NewProductService(s.catalogTx), nil
+	if s != nil && s.catalog.tx != nil {
+		return catalog.NewProductService(s.catalog.tx), nil
 	}
 	rt, err := s.runtime()
 	if err != nil {
@@ -39,8 +39,8 @@ func (s *Service) requireProductService() (*catalog.ProductService, error) {
 }
 
 func (s *Service) requireCatalogServices() (*catalog.ProductService, *catalog.PriceService, error) {
-	if s != nil && s.catalogTx != nil {
-		return catalog.NewProductService(s.catalogTx), catalog.NewPriceService(s.catalogTx), nil
+	if s != nil && s.catalog.tx != nil {
+		return catalog.NewProductService(s.catalog.tx), catalog.NewPriceService(s.catalog.tx), nil
 	}
 	rt, err := s.runtime()
 	if err != nil {
@@ -53,8 +53,8 @@ func (s *Service) requireCatalogServices() (*catalog.ProductService, *catalog.Pr
 }
 
 func (s *Service) requirePriceService() (*catalog.PriceService, error) {
-	if s != nil && s.catalogTx != nil {
-		return catalog.NewPriceService(s.catalogTx), nil
+	if s != nil && s.catalog.tx != nil {
+		return catalog.NewPriceService(s.catalog.tx), nil
 	}
 	rt, err := s.runtime()
 	if err != nil {
@@ -78,8 +78,8 @@ func (s *Service) requireCollectionService() (*payment.CollectionService, error)
 }
 
 func (s *Service) requireDB() (*db.DB, error) {
-	if s != nil && s.catalogTx != nil {
-		return s.catalogTx, nil
+	if s != nil && s.catalog.tx != nil {
+		return s.catalog.tx, nil
 	}
 	rt, err := s.runtime()
 	if err != nil {

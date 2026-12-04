@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -800,7 +799,7 @@ func writeAccess(t *testing.T, w *world, access uuid.UUID, set string, args ...a
 		if _, err := tx.Exec(ctx, "UPDATE "+booksTable(w, "product_access")+" SET "+set+" WHERE merchant_id=$1 AND id=$2", append([]any{mid, access}, args...)...); err != nil {
 			return err
 		}
-		return accesslog.Changed(ctx, q, mid, []uuid.UUID{access})
+		return servicelog.EndAccess(ctx, q, mid, []uuid.UUID{access})
 	}))
 }
 

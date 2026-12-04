@@ -13,8 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
-	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
 // handOffPage is how many staged subscriptions a hand-off reads at a time.
@@ -88,7 +88,7 @@ func (im *Importer) handOne(ctx context.Context, d *db.DB, q *gen.Queries, row g
 		return err
 	}
 	// Mapped and linked: converge lands it.
-	err = wakejobs.Enqueue(ctx, wakejobs.Tx{DB: d}, wakejobs.SubscriptionConvergeArgs{MerchantID: row.MerchantID, PSPID: psp, Rail: rail, SubscriptionReference: ref}, 0)
+	err = jobargs.EnqueueWake(ctx, jobargs.WakeTx{DB: d}, jobargs.SubscriptionConvergeArgs{MerchantID: row.MerchantID, PSPID: psp, Rail: rail, SubscriptionReference: ref}, 0)
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return nil
 	}

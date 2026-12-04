@@ -112,7 +112,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	if (controls.View{DB: d}).Posture(ctx, account.params.MerchantID).ReadOnly() {
 		return SavedCard{}, errors.New("Stripe card save unavailable: provider writes are disabled")
 	}
-	account.params.CustomerRef, err = resolveStripeCustomerWith(ctx, s.RailCustomerService, account.service, user)
+	account.params.CustomerRef, err = resolveStripeCustomerWith(ctx, d, account.service, user)
 	if err != nil {
 		return SavedCard{}, err
 	}

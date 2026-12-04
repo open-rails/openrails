@@ -6,10 +6,10 @@ import (
 
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
-	"github.com/open-rails/openrails/internal/http/routebundle"
+	"github.com/open-rails/openrails/internal/http/router"
 )
 
-func (e *Engine) CustomerRoutes(sel config.CustomerRoutes) ([]routebundle.Route, error) {
+func (e *Engine) CustomerRoutes(sel config.CustomerRoutes) ([]router.Route, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -43,5 +43,5 @@ func (e *Engine) CustomerRoutes(sel config.CustomerRoutes) ([]routebundle.Route,
 	if err := embedhttp.ValidateRouteTable(table); err != nil {
 		return nil, err
 	}
-	return e.guardRouteLifetimes(routebundle.FromTable(table)), nil
+	return e.guardRouteLifetimes(router.FromTable(table)), nil
 }

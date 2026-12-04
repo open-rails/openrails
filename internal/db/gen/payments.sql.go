@@ -269,27 +269,6 @@ func (q *Queries) GetLatestChargeBySubscriptionID(ctx context.Context, arg GetLa
 	return i, err
 }
 
-const getLatestPaidPaymentIDForSubscription = `-- name: GetLatestPaidPaymentIDForSubscription :one
-SELECT id FROM billing.payments
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
-  AND deleted_at IS NULL AND reversal_kind IS NULL AND amount > 0
-ORDER BY occurred_at DESC, id DESC
-LIMIT 1
-`
-
-type GetLatestPaidPaymentIDForSubscriptionParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// The newest positive charge on a subscription.
-func (q *Queries) GetLatestPaidPaymentIDForSubscription(ctx context.Context, arg GetLatestPaidPaymentIDForSubscriptionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getLatestPaidPaymentIDForSubscription, arg.MerchantID, arg.SubscriptionID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const getPaymentBillKind = `-- name: GetPaymentBillKind :one
 SELECT CASE WHEN o.origin IN ('checkout', 'merchant') OR o.subscription_bill_kind IN ('initial', 'adjustment') THEN 'initial'
             WHEN o.subscription_bill_kind = 'renewal' THEN 'renewal'

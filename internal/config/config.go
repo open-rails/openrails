@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
@@ -537,13 +538,13 @@ func Validate(cfg *billing.Config) error {
 }
 
 // ValidateClickHouse refuses a database name that is not a plain identifier,
-// and raw usage events kept less than a day.
+// and raw usage events kept less than eventstore.MinEventsKeptDays.
 func ValidateClickHouse(c billing.ClickHouseConfig) error {
 	if d := ClickHouseDatabase(&billing.Config{ClickHouse: c}); !schemaIdentRe.MatchString(d) {
 		return fmt.Errorf("clickhouse database %q is not a valid identifier (letters, digits, underscore only; must start with a letter or underscore)", d)
 	}
-	if c.EventsKeptDays < 0 {
-		return fmt.Errorf("clickhouse events kept %d days: raw usage events are kept at least a day", c.EventsKeptDays)
+	if c.EventsKeptDays < 0 || c.EventsKeptDays > 0 && c.EventsKeptDays < eventstore.MinEventsKeptDays {
+		return fmt.Errorf("clickhouse events kept %d days: raw usage events are kept at least %d days", c.EventsKeptDays, eventstore.MinEventsKeptDays)
 	}
 	return nil
 }

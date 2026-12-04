@@ -118,11 +118,6 @@ const (
 	ActionReleaseHeld Action = "release_held"
 	// ActionDiscardHeld cancels the named operations a hold holds.
 	ActionDiscardHeld Action = "discard_held"
-	// ActionDeliverEnvelope and ActionDiscardEnvelope are a parked usage
-	// envelope's; not built: the delivery exposes no person's deliver or
-	// discard yet.
-	ActionDeliverEnvelope Action = "deliver_envelope"
-	ActionDiscardEnvelope Action = "discard_envelope"
 )
 
 // Target is what an action acts on.
@@ -154,8 +149,6 @@ var actionSpecs = map[Action]ActionSpec{
 	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems, false},
 	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations, false},
 	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations, true},
-	ActionDeliverEnvelope:        {billing.MerchantConfigManage, billing.RootConfigManage, OnItems, false},
-	ActionDiscardEnvelope:        {billing.MerchantConfigManage, billing.RootConfigManage, OnItems, false},
 }
 
 // Spec is action's spec; false for an unknown action.

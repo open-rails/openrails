@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
@@ -72,7 +72,7 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 		switch {
 		case err == nil:
 			out, added = row, true
-			if err := disputejob.QueueMonitor(ctx, txDB, mid.UUID(), w.PSPID); err != nil {
+			if err := jobargs.QueueDisputeMonitor(ctx, txDB, mid.UUID(), w.PSPID); err != nil {
 				return err
 			}
 		case errors.Is(err, pgx.ErrNoRows):
@@ -92,7 +92,7 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 		if !w.Actionable || !waitingWarning(out) {
 			return nil
 		}
-		return disputejob.QueueProtection(ctx, txDB, mid.UUID(), out.ID)
+		return jobargs.QueueDisputeProtection(ctx, txDB, mid.UUID(), out.ID)
 	})
 	return out, added, err
 }

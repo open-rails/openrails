@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -119,7 +119,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			got := map[uuid.UUID]bool{}
 			for _, row := range approved {
 				got[row.ID] = true
-				if err := wake.Queue(ctx, local.db, tx, row); err != nil {
+				if err := jobargs.QueueProviderOperation(ctx, local.db, tx, row); err != nil {
 					return fmt.Errorf("intents: wake approved %s: %w", row.ID, err)
 				}
 			}

@@ -9,8 +9,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 )
@@ -18,17 +18,17 @@ import (
 // CustomerConvergeWorker converges one customer after a mutation that changed
 // it: its grant effects, references, duplicate charges and access-ended
 // notice, closing the findings that cleared. Its job commits with the
-// mutation (convergejob.Queue).
+// mutation (jobargs.QueueCustomerConverge).
 type CustomerConvergeWorker struct {
-	WorkerDefaults[convergejob.Args]
+	WorkerDefaults[jobargs.CustomerConvergeArgs]
 	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
 }
 
-func (CustomerConvergeWorker) Kind() string { return convergejob.Kind }
+func (CustomerConvergeWorker) Kind() string { return jobargs.KindCustomerConverge }
 
-func (w CustomerConvergeWorker) Work(ctx context.Context, job *river.Job[convergejob.Args]) error {
+func (w CustomerConvergeWorker) Work(ctx context.Context, job *river.Job[jobargs.CustomerConvergeArgs]) error {
 	mid, customer := billing.MerchantID(job.Args.MerchantID), job.Args.CustomerID
 	engine := converge.NewConvergeEngine(w.DB, w.Clock)
 	postures := controls.View{DB: w.DB}

@@ -8,7 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 )
@@ -17,14 +17,14 @@ import (
 // a chargeback, a fraud warning or a sale while a finding is open, raising,
 // alerting and resolving the findings at their warning and excessive levels.
 type DisputeMonitorWorker struct {
-	WorkerDefaults[disputejob.MonitorArgs]
+	WorkerDefaults[jobargs.DisputeMonitorArgs]
 	DB       *db.DB
 	Disputes *disputes.Service
 }
 
-func (DisputeMonitorWorker) Kind() string { return disputejob.MonitorKind }
+func (DisputeMonitorWorker) Kind() string { return jobargs.KindDisputeMonitor }
 
-func (w DisputeMonitorWorker) Work(ctx context.Context, job *river.Job[disputejob.MonitorArgs]) error {
+func (w DisputeMonitorWorker) Work(ctx context.Context, job *river.Job[jobargs.DisputeMonitorArgs]) error {
 	if w.Disputes == nil {
 		return nil
 	}
@@ -40,14 +40,14 @@ func (w DisputeMonitorWorker) Work(ctx context.Context, job *river.Job[disputejo
 // PaymentProtectionWorker applies protection for a chargeback or a fraud warning.
 // A held step waits with its finding until the condition holding it changes.
 type PaymentProtectionWorker struct {
-	WorkerDefaults[disputejob.ResponseArgs]
+	WorkerDefaults[jobargs.DisputeResponseArgs]
 	DB       *db.DB
 	Disputes *disputes.Service
 }
 
-func (PaymentProtectionWorker) Kind() string { return disputejob.ProtectionKind }
+func (PaymentProtectionWorker) Kind() string { return jobargs.KindDisputeResponse }
 
-func (w PaymentProtectionWorker) Work(ctx context.Context, job *river.Job[disputejob.ResponseArgs]) error {
+func (w PaymentProtectionWorker) Work(ctx context.Context, job *river.Job[jobargs.DisputeResponseArgs]) error {
 	if w.Disputes == nil {
 		return nil
 	}

@@ -291,7 +291,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 	return id
 }
 
-// issue records the lot a payment bought, as purchasedcredits.Fund does, in
+// issue records the lot a payment bought, as fundPurchasedCredit does, in
 // a transaction bound to the world's declared configuration: a unit's first
 // lot reads its scale there.
 func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment uuid.UUID) uuid.UUID {

@@ -375,39 +375,30 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 300, b.OwedAmount, "usage after the lapse is owed, never drawn from the lapsed lot")
 	})
 
-	t.Run("OR-J24-S23/a-stream-keeps-refused-items-numbers-and-codes-within-its-bound", func(t *testing.T) {
+	t.Run("OR-J24-S23/a-resend-of-a-refused-item-answers-it-settled-and-the-store-keeps-it-once-with-its-code", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
-		// Four syncs of a thousand refused items each: the oldest receipt goes
-		// past the bound, and the stream keeps syncing.
-		first := int64(1)
-		for round := range 4 {
-			items := make([]billing.UsageItem, billing.MaxSyncUsageItems)
-			for i := range items {
-				items[i] = usageInput(billing.CustomerID{}, fmt.Sprintf("bad-%d-%d", round, i), 1)
-			}
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(first, items...)})
-			require.EqualValues(t, first+int64(len(items))-1, out.Usage.ThroughN)
-			require.Len(t, out.Usage.Refused, len(items))
-			first += int64(len(items))
-		}
-		settleUsage(t, w.alpha, stream, numbered(first, usageInput(customer, "good", 1))...)
-		balance(t, w.alpha, customer, 900, 100, 1000)
-
-		// The newest refused item's resend answers its code from the receipt.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream,
-			Usage: numbered(first-1, usageInput(billing.CustomerID{}, "bad-3-999", 1), usageInput(customer, "good", 1))})
-		refused := refusedItem(t, out, first-1)
+		items := numbered(1, usageInput(billing.CustomerID{}, "bad", 1), usageInput(customer, "good", 1))
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
+		require.EqualValues(t, 2, out.Usage.ThroughN)
+		refused := refusedItem(t, out, 1)
 		require.Equal(t, http.StatusBadRequest, refused.Status)
 		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
-		require.Len(t, out.Usage.Refused, 1, "the settled item answers as settled")
-		// The oldest receipt is gone: its item answers as settled, and posts
-		// nothing again.
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(1, usageInput(billing.CustomerID{}, "bad-0-0", 1))})
-		require.Empty(t, out.Usage.Refused)
+		require.Len(t, out.Usage.Refused, 1)
 		balance(t, w.alpha, customer, 900, 100, 1000)
+
+		// The stream keeps no refusals: a resend of the refused item answers
+		// that it settled, refused, and charges nothing.
+		for range 2 {
+			again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
+			require.EqualValues(t, 2, again.Usage.ThroughN)
+			require.Empty(t, again.Usage.Refused)
+		}
+		balance(t, w.alpha, customer, 900, 100, 1000)
+		require.Equal(t, [][]string{{"1", "refused", "invalid_param"}, {"2", "succeeded", ""}},
+			storeRows(t, w, "SELECT toString(n), toString(outcome), toString(refusal) FROM {db}.usage_events WHERE merchant_id = {m} ORDER BY n"))
 	})
 
 	t.Run("OR-J24-S24/views-answer-per-customer-and-a-host-stated-set-claims-only-money", func(t *testing.T) {
@@ -557,7 +548,7 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, 20, customerLimit(t, w.alpha, c, "quota").Used, "every report settled once")
 		}
 	})
-	t.Run("OR-J24-S31/a-sync-settles-while-a-posting-holds-its-account-and-its-delivery-waits-for-the-posting", func(t *testing.T) {
+	t.Run("OR-J24-S31/a-sync-behind-a-posting-that-holds-its-account-waits-for-it-and-settles-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
@@ -573,20 +564,34 @@ func TestUsageStreamVersions(t *testing.T) {
 			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected(), "the account is held")
-		// Intake settles without the account; its delivery, which queues the
-		// account's posting, waits for the posting, and the balance counts
-		// its usage from its envelope meanwhile.
-		out := settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "behind-a-posting", 1))...)
-		require.EqualValues(t, 2, out.Usage.ThroughN)
-		require.Equal(t, 1, pendingDeliveries(t, w))
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		// The sync holds the queued account before the store takes its
+		// usage: it waits for the posting, so the posting either sees its
+		// usage or finished before it was stored.
+		var out *billing.SyncUsageResult
+		var syncErr error
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			out, syncErr = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream,
+				Usage: numbered(2, usageInput(customer, "behind-a-posting", 1))})
+		}()
+		holds(t, func() bool {
+			select {
+			case <-finished:
+				return false
+			default:
+			}
+			return storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}") == 1
+		}, 500*time.Millisecond, 20*time.Millisecond, "the sync waits for the posting and the store has taken nothing")
 		require.NoError(t, tx.Rollback(t.Context()))
 
-		// The posting done, the delivery goes through, once.
-		args, _ := pendingDelivery(t, w, stream)
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.Zero(t, pendingDeliveries(t, w))
+		// The posting done, the sync settles, once.
+		<-finished
+		require.NoError(t, syncErr)
+		require.EqualValues(t, 2, out.Usage.ThroughN)
+		require.Empty(t, out.Usage.Refused)
 		balance(t, w.alpha, customer, 800, 200, 1000)
+		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 	})
 
 	t.Run("OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities", func(t *testing.T) {
@@ -748,69 +753,66 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Empty(t, storedStarts(t, w, late))
 	})
 
-	t.Run("OR-J24-S34/a-full-backlog-across-a-thousand-customers-settles-whole-across-syncs", func(t *testing.T) {
+	t.Run("OR-J24-S34/a-full-sync-across-a-thousand-customers-settles-whole-at-once", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 1)
+		customers := make([]billing.CustomerID, 1000)
+		for i := range customers {
+			customers[i] = billing.CustomerID(uuid.New())
+		}
 		items := make([]billing.UsageItem, billing.MaxSyncUsageItems)
 		for i := range items {
-			items[i] = usageInput(billing.CustomerID(uuid.New()), fmt.Sprintf("backlog-%d", i), 1)
+			items[i] = usageInput(customers[i%len(customers)], fmt.Sprintf("backlog-%d", i), 1)
 		}
 		items = numbered(1, items...)
 		stream := newStream()
-		// Each sync settles a prefix, at least a chunk, within its time, and
-		// the next carries the rest, as a gate sends it.
-		through, syncs := int64(0), 0
-		for through < int64(len(items)) {
-			require.Less(t, syncs, len(items)/usagestreams.UsageChunkCustomers, "every sync settles at least a chunk")
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items[through:]})
-			syncs++
-			require.Empty(t, out.Usage.Refused)
-			require.Greater(t, out.Usage.ThroughN, through, "the sync made progress")
-			through = out.Usage.ThroughN
-		}
-		// A resend of the whole backlog answers it as settled and charges
-		// nothing again.
+		// The most a sync carries settles in its one transaction.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Empty(t, out.Usage.Refused)
 		require.EqualValues(t, len(items), out.Usage.ThroughN)
+		// A resend of the whole backlog answers it as settled and charges
+		// nothing again.
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
+		require.Empty(t, out.Usage.Refused)
+		require.EqualValues(t, len(items), out.Usage.ThroughN)
 		require.EqualValues(t, len(items), storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "every item settled exactly once")
+		require.EqualValues(t, len(items), readUsage(t, w, w.alpha.MerchantID()).Requests)
 	})
 
-	t.Run("OR-J24-S70/a-sync-out-of-time-settles-a-prefix-and-the-next-continues-where-it-stopped", func(t *testing.T) {
+	t.Run("OR-J24-S70/a-sync-out-of-time-settles-nothing-and-its-resend-settles-each-item-once", func(t *testing.T) {
 		w := newWorld(t)
+		holdMerges(t, w)
 		usageMeter(t, w.alpha, 1)
 		stream := newStream()
-		// Two chunks' customers, an item of the second refused alone, and one
-		// past a gap.
-		chunk := usagestreams.UsageChunkCustomers
-		items := make([]billing.UsageItem, chunk+chunk/2)
+		// Thirty customers' items, one refused alone, and one past a gap.
+		items := make([]billing.UsageItem, 30)
 		for i := range items {
-			items[i] = usageInput(billing.CustomerID(uuid.New()), fmt.Sprintf("prefix-%d", i), 1)
+			items[i] = usageInput(billing.CustomerID(uuid.New()), fmt.Sprintf("whole-%d", i), 1)
 		}
-		bad := int64(chunk + 11)
+		bad := int64(11)
 		items[bad-1] = usageInput(billing.CustomerID{}, "no-customer", 1)
 		items = numbered(1, items...)
 		gap := int64(len(items) + 2)
 		sent := append(slices.Clone(items), numbered(gap, usageInput(billing.CustomerID(uuid.New()), "past-a-gap", 1))...)
-		events := func() uint64 {
-			return storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}")
+		stored := func(where string) uint64 {
+			return storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND "+where)
 		}
-		// The first chunk ends past the sync's usage budget, as under load.
+		// The store takes the sync's usage, then it runs past its time: it
+		// commits nothing.
 		var slow sync.Once
 		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.AfterChunk && site.Kind == usagestreams.FailpointKind && site.Operation == stream.UUID() {
-				slow.Do(func() { time.Sleep(usagestreams.UsageBudget) })
+			if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == stream.UUID() {
+				slow.Do(func() { time.Sleep(limits.SyncTimeout - 800*time.Millisecond) })
 			}
 			return nil
 		}))
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: sent})
-		require.EqualValues(t, chunk, out.Usage.ThroughN, "the sync settled its first chunk and started no other")
-		require.Empty(t, out.Usage.Refused, "an item it left is neither settled nor refused, nor is the gap past it")
-		require.EqualValues(t, chunk, events())
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: sent})
+		require.Error(t, err)
+		require.EqualValues(t, len(items), stored("1"), "the store took the attempt, its refused item too")
 
-		// The next sync continues where it stopped: the rest settles, the
-		// item refused alone, and the gap is refused once all before it settled.
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: sent[chunk:]})
+		// The resend settles all of it at once: the item refused alone, the
+		// gap refused, and the store takes no second copy.
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: sent})
 		require.EqualValues(t, len(items), out.Usage.ThroughN)
 		require.Len(t, out.Usage.Refused, 2)
 		require.Equal(t, bad, out.Usage.Refused[0].N)
@@ -819,16 +821,15 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Equal(t, gap, out.Usage.Refused[1].N)
 		require.Equal(t, http.StatusConflict, out.Usage.Refused[1].Status)
 		require.Equal(t, billing.CodeUsageOutOfOrder, out.Usage.Refused[1].Error.Code)
-		require.EqualValues(t, len(items)-1, events(), "each settled item once")
+		require.EqualValues(t, len(items)-1, stored("outcome != 'refused'"), "each settled item once")
+		require.EqualValues(t, 1, stored("outcome = 'refused' AND refusal = 'invalid_param'"))
 
-		// A resend of all of it answers each settlement from its receipt and
-		// charges nothing again.
+		// A resend of all of it answers it as settled, refuses nothing again
+		// and charges nothing again.
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.EqualValues(t, len(items), out.Usage.ThroughN)
-		require.Len(t, out.Usage.Refused, 1)
-		require.Equal(t, bad, out.Usage.Refused[0].N)
-		require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
-		require.EqualValues(t, len(items)-1, events())
+		require.Empty(t, out.Usage.Refused)
+		require.EqualValues(t, len(items), stored("1"))
 	})
 
 }

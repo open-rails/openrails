@@ -14,21 +14,13 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
-// BillingPolicyStore resolves a customer's policy for failed-usage grace.
-type BillingPolicyStore struct {
-	db *db.DB
-}
-
-func NewBillingPolicyStore(database *db.DB) *BillingPolicyStore {
-	return &BillingPolicyStore{db: database}
-}
-
-func (s *BillingPolicyStore) Resolve(ctx context.Context, customer billing.CustomerID, tier string) (models.BillingPolicy, error) {
+// ResolveBillingPolicy resolves a customer's policy for failed-usage grace.
+func ResolveBillingPolicy(ctx context.Context, database *db.DB, customer billing.CustomerID, tier string) (models.BillingPolicy, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return models.BillingPolicy{}, err
 	}
-	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+	settings, err := merchantconfig.NewStore(database).Settings(ctx)
 	if errors.Is(err, merchantconfig.ErrNoSettings) {
 		return models.BillingPolicy{}, nil
 	}
@@ -36,8 +28,8 @@ func (s *BillingPolicyStore) Resolve(ctx context.Context, customer billing.Custo
 		return models.BillingPolicy{}, err
 	}
 	var assigned string
-	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		rows, err := s.db.Gen(ctx).ListCustomerBillingPolicyAssignments(ctx,
+	err = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		rows, err := database.Gen(ctx).ListCustomerBillingPolicyAssignments(ctx,
 			gen.ListCustomerBillingPolicyAssignmentsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer.UUID()}, RowLimit: 1})
 		if len(rows) > 0 {
 			assigned = rows[0].PolicyName

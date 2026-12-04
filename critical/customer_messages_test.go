@@ -59,7 +59,7 @@ func TestEventLog(t *testing.T) {
 		for range 2 {
 			fact := models.NotificationEvent{ID: uuid.New(), CustomerID: customer, EventType: receiptEvent}
 			require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
-				return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &fact)
+				return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &fact)
 			}))
 		}
 		require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
@@ -421,7 +421,7 @@ func TestCustomerMessages(t *testing.T) {
 		merchantID := source.alpha.MerchantID()
 		database := embedded.Graph(source.engine).Runtime.DB
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), merchantID), func(ctx context.Context, tx pgx.Tx) error {
-			return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &models.NotificationEvent{
+			return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &models.NotificationEvent{
 				ID: uuid.New(), CustomerID: uuid.New(), EventType: receiptEvent,
 			})
 		}))
@@ -592,7 +592,7 @@ func TestCustomerMessages(t *testing.T) {
 		// subscription end processed late is.
 		w.clock.Advance(90 * time.Minute)
 		now := w.clock.Now()
-		require.NoError(t, subscriptions.NewNotificationService(database).RecordAccessEnded(ctx, customer.UUID(), productB.ID, billing.SubscriptionID{}, now, now, "critical"))
+		require.NoError(t, subscriptions.RecordAccessEnded(ctx, database, customer.UUID(), productB.ID, billing.SubscriptionID{}, now, now, "critical"))
 		require.Equal(t, 1, accessEndedNotices(t, w, customer))
 		id := customer.UUID()
 		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
@@ -1032,7 +1032,7 @@ func TestCustomerMessages(t *testing.T) {
 		for range 2 {
 			again := fact
 			require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-				return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &again)
+				return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &again)
 			}))
 		}
 		require.Equal(t, []notice.Args{{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(fact.ID)}}, messageArgs(t, a.world),
@@ -1067,7 +1067,7 @@ func TestCustomerMessages(t *testing.T) {
 		factID := uuid.MustParse(strings.TrimPrefix(page.Events[0].ID, "ntf_"))
 		replay := models.NotificationEvent{ID: factID, CustomerID: erased.UUID(), EventType: receiptEvent}
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-			return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &replay)
+			return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &replay)
 		}))
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "a replay of an erased fact publishes nothing")
 		// The erased fact's job, queued before the erasure, sends nothing.

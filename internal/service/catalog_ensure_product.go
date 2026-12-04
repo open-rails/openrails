@@ -43,16 +43,16 @@ func (s *Service) ensureProduct(ctx context.Context, req billing.CreateProductPa
 	var product *billing.Product
 	err = s.catalogDatabase().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		scoped := *s
-		scoped.catalogTx = s.catalogDatabase().NewWithPgxTx(tx)
+		scoped.catalog.tx = s.catalogDatabase().NewWithPgxTx(tx)
 		if err := lockCatalogKey(ctx, tx, mid, "product", req.Key); err != nil {
 			return err
 		}
 		var err error
 		product, err = scoped.GetProductByKey(ctx, req.Key)
 		if errors.Is(err, billing.ErrNotFound) {
-			err = scoped.catalogTx.MerchantTx(ctx, func(ctx context.Context, createTx pgx.Tx) error {
+			err = scoped.catalog.tx.MerchantTx(ctx, func(ctx context.Context, createTx pgx.Tx) error {
 				creating := scoped
-				creating.catalogTx = scoped.catalogTx.NewWithPgxTx(createTx)
+				creating.catalog.tx = scoped.catalog.tx.NewWithPgxTx(createTx)
 				var err error
 				product, err = creating.CreateProduct(ctx, req)
 				return err

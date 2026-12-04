@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -37,11 +37,6 @@ func (s *EntitlementService) withTx(ctx context.Context, fn func(ctx context.Con
 		return fmt.Errorf("entitlement service not initialized")
 	}
 	return s.db.MerchantTx(ctx, fn)
-}
-
-// SetClock sets the clock for this service. Used for testing.
-func (s *EntitlementService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
 }
 
 func (s *EntitlementService) Clock() clockwork.Clock {
@@ -391,7 +386,7 @@ func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscr
 		if err != nil {
 			return err
 		}
-		return accesslog.Changed(ctx, q, mid.UUID(), append(removed, ended...))
+		return servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, ended...))
 	})
 }
 
@@ -427,7 +422,7 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 		if err != nil {
 			return err
 		}
-		return accesslog.Changed(ctx, q, mid.UUID(), append(removed, revoked...))
+		return servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, revoked...))
 	})
 }
 
@@ -545,7 +540,7 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		if err != nil {
 			return err
 		}
-		return accesslog.Changed(ctx, q, mid.UUID(), changed)
+		return servicelog.EndAccess(ctx, q, mid.UUID(), changed)
 	}
 	if err := LockAccessTimeline(ctx, tx, p.UserID, p.ProductID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -576,7 +571,7 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 	if err != nil {
 		return err
 	}
-	return accesslog.Changed(ctx, q, mid.UUID(), append(revoked, removed...))
+	return servicelog.EndAccess(ctx, q, mid.UUID(), append(revoked, removed...))
 }
 
 // lockOwner takes the customer's mutex before a writer touches several of
