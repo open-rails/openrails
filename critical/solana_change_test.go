@@ -74,7 +74,7 @@ func (s *solanaWorld) confirmChange(t *testing.T, sub *billing.Subscription, pri
 // changeOperations are the statuses of the pending-change operations, oldest first.
 func (s *solanaWorld) changeOperations(t *testing.T) []string {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_tier_change' ORDER BY created_at, id")
+	rows, err := s.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'tier_change' ORDER BY created_at, id")
 	require.NoError(t, err)
 	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	require.NoError(t, err)
@@ -153,6 +153,8 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.Equal(t, "now", change.Effective)
 		require.Positive(t, change.AmountDueNow)
 		require.Equal(t, []string{"pending"}, s.changeOperations(t), "the change is durable before the wallet signs")
+		confirmStatus, confirmRaw := s.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/confirm", s.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusConflict, confirmStatus, string(confirmRaw))
 		landedAt := s.clock.Now()
 		sig, err := s.node.Land(tx, landedAt)
 		require.NoError(t, err)
@@ -165,6 +167,11 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
 		settleOperations(t, fleet)
 		require.Equal(t, []string{"succeeded"}, s.changeOperations(t))
+		var payloadPresent bool
+		require.NoError(t, s.pool.QueryRow(t.Context(),
+			"SELECT payload IS NOT NULL FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+				" WHERE intent_type = 'tier_change' AND rail = 'solana' AND status = 'succeeded'").Scan(&payloadPresent))
+		require.False(t, payloadPresent, "succeeded Solana tier_change prunes its payload")
 
 		// The old period ends: its pull is not sent, and nothing is revoked.
 		sends := s.wire.sends()
@@ -323,9 +330,9 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The wallet holds the transaction: no cancel ends the change.
 		change, tx := s.prepareChange(t, sub, gold)
 		var id uuid.UUID
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE intent_type = 'solana_tier_change'").Scan(&id))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE intent_type = 'tier_change'").Scan(&id))
 		for _, filter := range []billing.CancelProviderIntentsParams{
-			{Type: "solana_tier_change", Reason: "set aside"},
+			{Type: "tier_change", Reason: "set aside"},
 			{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(id)}, Reason: "set aside"},
 		} {
 			result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", filter)
@@ -355,7 +362,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		var expired uuid.UUID
 		require.NoError(t, s.pool.QueryRow(t.Context(), "INSERT INTO "+operations+
 			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence)"+
-			" VALUES ($1, 'solana', 'solana_tier_change', $2, 'pending', now() + interval '1 day', 'user', $3, jsonb_build_object('never_landed', now()::text)) RETURNING id",
+			" VALUES ($1, 'solana', 'tier_change', $2, 'pending', now() + interval '1 day', 'user', $3, jsonb_build_object('never_landed', now()::text)) RETURNING id",
 			s.alpha.MerchantID().UUID(), "critical-"+uuid.NewString(), psp.UUID()).Scan(&expired))
 		result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(expired)}, Reason: "expired"})
 		require.NoError(t, err)

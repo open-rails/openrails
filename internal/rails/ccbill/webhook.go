@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 )
@@ -182,18 +183,18 @@ func (r *Rail) Prepare(ctx context.Context, req rails.WebhookRequest, candidate 
 	}, nil
 }
 
-func (r *Rail) Apply(ctx context.Context, msg rails.WebhookDispatchMessage) error {
-	d := r.dispatcher()
-	if d == nil {
-		return fmt.Errorf("ccbill webhook dispatcher is not wired")
+func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispatchMessage) error {
+	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
+	if !ok || d == nil {
+		return fmt.Errorf("ccbill webhook dispatcher is required")
 	}
 	return d.ApplyCCBillWebhook(ctx, msg)
 }
 
-func (r *Rail) ReplayOrphan(ctx context.Context, eventType, _ string, body json.RawMessage) error {
-	d := r.dispatcher()
-	if d == nil {
-		return fmt.Errorf("ccbill webhook dispatcher is not wired")
+func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ string, body json.RawMessage) error {
+	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
+	if !ok || d == nil {
+		return fmt.Errorf("ccbill webhook dispatcher is required")
 	}
 	return d.ReplayCCBillOrphan(ctx, eventType, body)
 }

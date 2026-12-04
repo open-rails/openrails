@@ -102,7 +102,7 @@ var (
 		doc:  "billing decision code reads the clock it is given, not the physical clock",
 		why:  "billing decisions read the injected clock; //openrails:clock <reason> marks a physical-time boundary",
 		covers: func(pass *analysis.Pass) bool {
-			return under(pass, "internal/modules", "internal/river", "internal/http/handlers", "internal/reconcile", "internal/intents", "internal/service")
+			return under(pass, "internal/modules", "internal/river", "internal/http/handlers", "internal/reconcile", "internal/intents", "internal/service", "internal/rails", "internal/custodians")
 		},
 		funcs:   []string{"time.Now", "github.com/jonboulle/clockwork.NewRealClock"},
 		literal: regexp.MustCompile(`\bNOW\(\)|\bCURRENT_TIMESTAMP\b`),

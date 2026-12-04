@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -30,7 +29,6 @@ type Deps struct {
 	MerchantsFn  func() *merchants.Service
 	NMIClients   *railresolve.NMIFactory
 	NMIClientsFn func() *railresolve.NMIFactory
-	DispatcherFn func() *webhooks.WebhookDispatcher
 	Log          *slog.Logger
 }
 
@@ -56,13 +54,6 @@ func (r *Rail) merchants() *merchants.Service {
 	return r.deps.MerchantsFn()
 }
 
-func (r *Rail) dispatcher() *webhooks.WebhookDispatcher {
-	if r == nil || r.deps.DispatcherFn == nil {
-		return nil
-	}
-	return r.deps.DispatcherFn()
-}
-
 func (r *Rail) nmiClients() *railresolve.NMIFactory {
 	if r == nil {
 		return nil
@@ -72,7 +63,6 @@ func (r *Rail) nmiClients() *railresolve.NMIFactory {
 	}
 	return r.deps.NMIClients
 }
-
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {
 	svc := r.merchants()
 	if svc == nil {

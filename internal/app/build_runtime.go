@@ -421,7 +421,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	}
 
 	// Wire the deferred NMI delete schedulers. Scheduling enqueues a durable
-	// nmi_delete_subscription intent and its River job in one transaction; the
+	// provider_cancel (rail = nmi) intent and its River job in one transaction; the
 	// job runs it. Two instances of the one mechanism, differing only in
 	// origin:
 	//   - user-origin for user-asked cancellations (CustomerSubscriptionService):

@@ -11,19 +11,20 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ChangeType is a plan change awaiting the transaction the subscriber's
-// wallet signs: one durable operation per prepared transaction.
-const ChangeType = "solana_tier_change"
+// ChangeType is the rail-agnostic tier_change intent type; Solana plan changes
+// carry rail = "solana".
+const ChangeType = "tier_change"
 
 // ChangeNeverLanded is the evidence key of a change whose transaction
 // provably cannot land: only then may its operation be ended unsettled.
 const ChangeNeverLanded = "never_landed"
 
 // ChangeKey addresses the pending change of one prepared transaction.
-func ChangeKey(reference string) string { return ChangeType + ":" + reference }
+func ChangeKey(reference string) string { return "solana_tier_change:" + reference }
 
 // Change is the agreement a plan change freezes before its transaction is
 // handed to the wallet: what the transaction must do, and the reference and
@@ -60,7 +61,7 @@ type Change struct {
 // DecodeChange reads a pending change's frozen agreement.
 func DecodeChange(intent gen.BillingProviderIntent) (Change, error) {
 	var c Change
-	if intent.IntentType != ChangeType || len(intent.Payload) == 0 {
+	if intent.IntentType != ChangeType || intent.Rail != string(models.RailSolana) || len(intent.Payload) == 0 {
 		return c, errors.New("not a Solana plan change")
 	}
 	if err := json.Unmarshal(intent.Payload, &c); err != nil {
@@ -83,10 +84,11 @@ func PendingChanges(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) ([]
 		return nil, err
 	}
 	kind := ChangeType
+	rail := string(models.RailSolana)
 	var pending []gen.BillingProviderIntent
 	for offset := int64(0); ; offset += pendingChangePage {
 		page, err := d.Gen(ctx).ListProviderIntents(ctx, gen.ListProviderIntentsParams{
-			MerchantID: mid.UUID(), IntentType: &kind, SubscriptionID: &subscriptionID, PageOffset: offset, PageLimit: pendingChangePage,
+			MerchantID: mid.UUID(), Rail: &rail, IntentType: &kind, SubscriptionID: &subscriptionID, PageOffset: offset, PageLimit: pendingChangePage,
 		})
 		if err != nil {
 			return nil, err

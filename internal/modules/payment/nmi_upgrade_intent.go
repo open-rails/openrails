@@ -33,7 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-const TypeNMIUpgrade = subscriptions.TypeNMIUpgrade
+const TypeTierChange = subscriptions.TypeTierChange
 
 type nmiUpgradeStep struct {
 	SubmittedAt time.Time         `json:"submitted_at"`
@@ -102,31 +102,38 @@ const nmiUpdateStuckAttempts = 3
 
 var errNMIScheduleWriteRequired = errors.New("schedule amount update requires gated execution")
 
-// NMIUpgradeIntentHandler runs an in-place tier change of an NMI-billed
-// subscription: the prorated charge (upgrade only), then the schedule amount
-// update, then the local commit. Each step resumes from recorded progress.
-type NMIUpgradeIntentHandler struct{ Purchases *PurchaseService }
+// NMITierChangeAdapter runs an in-place tier change of an NMI-billed
+// subscription behind intents.TierChangeHandler: the prorated charge (upgrade
+// only), then the schedule amount update, then the local commit. Each step
+// resumes from recorded progress.
+type NMITierChangeAdapter struct{ Purchases *PurchaseService }
 
-func NewNMIUpgradeIntentHandler(s *PurchaseService) *NMIUpgradeIntentHandler {
-	return &NMIUpgradeIntentHandler{Purchases: s}
+func NewNMITierChangeAdapter(s *PurchaseService) *NMITierChangeAdapter {
+	return &NMITierChangeAdapter{Purchases: s}
 }
-func (*NMIUpgradeIntentHandler) Type() string { return TypeNMIUpgrade }
-func (*NMIUpgradeIntentHandler) Backoff(attempts int32) time.Duration {
+
+var (
+	_ intents.TierChangeAdapter = (*NMITierChangeAdapter)(nil)
+	_ intents.OperatorResolver  = (*NMITierChangeAdapter)(nil)
+)
+
+func (*NMITierChangeAdapter) Rail() string { return string(models.RailNMI) }
+func (*NMITierChangeAdapter) Backoff(attempts int32) time.Duration {
 	return intents.DefaultBackoff.Delay(attempts)
 }
-func (*NMIUpgradeIntentHandler) PrunePolicy() (bool, bool)    { return true, true }
-func (*NMIUpgradeIntentHandler) CommitsTerminalOutcome() bool { return true }
-func (*NMIUpgradeIntentHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (*NMITierChangeAdapter) CommitsTerminalOutcome() bool { return true }
+func (*NMITierChangeAdapter) PrunePolicy() (bool, bool)    { return true, true }
+func (*NMITierChangeAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
-func (h *NMIUpgradeIntentHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMITierChangeAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	return h.advance(ctx, in, true)
 }
-func (h *NMIUpgradeIntentHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMITierChangeAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	return h.advance(ctx, in, false)
 }
 
-func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
+func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
 	if h.Purchases == nil || h.Purchases.Lifecycle == nil {
 		return intents.Parked("tier change lifecycle unavailable")
 	}
@@ -322,7 +329,7 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 
 // scheduleMovable reads the schedule the upgrade moves and answers why it
 // could not move it: gone, billing another vault, or past another boundary.
-func (h *NMIUpgradeIntentHandler) scheduleMovable(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
+func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
 	remote, found, err := client.GetSubscription(ctx, p.OldProviderSubscriptionID)
 	switch {
 	case err != nil:
@@ -346,7 +353,7 @@ func (h *NMIUpgradeIntentHandler) scheduleMovable(ctx context.Context, client *n
 // decided from a fresh read of the schedule on every attempt, so an operation
 // admitted before a plan was linked converges once the link exists. A
 // schedule already at the target is left untouched.
-func (h *NMIUpgradeIntentHandler) pushScheduleAmount(ctx context.Context, client *nmi.NMIClient, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, send bool) error {
+func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, client *nmi.NMIClient, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, send bool) error {
 	cents, err := moneyutil.NativeToRailMinorExact(p.Currency, p.RecurringAmount)
 	if err != nil {
 		return err
@@ -443,7 +450,7 @@ func nmiScheduleBoundaryMatches(raw string, accepted time.Time) bool {
 // targetPlan is the named plan a named-plan schedule switches to: the plan
 // frozen at admission, else (an operation admitted before the price was
 // linked) the target price's current link, verified at NMI.
-func (h *NMIUpgradeIntentHandler) targetPlan(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
+func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
 	price, err := h.Purchases.PriceService.GetByID(ctx, p.PriceID)
 	if err != nil {
 		return "", fmt.Errorf("load target price: %w", err)
@@ -466,7 +473,7 @@ func (h *NMIUpgradeIntentHandler) targetPlan(ctx context.Context, client *nmi.NM
 // absentProration keeps a submitted charge unresolved without a definitive
 // provider outcome. Empty Query history cannot establish non-execution, even
 // after the settle delay; a positively observed refused sale can settle it.
-func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, client *nmi.NMIClient, step *nmiUpgradeStep, save func(string, any) error, evidence func() map[string]any) intents.Outcome {
+func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, client *nmi.NMIClient, step *nmiUpgradeStep, save func(string, any) error, evidence func() map[string]any) intents.Outcome {
 	if h.Purchases.now().Before(step.SubmittedAt.Add(intents.LostSubmissionSettle)) {
 		return intents.Ambiguous("tier change proration receipt is not yet visible")
 	}
@@ -504,14 +511,14 @@ func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.Bi
 	return h.terminal(ctx, in, intents.TerminalWithEvidence(step.Refusal, evidence()))
 }
 
-func (h *NMIUpgradeIntentHandler) clearItem(ctx context.Context, merchantID uuid.UUID, subject, key string) error {
+func (h *NMITierChangeAdapter) clearItem(ctx context.Context, merchantID uuid.UUID, subject, key string) error {
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	_, err := incidents.ClearSubject(wctx, h.Purchases.SubscriptionRepo.Database().Gen(wctx), merchantID, incidents.OperationUnsettled, subject, key)
 	return err
 }
 
-func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, reason string) error {
+func (h *NMITierChangeAdapter) raiseProrationUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, reason string) error {
 	raw, _ := json.Marshal(map[string]any{"operation_id": in.ID.String(), "subscription_id": billing.SubscriptionID(p.OldSubscriptionID).String(), "order_id": in.ID.String(), "reason": reason})
 	action := fmt.Sprintf("A tier change charge (order %s) cannot be settled from NMI: %s. Nothing further is charged while this stands. Confirm at NMI, then run `openrails intents resolve --intent %s --step proration --receipt <transaction id>` if it was charged. An empty provider lookup cannot establish non-execution.", in.ID, reason, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
@@ -521,7 +528,7 @@ func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, 
 	return err
 }
 
-func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, cause error) error {
+func (h *NMITierChangeAdapter) raiseUpdateStuck(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, cause error) error {
 	raw, _ := json.Marshal(map[string]any{"operation_id": in.ID.String(), "subscription_id": billing.SubscriptionID(p.OldSubscriptionID).String(),
 		"rail_subscription_id": p.OldProviderSubscriptionID, "action": p.Action, "error": cause.Error()})
 	action := "A tier change could not move the NMI schedule to its new amount; NMI still bills the previous amount. If the schedule is on a named NMI plan, link the target price to an NMI plan of the same amount and cycle; the operation keeps retrying and completes once NMI accepts the change."
@@ -534,7 +541,7 @@ func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.B
 
 // Resolve accepts exact provider evidence for a submitted proration that has
 // no receipt; the verifier then converges through the same path.
-func (h *NMIUpgradeIntentHandler) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *NMITierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
 	if h.Purchases == nil || h.Purchases.Lifecycle == nil {
 		return intents.Outcome{}, errors.New("tier change lifecycle unavailable")
 	}
@@ -592,7 +599,7 @@ func (h *NMIUpgradeIntentHandler) Resolve(ctx context.Context, in gen.BillingPro
 // period end: an upgrade switches price, product and access now; its qualified
 // proration is already recorded. A downgrade schedules the price for the renewal NMI
 // already bills at the new amount.
-func (h *NMIUpgradeIntentHandler) finalize(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, outcome intents.Outcome) error {
+func (h *NMITierChangeAdapter) finalize(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, outcome intents.Outcome) error {
 	database := h.Purchases.SubscriptionRepo.Database()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := database.NewWithPgxTx(tx)
@@ -635,7 +642,7 @@ func (h *NMIUpgradeIntentHandler) finalize(ctx context.Context, in gen.BillingPr
 
 // recordPaidProration commits only provider-confirmed money. It grants no new
 // tier access and does not depend on the schedule write succeeding first.
-func (h *NMIUpgradeIntentHandler) recordPaidProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, receipt intents.CollectedReceipt) error {
+func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, receipt intents.CollectedReceipt) error {
 	if err := receipt.Validate(in); err != nil {
 		return err
 	}
@@ -745,13 +752,13 @@ func (r upgradeReceiptResolver) ResolveNMIClient(context.Context, uuid.UUID, *uu
 	return r.client, r.client != nil, nil
 }
 
-func (h *NMIUpgradeIntentHandler) terminal(ctx context.Context, in gen.BillingProviderIntent, outcome intents.Outcome) intents.Outcome {
+func (h *NMITierChangeAdapter) terminal(ctx context.Context, in gen.BillingProviderIntent, outcome intents.Outcome) intents.Outcome {
 	return commitTierRefusal(ctx, h.Purchases.SubscriptionRepo.Database(), in, outcome, h.Purchases.now())
 }
 
 // recordProration records a refused proration charge; an approved one is
 // recorded separately from its qualified receipt before the tier changes.
-func (h *NMIUpgradeIntentHandler) recordProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, a paymentattempts.Attempt) error {
+func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, a paymentattempts.Attempt) error {
 	customer, err := customerIDFromUser(p.UserID)
 	if err != nil {
 		return err

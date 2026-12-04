@@ -543,6 +543,7 @@ func (s *MoneyService) recordPositions(ctx context.Context, q *gen.Queries, a *u
 	if len(arg.PeriodStartsAts) == 0 {
 		return nil
 	}
+	s.viewPendingPosted(q, a.merchant, a.customer, a.currency)
 	return q.SetUsagePositions(ctx, arg)
 }
 

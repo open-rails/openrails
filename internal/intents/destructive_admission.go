@@ -18,8 +18,7 @@ import (
 // Customer and autonomous work continue through their existing policies.
 func staffDestructiveIntent(kind string) bool {
 	switch kind {
-	case TypeNMIDeleteSubscription, TypeCCBillCancelSubscription, TypeStripeCancelSubscription,
-		TypeNMIPaymentMethodDelete, TypeHyperSwitchMethodDelete, TypePlatformMethodDelete, TypeNMIRefund, TypeStripeRefund, TypeCCBillRefund:
+	case TypeProviderCancel, TypeMethodDelete, TypeRefund:
 		return true
 	}
 	return false
@@ -116,7 +115,7 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 	return destructive.BindAction(ctx, action), nil
 }
 func cancelIntent(kind string) bool {
-	return kind == TypeNMIDeleteSubscription || kind == TypeCCBillCancelSubscription || kind == TypeStripeCancelSubscription
+	return kind == TypeProviderCancel
 }
 func parkedBeforeEffect(reason string) Outcome { return beforeEffect(Parked(reason)) }
 

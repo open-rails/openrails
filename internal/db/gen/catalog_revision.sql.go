@@ -157,7 +157,7 @@ SELECT EXISTS (
                    WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
         OR EXISTS (SELECT 1 FROM billing.provider_intents i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
-                     AND i.intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership')
+                     AND ((i.intent_type = 'tier_change' AND i.rail <> 'solana') OR i.intent_type = 'initial_membership')
                      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))
 )::boolean AS blocked
 `

@@ -9,7 +9,6 @@ import (
 	stripecust "github.com/open-rails/openrails/internal/custodians/stripe"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
@@ -23,14 +22,12 @@ import (
 // clients it reads are set.
 func (r *Runtime) WireRails() {
 	merchantsFn := func() *merchants.Service { return r.Merchants }
-	dispatcherFn := func() *webhooks.WebhookDispatcher { return r.WebhookDispatcher }
 
 	r.Rails = rails.NewRegistry(
 		nmirail.New(nmirail.Deps{
 			DB:           r.DB,
 			MerchantsFn:  merchantsFn,
 			NMIClientsFn: func() *railresolve.NMIFactory { return r.NMIClients },
-			DispatcherFn: dispatcherFn,
 			Log:          r.Log,
 		}),
 		ccbillrail.New(ccbillrail.Deps{
@@ -38,13 +35,11 @@ func (r *Runtime) WireRails() {
 			DataLinkURL:    r.ProviderEndpoints.CCBillDataLinkURL,
 			DataLinkPacing: r.DataLinkPacing(),
 			WebhookSources: r.ProviderEndpoints.CCBillWebhookSources,
-			DispatcherFn:   dispatcherFn,
 			Log:            r.Log,
 		}),
 		striperail.New(striperail.Deps{
 			MerchantsFn:     merchantsFn,
 			StripeClientsFn: func() *stripeapi.Factory { return r.StripeClients },
-			DispatcherFn:    dispatcherFn,
 			Log:             r.Log,
 		}),
 		solanarail.New(solanarail.Deps{
@@ -60,9 +55,8 @@ func (r *Runtime) WireRails() {
 		nmicust.New(),
 		stripecust.New(),
 		btcust.New(btcust.Deps{
-			Verifiers:    r.BasisTheoryWebhooks,
-			DispatcherFn: dispatcherFn,
-			Log:          r.Log,
+			Verifiers: r.BasisTheoryWebhooks,
+			Log:       r.Log,
 		}),
 		hscust.New(),
 		platformcust.New(),

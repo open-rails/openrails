@@ -137,7 +137,7 @@ func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 		if err != nil {
 			return fmt.Errorf("load subscription %s: %w", id, err)
 		}
-		if kind, ok := intents.ProviderCancelType(sub); !ok || kind != intents.TypeNMIDeleteSubscription || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+		if _, ok := intents.ProviderCancelType(sub); !ok || sub.Rail != models.RailNMI || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
 			continue
 		}
 		queued, err := intents.NMIDeleteQueued(ctx, d, sub)

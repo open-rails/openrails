@@ -182,7 +182,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 	var held billing.IncidentID
 	eventually(t, func() bool {
 		wakeOperations(t, fleet)
-		held = heldOn(t, c.a.world, "nmi_delete_subscription", 2)
+		held = heldOn(t, c.a.world, "provider_cancel", 2)
 		return !held.IsZero()
 	}, 20*time.Second, 50*time.Millisecond, "each delete waits on the PSP's credentials")
 	settleOperations(t, fleet)
@@ -225,12 +225,12 @@ func TestBlocks(t *testing.T) {
 
 		// Nothing polls them: hours on, the overdue scan and their wakes leave
 		// them as they are.
-		before := opsOf(t, c.a.world, "nmi_delete_subscription")
+		before := opsOf(t, c.a.world, "provider_cancel")
 		c.a.clock.Advance(2 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
-		same(t, before, opsOf(t, c.a.world, "nmi_delete_subscription"), "no attempt and no wake")
+		same(t, before, opsOf(t, c.a.world, "provider_cancel"), "no attempt and no wake")
 		require.Equal(t, calls, len(c.p.core.Calls()), "still nothing reaches NMI")
 
 		// One incident holds them, and counts what waits on it.
@@ -241,8 +241,8 @@ func TestBlocks(t *testing.T) {
 		require.NotNil(t, f.Hold)
 		require.Equal(t, "psp", *f.Hold)
 		require.Equal(t, json.Number("2"), f.Evidence["operations"])
-		require.Equal(t, map[string]any{"nmi_delete_subscription": json.Number("2")}, f.Evidence["by_type"])
-		require.Equal(t, held, heldOn(t, c.a.world, "nmi_delete_subscription", 2), "each waiting operation names its holding incident")
+		require.Equal(t, map[string]any{"provider_cancel": json.Number("2")}, f.Evidence["by_type"])
+		require.Equal(t, held, heldOn(t, c.a.world, "provider_cancel", 2), "each waiting operation names its holding incident")
 	})
 
 	t.Run("OR-J62-S02/adding-the-credentials-resolves-its-incident-and-runs-what-waited-at-once-in-order", func(t *testing.T) {
@@ -260,7 +260,7 @@ func TestBlocks(t *testing.T) {
 		}
 		require.Equal(t, schedules, deleted, "once each, in the order they were queued")
 		eventually(t, func() bool {
-			for _, op := range opsOf(t, c.a.world, "nmi_delete_subscription") {
+			for _, op := range opsOf(t, c.a.world, "provider_cancel") {
 				if op.Status != "succeeded" || op.BlockedBy != nil {
 					return false
 				}
@@ -297,7 +297,7 @@ func TestBlocks(t *testing.T) {
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		eventually(t, func() bool {
 			wakeOperations(t, fleet)
-			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID
+			return heldOn(t, a.world, "provider_cancel", 1) == trip.ID
 		}, 20*time.Second, 50*time.Millisecond, "the trip holds the delete")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
@@ -327,7 +327,7 @@ func TestBlocks(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		eventually(t, func() bool {
 			wakeOperations(t, fleet)
-			return allHeld(t, a.world, a.alpha, "nmi_delete_subscription", 1, incidents.HoldControls, incidents.ControlDisarmed)
+			return allHeld(t, a.world, a.alpha, "provider_cancel", 1, incidents.HoldControls, incidents.ControlDisarmed)
 		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
@@ -361,16 +361,16 @@ func TestBlocks(t *testing.T) {
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
-		require.True(t, allHeld(t, a.world, a.alpha, "nmi_vault_delete", 1, incidents.HoldControls, incidents.ControlReadonly), "the removal waits on the readonly writes")
+		require.True(t, allHeld(t, a.world, a.alpha, "method_delete", 1, incidents.HoldControls, incidents.ControlReadonly), "the removal waits on the readonly writes")
 		require.Len(t, journal.core.Vaults(), 1, "nothing reaches NMI")
 		f := openIncidentAbout(t, a.alpha, incidents.HoldControls, incidents.ControlReadonly)
-		require.Equal(t, map[string]any{"nmi_vault_delete": float64(1)}, f.Evidence["by_type"])
+		require.Equal(t, map[string]any{"method_delete": float64(1)}, f.Evidence["by_type"])
 
 		// Raising the writes runs it, with no new request.
 		operator(t, a.world, "writes", "full", "alpha", "review done")
 		eventually(t, func() bool { return len(journal.core.Vaults()) == 0 }, 20*time.Second, 50*time.Millisecond, "the release removes the card at NMI")
 		eventually(t, func() bool {
-			ops := opsOf(t, a.world, "nmi_vault_delete")
+			ops := opsOf(t, a.world, "method_delete")
 			return len(ops) == 1 && ops[0].Status == "succeeded"
 		}, 20*time.Second, 50*time.Millisecond, "the removal is recorded done")
 		require.True(t, incidentClosed(t, a.alpha, f.ID))
@@ -384,7 +384,7 @@ func TestBlocks(t *testing.T) {
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		eventually(t, func() bool {
 			wakeOperations(t, fleet)
-			return allHeld(t, a.world, a.alpha, "nmi_delete_subscription", 2, incidents.HoldControls, incidents.ControlReadonly)
+			return allHeld(t, a.world, a.alpha, "provider_cancel", 2, incidents.HoldControls, incidents.ControlReadonly)
 		}, 20*time.Second, 50*time.Millisecond, "readonly writes hold the customers' deletes")
 		settleOperations(t, fleet)
 		schedulesLive(t, p, schedules)
@@ -427,7 +427,7 @@ func TestBlocks(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		eventually(t, func() bool {
 			wakeOperations(t, fleet)
-			return allHeld(t, a.world, a.alpha, "nmi_delete_subscription", 1, incidents.HoldControls, incidents.ControlDisarmed)
+			return allHeld(t, a.world, a.alpha, "provider_cancel", 1, incidents.HoldControls, incidents.ControlDisarmed)
 		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")
 		settleOperations(t, fleet)
 		f := openIncidentAbout(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed)
@@ -435,7 +435,7 @@ func TestBlocks(t *testing.T) {
 		// The host cancels the waiting delete in process (a person-only
 		// action), the merchant still disarmed: nothing waits on the hold,
 		// and the recheck closes its incident.
-		op := opsOf(t, a.world, "nmi_delete_subscription")[0]
+		op := opsOf(t, a.world, "provider_cancel")[0]
 		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
@@ -509,7 +509,7 @@ func TestBlocks(t *testing.T) {
 		status, raw = c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), c.a.aliceToken, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		require.Len(t, c.p.core.Vaults(), vaults-1, "the spare PSP's removal reaches NMI")
-		removed := opsOf(t, c.a.world, "nmi_vault_delete")
+		removed := opsOf(t, c.a.world, "method_delete")
 		require.Len(t, removed, 1)
 		require.Equal(t, "succeeded", removed[0].Status)
 		require.Nil(t, removed[0].BlockedBy)
@@ -517,7 +517,7 @@ func TestBlocks(t *testing.T) {
 		// The held PSP's deletes still wait on its incident, untried.
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
-		require.Equal(t, held, heldOn(t, c.a.world, "nmi_delete_subscription", 2))
+		require.Equal(t, held, heldOn(t, c.a.world, "provider_cancel", 2))
 		schedulesLive(t, c.p, schedules)
 		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil), "nothing of the held PSP reaches NMI")
 	})

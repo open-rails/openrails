@@ -89,7 +89,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   (`stripeapi.SetIdempotencyKey`). A lost renewal may replay it after
   `LostSubmissionSettle` (5 minutes), at most `MaxLostSubmissionResends` (2)
   times, inside Stripe's 24-hour key retention less margins.
-- **CCBill** writes are DataLink cancels (`ccbill_cancel_subscription`), status read first, and refunds of a subscription's one charge (`ccbill_refund`), status read before and after and never resent; CCBill's Refund notice books the refund.
+- **CCBill** writes are DataLink cancels (`provider_cancel` with `rail = 'ccbill'`), status read first, and refunds of a subscription's one charge (`refund` with `rail = 'ccbill'`), status read before and after and never resent; CCBill's Refund notice books the refund.
 - **Solana** pulls (`solana_pull`) record the signature and its blockhash's last
   valid height before sending, and are re-signed only once the chain proves the
   pull never landed: the finalized block height is past that last valid height
@@ -107,7 +107,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
 - **Solana RPC.** A PSP's `rpc_url` is tried before the network's public endpoint. Each chain is built once per process and shared (`RPCClientFor`), so every read reuses its connections and sees its cooldowns. A not-found answer, such as a transaction the node has not finalized, is the node answering: it cools nothing, and the next endpoint is asked. Any other failed read cools its endpoint for 30 seconds (a 429 for two minutes) and goes to the next.
 
 Money-moving types include `nmi_sale`, `subscription_collection`,
-`manual_rebill`, `invoice_collection`, `stripe_tier_change`, `nmi_refund` and
+`manual_rebill`, `invoice_collection`, `tier_change`, `refund` and
 `solana_pull`. Provider-run renewals are invoices with `collection_owner`
 `nmi_schedule` or `provider`, matched to the subscription's terms and
 keyed by the provider bill they record (`invoices.source_kind`,

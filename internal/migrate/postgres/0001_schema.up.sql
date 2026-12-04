@@ -2291,6 +2291,14 @@ CREATE TABLE billing.provider_intents (
     rail_state jsonb,
     bound_at timestamptz,
     claim_token integer NOT NULL DEFAULT 0,
+    irreversible boolean NOT NULL GENERATED ALWAYS AS (
+        intent_type IN (
+            'method_delete',
+            'nmi_vault_discard',
+            'provider_cancel',
+            'refund'
+        )
+    ) STORED,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT provider_intents_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
@@ -2351,17 +2359,18 @@ COMMENT ON COLUMN billing.provider_intents.transaction_id IS 'The provider trans
 COMMENT ON COLUMN billing.provider_intents.rail_state IS 'A payment page or wallet collection''s state: its return URL, the page and its URL, a FlexForm''s terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference''s history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.';
 COMMENT ON COLUMN billing.provider_intents.bound_at IS 'When it became its invoice''s or checkout session''s collection, on the application''s clock: a payment in progress holds what it buys for a while from it.';
 COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The holding incident the operation waits on (a merchant control, a breaker trip, a PSP''s credentials...), the merchant''s or the deployment''s: it has no next attempt of its own until the incident closes and wakes it.';
+COMMENT ON COLUMN billing.provider_intents.irreversible IS 'Whether the operation is an irreversible provider write counted by the destructive-action breaker (intents.IsIrreversibleIntentType).';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
     WHERE origin IN ('user', 'admin');
 -- Exact handle lookup serves both pending exclusion and permanent erasure history.
 CREATE INDEX provider_intents_custodian_method_delete_idx ON billing.provider_intents (merchant_id, custodian_id, ((payload -> 'instrument'::text) ->> 'rail_method_ref'::text))
-    WHERE intent_type = 'hyperswitch_method_delete';
+    WHERE intent_type = 'method_delete' AND custodian_id IS NOT NULL;
 CREATE INDEX provider_intents_destructive_action_idx ON billing.provider_intents (merchant_id, destructive_action_id)
     WHERE destructive_action_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_intents_idempotency_key_key ON billing.provider_intents (merchant_id, idempotency_key);
 CREATE INDEX provider_intents_native_vault_delete_idx ON billing.provider_intents (merchant_id, psp_id, (payload ->> 'rail_customer_ref'::text))
-    WHERE intent_type = 'nmi_vault_delete';
+    WHERE intent_type = 'method_delete' AND psp_id IS NOT NULL;
 CREATE INDEX provider_intents_next_attempt_at_idx ON billing.provider_intents (next_attempt_at)
     WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify');
 CREATE UNIQUE INDEX provider_intents_obligation_unreleased_key ON billing.provider_intents (merchant_id, subscription_id, (payload ->> 'order_reference'::text))
@@ -2409,13 +2418,13 @@ CREATE UNIQUE INDEX provider_intents_solana_transaction_id_key ON billing.provid
     WHERE rail = 'solana' AND transaction_id IS NOT NULL;
 CREATE INDEX provider_intents_origin_created_at_intent_type_idx ON billing.provider_intents (merchant_id, origin, created_at, intent_type);
 -- The destructive-action breaker counts irreversible provider writes no
--- admitted command owns (intents.IrreversibleIntentTypes).
+-- admitted command owns (intents.IsIrreversibleIntentType).
 CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (updated_at, merchant_id)
-    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'ccbill_refund', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
+    WHERE destructive_action_id IS NULL AND irreversible;
 -- A CCBill refund by the subscription it refunds, as CCBill's Refund notice
 -- names it.
 CREATE INDEX provider_intents_ccbill_refund_target_idx ON billing.provider_intents (merchant_id, (ltrim(payload ->> 'provider_target', '0')))
-    WHERE intent_type = 'ccbill_refund';
+    WHERE intent_type = 'refund' AND rail = 'ccbill';
 CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
     WHERE admitted_at IS NOT NULL;
 -- A holding incident's release reads only what it holds, in creation order.
@@ -2435,12 +2444,12 @@ ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_operation
 CREATE UNIQUE INDEX provider_intents_subscription_id_open_manual_rebill_key ON billing.provider_intents (merchant_id, subscription_id)
     WHERE intent_type = 'manual_rebill' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_key ON billing.provider_intents (merchant_id, subscription_id)
-    WHERE intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'solana_tier_change', 'initial_membership') AND subscription_id IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
+    WHERE intent_type IN ('tier_change', 'initial_membership') AND subscription_id IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 -- What retention deletes: finished intents that only carried an instruction to
 -- a provider. Intents that moved or refused money, enrolled a membership or
 -- erased a card are the record of that and are not in this index.
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
-    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater');
+    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater');
 CREATE INDEX provider_intents_merchant_updated_at_idx ON billing.provider_intents (merchant_id, updated_at DESC);
 CREATE INDEX provider_intents_live_stuck_idx ON billing.provider_intents (merchant_id, (CASE WHEN status = 'pending' AND last_failure_reason IS NULL THEN next_attempt_at ELSE created_at END))
     WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify');
