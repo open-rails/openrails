@@ -316,7 +316,7 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 // one refill; a first-use window, or one that never resets, restarts now. The
 // caller holds the customer's lock and has found no refill under sourceID.
 // It answers the balance allowance on def's meter, at its levels' amount;
-// ok is false when the customer holds none on the meter.
+// ok is false when none gives the customer more than 0.
 func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition, id uuid.UUID, sourceID string) (applied Definition, ok bool, err error) {
 	c.Now = c.Now.UTC()
 	stored, err := c.balances(ctx)
@@ -332,7 +332,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	if err != nil {
 		return def, false, err
 	}
-	i := slices.IndexFunc(defs, func(d Definition) bool { return d.Balanced() && d.Meter == def.Meter && g.lines[d.Key] })
+	i := slices.IndexFunc(defs, func(d Definition) bool { return d.Balanced() && d.Meter == def.Meter && g.lines[d.Key] && d.Amount > 0 })
 	if i < 0 {
 		return def, false, nil
 	}
