@@ -5,9 +5,12 @@ package critical_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,5 +47,25 @@ func TestViewPending(t *testing.T) {
 		// What the replica's syncs commit counts at once.
 		settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "two", 3))...)
 		require.Equal(t, first.Remaining-300, balanceView(t, w, observer, customer).Remaining, "a view counts the usage the replica committed")
+	})
+
+	t.Run("OR-J24-S125/a-replica-reads-again-an-account-its-views-left-alone", func(t *testing.T) {
+		w := newWorld(t, withRedis(t))
+		usageMeter(t, w.alpha, 100)
+		clients := replicaClients(t, newReplicaSet(t, w, 2, nil))
+		customer := billing.CustomerID(uuid.New())
+		fund(t, w.alpha, customer, "funded", 10_000)
+		settleUsage(t, clients[0], newStream(), numbered(1, usageInput(customer, "one", 2))...)
+		view := func(client *openrails.Client) billing.ViewLimit {
+			t.Helper()
+			out := syncUsage(t, client, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit)
+		}
+		// The first replica knows the account; usage the other stores, while
+		// no view of the first asks, reaches the first's next view.
+		first := view(clients[0])
+		settleUsage(t, clients[1], newStream(), numbered(1, usageInput(customer, "elsewhere", 3))...)
+		time.Sleep(3 * time.Second)
+		require.Equal(t, first.Remaining-300, view(clients[0]).Remaining, "a replica answers from no read older than a few seconds")
 	})
 }

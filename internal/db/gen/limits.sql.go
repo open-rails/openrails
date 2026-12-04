@@ -393,6 +393,7 @@ JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[])
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
   AND p.entitlements && $3::text[]
+  AND COALESCE(s.started_at, s.current_period_ends_at) IS NOT NULL
 ORDER BY s.customer_id, anchor_at
 `
 

@@ -2,6 +2,7 @@ package money
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,10 +21,19 @@ const (
 	// viewPendingRefresh is how often a replica reads again what it knows
 	// of an account its views use: what other replicas stored and posted.
 	viewPendingRefresh = time.Second
+	// viewPendingFresh is how long a read is answered from: an account the
+	// background did not read again since (idle on the replica, or its read
+	// failed) is read with its next view.
+	viewPendingFresh = 2*viewPendingRefresh + viewPendingRefresh/2
 	// viewPendingIdle forgets an account no view used for this long.
 	viewPendingIdle = 10 * time.Minute
-	// viewPendingBudget bounds one background read.
+	// viewPendingMax bounds the accounts a replica keeps; past it a view
+	// reads an account it does not know without keeping it.
+	viewPendingMax = 100_000
+	// viewPendingBudget bounds one background read; viewPendingReads how
+	// many run at once, each merchant and currency on its own.
 	viewPendingBudget = 30 * time.Second
+	viewPendingReads  = 8
 )
 
 // viewPending is what a replica knows of the pending usage its views answer
@@ -47,6 +57,8 @@ type viewPending struct {
 	versions priceVersions
 	running  bool
 	closed   bool
+	// refreshing are the merchants and currencies being read again.
+	refreshing map[pendingKey]bool
 }
 
 type pendingKey struct {
@@ -69,7 +81,7 @@ type pendingAdd struct {
 
 func newViewPending(root *MoneyService) *viewPending {
 	return &viewPending{root: root, accounts: map[pendingKey]*pendingEntry{}, reading: map[pendingKey]int{},
-		adds: map[pendingKey][]pendingAdd{}, versions: priceVersions{}}
+		adds: map[pendingKey][]pendingAdd{}, versions: priceVersions{}, refreshing: map[pendingKey]bool{}}
 }
 
 // viewPendingUsage is each customer's pending usage in currency as views
@@ -85,7 +97,7 @@ func (s *MoneyService) viewPendingUsage(ctx context.Context, q *gen.Queries, mer
 	vp.mu.Lock()
 	for _, c := range customers {
 		k := pendingKey{merchantID, c, currency}
-		if e := vp.accounts[k]; e != nil {
+		if e := vp.accounts[k]; e != nil && now.Sub(e.readAt) < viewPendingFresh {
 			e.usedAt = now
 			usages[c] = e.usage.clone()
 			continue
@@ -101,6 +113,7 @@ func (s *MoneyService) viewPendingUsage(ctx context.Context, q *gen.Queries, mer
 			for c, u := range read {
 				usages[c] = vp.install(pendingKey{merchantID, c, currency}, u, seq, now, now).clone()
 			}
+			vp.trim()
 		}
 		vp.stopReading(merchantID, currency, cold)
 		vp.mu.Unlock()
@@ -158,6 +171,23 @@ func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readA
 	}
 	vp.accounts[k] = &pendingEntry{usage: u, readAt: readAt, usedAt: usedAt}
 	return u
+}
+
+// trim forgets what is past viewPendingMax, the accounts used longest ago
+// first. Callers hold mu.
+func (vp *viewPending) trim() {
+	over := len(vp.accounts) - viewPendingMax
+	if over <= 0 {
+		return
+	}
+	keys := make([]pendingKey, 0, len(vp.accounts))
+	for k := range vp.accounts {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b pendingKey) int { return vp.accounts[a].usedAt.Compare(vp.accounts[b].usedAt) })
+	for _, k := range keys[:over+viewPendingMax/10] {
+		delete(vp.accounts, k)
+	}
 }
 
 // committed adds a sync's committed events to the accounts the replica
@@ -238,19 +268,21 @@ func (vp *viewPending) start() {
 }
 
 // run reads again, each viewPendingRefresh, the accounts views used since
-// their last read, and forgets those idle; it ends when none is left.
+// their last read, each merchant and currency apart from the others, and
+// forgets those idle; it ends when none is left.
 func (vp *viewPending) run() {
+	slots := make(chan struct{}, viewPendingReads)
 	for {
 		time.Sleep(viewPendingRefresh)
 		due := map[pendingKey][]uuid.UUID{}
 		now := time.Now()
 		vp.mu.Lock()
 		for k, e := range vp.accounts {
+			g := pendingKey{merchant: k.merchant, currency: k.currency}
 			switch {
 			case now.Sub(e.usedAt) > viewPendingIdle:
 				delete(vp.accounts, k)
-			case e.usedAt.After(e.readAt) && now.Sub(e.readAt) >= viewPendingRefresh:
-				g := pendingKey{merchant: k.merchant, currency: k.currency}
+			case e.usedAt.After(e.readAt) && now.Sub(e.readAt) >= viewPendingRefresh && !vp.refreshing[g]:
 				due[g] = append(due[g], k.customer)
 			}
 		}
@@ -259,9 +291,19 @@ func (vp *viewPending) run() {
 			vp.mu.Unlock()
 			return
 		}
+		for g := range due {
+			vp.refreshing[g] = true
+		}
 		vp.mu.Unlock()
 		for g, customers := range due {
-			vp.refresh(g.merchant, g.currency, customers)
+			go func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				vp.refresh(g.merchant, g.currency, customers)
+				vp.mu.Lock()
+				delete(vp.refreshing, g)
+				vp.mu.Unlock()
+			}()
 		}
 	}
 }
