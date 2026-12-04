@@ -25,8 +25,8 @@ import (
 // calendar week on the weekly's meter.
 const limitsCatalog = `schema_version: 1
 meters:
-  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
-  session-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
+  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
+  session-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
 limits:
   five_hour:
     capacity: '1000'

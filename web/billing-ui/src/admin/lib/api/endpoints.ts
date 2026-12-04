@@ -210,7 +210,7 @@ export interface UsageMeterRequest {
   value_property: string
   aggregation: "sum" | "count"
   unit?: string
-  group_by: Record<string, string>
+  dimensions: Record<string, string>
   // The meter's revision this edit read; 0 for a new meter.
   expected_revision?: number
 }

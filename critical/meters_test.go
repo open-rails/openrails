@@ -114,6 +114,9 @@ func TestMeters(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum, value_property: tokens, dimensions: {model: model, tier: $.plan.tier}}`,
 			`{meter: tokens, filter: {tier: [pro]}, pricing: {model: per_unit, per_unit: {matrix: {dimension: model, cells: {gpt-x: {unit_amount: '10'}, gpt-y: {unit_amount: '30'}}}}}}`)
+		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"model": "model", "tier": "$.plan.tier"}, meter.Dimensions)
 		pro := func(model string) map[string]any { return map[string]any{"model": model, "plan": map[string]any{"tier": "pro"}} }
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1,
 			chatEvent(customer, "x", map[string]int64{"tokens": 5}, pro("gpt-x")),

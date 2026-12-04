@@ -523,7 +523,7 @@ func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[strin
 	for _, key := range slices.Sorted(maps.Keys(declarations)) {
 		decl := declarations[key]
 		meter := catalogrules.Meter{Key: key, EventType: decl.EventType.Value, ValueProperty: decl.ValueProperty.Value,
-			Aggregation: decl.Aggregation.Value, Unit: decl.Unit.Value, GroupBy: decl.GroupBy.Value}
+			Aggregation: decl.Aggregation.Value, Unit: decl.Unit.Value, Dimensions: decl.Dimensions.Value}
 		ok, err := s.applyCatalogObject(ctx, receipt, meterObject(key), func(ctx context.Context, s *Service) error {
 			err := s.ensureUsageMeter(ctx, meter, false)
 			if errors.Is(err, ErrMeterInUse) {

@@ -6,15 +6,17 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// Meter measures events of EventType using ValueProperty and GroupBy.
-// PriceID, when present, names the Price that charges for its usage.
+// Meter measures events of EventType: Aggregation over the value at
+// ValueProperty (a count ignores it), by the properties Dimensions name.
+// A property is a key or a JSONPath ($.usage.tokens). PriceID, when
+// present, names the Price that charges for its usage.
 type Meter struct {
 	Key           string              `json:"key"`
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Unit          string              `json:"unit"`
-	GroupBy       map[string]string   `json:"group_by"`
+	Dimensions    map[string]string   `json:"dimensions"`
 	// BillingSupported is whether usage of this aggregation can be billed
 	// (sum and count).
 	BillingSupported bool     `json:"billing_supported"`
@@ -27,14 +29,15 @@ type Meter struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
-// SetMeterParams declares a meter. EventType defaults to the meter's key; a
-// meter with recorded usage keeps its definition.
+// SetMeterParams declares a meter. EventType defaults to the meter's key and
+// ValueProperty to value (a count meter names none); a meter with recorded
+// usage keeps its definition.
 type SetMeterParams struct {
 	EventType     string              `json:"event_type,omitempty"`
 	ValueProperty string              `json:"value_property,omitempty"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Unit          string              `json:"unit,omitempty"`
-	GroupBy       map[string]string   `json:"group_by,omitempty"`
+	Dimensions    map[string]string   `json:"dimensions,omitempty"`
 	// ExpectedRevision refuses the change with revision_mismatch unless the
 	// meter is at this revision; 0 expects no meter.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`

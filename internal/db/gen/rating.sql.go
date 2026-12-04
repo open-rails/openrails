@@ -78,9 +78,9 @@ func (q *Queries) ListCustomerPeriodAnchors(ctx context.Context, arg ListCustome
 const listUsageRatingCards = `-- name: ListUsageRatingCards :many
 
 SELECT cm.key AS meter_key,
-       COALESCE(NULLIF(cm.value_property, ''), cm.key)::text AS value_property,
+       COALESCE(cm.value_property, '')::text AS value_property,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
-       cm.group_by,
+       cm.dimensions,
        price.public_id AS price_id,
        price.id AS price_version,
        price.currency,
@@ -103,7 +103,7 @@ type ListUsageRatingCardsRow struct {
 	MeterKey      string
 	ValueProperty string
 	Aggregation   string
-	GroupBy       []byte
+	Dimensions    []byte
 	PriceID       string
 	PriceVersion  uuid.UUID
 	Currency      *string
@@ -126,7 +126,7 @@ func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingC
 			&i.MeterKey,
 			&i.ValueProperty,
 			&i.Aggregation,
-			&i.GroupBy,
+			&i.Dimensions,
 			&i.PriceID,
 			&i.PriceVersion,
 			&i.Currency,

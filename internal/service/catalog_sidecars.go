@@ -19,7 +19,7 @@ func readCatalogMeters(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	for _, row := range rows {
 		meter := catalogrules.Meter{Key: row.Key, EventType: row.EventType, ValueProperty: row.ValueProperty,
 			Aggregation: catalog.Aggregation(row.Aggregation), Unit: row.Unit}
-		if err := json.Unmarshal(row.GroupBy, &meter.GroupBy); err != nil {
+		if err := json.Unmarshal(row.Dimensions, &meter.Dimensions); err != nil {
 			return nil, err
 		}
 		meters = append(meters, meter)

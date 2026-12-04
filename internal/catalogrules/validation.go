@@ -16,7 +16,8 @@ type Meter struct {
 	ValueProperty string
 	Aggregation   catalog.Aggregation
 	Unit          string
-	GroupBy       map[string]string
+	// Dimensions name the event property each dimension reads.
+	Dimensions map[string]string
 }
 
 var (
@@ -63,25 +64,33 @@ func ValidateMeter(where string, meter *Meter) error {
 	if _, ok := validAggregations[meter.Aggregation]; !ok {
 		return fmt.Errorf("%s: aggregation must be one of sum/count/max/min/unique_count/latest", where)
 	}
-	if meter.Aggregation == catalog.AggregationSum && meter.ValueProperty == "" {
-		return fmt.Errorf("%s: aggregation sum requires value_property", where)
-	}
-	if meter.Aggregation == catalog.AggregationCount && meter.ValueProperty != "" {
+	switch {
+	case meter.Aggregation == catalog.AggregationCount && meter.ValueProperty != "":
 		return fmt.Errorf("%s: aggregation count must not set value_property", where)
+	case meter.Aggregation != catalog.AggregationCount && meter.ValueProperty == "":
+		meter.ValueProperty = DefaultValueProperty
 	}
-	groupBy := make(map[string]string, len(meter.GroupBy))
-	for rawDimension, rawProperty := range meter.GroupBy {
+	if meter.ValueProperty != "" {
+		if err := ValidateProperty(meter.ValueProperty); err != nil {
+			return fmt.Errorf("%s: value_property %w", where, err)
+		}
+	}
+	dimensions := make(map[string]string, len(meter.Dimensions))
+	for rawDimension, rawProperty := range meter.Dimensions {
 		dimension := strings.TrimSpace(rawDimension)
 		property := strings.TrimSpace(rawProperty)
 		if dimension == "" || property == "" {
-			return fmt.Errorf("%s: group_by dimensions and properties must be non-empty", where)
+			return fmt.Errorf("%s: dimension names and properties must be non-empty", where)
 		}
-		if _, exists := groupBy[dimension]; exists {
-			return fmt.Errorf("%s: duplicate group_by dimension %q", where, dimension)
+		if _, exists := dimensions[dimension]; exists {
+			return fmt.Errorf("%s: duplicate dimension %q", where, dimension)
 		}
-		groupBy[dimension] = property
+		if err := ValidateProperty(property); err != nil {
+			return fmt.Errorf("%s: dimension %q: %w", where, dimension, err)
+		}
+		dimensions[dimension] = property
 	}
-	meter.GroupBy = groupBy
+	meter.Dimensions = dimensions
 	return nil
 }
 
@@ -261,23 +270,23 @@ func ValidateFilter(where string, filter *map[string][]string) error {
 	return nil
 }
 
-// ValidateDimensions verifies that filter and matrix dimensions belong to the
-// meter's declared group_by registry.
+// ValidateDimensions verifies that filter and matrix dimensions are among
+// the meter's declared dimensions.
 func ValidateDimensions(
 	where string,
-	groupBy map[string]string,
+	dimensions map[string]string,
 	filter map[string][]string,
 	price *catalog.RatePrice,
 ) error {
 	if price != nil && price.PerUnit != nil && price.PerUnit.Matrix != nil {
 		dimension := price.PerUnit.Matrix.Dimension
-		if _, ok := groupBy[dimension]; !ok {
-			return fmt.Errorf("%s matrix dimension %q is not a group_by key", where, dimension)
+		if _, ok := dimensions[dimension]; !ok {
+			return fmt.Errorf("%s matrix dimension %q is not one of the meter's dimensions", where, dimension)
 		}
 	}
 	for key := range filter {
-		if _, ok := groupBy[key]; !ok {
-			return fmt.Errorf("%s filter key %q is not a group_by key", where, key)
+		if _, ok := dimensions[key]; !ok {
+			return fmt.Errorf("%s filter key %q is not one of the meter's dimensions", where, key)
 		}
 	}
 	return nil

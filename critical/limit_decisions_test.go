@@ -20,8 +20,8 @@ import (
 // meter of its own (on one meter only the larger would apply).
 const tokenPlan = `schema_version: 1
 meters:
-  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
-  week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
+  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
+  week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
 limits:
   five_hour:
     capacity: '1000'
@@ -75,8 +75,8 @@ products:
 // sharedTokenPlan counts only the selected input-token meter.
 const sharedTokenPlan = `schema_version: 1
 meters:
-  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
-  output-tokens: {event_type: chat, value_property: output_tokens, aggregation: sum, group_by: {model: model}}
+  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
+  output-tokens: {event_type: chat, value_property: output_tokens, aggregation: sum, dimensions: {model: model}}
 limits:
   tokens:
     capacity: '100'

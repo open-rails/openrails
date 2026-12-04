@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,17 +34,22 @@ func usageNotPriced(param, format string, args ...any) error {
 // pins it. Version is the price row: its terms are immutable, so posting
 // prices usage with them.
 type ratingCard struct {
-	Version     uuid.UUID           `json:"-"`
-	Currency    catalog.Currency    `json:"currency,omitempty"`
-	PriceID     billing.PriceID     `json:"price_id,omitzero"`
-	MeterKey    string              `json:"meter_key"`
-	EventType   string              `json:"event_type,omitempty"`
-	ValueKey    string              `json:"value_property"`
-	Aggregation catalog.Aggregation `json:"aggregation"`
-	GroupBy     map[string]string   `json:"group_by,omitempty"`
-	Filter      map[string][]string `json:"filter,omitempty"`
-	Included    int64               `json:"included,omitempty"`
-	Price       catalog.RatePrice   `json:"price"`
+	Version       uuid.UUID           `json:"-"`
+	Currency      catalog.Currency    `json:"currency,omitempty"`
+	PriceID       billing.PriceID     `json:"price_id,omitzero"`
+	MeterKey      string              `json:"meter_key"`
+	EventType     string              `json:"event_type,omitempty"`
+	ValueProperty string              `json:"value_property"`
+	Aggregation   catalog.Aggregation `json:"aggregation"`
+	Dimensions    map[string]string   `json:"dimensions,omitempty"`
+	Filter        map[string][]string `json:"filter,omitempty"`
+	Included      int64               `json:"included,omitempty"`
+	Price         catalog.RatePrice   `json:"price"`
+}
+
+// meter is the card's meter, which reads its events.
+func (c ratingCard) meter() catalogrules.Meter {
+	return catalogrules.Meter{Key: c.MeterKey, EventType: c.EventType, ValueProperty: c.ValueProperty, Aggregation: c.Aggregation, Dimensions: c.Dimensions}
 }
 
 // usageQuantity is what one meter takes from one event.
@@ -56,11 +60,11 @@ type usageQuantity struct {
 	stated   *int64
 }
 
-// eventFields are the parts of an event a meter reads.
+// eventFields are the parts of an event a card reads: what its meter reads
+// and the stated amount.
 type eventFields struct {
-	Dimensions map[string]int64
-	Metadata   map[string]any
-	Amount     *int64
+	catalogrules.Event
+	Amount *int64
 }
 
 // usageCards reads the rate cards that price eventType in currency. A card in
@@ -74,9 +78,9 @@ func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, event
 	}
 	cards := make([]ratingCard, 0, len(rows))
 	for _, r := range rows {
-		card := ratingCard{Version: r.PriceVersion, PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: eventType, ValueKey: propertyKey(r.ValueProperty), Aggregation: catalog.Aggregation(r.Aggregation)}
-		if err := json.Unmarshal(r.GroupBy, &card.GroupBy); err != nil {
-			return nil, fmt.Errorf("decode meter %q group_by: %w", r.MeterKey, err)
+		card := ratingCard{Version: r.PriceVersion, PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: eventType, ValueProperty: r.ValueProperty, Aggregation: catalog.Aggregation(r.Aggregation)}
+		if err := json.Unmarshal(r.Dimensions, &card.Dimensions); err != nil {
+			return nil, fmt.Errorf("decode meter %q dimensions: %w", r.MeterKey, err)
 		}
 		var terms catalog.MeteredTerms
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
@@ -106,7 +110,8 @@ func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, event
 func usageQuantities(cards []ratingCard, ev eventFields) ([]usageQuantity, error) {
 	out := make([]usageQuantity, 0, len(cards))
 	for _, card := range cards {
-		if !card.admits(ev) {
+		meter := card.meter()
+		if !meter.Admits(card.Filter, ev.Event) {
 			continue
 		}
 		quantity, err := card.quantity(ev)
@@ -118,10 +123,9 @@ func usageQuantities(cards []ratingCard, ev eventFields) ([]usageQuantity, error
 		}
 		cell := ""
 		if m := card.matrix(); m != nil {
-			property := card.property(m.Dimension)
-			value, param := eventValue(ev, property)
+			value, field := ev.Text(meter.Property(m.Dimension))
 			if _, ok := m.Cells[value]; !ok {
-				return nil, usageNotPriced(param, "meter %q has no price for %s %q", card.MeterKey, m.Dimension, value)
+				return nil, usageNotPriced(field, "meter %q has no price for %s %q", card.MeterKey, m.Dimension, value)
 			}
 			cell = value
 		}
@@ -137,102 +141,14 @@ func (c ratingCard) matrix() *catalog.Matrix {
 	return c.Price.PerUnit.Matrix
 }
 
-// property is the event field a dimension of the meter reads.
-func (c ratingCard) property(dimension string) string {
-	if p := propertyKey(c.GroupBy[dimension]); p != "" {
-		return p
-	}
-	return dimension
-}
-
-func (c ratingCard) admits(ev eventFields) bool {
-	for dimension, allowed := range c.Filter {
-		value, _ := eventValue(ev, c.property(dimension))
-		ok := false
-		for _, a := range allowed {
-			if a == value {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// quantity is 1 for a count meter and the value property for a sum meter,
-// read from the dimensions, then the metadata.
+// quantity is what a count or sum card's meter takes from an event.
 func (c ratingCard) quantity(ev eventFields) (int64, error) {
 	switch c.Aggregation {
-	case catalog.AggregationCount:
-		return 1, nil
-	case catalog.AggregationSum:
+	case catalog.AggregationCount, catalog.AggregationSum:
 	default:
 		return 0, fmt.Errorf("meter %q: aggregation %q cannot be priced", c.MeterKey, c.Aggregation)
 	}
-	key := c.ValueKey
-	if key == "" {
-		key = c.MeterKey
-	}
-	if v, ok := ev.Dimensions[key]; ok {
-		if v < 0 {
-			return 0, apperr.Invalidf("dimensions.%s must not be negative", key).WithParam("dimensions." + key)
-		}
-		return v, nil
-	}
-	raw, ok := ev.Metadata[key]
-	if !ok || raw == nil {
-		return 0, nil
-	}
-	v, ok := integerOf(raw)
-	if !ok || v < 0 {
-		return 0, apperr.Invalidf("metadata.%s must be a nonnegative integer", key).WithParam("metadata." + key)
-	}
-	return v, nil
-}
-
-func integerOf(raw any) (int64, bool) {
-	switch v := raw.(type) {
-	case json.Number:
-		n, err := v.Int64()
-		return n, err == nil
-	case string:
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		return n, err == nil
-	}
-	// A decoded JSON number: its text, as the request spelled it.
-	text, err := json.Marshal(raw)
-	if err != nil {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(string(text), 10, 64)
-	return n, err == nil
-}
-
-// eventValue is the text of an event field, from the metadata, then the
-// dimensions, and the request parameter it came from.
-func eventValue(ev eventFields, property string) (string, string) {
-	if raw, ok := ev.Metadata[property]; ok && raw != nil {
-		var s string
-		switch v := raw.(type) {
-		case string:
-			s = v
-		case json.Number:
-			s = v.String()
-		default:
-			b, _ := json.Marshal(v)
-			s = string(b)
-		}
-		if s != "" {
-			return s, "metadata." + property
-		}
-	}
-	if v, ok := ev.Dimensions[property]; ok {
-		return strconv.FormatInt(v, 10), "dimensions." + property
-	}
-	return "", "metadata." + property
+	return c.meter().Quantity(ev.Event, maxQuantity)
 }
 
 // periodPrice is R(quantity): what a card charges one cell for a whole
@@ -329,12 +245,4 @@ func (s *MoneyService) usagePeriodStart(ctx context.Context, q *gen.Queries, mer
 		}
 	}
 	return CurrentBillingPeriodStart(occurred, anchor, boundary)
-}
-
-func propertyKey(property string) string {
-	property = strings.TrimSpace(property)
-	property = strings.TrimPrefix(property, "$.")
-	property = strings.TrimPrefix(property, "dimensions.")
-	property = strings.TrimPrefix(property, "metadata.")
-	return property
 }
