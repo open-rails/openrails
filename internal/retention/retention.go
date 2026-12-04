@@ -42,18 +42,13 @@ const (
 	// SignalCounts keeps a counted signal's hourly count 90 days: a rule's
 	// baseline reaches back 28.
 	SignalCounts = 90 * Day
-	// LimitWindows keeps a first-use window's start a day past its end:
-	// nothing reads a window once it is over (late usage counts toward no
-	// window that ended), and the day covers clock skew between OpenRails and
-	// the event store and the syncs in flight at the end. Its counter (the
-	// event store's limit_usage) expires as long after the end.
-	LimitWindows = Day
+	// AllowanceLog keeps an exact change to an allowance balance 90 days: a
+	// consume's retry with its Idempotency-Key replays it, and its reversal
+	// finds it, that long.
+	AllowanceLog = 90 * Day
 	// UsageStreams keeps a usage stream 61 days past its last sync, so its late
 	// reports and replays still resolve.
 	UsageStreams = 61 * Day
-	// LimitResets keeps a staff reset's window start 61 days: a retry with its
-	// source_id replays it.
-	LimitResets = 61 * Day
 	// UsageReadWindow is how long after its start a pricing period's usage
 	// is read: past its longest length, the ingest window and a margin for
 	// deliveries and postings that run late, no usage reaches it.

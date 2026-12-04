@@ -631,15 +631,3 @@ WHERE merchant_id = %[1]s AND event_type IN (%[2]s) AND outcome != 'refused' GRO
 	return out, err
 }
 
-// LimitUsed reports whether usage of the merchant has counted toward a limit.
-func (s *Store) LimitUsed(ctx context.Context, key string) (bool, error) {
-	mid, err := s.merchant(ctx)
-	if err != nil {
-		return false, err
-	}
-	var used bool
-	err = s.query(ctx, "read limit usage", "SELECT count() > 0 FROM (SELECT 1 FROM {database}.limit_usage WHERE ingest_window = 0 AND merchant_id = "+mid+
-		" AND limit_key = "+stringLiteral(key)+" LIMIT 1 UNION ALL SELECT 1 FROM {database}.usage_events WHERE merchant_id = "+mid+
-		" AND has(`limits.key`, "+stringLiteral(key)+") AND outcome != 'refused' LIMIT 1)", func(rows interface{ Scan(...any) error }) error { return rows.Scan(&used) })
-	return used, err
-}

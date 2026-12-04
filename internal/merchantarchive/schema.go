@@ -475,18 +475,11 @@ func computeSchemaDigest(tables []tablePlan) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// exportWhere selects the merchant's rows of table as of now, in SQL literals:
-// COPY takes no bind parameters.
-func exportWhere(table string, id billing.MerchantID, now time.Time) string {
+// exportWhere selects the merchant's rows of table, in SQL literals: COPY
+// takes no bind parameters.
+func exportWhere(table string, id billing.MerchantID, _ time.Time) string {
 	midLit := "'" + id.UUID().String() + "'::uuid"
-	nowLit := "'" + now.UTC().Format(time.RFC3339Nano) + "'::timestamptz"
 	switch table {
-	// Open first-use windows, and staff resets within their replay horizon.
-	case "limit_windows":
-		return "t.merchant_id = " + midLit + " AND (t.window_ends_at > " + nowLit + " OR t.source_id IS NOT NULL)"
-	// Consumptions that still count, or replay.
-	case "consumptions":
-		return "t.merchant_id = " + midLit + " AND (t.window_ends_at IS NULL OR t.window_ends_at > " + nowLit + ")"
 	// A draft is the customer's cart, not billing history: priced live, it
 	// holds no money and the customer fills it again at the destination.
 	case "checkout_sessions":

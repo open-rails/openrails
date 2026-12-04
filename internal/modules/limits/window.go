@@ -1,7 +1,3 @@
-// Package limits is the usage-limit model: declared limits, the capacity
-// products give a customer, and its windows, which the server clock and
-// the customer's subscription place. Only a start they cannot place is
-// stored: a session or first-use window's, and a staff reset's.
 package limits
 
 import (
@@ -30,13 +26,6 @@ type Window struct {
 	Open     bool
 }
 
-// Stored is a stored window start: a first-use window's, or a staff
-// reset's.
-type Stored struct {
-	StartsAt time.Time
-	EndsAt   time.Time
-}
-
 // FirstUse reports a limit whose window the first use opens: a session, or
 // fixed tiles from the first use.
 func FirstUse(reset catalog.LimitReset) bool {
@@ -50,11 +39,10 @@ type Anchors struct {
 	Period       func(at time.Time) (start, end time.Time, err error)
 }
 
-// Locate is the window now falls in. latest is the limit's newest stored
-// start, nil when it has none: a first-use window tiles from it and a
-// session is open until it ends. A rolling limit's window is the bucket now
-// falls in.
-func Locate(reset catalog.LimitReset, latest *Stored, anchors Anchors, now time.Time) (Window, error) {
+// Locate is the window the clock and anchors place now in; a session or
+// first-use window, which its first use opens, is not Open. A rolling
+// limit's window is the bucket now falls in.
+func Locate(reset catalog.LimitReset, anchors Anchors, now time.Time) (Window, error) {
 	now = now.UTC()
 	width := time.Duration(reset.WindowSeconds) * time.Second
 	switch reset.Kind {
@@ -67,22 +55,15 @@ func Locate(reset catalog.LimitReset, latest *Stored, anchors Anchors, now time.
 	case catalog.ResetLifetime, catalog.ResetRate:
 		return Window{StartsAt: Epoch, Open: true}, nil
 	case catalog.ResetFixed:
-		var anchor time.Time
+		anchor := Epoch
 		switch {
-		case reset.Anchor == catalog.AnchorFirstUse && latest == nil:
-			return Window{}, nil
 		case reset.Anchor == catalog.AnchorFirstUse:
-			anchor = latest.StartsAt
+			return Window{}, nil
 		case anchors.Subscription != nil:
 			anchor = *anchors.Subscription
-		default:
-			anchor = Epoch
 		}
 		return span(tile(anchor, now, width), width), nil
 	case catalog.ResetSession:
-		if latest != nil && !now.Before(latest.StartsAt) && now.Before(latest.EndsAt) {
-			return Window{StartsAt: latest.StartsAt, EndsAt: ptr(latest.EndsAt), Open: true}, nil
-		}
 		return Window{}, nil
 	case catalog.ResetRolling:
 		bucket := BucketWidth(reset.WindowSeconds)
@@ -98,13 +79,6 @@ func Locate(reset catalog.LimitReset, latest *Stored, anchors Anchors, now time.
 		return Window{StartsAt: start.UTC(), EndsAt: ptr(end.UTC()), Open: true}, nil
 	}
 	return Window{}, fmt.Errorf("limit window: unknown reset %q", reset.Kind)
-}
-
-// Opening is the window a use at now opens when Locate found none open: a
-// session or first-use window starting at that second.
-func Opening(reset catalog.LimitReset, now time.Time) Window {
-	start := now.UTC().Truncate(time.Second)
-	return span(start, time.Duration(reset.WindowSeconds)*time.Second)
 }
 
 // BucketWidth is a rolling window's bucket: a RollingBuckets-th of it, at
