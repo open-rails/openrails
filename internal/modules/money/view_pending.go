@@ -1,0 +1,329 @@
+package money
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
+)
+
+// Views' pending usage timing. None is a setting.
+const (
+	// viewPendingRefresh is how often a replica reads again what it knows
+	// of an account its views use: what other replicas stored and posted.
+	viewPendingRefresh = time.Second
+	// viewPendingIdle forgets an account no view used for this long.
+	viewPendingIdle = 10 * time.Minute
+	// viewPendingBudget bounds one background read.
+	viewPendingBudget = 30 * time.Second
+)
+
+// viewPending is what a replica knows of the pending usage its views answer
+// with: each account's event store totals and posted positions, read once,
+// with the usage the replica's own syncs commit added as they commit. A
+// sync's views read the event store only for an account the replica does
+// not know; the rest are read again in the background, one read per
+// merchant and currency at most once a viewPendingRefresh, so another
+// replica's usage counts within about a second. A posting the replica
+// commits forgets its account.
+type viewPending struct {
+	root *MoneyService
+
+	mu       sync.Mutex
+	accounts map[pendingKey]*pendingEntry
+	// reading are the accounts a read is in flight for, and the add each
+	// started after; adds are what committed meanwhile.
+	reading  map[pendingKey]uint64
+	adds     map[pendingKey][]pendingAdd
+	seq      uint64
+	versions priceVersions
+	running  bool
+}
+
+type pendingKey struct {
+	merchant, customer uuid.UUID
+	currency           string
+}
+
+type pendingEntry struct {
+	usage          *customerUsage
+	readAt, usedAt time.Time
+}
+
+// pendingAdd is a committed event's line, numbered in commit order.
+type pendingAdd struct {
+	seq              uint64
+	period           time.Time
+	key              lineKey
+	quantity, stated int64
+}
+
+func newViewPending(root *MoneyService) *viewPending {
+	return &viewPending{root: root, accounts: map[pendingKey]*pendingEntry{}, reading: map[pendingKey]uint64{},
+		adds: map[pendingKey][]pendingAdd{}, versions: priceVersions{}}
+}
+
+// viewPendingUsage is each customer's pending usage in currency as views
+// answer it, the customers being accounts queued for posting.
+func (s *MoneyService) viewPendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
+	vp := s.views
+	if vp == nil || len(customers) == 0 {
+		return s.pendingUsage(ctx, q, merchantID, currency, customers)
+	}
+	now := time.Now()
+	usages := make(map[uuid.UUID]*customerUsage, len(customers))
+	var cold []uuid.UUID
+	vp.mu.Lock()
+	for _, c := range customers {
+		k := pendingKey{merchantID, c, currency}
+		if e := vp.accounts[k]; e != nil {
+			e.usedAt = now
+			usages[c] = e.usage.clone()
+			continue
+		}
+		cold = append(cold, c)
+	}
+	seq := vp.startReading(merchantID, currency, cold)
+	vp.mu.Unlock()
+	if len(cold) > 0 {
+		read, err := s.readUsage(ctx, q, merchantID, currency, cold, s.now())
+		vp.mu.Lock()
+		if err == nil {
+			for c, u := range read {
+				usages[c] = vp.install(pendingKey{merchantID, c, currency}, u, seq, now, now).clone()
+			}
+		}
+		vp.stopReading(merchantID, currency, cold, seq)
+		vp.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	vp.start()
+	versions, err := vp.load(ctx, q, merchantID, usages)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]int64, len(usages))
+	for c, u := range usages {
+		if out[c], err = u.pending(versions); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// startReading marks a read of customers' accounts in flight: the adds
+// after it apply to what it reads.
+func (vp *viewPending) startReading(merchantID uuid.UUID, currency string, customers []uuid.UUID) uint64 {
+	for _, c := range customers {
+		k := pendingKey{merchantID, c, currency}
+		if _, ok := vp.reading[k]; !ok {
+			vp.reading[k] = vp.seq
+		}
+	}
+	return vp.seq
+}
+
+func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, customers []uuid.UUID, seq uint64) {
+	for _, c := range customers {
+		k := pendingKey{merchantID, c, currency}
+		if vp.reading[k] == seq {
+			delete(vp.reading, k)
+			delete(vp.adds, k)
+		}
+	}
+}
+
+// install keeps what a read started after add seq found, with the adds
+// committed since: an add the read already saw counts twice until the
+// next read, which never leaves a view more to spend.
+func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time) *customerUsage {
+	if prior := vp.accounts[k]; prior != nil && prior.readAt.After(readAt) {
+		return prior.usage
+	}
+	for _, a := range vp.adds[k] {
+		if a.seq > seq {
+			u.total.add(a.period, a.key, a.quantity, a.stated)
+		}
+	}
+	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
+		usedAt = prev.usedAt
+	}
+	vp.accounts[k] = &pendingEntry{usage: u, readAt: readAt, usedAt: usedAt}
+	return u
+}
+
+// committed adds a sync's committed events to the accounts the replica
+// knows or reads.
+func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.UsageEvent) {
+	vp.mu.Lock()
+	defer vp.mu.Unlock()
+	for _, e := range events {
+		if e == nil || e.Outcome == eventstore.UsageRefused || len(e.Charges) == 0 {
+			continue
+		}
+		k := pendingKey{merchantID, e.CustomerID.UUID(), e.Currency}
+		entry, known := vp.accounts[k]
+		_, reading := vp.reading[k]
+		if !known && !reading {
+			continue
+		}
+		period := e.PeriodStartsAt.UTC()
+		for _, c := range e.Charges {
+			vp.seq++
+			a := pendingAdd{seq: vp.seq, period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated}
+			if reading {
+				vp.adds[k] = append(vp.adds[k], a)
+			}
+			if known {
+				entry.usage.total.add(a.period, a.key, a.quantity, a.stated)
+			}
+		}
+	}
+}
+
+// posted forgets an account a posting moved: its next view reads it.
+func (vp *viewPending) posted(k pendingKey) {
+	vp.mu.Lock()
+	defer vp.mu.Unlock()
+	delete(vp.accounts, k)
+}
+
+// load is the price versions the usages name, read once each.
+func (vp *viewPending) load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, usages map[uuid.UUID]*customerUsage) (priceVersions, error) {
+	out := priceVersions{}
+	var missing []uuid.UUID
+	vp.mu.Lock()
+	for _, u := range usages {
+		for _, id := range u.versionIDs() {
+			if v, ok := vp.versions[id]; ok {
+				out[id] = v
+			} else {
+				missing = append(missing, id)
+			}
+		}
+	}
+	vp.mu.Unlock()
+	if len(missing) == 0 {
+		return out, nil
+	}
+	read, err := loadVersions(ctx, q, merchantID, missing)
+	if err != nil {
+		return nil, err
+	}
+	vp.mu.Lock()
+	for id, v := range read {
+		vp.versions[id], out[id] = v, v
+	}
+	vp.mu.Unlock()
+	return out, nil
+}
+
+// start runs the background reads while any account is known.
+func (vp *viewPending) start() {
+	vp.mu.Lock()
+	defer vp.mu.Unlock()
+	if vp.running || len(vp.accounts) == 0 {
+		return
+	}
+	vp.running = true
+	go vp.run()
+}
+
+// run reads again, each viewPendingRefresh, the accounts views used since
+// their last read, and forgets those idle; it ends when none is left.
+func (vp *viewPending) run() {
+	for {
+		time.Sleep(viewPendingRefresh)
+		due := map[pendingKey][]uuid.UUID{}
+		now := time.Now()
+		vp.mu.Lock()
+		for k, e := range vp.accounts {
+			switch {
+			case now.Sub(e.usedAt) > viewPendingIdle:
+				delete(vp.accounts, k)
+			case e.usedAt.After(e.readAt) && now.Sub(e.readAt) >= viewPendingRefresh:
+				g := pendingKey{merchant: k.merchant, currency: k.currency}
+				due[g] = append(due[g], k.customer)
+			}
+		}
+		if len(vp.accounts) == 0 {
+			vp.running = false
+			vp.mu.Unlock()
+			return
+		}
+		vp.mu.Unlock()
+		for g, customers := range due {
+			vp.refresh(g.merchant, g.currency, customers)
+		}
+	}
+}
+
+// refresh reads accounts again outside any request.
+func (vp *viewPending) refresh(merchantID uuid.UUID, currency string, customers []uuid.UUID) {
+	ctx, cancel := context.WithTimeout(merchant.WithID(context.Background(), billing.MerchantID(merchantID)), viewPendingBudget)
+	defer cancel()
+	s := vp.root
+	readAt := time.Now()
+	vp.mu.Lock()
+	seq := vp.startReading(merchantID, currency, customers)
+	vp.mu.Unlock()
+	read, err := s.readUsage(ctx, s.db.Gen(ctx), merchantID, currency, customers, s.now())
+	vp.mu.Lock()
+	if err == nil {
+		for c, u := range read {
+			k := pendingKey{merchantID, c, currency}
+			if e := vp.accounts[k]; e != nil {
+				vp.install(k, u, seq, readAt, e.usedAt)
+			}
+		}
+	}
+	vp.stopReading(merchantID, currency, customers, seq)
+	vp.mu.Unlock()
+	if err != nil && s.db != nil && s.db.Log != nil {
+		s.db.Log.WarnContext(ctx, "views' pending usage: a background read failed; views keep what they knew", "merchant_id", merchantID, logx.Err(err))
+	}
+}
+
+// clone copies the usage a view prices outside the lock.
+func (u *customerUsage) clone() *customerUsage {
+	out := &customerUsage{total: periodTotals{}, posted: periodTotals{}}
+	for _, from := range []struct{ src, dst periodTotals }{{u.total, out.total}, {u.posted, out.posted}} {
+		for period, lines := range from.src {
+			for k, q := range lines {
+				from.dst.set(period, k, q.quantity, q.stated)
+			}
+		}
+	}
+	return out
+}
+
+// viewPendingCommitted has the replica's views count a sync's committed
+// events.
+func (s *MoneyService) viewPendingCommitted(q *gen.Queries, merchantID uuid.UUID, events []*eventstore.UsageEvent) {
+	if vp := s.views; vp != nil && len(events) > 0 {
+		if !db.AfterCommit(q, func(context.Context) { vp.committed(merchantID, events) }) {
+			vp.committed(merchantID, events)
+		}
+	}
+}
+
+// viewPendingPosted has the replica's views read an account a posting moved
+// once it commits.
+func (s *MoneyService) viewPendingPosted(q *gen.Queries, merchantID, customer uuid.UUID, currency string) {
+	if vp := s.views; vp != nil {
+		k := pendingKey{merchantID, customer, currency}
+		if !db.AfterCommit(q, func(context.Context) { vp.posted(k) }) {
+			vp.posted(k)
+		}
+	}
+}

@@ -734,6 +734,7 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 			b.settled.events = append(b.settled.events, *e)
 		}
 	}
+	s.viewPendingCommitted(q, b.merchant, b.events)
 	return nil
 }
 
