@@ -54,18 +54,14 @@ func (UsageBalancesArgs) InsertOpts() river.InsertOpts {
 // usage_balances job, due balanceCheckDelay later, so a crash after the
 // commit loses nothing. Once q's transaction has committed, a fast path runs
 // the check in a transaction of its own and deletes the job; when it fails
-// the job runs, and retries. A sync's check (args.Usage) is its job's alone,
-// due at once: a sync answers without waiting on thousands of customers'
-// balances.
+// the job runs, and retries. The replica that committed checks, workers or
+// none: a sync answers once its accounts are checked.
 func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArgs) error {
 	if len(args.Accounts) == 0 {
 		return nil
 	}
 	opts := args.InsertOpts()
 	opts.ScheduledAt = time.Now().Add(balanceCheckDelay) //openrails:clock River schedules jobs by the wall clock
-	if args.Usage {
-		opts.ScheduledAt = time.Time{}
-	}
 	var job int64
 	switch res, err := db.InsertRiverJobWith(ctx, q, args, &opts); {
 	case errors.Is(err, db.ErrNoRiverProducer):
@@ -74,7 +70,7 @@ func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArg
 	case res != nil && res.Job != nil:
 		job = res.Job.ID
 	}
-	if root, ok := db.UsageLedgerOf(q).(*MoneyService); ok && (!args.Usage || job == 0) {
+	if root, ok := db.UsageLedgerOf(q).(*MoneyService); ok {
 		db.AfterCommit(q, func(ctx context.Context) { root.checkNow(ctx, args, job) })
 	}
 	return nil
@@ -202,10 +198,6 @@ func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args
 	accounts := slices.Clone(args.Accounts)
 	slices.SortFunc(accounts, compareAccounts)
 	accounts = slices.Compact(accounts)
-	customers := make([]uuid.UUID, 0, len(accounts))
-	for _, a := range accounts {
-		customers = append(customers, a.Customer)
-	}
 	byCurrency := map[string][]uuid.UUID{}
 	for _, a := range accounts {
 		byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)

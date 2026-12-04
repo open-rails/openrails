@@ -242,27 +242,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 			accounts = append(accounts, a)
 		}
 	}
-	slices.SortFunc(accounts, func(x, y account) int {
-		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
-	})
-	// Rows, accounts and anchors are made and read for all customers at once.
-	var customers []uuid.UUID
-	if len(accounts) > 0 {
-		balances := make([]balance.CustomerCurrency, len(accounts))
-		for i, a := range accounts {
-			if i == 0 || a.customer != accounts[i-1].customer {
-				customers = append(customers, a.customer)
-			}
-			balances[i] = balance.CustomerCurrency{Customer: a.customer, Currency: a.currency}
-		}
-		if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID, Ids: customers}); err != nil {
-			return nil, err
-		}
-		if err := s.balances(q, merchantID).EnsureMany(ctx, balances); err != nil {
-			return nil, err
-		}
-	}
-	anchors, err := s.periodAnchors(ctx, q, merchantID, accounts)
+	customers, anchors, err := s.openAccounts(ctx, q, merchantID, accounts)
 	if err != nil {
 		return nil, err
 	}
@@ -944,6 +924,34 @@ func (p periodAnchor) period(at time.Time) (time.Time, time.Time, error) {
 	return start, NextUsageBillingDate(start, anchor), nil
 }
 
+// openAccounts makes the accounts' customer rows and balance accounts, as a
+// customer's first usage does, and reads their period anchors, for all of
+// them at once; it sorts accounts, and customers are theirs, in order.
+func (s *MoneyService) openAccounts(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, accounts []account) ([]uuid.UUID, map[account]periodAnchor, error) {
+	slices.SortFunc(accounts, func(x, y account) int {
+		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
+	})
+	accounts = slices.Compact(accounts)
+	var customers []uuid.UUID
+	if len(accounts) > 0 {
+		balances := make([]balance.CustomerCurrency, len(accounts))
+		for i, a := range accounts {
+			if i == 0 || a.customer != accounts[i-1].customer {
+				customers = append(customers, a.customer)
+			}
+			balances[i] = balance.CustomerCurrency{Customer: a.customer, Currency: a.currency}
+		}
+		if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID, Ids: customers}); err != nil {
+			return nil, nil, err
+		}
+		if err := s.balances(q, merchantID).EnsureMany(ctx, balances); err != nil {
+			return nil, nil, err
+		}
+	}
+	anchors, err := s.periodAnchors(ctx, q, merchantID, accounts)
+	return customers, anchors, err
+}
+
 // periodAnchorFor is a customer's period anchor and boundary in a currency.
 func (s *MoneyService) periodAnchorFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) (periodAnchor, error) {
 	a := account{customerID, currency}
@@ -1108,6 +1116,18 @@ func (s *MoneyService) ChargeFailedUsage(ctx context.Context, q *gen.Queries, se
 // their copies hold them (the first copy wins): their failed charges, and
 // the copies whose postings the sync queues, each dated by its period's end.
 func (s *MoneyService) StoredUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, merchantID uuid.UUID, copies []eventstore.UsageEvent) ([]eventstore.UsageEvent, error) {
+	var accounts []account
+	for _, e := range copies {
+		if e.Outcome != eventstore.UsageRefused {
+			accounts = append(accounts, account{e.CustomerID.UUID(), e.Currency})
+		}
+	}
+	// The attempt that stored them may have opened their accounts in a
+	// transaction that rolled back.
+	_, anchors, err := s.openAccounts(ctx, q, merchantID, accounts)
+	if err != nil {
+		return nil, err
+	}
 	var charges []FailedCharge
 	var queued []eventstore.UsageEvent
 	for _, e := range copies {
@@ -1125,7 +1145,7 @@ func (s *MoneyService) StoredUsage(ctx context.Context, q *gen.Queries, settled 
 		if len(e.Charges) == 0 {
 			continue
 		}
-		_, end, err := s.PricingPeriod(ctx, q, merchantID, e.CustomerID.UUID(), e.Currency, e.PeriodStartsAt)
+		_, end, err := anchors[account{e.CustomerID.UUID(), e.Currency}].period(e.PeriodStartsAt)
 		if err != nil {
 			return nil, err
 		}

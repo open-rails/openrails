@@ -267,6 +267,8 @@ func TestAllowances(t *testing.T) {
 		require.NotNil(t, down.ReversedAt)
 		require.Empty(t, down.Limits, "the lines could not be read")
 		conn.down.Store(false)
+		// Usage fails fast until the health probe hears the store again.
+		storeAnswers(t, a.world)
 		require.Zero(t, voteLine(t, a.alphaRemote, customer).Used, "the reversal committed")
 
 		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", billing.ConsumptionID(uuid.Must(uuid.NewV7())))

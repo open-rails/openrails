@@ -96,7 +96,9 @@ func ageUsage(t *testing.T, w *world, where string, by time.Duration) {
 	rows := storeRows(t, w, "SELECT toString(min(ingested_at)), toString(count()) FROM {db}.usage_events WHERE merchant_id = {m} AND ("+where+")")
 	require.NotEqual(t, "0", rows[0][1], "events to age")
 	selected := "merchant_id = {m} AND (" + where + ") AND ingested_at >= toDateTime64('" + rows[0][0] + "', 6, 'UTC')"
-	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at - toIntervalMicrosecond(%d) AS ingested_at) FROM {db}.usage_events WHERE %s",
+	// The subquery selects them: a WHERE beside REPLACE would read the aged
+	// ingested_at, and match nothing.
+	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at - toIntervalMicrosecond(%d) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE %s)",
 		by.Microseconds(), selected))
 	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE "+selected+" SETTINGS mutations_sync = 2")
 }
@@ -899,7 +901,8 @@ products:
 		initial, err := invoke[*billing.Price](t.Context(), source.alpha, "GetPrice", *meter.PriceID)
 		require.NoError(t, err)
 		customer, _ := fundedCustomer(t, source)
-		settleUsage(t, source.alpha, newStream(), numbered(1, usageInput(customer, "archived", 3))...)
+		// A live stream refuses the archive: this one closes.
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Usage: numbered(1, usageInput(customer, "archived", 3))})
 		balance(t, source.alpha, customer, 700, 300, 1000)
 		archived, err := invoke[*billing.Price](t.Context(), source.alpha, "UpdatePrice", initial.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
