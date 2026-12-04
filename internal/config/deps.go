@@ -22,4 +22,9 @@ type NotificationChannel struct {
 	Addresses func(issuer string) bool
 	// Operators are the inbox user IDs told of incidents.
 	Operators []string
+	// Endpoint names the destination among the merchant's: "default" or
+	// "issuer:<issuer>" for a document endpoint, "host" for the host's.
+	// Digest identifies a document endpoint's configuration, so a changed
+	// one is tried again.
+	Endpoint, Digest string
 }

@@ -1,6 +1,6 @@
 # Incidents
 
-One record of every problem OpenRails sees, how its operators hear of it, and what they may do about it: "do X, or dismiss". Reconciliation, converge, configuration checks, webhooks, holds and provider reads raise incidents; a correction that adopts what a provider states is applied where it is found and raises none; a provider fact OpenRails cannot place is an item of its cause's incident until the cause is fixed. Operators are told through the notice inbox ([account inbox](../embedded.md#account-inbox)), and staff work incidents in the console ([billing-ui](billing-ui.md)), with the Go client or the `openrails` CLI.
+One record of every problem OpenRails sees, how its operators hear of it, and what they may do about it: "do X, or dismiss". Reconciliation, converge, configuration checks, webhooks, holds and provider reads raise incidents; a correction that adopts what a provider states is applied where it is found and raises none; a provider fact OpenRails cannot place is an item of its cause's incident until the cause is fixed. Operators are told through the notice inbox ([customer notices](../embedded.md#customer-notices)), and staff work incidents in the console ([billing-ui](billing-ui.md)), with the Go client or the `openrails` CLI.
 
 ## Concepts
 

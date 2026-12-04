@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/vaultconn"
 )
@@ -68,6 +69,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 			r.followPaymentDomain(id, previous, set)
 			r.followStripeWebhooks(id, previous, set)
 			r.recordRefusedDocuments(ctx, id, previous, set)
+			r.followNoticeCircuits(ctx, id, set)
 			if err := svc.RecordConfigLoad(ctx, id, previous, set); err != nil && ctx.Err() == nil {
 				r.Log.WarnContext(ctx, "merchant config: recording what the load changed failed; a later load records it", logx.Err(err), "merchant_id", id.String())
 			}
@@ -453,3 +455,16 @@ const awaitTimeout = 30 * time.Second
 // serveAwait bounds how long a serving process's boot waits on Vault holding
 // merchant configuration before it serves without it.
 const serveAwait = 5 * time.Second
+
+// followNoticeCircuits closes the circuits of the merchant's notice
+// endpoints the loaded configuration changed, waking their notices.
+func (r *Runtime) followNoticeCircuits(ctx context.Context, id billing.MerchantID, set merchantdocs.Set) {
+	var n *billing.NotificationsConfig
+	if set.HasMerchant {
+		n = set.Merchant.Value.Notifications
+	}
+	ctx = merchant.WithID(ctx, id)
+	if err := notificationinbox.Reconfigured(ctx, r.DB, n); err != nil && ctx.Err() == nil {
+		r.Log.WarnContext(ctx, "customer notices: closing the circuits the configuration changed failed; their probes go on", logx.Err(err), "merchant_id", id.String())
+	}
+}

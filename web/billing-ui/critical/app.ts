@@ -1,8 +1,11 @@
 import { createBillingClient, tokenSource } from "@openrails/billing-ui/client"
 import {
+  BillingNotification,
   BillingProvider,
   PaymentMethodsPanel,
   SubscriptionsPanel,
+  type BillingNotificationActions,
+  type BillingNotificationItem,
 } from "@openrails/billing-ui"
 import type { BillingChange } from "@openrails/billing-ui/react"
 import { createElement } from "react"
@@ -32,6 +35,10 @@ declare global {
     makeRefreshingBilling: () => Client
     showPaymentMethods: (client: Client) => void
     showSubscriptions: (client: Client) => void
+    showNotification: (
+      item: BillingNotificationItem,
+      actions: BillingNotificationActions
+    ) => void
     changes: BillingChange[]
     refreshes: number
     fault: string
@@ -101,6 +108,13 @@ window.showSubscriptions = (client) => {
       onChange: (change) => window.changes.push(change),
       children: createElement(SubscriptionsPanel),
     })
+  )
+}
+window.showNotification = (item, actions) => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  createRoot(container).render(
+    createElement(BillingNotification, { item, actions })
   )
 }
 document.body.dataset.ready = "true"

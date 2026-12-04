@@ -327,16 +327,28 @@ messages:
     <key>:
       # Enabled sends the event type's message; nil keeps its default.
       enabled: false
-# Notifications is where the merchant's customers' account-inbox notices go: an inbox reached over HTTP.
+# Notifications are the merchant's notice endpoints: User Intelligence's producer routes in the merchant's own applications, where its customers' notices are published over HTTP, in every mode, by the customer's issuer.
 notifications:
-  # URL is where the receiving host mounts its inbox handler: https, or http on a loopback host.
+  # URL is the default endpoint, where the receiving host mounts its inbox handler: https, or http on a loopback host.
   url: ""
-  # Producer is OpenRails' producer name in that inbox.
+  # Producer is OpenRails' producer name in that inbox; empty is "openrails".
   producer: ""
-  # Secrets are the destination's credentials.
+  # Secrets are the default endpoint's credentials.
   secrets:
     # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
     signing_secret: ""
+  # Issuers are the endpoints of one issuer's customers each, matched exactly against the customer's issuer.
+  issuers:
+      # Issuer is the customers' issuer, as their tokens carry it.
+    - issuer: ""
+      # URL is where that host mounts its inbox handler: https, or http on a loopback host.
+      url: ""
+      # Producer is OpenRails' producer name in that inbox; empty is "openrails".
+      producer: ""
+      # Secrets are the endpoint's credentials.
+      secrets:
+        # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
+        signing_secret: ""
   # Operators are the inbox user IDs (UUIDs) told of the merchant's incidents; none tells no one.
   operators: []
 # EventNotices is where the merchant's host is told its event log has new facts.

@@ -172,7 +172,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_methods` |
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
-| [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 2 | `customers` |
+| [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 5 | `customers`, `import_records`, `invoices`, `notifier_contacts`, `payment_methods` |
 | [customer_low_balance.sql](../internal/db/queries/customer_low_balance.sql) | 1 | `customers` |
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 1 | `psps`, `payments`, `invoices`, `subscriptions` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
@@ -185,7 +185,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [holds.sql](../internal/db/queries/holds.sql) | 2 | `provider_intents`, `psp_reads` |
 | [incidents.sql](../internal/db/queries/incidents.sql) | 35 | `incident_items`, `incidents` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
-| [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `subscriptions` |
+| [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `notifier_contacts`, `subscriptions` |
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
 | [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
@@ -198,13 +198,14 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | none (`pg_timezone_names`) |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 18 | `checkout_session_lines`, `checkout_sessions`, `consumptions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 20 | `checkout_session_lines`, `checkout_sessions`, `consumptions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `money_accounts`, `notice_circuits`, `notifier_contacts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_accounts` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 2 | `mrr_log` |
+| [notice_circuits.sql](../internal/db/queries/notice_circuits.sql) | 5 | `notice_circuits` |
 | [observed_bills.sql](../internal/db/queries/observed_bills.sql) | 4 | `invoice_lines`, `invoices`, `payments` |
 | [payment_attempts.sql](../internal/db/queries/payment_attempts.sql) | 2 | `payment_attempts` |
 | [payment_methods.sql](../internal/db/queries/payment_methods.sql) | 12 | `payment_methods` |

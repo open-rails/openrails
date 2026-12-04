@@ -37,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -427,7 +428,7 @@ func TestCustomerMessages(t *testing.T) {
 		jobs := func(w *world) int {
 			var n int
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
-				" WHERE kind = 'openrails.customer_message' AND args->>'merchant_id' = $1::text", merchantID.UUID()).Scan(&n))
+				" WHERE kind = 'openrails.customer_notice' AND args->>'merchant_id' = $1::text", merchantID.UUID()).Scan(&n))
 			return n
 		}
 		require.Equal(t, 1, jobs(source), "the source queued the fact's message")
@@ -471,7 +472,7 @@ func TestCustomerMessages(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		var waiting []*rivertype.JobRow
 		eventually(t, func() bool {
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_notice").States(rivertype.JobStateScheduled))
 			waiting = jobs.Jobs
 			return err == nil && len(waiting) == 1 && len(mail.to(a.alice.Email)) == 10
 		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits, its job snoozed")
@@ -491,13 +492,13 @@ func TestCustomerMessages(t *testing.T) {
 			paidExternally(t, a, alice, messageSale(t, a), "outage-receipt")
 			args, service := messageJob(t, a)
 			for range 3 {
-				err := service.Send(t.Context(), args)
+				err := service.Deliver(t.Context(), args)
 				require.Error(t, err, "the job fails, to be retried with River's backoff")
 				var snooze *rivertype.JobSnoozeError
 				require.False(t, errors.As(err, &snooze))
 			}
 			server.Outage("")
-			require.NoError(t, service.Send(t.Context(), args))
+			require.NoError(t, service.Deliver(t.Context(), args))
 			sent := server.Messages()
 			require.Len(t, sent, 1)
 			require.Equal(t, []string{a.alice.Email}, sent[0].To)
@@ -508,7 +509,7 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = nil })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "no-sender-receipt")
 			args, service := messageJob(t, a)
-			require.NoError(t, service.Send(t.Context(), args), "nothing to send through: the job completes")
+			require.NoError(t, service.Deliver(t.Context(), args), "nothing to send through: the job completes")
 		})
 	})
 	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
@@ -617,11 +618,11 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "outage-expires")
 			args, service := messageJob(t, a)
-			require.Error(t, service.Send(t.Context(), args))
+			require.Error(t, service.Deliver(t.Context(), args))
 			// The fact's age is read on the database's clock, which ran on
 			// while the scenario's stood still.
 			a.clock.Advance(messages.MaxWait + time.Hour)
-			require.NoError(t, service.Send(t.Context(), args), "too old to retry, it is dropped and its job completes")
+			require.NoError(t, service.Deliver(t.Context(), args), "too old to retry, it is dropped and its job completes")
 			server.Outage("")
 			require.Empty(t, server.Messages())
 		})
@@ -638,13 +639,13 @@ func TestCustomerMessages(t *testing.T) {
 			require.Len(t, all, 11)
 			service := embedded.Graph(a.engine).Runtime.Messages
 			for _, args := range all[:10] {
-				require.NoError(t, service.Send(t.Context(), args))
+				require.NoError(t, service.Deliver(t.Context(), args))
 			}
 			var snooze *rivertype.JobSnoozeError
-			require.ErrorAs(t, service.Send(t.Context(), all[10]), &snooze, "past the cap it waits")
+			require.ErrorAs(t, service.Deliver(t.Context(), all[10]), &snooze, "past the cap it waits")
 			require.LessOrEqual(t, snooze.Duration, messages.RateWindow)
 			a.clock.Advance(messages.MaxWait + time.Hour)
-			require.NoError(t, service.Send(t.Context(), all[10]), "past the cap and too old to wait, it is dropped")
+			require.NoError(t, service.Deliver(t.Context(), all[10]), "past the cap and too old to wait, it is dropped")
 			require.Len(t, mail.to(a.alice.Email), 10)
 		})
 	})
@@ -1034,8 +1035,8 @@ func TestCustomerMessages(t *testing.T) {
 				return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &again)
 			}))
 		}
-		require.Equal(t, []billingfact.SendArgs{{MerchantID: a.alpha.MerchantID().UUID(), FactID: fact.ID}}, messageArgs(t, a.world),
-			"one send job, queued in the fact's transaction and keyed on it")
+		require.Equal(t, []notice.Args{{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(fact.ID)}}, messageArgs(t, a.world),
+			"one notice job, queued in the fact's transaction and keyed on it")
 	})
 	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -1070,9 +1071,9 @@ func TestCustomerMessages(t *testing.T) {
 		}))
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "a replay of an erased fact publishes nothing")
 		// The erased fact's job, queued before the erasure, sends nothing.
-		require.Len(t, messageArgs(t, a.world), 2, "and queues no message")
+		require.Len(t, messageArgs(t, a.world), 2, "and queues no notice")
 		service := embedded.Graph(a.engine).Runtime.Messages
-		require.NoError(t, service.Send(t.Context(), billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), FactID: factID}))
+		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}))
 		require.Empty(t, mail.to("erased-facts@directory.invalid"))
 	})
 }
@@ -1092,11 +1093,23 @@ func alphaProfile(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", declaration)
 }
 
-// liveMoney declares alpha's PSPs live, as a live merchant's are, so the
-// messages of facts on them send: a world with test seams has test PSPs
-// only. A scenario calls it once its business is done and before its
-// messages' jobs run, so only the send job reads it.
+// liveMoney declares alpha's PSPs live, as a live merchant's are, and marks
+// the notices already queued live, as their facts would be recorded on a
+// live PSP (notice.Args.Livemode): a world with test seams has test PSPs
+// only, so a scenario calls it once its business is done and before its
+// messages' jobs run.
 func liveMoney(t *testing.T, w *world) {
+	t.Helper()
+	pspsGoLive(t, w)
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
+		" SET args = jsonb_set(args, '{livemode}', 'true') WHERE kind = 'openrails.customer_notice' AND args->>'merchant_id' = $1::text"+
+		" AND state NOT IN ('completed', 'cancelled', 'discarded')", w.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+}
+
+// pspsGoLive declares alpha's PSPs live; the facts recorded before keep the
+// livemode they were recorded with.
+func pspsGoLive(t *testing.T, w *world) {
 	t.Helper()
 	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "psps"}.Sanitize()+" SET environment = 'live' WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
 	require.NoError(t, err)
@@ -1155,7 +1168,7 @@ func paidExternally(t *testing.T, a *authorityWorld, customer billing.CustomerID
 
 // messageJobRow is one customer message job as River keeps it.
 type messageJobRow struct {
-	Args    billingfact.SendArgs
+	Args    notice.Args
 	State   rivertype.JobState
 	Attempt int
 }
@@ -1164,7 +1177,7 @@ type messageJobRow struct {
 func messageJobs(t *testing.T, w *world) []messageJobRow {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT args, state::text, attempt FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
-		" WHERE kind = 'openrails.customer_message' AND args->>'merchant_id' = $1::text ORDER BY id", w.alpha.MerchantID().UUID())
+		" WHERE kind = 'openrails.customer_notice' AND args->>'merchant_id' = $1::text ORDER BY id", w.alpha.MerchantID().UUID())
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (messageJobRow, error) {
 		var j messageJobRow
@@ -1179,9 +1192,9 @@ func messageJobs(t *testing.T, w *world) []messageJobRow {
 }
 
 // messageArgs is w's alpha's customer message jobs' args, oldest first.
-func messageArgs(t *testing.T, w *world) []billingfact.SendArgs {
+func messageArgs(t *testing.T, w *world) []notice.Args {
 	t.Helper()
-	var out []billingfact.SendArgs
+	var out []notice.Args
 	for _, j := range messageJobs(t, w) {
 		out = append(out, j.Args)
 	}
@@ -1210,7 +1223,7 @@ func messageJobsSettled(t *testing.T, w *world, n int) []messageJobRow {
 
 // messageJob is the send job of alpha's one message and the service that
 // works it, for a scenario that runs its attempts itself.
-func messageJob(t *testing.T, a *authorityWorld) (billingfact.SendArgs, *messages.Service) {
+func messageJob(t *testing.T, a *authorityWorld) (notice.Args, *messages.Service) {
 	t.Helper()
 	all := messageArgs(t, a.world)
 	require.Len(t, all, 1)
@@ -1249,7 +1262,7 @@ func (h *heldMessages) Work(ctx context.Context, job *rivertype.JobRow, doInner 
 	h.mu.Lock()
 	open := h.open
 	h.mu.Unlock()
-	if job.Kind == "openrails.customer_message" && !open {
+	if job.Kind == "openrails.customer_notice" && !open {
 		return river.JobSnooze(time.Hour)
 	}
 	return doInner(ctx)
@@ -1263,7 +1276,7 @@ func (h *heldMessages) send(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	h.open = true
 	h.mu.Unlock()
 	eventually(t, func() bool {
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateAvailable,
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_notice").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		if err != nil {
 			return false
@@ -1284,7 +1297,7 @@ func (h *heldMessages) send(t *testing.T, fleet *river.Client[pgx.Tx]) {
 func messagesSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	eventually(t, func() bool {
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateAvailable,
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_notice").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0
 	}, 30*time.Second, 20*time.Millisecond, "every customer message job settles")

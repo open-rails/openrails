@@ -11,7 +11,6 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -49,7 +48,6 @@ var kinds = map[string]time.Duration{
 	jobargs.KindDisputeResponse:          DefaultTimeout,
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	incidents.NoticeKind:                 DefaultTimeout,
-	billingfact.SendKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
 	jobargs.KindProviderOperation:        DefaultTimeout,

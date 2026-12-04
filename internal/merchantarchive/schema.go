@@ -34,6 +34,8 @@ var excludedTables = map[string]string{
 	"incidents":           "the source's observations of its reads, holds and gates: the destination's raise what still holds; what an approved action did moves as its refund, change and operation; a deployment's incident is no merchant's",
 	"maintenance_runs":    "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
 	"merchants":           "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
+	"notice_circuits":     "transient: a failing notice destination of the source; the destination's notices open their own",
+	"notifier_contacts":   "the source's kept contacts: at the destination the customer signs in again and an import declares them",
 	"payment_attempts":    "decline analytics, kept 25 months; money is payments and provider_intents",
 	"psp_reads":           "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads",
@@ -47,15 +49,10 @@ var excludedTables = map[string]string{
 // archived tables. Every omitted column must be nullable or have a DEFAULT;
 // generated and ALWAYS-identity columns are skipped automatically via pg_catalog.
 var omittedColumns = map[string][]string{
-	// Sign-ins and the kept contacts belong to the source deployment. At the
-	// destination the customer signs in again and an import declares them.
+	// Sign-ins belong to the source deployment: at the destination the
+	// customer signs in again.
 	"customers": {
 		"signed_in_at",
-		"contact_email",
-		"contact_display_name",
-		"contact_user_name",
-		"contact_directory_updated_at",
-		"contact_updated_at",
 	},
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own.

@@ -26,7 +26,8 @@ import (
 const DestructiveRunKindMerchantPurge = "merchant_purge"
 
 // merchantOwnedTables lists the merchant-owned data in purge order.
-// The customer_contacts inventory key counts the directory fields on customers.
+// The customer_billing_contacts inventory key counts the customers' invoice
+// billing contacts.
 //
 // The order is load-bearing, not cosmetic. prices→products and subscriptions→prices
 // are RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
@@ -44,9 +45,12 @@ var merchantOwnedTables = []string{
 	"checkout_session_lines", "checkout_sessions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
-	// The kept copy of the merchant's customers' contacts, invoice billing
-	// contacts, and imported roster contact facts.
-	"customer_contacts",
+	// The notifier's contacts of the merchant's customers and its notice
+	// destinations' circuits, the customers' and invoices' billing contacts,
+	// and imported roster contact facts.
+	"notifier_contacts",
+	"notice_circuits",
+	"customer_billing_contacts",
 	"invoice_billing_contacts",
 	"import_record_contacts",
 	// The provider events and charges orphan records keep (their bodies;
@@ -95,8 +99,12 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
 		return q.CountMerchantRowsMoneyAccounts(ctx, id)
-	case "customer_contacts":
-		return q.CountMerchantRowsCustomerContacts(ctx, id)
+	case "notifier_contacts":
+		return q.CountMerchantRowsNotifierContacts(ctx, id)
+	case "notice_circuits":
+		return q.CountMerchantRowsNoticeCircuits(ctx, id)
+	case "customer_billing_contacts":
+		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
 	case "invoice_billing_contacts":
 		return q.CountMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -157,8 +165,12 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
 		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
-	case "customer_contacts":
-		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
+	case "notifier_contacts":
+		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
+	case "notice_circuits":
+		return q.PurgeMerchantRowsNoticeCircuits(ctx, id)
+	case "customer_billing_contacts":
+		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
 	case "invoice_billing_contacts":
 		return q.PurgeMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -601,7 +613,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	present["customer_contacts"] = present["customers"]
+	present["customer_billing_contacts"] = present["customers"]
 	present["invoice_billing_contacts"] = present["invoices"]
 	present["import_record_contacts"] = present["import_records"]
 	present["kept_provider_facts"] = present["incident_items"]

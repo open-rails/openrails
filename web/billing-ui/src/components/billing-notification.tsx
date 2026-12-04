@@ -9,7 +9,9 @@ import { BillingUiRoot } from "../scope"
 import type { BillingAppearance } from "../appearance"
 
 import {
-  dataOf,
+  contentOf,
+  eventTypeOf,
+  fieldOf,
   isPaymentFailure,
   isBillingNotification,
   billingNotificationAction,
@@ -17,7 +19,7 @@ import {
   type BillingNotificationActions,
 } from "../lib/billing-notification"
 
-/** Shared billing wording. Hosts supply only their authorized destination URLs. */
+/** Shared billing wording for an OpenRails notice. Hosts supply only their authorized destination URLs; a notice without one links to its own action. */
 export function BillingNotification({
   item,
   actions = {},
@@ -42,50 +44,57 @@ export function BillingNotification({
       : inherited
   const { t } = translator
   if (!isBillingNotification(item)) return null
-  const data = dataOf(item)
-  const title =
-    item.kind === "payment_method_update_required"
-      ? t("billingNotifications.paymentMethodRequiredTitle")
-      : item.kind === "payment_authentication_required"
-        ? t("billingNotifications.authenticationRequiredTitle")
-        : item.kind === "invoice_collection_stopped"
-          ? t("billingNotifications.collectionStoppedTitle")
-          : isPaymentFailure(item.kind)
-            ? t("billingNotifications.paymentFailed")
-            : item.kind === "premium_ended"
-              ? t("billingNotifications.membershipEnded")
-              : t("billingNotifications.membershipDowngraded")
+  const type = eventTypeOf(item)
+  const content = contentOf(item)
+  const downgraded =
+    type === "premium_renewed" && fieldOf(item, "downgrade_applied") === "true"
+  let title: string
   let detail: string
-  if (isPaymentFailure(item.kind)) {
-    const attempt = date(data.next_attempt_at, translator)
+  if (isPaymentFailure(type)) {
+    title =
+      type === "payment_method_update_required"
+        ? t("billingNotifications.paymentMethodRequiredTitle")
+        : type === "payment_authentication_required"
+          ? t("billingNotifications.authenticationRequiredTitle")
+          : type === "invoice_collection_stopped"
+            ? t("billingNotifications.collectionStoppedTitle")
+            : t("billingNotifications.paymentFailed")
+    const status = fieldOf(item, "retry_status")
+    const attempt = date(fieldOf(item, "next_attempt_at"), translator)
     detail =
-      data.retry_status === "scheduled" && attempt
+      status === "scheduled" && attempt
         ? t("billingNotifications.retryScheduled", { date: attempt })
-        : data.retry_status === "payment_method_required"
+        : status === "payment_method_required"
           ? t("billingNotifications.paymentMethodRequired")
-          : data.retry_status === "stopped"
+          : status === "stopped"
             ? t("billingNotifications.retryStopped")
             : t("billingNotifications.retryUnknown")
-  } else if (item.kind === "premium_ended") {
-    const ended = date(data.ended_at, translator)
+  } else if (type === "premium_ended") {
+    title = t("billingNotifications.membershipEnded")
+    const ended = date(fieldOf(item, "ended_at"), translator)
     detail = ended
       ? t("billingNotifications.endedAt", { date: ended })
       : t("billingNotifications.ended")
-  } else {
+  } else if (downgraded) {
+    title = t("billingNotifications.membershipDowngraded")
+    const from = fieldOf(item, "from_product_name")
+    const to = fieldOf(item, "to_product_name")
     detail =
-      typeof data.from_product_name === "string" &&
-      typeof data.to_product_name === "string" &&
-      data.from_product_name &&
-      data.to_product_name
-        ? t("billingNotifications.downgradedTo", {
-            from: data.from_product_name,
-            to: data.to_product_name,
-          })
+      from && to
+        ? t("billingNotifications.downgradedTo", { from, to })
         : t("billingNotifications.downgraded")
+  } else {
+    // A notice billing has no wording of its own for: its own words.
+    title = content.title
+    detail = content.body
   }
   const action = billingNotificationAction(item)
-  const href = actions[action] ?? actions.manage_billing
-  const label = actions[action] ? action : "manage_billing"
+  const href = actions[action] ?? actions.manage_billing ?? content.link?.url
+  const label = actions[action]
+    ? t(`billingNotifications.actions.${action}`)
+    : actions.manage_billing
+      ? t("billingNotifications.actions.manage_billing")
+      : content.link?.label || t("billingNotifications.actions.manage_billing")
   return (
     <BillingUiRoot
       appearance={appearance}
@@ -93,26 +102,28 @@ export function BillingNotification({
       data-orck="billing-notification"
     >
       <p className="font-medium">{title}</p>
-      <p className="text-muted-foreground">{detail}</p>
-      {isPaymentFailure(item.kind) && (
+      <p className="whitespace-pre-line text-muted-foreground">{detail}</p>
+      {isPaymentFailure(type) && (
         <p className="text-muted-foreground">
           {t(`billingNotifications.instructions.${action}`)}
         </p>
       )}
       {href && (
         <a href={href} className="font-medium underline underline-offset-4">
-          {t(`billingNotifications.actions.${label}`)}
+          {label}
         </a>
       )}
     </BillingUiRoot>
   )
 }
 
-function date(value: unknown, translator: Translator): string | undefined {
-  if (typeof value !== "string" || !Number.isFinite(Date.parse(value)))
-    return undefined
+/** A notice's date, written in English ("December 3, 2026"), in the reader's locale; as written when it does not parse. */
+function date(value: string, translator: Translator): string | undefined {
+  if (!value) return undefined
+  const at = Date.parse(value)
+  if (!Number.isFinite(at)) return value
   return new Intl.DateTimeFormat(translator.locale, {
     dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value))
+    timeZone: "UTC",
+  }).format(new Date(at))
 }

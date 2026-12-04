@@ -178,7 +178,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		database.SetEventStore(events)
 	}
 	noticeChannels := notificationinbox.NewChannels(opts.Notifications, opts.DeploymentNotifications, database.MerchantConfig)
-	database.SetNoticeChannels(noticeChannels)
+	database.SetNoticeDestinations(noticeChannels)
 
 	if !nilRedis(opts.Redis) {
 		redisClient = opts.Redis
@@ -464,7 +464,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
-	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
+	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.

@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	corerails "github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 // NormalizePSPDeclaration refuses a declared PSP whose fields, keys or
@@ -358,22 +359,36 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 	return out, refused
 }
 
-// ValidateNotifications checks a merchant's notice destination: an https
-// inbox URL (http on a loopback host), a producer name the inbox takes, a
-// signing secret Standard Webhooks takes and operators that are inbox user
-// IDs. Nil is none.
+// ValidateNotifications checks a merchant's notice endpoints: the default
+// and each issuer's, an https URL (http on a loopback host) whose host is no
+// private, link-local or metadata address (EndpointPolicy), a producer name the receiving
+// inbox takes when one is named and a signing secret Standard Webhooks
+// takes; issuers named once each; operators that are inbox user IDs. Nil is
+// none.
 func ValidateNotifications(n *billing.NotificationsConfig) error {
 	if n == nil {
 		return nil
 	}
-	if err := validateIssuer(n.URL); err != nil {
-		return fmt.Errorf("notifications.url: %w", err)
+	if n.URL != "" {
+		if err := validateNotificationEndpoint("notifications", n.URL, n.Producer, n.Secrets.SigningSecret); err != nil {
+			return err
+		}
+	} else if n.Producer != "" || n.Secrets.SigningSecret != "" {
+		return errors.New("notifications: a producer or signing secret names no url")
 	}
-	if !webhook.ValidProducerName(n.Producer) {
-		return fmt.Errorf("notifications.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", n.Producer)
-	}
-	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {
-		return fmt.Errorf("notifications.secrets.signing_secret: %w", err)
+	seen := map[string]bool{}
+	for i, e := range n.Issuers {
+		field := fmt.Sprintf("notifications.issuers[%d]", i)
+		if err := validateIssuer(e.Issuer); err != nil {
+			return fmt.Errorf("%s.issuer: %w", field, err)
+		}
+		if seen[e.Issuer] {
+			return fmt.Errorf("%s.issuer: %q is named twice", field, e.Issuer)
+		}
+		seen[e.Issuer] = true
+		if err := validateNotificationEndpoint(field, e.URL, e.Producer, e.Secrets.SigningSecret); err != nil {
+			return err
+		}
 	}
 	for _, op := range n.Operators {
 		if _, err := notify.CanonicalID(op); err != nil {
@@ -382,6 +397,26 @@ func ValidateNotifications(n *billing.NotificationsConfig) error {
 	}
 	return nil
 }
+
+func validateNotificationEndpoint(field, endpoint, producer, secret string) error {
+	if err := validateIssuer(endpoint); err != nil {
+		return fmt.Errorf("%s.url: %w", field, err)
+	}
+	if err := EndpointPolicy.ValidateURL(endpoint); err != nil {
+		return fmt.Errorf("%s.url: %w", field, err)
+	}
+	if producer != "" && !webhook.ValidProducerName(producer) {
+		return fmt.Errorf("%s.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", field, producer)
+	}
+	if _, err := webhook.ParseSecret(secret); err != nil {
+		return fmt.Errorf("%s.secrets.signing_secret: %w", field, err)
+	}
+	return nil
+}
+
+// EndpointPolicy is what a notice endpoint may reach: a public address, or
+// loopback for a receiver on the same host, as http is allowed there.
+var EndpointPolicy = httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
 
 // ValidateEventNotices checks a merchant's event notice destination: an https
 // URL (http on a loopback host) and a signing secret Standard Webhooks takes.

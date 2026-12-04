@@ -174,11 +174,12 @@ func RecordCrankerGas(ctx context.Context, database *db.DB, now time.Time, gas C
 // MessageRateLimit is a customer message held back by the hourly cap.
 type MessageRateLimit struct {
 	CustomerID uuid.UUID
-	FactID     uuid.UUID
-	EventType  string
-	Cap        int
-	Window     time.Duration
-	MaxWait    time.Duration
+	// EventID is the fact's (ntf_<id>).
+	EventID   string
+	EventType string
+	Cap       int
+	Window    time.Duration
+	MaxWait   time.Duration
 }
 
 // RecordMessageRateLimit raises the customer as an item of the merchant's
@@ -188,7 +189,7 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 		return fmt.Errorf("message rate limit: database is required")
 	}
 	customer := billing.CustomerID(limit.CustomerID).String()
-	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": "ntf_" + limit.FactID.String(), "event_type": limit.EventType,
+	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": limit.EventID, "event_type": limit.EventType,
 		"cap": limit.Cap, "window_seconds": int64(limit.Window / time.Second), "observed_at": now.UTC().Format(time.RFC3339)})
 	if err != nil {
 		return err
@@ -198,6 +199,97 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 			customer, limit.Cap, limit.Window, limit.EventType, limit.MaxWait.Hours())}, Item{Key: customer, Body: raw})
 	if err != nil {
 		return fmt.Errorf("message rate limit: %w", err)
+	}
+	return nil
+}
+
+// NoticeRefused is a customer notice its destination refused for good
+// (notify.ErrInvalid or notify.ErrConflict).
+type NoticeRefused struct {
+	CustomerID uuid.UUID
+	// EventID is the fact's (ntf_<id>).
+	EventID, EventType string
+	Err                error
+}
+
+// RecordNoticeRefused raises the notice as an item of the merchant's
+// notices.refused incident.
+func RecordNoticeRefused(ctx context.Context, database *db.DB, now time.Time, r NoticeRefused) error {
+	if database == nil {
+		return fmt.Errorf("notice refused: database is required")
+	}
+	customer := billing.CustomerID(r.CustomerID).String()
+	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": r.EventID, "event_type": r.EventType,
+		"error": fmt.Sprint(r.Err), "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: NoticesRefused, Evidence: raw,
+		Action: fmt.Sprintf("The notice destination refused the %s notice of fact %s to customer %s: %v. Correct the destination, then resolve this; the notice is not sent again.",
+			r.EventType, r.EventID, customer, r.Err)}, Item{Key: r.EventID, Body: raw})
+	if err != nil {
+		return fmt.Errorf("notice refused: %w", err)
+	}
+	return nil
+}
+
+// NoticeEndpoint is a merchant's notice destination that takes no notice:
+// Endpoint names it among the merchant's ("default", "issuer:<issuer>",
+// "host"), Digest its configuration, Detail what a person may read of its
+// failure (no raw transport error).
+type NoticeEndpoint struct {
+	Endpoint, Digest, Detail string
+	// Misconfigured: a person must fix it; else it has failed for a day.
+	Misconfigured bool
+}
+
+// RecordNoticeEndpoint raises the destination as an item of the merchant's
+// notices.endpoint incident.
+func RecordNoticeEndpoint(ctx context.Context, database *db.DB, now time.Time, e NoticeEndpoint) error {
+	if database == nil {
+		return fmt.Errorf("notice endpoint: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"endpoint": e.Endpoint, "digest": e.Digest, "misconfigured": e.Misconfigured,
+		"error": e.Detail, "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	why := "has failed for a day"
+	if e.Misconfigured {
+		why = "is misconfigured"
+	}
+	err = RaiseOn(ctx, database, Incident{Type: NoticesEndpoint, Evidence: raw,
+		Action: fmt.Sprintf("The %s notice destination %s: %s. One notice tries it again, at most hourly, and the rest wait for it; fix it, and they go.", e.Endpoint, why, e.Detail)},
+		Item{Key: e.Endpoint, Body: raw})
+	if err != nil {
+		return fmt.Errorf("notice endpoint: %w", err)
+	}
+	return nil
+}
+
+// NoticeHeld is a customer notice held a day past its fact for a reason of
+// its own: Detail is what a person may read of it.
+type NoticeHeld struct {
+	// EventID is the fact's (ntf_<id>).
+	EventID, EventType, Detail string
+}
+
+// RecordNoticeHeld raises the notice as an item of the merchant's
+// notices.endpoint incident, named by its fact.
+func RecordNoticeHeld(ctx context.Context, database *db.DB, now time.Time, h NoticeHeld) error {
+	if database == nil {
+		return fmt.Errorf("notice held: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"event_id": h.EventID, "event_type": h.EventType, "error": h.Detail,
+		"observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: NoticesEndpoint, Evidence: raw,
+		Action: fmt.Sprintf("The %s notice of fact %s has waited a day: %s. It is tried again, at most hourly, and goes once that is fixed.", h.EventType, h.EventID, h.Detail)},
+		Item{Key: h.EventID, Body: raw})
+	if err != nil {
+		return fmt.Errorf("notice held: %w", err)
 	}
 	return nil
 }

@@ -564,11 +564,6 @@ CREATE TABLE billing.customers (
     invoice_billing_contacts jsonb,
     invoice_memo text CHECK (invoice_memo <> ''),
     low_balance_amounts jsonb,
-    contact_email text CHECK (contact_email = btrim(contact_email) AND contact_email <> '' AND octet_length(contact_email) <= 320),
-    contact_display_name text CHECK (contact_display_name = btrim(contact_display_name) AND contact_display_name <> '' AND octet_length(contact_display_name) <= 256),
-    contact_user_name text CHECK (contact_user_name = btrim(contact_user_name) AND contact_user_name <> '' AND octet_length(contact_user_name) <= 256),
-    contact_directory_updated_at timestamptz,
-    contact_updated_at timestamptz,
     default_payment_method_id uuid,
     collection_revoked_at timestamptz,
     PRIMARY KEY (merchant_id, id),
@@ -581,11 +576,6 @@ CREATE TABLE billing.customers (
         jsonb_typeof(low_balance_amounts) = 'object'
         AND NOT jsonb_path_exists(low_balance_amounts,
             'strict $.keyvalue() ? (!(@.key like_regex "^[A-Z0-9]{3,12}$") || @.value.type() != "number" || !(@.value.string() like_regex "^[0-9]+$") || @.value > 9223372036854775807)')
-    ),
-    CONSTRAINT customers_contact_presence_check CHECK (
-        contact_updated_at IS NOT NULL
-        OR (contact_email IS NULL AND contact_display_name IS NULL AND contact_user_name IS NULL
-            AND contact_directory_updated_at IS NULL)
     )
 );
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
@@ -594,9 +584,6 @@ COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billin
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
 COMMENT ON COLUMN billing.customers.low_balance_amounts IS 'Low-balance notice thresholds by currency. A missing currency inherits the merchant''s setting, and zero disables the notice.';
-COMMENT ON COLUMN billing.customers.contact_email IS 'The email from the merchant''s import or the customer''s sign-in.';
-COMMENT ON COLUMN billing.customers.contact_directory_updated_at IS 'The date of the last report: an import''s as_of, the sign-in claims'' or an erasure''s arrival. Undated claims leave this NULL.';
-COMMENT ON COLUMN billing.customers.contact_updated_at IS 'The last write to the kept contact. NULL until a contact is kept.';
 COMMENT ON COLUMN billing.customers.default_payment_method_id IS 'Collects the customer''s usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.';
 COMMENT ON COLUMN billing.customers.collection_revoked_at IS 'When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.';
 
@@ -604,8 +591,26 @@ CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, bil
     WHERE billing_policy IS NOT NULL;
 CREATE INDEX customers_id_idx ON billing.customers (id, merchant_id);
 
-CREATE INDEX customers_contact_email_idx ON billing.customers (merchant_id, lower(contact_email))
-    WHERE contact_email IS NOT NULL;
+-- The built-in notifier's contacts: what imports and verified sign-in claims
+-- report of the customers no live directory names.
+CREATE TABLE billing.notifier_contacts (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    email text CHECK (email = btrim(email) AND email <> '' AND octet_length(email) <= 320),
+    display_name text CHECK (display_name = btrim(display_name) AND display_name <> '' AND octet_length(display_name) <= 256),
+    user_name text CHECK (user_name = btrim(user_name) AND user_name <> '' AND octet_length(user_name) <= 256),
+    reported_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id),
+    CONSTRAINT notifier_contacts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
+);
+COMMENT ON TABLE billing.notifier_contacts IS 'The built-in notifier''s contact for a customer: what the merchant''s import or the customer''s verified sign-in reported, for the customers no live directory names. An erased contact is a row with no values, dated by its erasure.';
+COMMENT ON COLUMN billing.notifier_contacts.reported_at IS 'The date of the last report: an import''s as_of, the sign-in claims'' or an erasure''s arrival. Undated claims leave this NULL.';
+COMMENT ON COLUMN billing.notifier_contacts.updated_at IS 'The last write to the contact.';
+
+CREATE INDEX notifier_contacts_email_idx ON billing.notifier_contacts (merchant_id, lower(email))
+    WHERE email IS NOT NULL;
 
 CREATE TABLE billing.psp_customers (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -3171,6 +3176,30 @@ CREATE INDEX incident_items_intents_idx ON billing.incident_items USING gin (int
 -- The kept bodies of orphan items, by age, for their retention.
 CREATE INDEX incident_items_kept_idx ON billing.incident_items (merchant_id, last_seen_at)
     WHERE body ? 'event' OR body ? 'transaction';
+
+-- ---------------------------------------------------------------------------
+-- Customer notices
+-- ---------------------------------------------------------------------------
+
+-- A merchant's notice destination that fails: one notice at a time calls it,
+-- on backoff, each in turn; the rest wait for its next call.
+CREATE TABLE billing.notice_circuits (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    endpoint text NOT NULL CHECK (endpoint <> ''),
+    digest text CHECK (digest <> ''),
+    opened_at timestamptz NOT NULL DEFAULT now(),
+    failures integer NOT NULL CHECK (failures > 0),
+    next_call_at timestamptz NOT NULL,
+    last_probe_event_id text NOT NULL CHECK (last_probe_event_id <> ''),
+    PRIMARY KEY (merchant_id, endpoint)
+);
+COMMENT ON TABLE billing.notice_circuits IS 'A merchant''s notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.';
+COMMENT ON COLUMN billing.notice_circuits.endpoint IS 'The destination among the merchant''s: default, issuer:<issuer> or host.';
+COMMENT ON COLUMN billing.notice_circuits.digest IS 'The endpoint''s configuration when it last failed; NULL for the host''s publisher.';
+COMMENT ON COLUMN billing.notice_circuits.opened_at IS 'When it first failed, kept across configurations: a day later its incident is raised.';
+COMMENT ON COLUMN billing.notice_circuits.failures IS 'Calls failed in a row at this configuration; the next waits longer, to an hour.';
+COMMENT ON COLUMN billing.notice_circuits.next_call_at IS 'When a notice may call it next; a call in flight holds it a lease ahead.';
+COMMENT ON COLUMN billing.notice_circuits.last_probe_event_id IS 'The fact (ntf_<id>) whose notice called last: it lets another notice call next.';
 
 -- ---------------------------------------------------------------------------
 -- MRR
