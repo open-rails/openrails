@@ -300,10 +300,10 @@ func namedItems(r *httprequest.Request, row gen.BillingIncident, keys []string) 
 }
 
 // recorded is what an earlier approval of action on item did, as the item
-// records it: completed, or queued while an operation it queued has not
-// succeeded. False when none did, or when an operation it queued ended
-// without succeeding: the action then runs again, each operation answering
-// by its own idempotency.
+// records it: completed, queued while an operation it queued may still run,
+// or skipped once its work ended otherwise. False when none did, or when a
+// retryable action's every operation ended without succeeding (failedApproval):
+// it then runs again, keyed to this attempt (refundAttempt).
 func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.BillingIncidentItem, action incidents.Action) (billing.IncidentActionDone, bool, error) {
 	d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: incidents.Operations(item.IntentIds), Execution: map[string]any{}}
 	if item.Action == nil || *item.Action != string(action) {
@@ -312,20 +312,114 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 	if item.ClearedAt != nil || len(item.IntentIds) == 0 {
 		return d, true, nil
 	}
-	rows, err := q.IntentStatuses(ctx, gen.IntentStatusesParams{MerchantID: mid, Ids: item.IntentIds})
+	status, err := operationStatuses(ctx, q, mid, item.IntentIds)
 	if err != nil {
 		return d, false, err
 	}
-	for _, in := range rows {
-		switch in.Status {
-		case intents.StatusFailedTerminal, intents.StatusSuperseded, intents.StatusExpired:
+	if failedApproval(item, status) {
+		if retryable[action] {
 			return d, false, nil
-		case intents.StatusSucceeded:
-		default:
+		}
+		detail := "its work did not complete: dismiss it once handled"
+		d.Outcome, d.Detail = billing.IncidentActionSkipped, &detail
+		return d, true, nil
+	}
+	for _, id := range item.IntentIds {
+		if status[id] != intents.StatusSucceeded {
 			d.Outcome = billing.IncidentActionQueued
 		}
 	}
 	return d, true, nil
+}
+
+// retryable are the actions approved again once their every operation
+// failed: each operation is a refund keyed by its incident and attempt
+// (incidentRefundKey), so the retry reserves and sends a new one. Others'
+// operations keep keys of their own (a provider cancel's is its
+// subscription's): a failed one is dismissed, never retried.
+var retryable = map[incidents.Action]bool{incidents.ActionRefundCharge: true}
+
+// failedWork reports an operation that ended without succeeding: final, and
+// never reached its provider to effect.
+func failedWork(status string) bool {
+	return status == intents.StatusFailedTerminal || status == intents.StatusSuperseded || status == intents.StatusExpired
+}
+
+// failedApproval reports an open, acted item whose every operation ended
+// without succeeding: none may still run, and an operation not found is
+// unknown, never failed.
+func failedApproval(item gen.BillingIncidentItem, status map[uuid.UUID]string) bool {
+	if item.Action == nil || item.ClearedAt != nil || len(item.IntentIds) == 0 {
+		return false
+	}
+	for _, id := range item.IntentIds {
+		if !failedWork(status[id]) {
+			return false
+		}
+	}
+	return true
+}
+
+// operationStatuses are the statuses of the merchant's operations ids
+// names, by id.
+func operationStatuses(ctx context.Context, q *gen.Queries, mid uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	if len(ids) == 0 || mid == uuid.Nil {
+		return out, nil
+	}
+	rows, err := q.IntentStatuses(ctx, gen.IntentStatusesParams{MerchantID: mid, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, in := range rows {
+		out[in.ID] = in.Status
+	}
+	return out, nil
+}
+
+// failedApprovals are the keys of the items whose approval failed
+// (failedApproval), from one read of their operations.
+func failedApprovals(ctx context.Context, q *gen.Queries, mid uuid.UUID, items []gen.BillingIncidentItem) (map[string]bool, error) {
+	var ids []uuid.UUID
+	for _, item := range items {
+		if item.Action != nil && item.ClearedAt == nil {
+			ids = append(ids, item.IntentIds...)
+		}
+	}
+	status, err := operationStatuses(ctx, q, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, item := range items {
+		if failedApproval(item, status) {
+			out[item.Key] = true
+		}
+	}
+	return out, nil
+}
+
+// itemOffers are the item actions a person may approve on item now: none
+// on a deployment's or a closed incident, or an item cleared, or acted on
+// unless its approval failed, and then only a retryable action; one its
+// recommendation must name only where it names it.
+func itemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, failed bool) []string {
+	out := []string{}
+	if row.MerchantID == nil || row.State != incidents.StateOpen || item.ClearedAt != nil || item.Action != nil && !failed {
+		return out
+	}
+	t, _ := incidents.Lookup(row.Type)
+	for _, action := range t.Actions {
+		act, built := itemActions[action]
+		if !built || item.Action != nil && !retryable[action] {
+			continue
+		}
+		if _, recommended := itemParams(row, item, action); act.recommended && !recommended {
+			continue
+		}
+		out = append(out, string(action))
+	}
+	return out
 }
 
 // itemParams are the params of the item's own recommendation for action:
@@ -354,7 +448,7 @@ func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action in
 // refundCharge re-reads the charge at its PSP, and that a duplicate
 // purchase's kept one stands, then refunds it through the admin refund
 // producer, admitted and keyed by the incident.
-func refundCharge(r *httprequest.Request, row gen.BillingIncident, _ gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+func refundCharge(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	payID, err := paramTypedID(params, "refund_payment_id", billing.ParsePaymentID)
 	if err != nil {
 		return nil, err
@@ -365,15 +459,16 @@ func refundCharge(r *httprequest.Request, row gen.BillingIncident, _ gen.Billing
 	if err := rereadCharge(r, payID.UUID()); err != nil {
 		return nil, err
 	}
+	attempt := refundAttempt(item)
 	return func() (actionDone, error) {
 		result := map[string]any{}
-		if err := admitRefunds(r, row, []uuid.UUID{payID.UUID()}, params, reason); err != nil {
+		if err := admitRefunds(r, row, []uuid.UUID{payID.UUID()}, attempt, params, reason); err != nil {
 			return actionDone{}, err
 		}
-		if err := refundPaymentForIncident(r, row, payID.UUID(), params, reason, result); err != nil {
+		if err := refundPaymentForIncident(r, row, payID.UUID(), attempt, params, reason, result); err != nil {
 			return actionDone{execution: result}, err
 		}
-		return actionDone{execution: result, intents: queuedRefund(r, row, payID.UUID(), result)}, nil
+		return actionDone{execution: result, intents: queuedRefund(r, row, payID.UUID(), attempt, result)}, nil
 	}, nil
 }
 
@@ -441,7 +536,7 @@ func rereadCharge(r *httprequest.Request, paymentID uuid.UUID) error {
 
 // admitRefunds admits the destructive refunds of payments a call has not
 // asked for yet, binding them to the request.
-func admitRefunds(r *httprequest.Request, row gen.BillingIncident, payments []uuid.UUID, params map[string]any, reason string) error {
+func admitRefunds(r *httprequest.Request, row gen.BillingIncident, payments []uuid.UUID, attempt string, params map[string]any, reason string) error {
 	if r.State.DestructiveAdmissions == nil {
 		return errors.New("destructive incident admission is not wired")
 	}
@@ -456,7 +551,7 @@ func admitRefunds(r *httprequest.Request, row gen.BillingIncident, payments []uu
 	}
 	var commands []destructive.Command
 	for _, id := range payments {
-		key := incidentRefundKey(row.ID, id)
+		key := incidentRefundKey(row.ID, id, attempt)
 		if found, err := billingSvc.RefundReplayed(ctx, id, key); err != nil {
 			return err
 		} else if found {
@@ -481,7 +576,7 @@ func admitRefunds(r *httprequest.Request, row gen.BillingIncident, payments []uu
 
 // queuedRefund is the refund operation of payment an action queued, none
 // when its refund completed or none was asked.
-func queuedRefund(r *httprequest.Request, row gen.BillingIncident, payment uuid.UUID, result map[string]any) []uuid.UUID {
+func queuedRefund(r *httprequest.Request, row gen.BillingIncident, payment uuid.UUID, attempt string, result map[string]any) []uuid.UUID {
 	if result["refund"] != "queued" {
 		return nil
 	}
@@ -491,7 +586,7 @@ func queuedRefund(r *httprequest.Request, row gen.BillingIncident, payment uuid.
 		return nil
 	}
 	in, err := r.State.DB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(),
-		IdempotencyKey: intents.RefundIdempotencyKey(payment, incidentRefundKey(row.ID, payment))})
+		IdempotencyKey: intents.RefundIdempotencyKey(payment, incidentRefundKey(row.ID, payment, attempt))})
 	if err != nil {
 		return nil
 	}
@@ -559,7 +654,7 @@ func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, _ gen.Bill
 			return actionDone{execution: result}, err
 		}
 		subscription, _ := result["subscription_id"].(string)
-		return actionDone{execution: result, intents: append(queuedRefund(r, row, pay.UUID(), result), queuedCancel(r, subscription, result)...)}, nil
+		return actionDone{execution: result, intents: append(queuedRefund(r, row, pay.UUID(), "", result), queuedCancel(r, subscription, result)...)}, nil
 	}, nil
 }
 
@@ -572,7 +667,7 @@ func queuedDuplicate(r *httprequest.Request, row gen.BillingIncident, result map
 	for _, o := range refunds {
 		id, _ := o["payment_id"].(string)
 		if pay, err := billing.ParsePaymentID(id); err == nil {
-			out = append(out, queuedRefund(r, row, pay.UUID(), o)...)
+			out = append(out, queuedRefund(r, row, pay.UUID(), "", o)...)
 		}
 	}
 	return out
@@ -1107,11 +1202,11 @@ func executeCancelAndRefund(r *httprequest.Request, incident gen.BillingIncident
 		if err != nil {
 			return err
 		}
-		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, incidentRefundKey(incident.ID, paymentID))
+		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, incidentRefundKey(incident.ID, paymentID, ""))
 		if err != nil {
 			return err
 		}
-		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, incidentRefundKey(incident.ID, paymentID)); err != nil {
+		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, incidentRefundKey(incident.ID, paymentID, "")); err != nil {
 			return err
 		} else if !found {
 			commands = append(commands, command)
@@ -1138,7 +1233,7 @@ func executeCancelAndRefund(r *httprequest.Request, incident gen.BillingIncident
 	if !hasRefund {
 		return nil
 	}
-	return refundPaymentForIncident(r, incident, paymentID, params, reason, result)
+	return refundPaymentForIncident(r, incident, paymentID, "", params, reason, result)
 }
 
 // cancelSubscriptionForIncident cancels one local subscription through the
@@ -1167,7 +1262,7 @@ func cancelSubscriptionForIncident(r *httprequest.Request, sub *models.Subscript
 // refundPaymentForIncident refunds through the admin refund producer, as POST
 // /v1/admin/payments/{id}/refunds does. The idempotency key derives from the
 // incident, so a re-approve retries the same refund.
-func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncident, paymentID uuid.UUID, params map[string]any, reason string, result map[string]any) error {
+func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncident, paymentID uuid.UUID, attempt string, params map[string]any, reason string, result map[string]any) error {
 	if r.State.PaymentService == nil {
 		return errors.New("payment service unavailable")
 	}
@@ -1179,7 +1274,7 @@ func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncide
 	if err != nil {
 		return err
 	}
-	idempotencyKey := incidentRefundKey(incident.ID, paymentID)
+	idempotencyKey := incidentRefundKey(incident.ID, paymentID, attempt)
 	billingSvc, err := billingservice.New(r.Log, r.State)
 	if err != nil {
 		return err
@@ -1205,8 +1300,26 @@ func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncide
 	return nil
 }
 
-func incidentRefundKey(incident, payment uuid.UUID) string {
-	return "incident:" + incident.String() + ":refund:" + payment.String()
+// incidentRefundKey keys an incident's refund of payment: its first
+// approval's, or a retry's after the failed approval whose last operation
+// attempt names, so the retry reserves and sends a refund of its own while
+// concurrent retries of one failure share one.
+func incidentRefundKey(incident, payment uuid.UUID, attempt string) string {
+	key := "incident:" + incident.String() + ":refund:" + payment.String()
+	if attempt != "" {
+		key += ":after:" + attempt
+	}
+	return key
+}
+
+// refundAttempt is the attempt an approval of item is: none for its first,
+// else its failed approval's last operation (a retry runs only once every
+// one failed: recorded).
+func refundAttempt(item gen.BillingIncidentItem) string {
+	if item.Action == nil || len(item.IntentIds) == 0 {
+		return ""
+	}
+	return item.IntentIds[len(item.IntentIds)-1].String()
 }
 
 func incidentRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {

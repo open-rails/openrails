@@ -44,7 +44,7 @@ func processMerchantBasisTheoryWebhookBody(r *httprequest.Request, merchantID bi
 	sig := r.Header(basistheory.SignatureHeader)
 	sigVersion := r.Header(basistheory.SignatureVersionHeader)
 	if err := basisTheoryVerifier(r, environment).Verify(r.Request.Context(), body, sig, sigVersion); err != nil {
-		r.State.WebhookHealth.Rejected(r.Request.Context())
+		r.State.WebhookLiveness.Rejected(r.Request.Context())
 		r.Log.WarnContext(r.Request.Context(), "basistheory webhook signature verification failed")
 		r.ErrorCode(billing.CodeAuthenticationRequired, "Invalid webhook signature")
 		return false
@@ -54,7 +54,7 @@ func processMerchantBasisTheoryWebhookBody(r *httprequest.Request, merchantID bi
 		r.ErrorCode(billing.CodeInvalidParam, "Invalid webhook payload")
 		return false
 	}
-	r.State.WebhookHealth.Accepted(r.Request.Context())
+	r.State.WebhookLiveness.Accepted(r.Request.Context())
 	if r.State.WebhookDispatcher == nil {
 		r.ErrorCode(billing.CodeInternalError, "Webhook processing unavailable")
 		return false

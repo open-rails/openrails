@@ -265,9 +265,9 @@ func (p *derivePass) lockedDeriveSubscription(ctx context.Context, scope Scope, 
 	})
 }
 
-// healthPass is the merchant's health: held renewals, payment health,
-// unverified subscriptions and provider operations that are stuck or
-// abandoned. Merchant scope only.
+// healthPass is the merchant's records' health: held renewals, unverified
+// subscriptions and provider operations that are stuck or abandoned.
+// Merchant scope only.
 type healthPass struct{ e *ConvergeEngine }
 
 // abandonedLookback is how far back an operation that ended failed or
@@ -289,16 +289,11 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	if held != nil {
 		out = append(out, *held)
 	}
-	health, err := p.paymentHealthFindings(ctx, now)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, health...)
 
 	// life.provider_intent.abandoned — a desired provider action that will not
 	// auto-retry (ended failed or expired, or past its deadline) needs a human.
 	// A decline is not one: a customer leaving a declined card is ordinary, and
-	// the decline spike findings watch the rate.
+	// the new-card decline rule watches the rate.
 	// Surface-only; it closes once its operation is no longer abandoned.
 	abandoned, err := q.ListAbandonedProviderIntents(ctx, gen.ListAbandonedProviderIntentsParams{
 		MerchantID: mid, Since: now.Add(-abandonedLookback), Now: now, RowLimit: convergeScanCap,
@@ -830,7 +825,7 @@ func (*derivePass) Standing() []Kind {
 // Standing leaves out the stuck and abandoned provider operations, which
 // clear by their own criteria.
 func (*healthPass) Standing() []Kind {
-	return []Kind{KindUnverified, KindRenewalHeld, KindNewCardDeclines, KindRebillFailures, KindSystemErrors, KindWebhooksSilent}
+	return []Kind{KindUnverified, KindRenewalHeld}
 }
 
 // HealthTypes are the incident types Health reports: a merchant with one

@@ -207,6 +207,7 @@ export const en = {
     usedBy: "Used by {names}",
     makeDefault: "Make default",
     defaultUpdated: "Default card updated.",
+    keepDefault: "Keep {card} as my default card",
     remove: "Remove",
     removeLabel: "Remove {label}",
     removeTitle: "Remove {label}?",

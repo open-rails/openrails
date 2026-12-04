@@ -200,7 +200,7 @@ func midnightTransition(t *testing.T) {
 	for _, m := range schema.Measures {
 		utc[m.Name] = m.UTCDays
 	}
-	require.True(t, utc["webhook_rejects"])
+	require.True(t, utc["vamp_ratio"])
 	require.False(t, utc["cash"])
 }
 

@@ -3,8 +3,12 @@ package server
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
@@ -53,6 +57,51 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeMetrics(w, deps, abuse, workers)
+	if s == nil || s.collect == nil {
+		return
+	}
+	var rm metricdata.ResourceMetrics
+	if err := s.collect(ctx, &rm); err != nil {
+		if s.noted.Changed(noteSignals, err.Error()) {
+			s.Log.WarnContext(ctx, "metrics: signals and incidents", logx.Err(err))
+		}
+	} else {
+		s.noted.Clear(noteSignals)
+	}
+	writeInstruments(w, rm)
+}
+
+// writeInstruments writes what the engine's instruments read (its signals
+// and open incidents) in Prometheus' text format: a monotonic sum as a
+// counter (_total), any other sum or gauge as a gauge, each attribute a
+// label.
+func writeInstruments(w io.Writer, rm metricdata.ResourceMetrics) {
+	name := strings.NewReplacer(".", "_", "-", "_")
+	for _, scope := range rm.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			metric, kind := name.Replace(m.Name), "gauge"
+			var points []metricdata.DataPoint[int64]
+			switch data := m.Data.(type) {
+			case metricdata.Sum[int64]:
+				if data.IsMonotonic {
+					metric, kind = metric+"_total", "counter"
+				}
+				points = data.DataPoints
+			case metricdata.Gauge[int64]:
+				points = data.DataPoints
+			default:
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n", metric, m.Description, metric, kind)
+			for _, p := range points {
+				var labels []string
+				for _, kv := range p.Attributes.ToSlice() {
+					labels = append(labels, fmt.Sprintf("%s=%q", name.Replace(string(kv.Key)), kv.Value.Emit()))
+				}
+				_, _ = fmt.Fprintf(w, "%s{%s} %d\n", metric, strings.Join(labels, ","), p.Value)
+			}
+		}
+	}
 }
 
 func writeMetrics(w http.ResponseWriter, deps []app.ReadinessDependency, abuse *abusestate.Store, workers []billing.WorkerHealth) {

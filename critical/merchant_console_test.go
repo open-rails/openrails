@@ -558,7 +558,7 @@ products:
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
-	t.Run("OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss", func(t *testing.T) {
+	t.Run("OR-J38-S121/console-incident-records-cancel-and-refund-or-dismiss-one-by-one", func(t *testing.T) {
 		w := newDupWorld(t)
 		// A third schedule on the member's card: a second record beside the
 		// one the first two raise.
@@ -578,10 +578,29 @@ products:
 		dismissed := duplicatePair(thirdSub, w.keptSub)
 
 		// Approving cancels and refunds: it also needs customer support's manage.
+		// Cancel is a person canceling the approval's held operations.
+		cancel := func(ctx context.Context) (any, error) {
+			items, err := invoke[*billing.ListPage[billing.IncidentItem]](ctx, w.a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range items.Items {
+				if item.Key != w.subject() || len(item.Operations) == 0 {
+					continue
+				}
+				status, raw, err := w.a.do(ctx, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+					billing.CancelProviderIntentsParams{IDs: item.Operations, Reason: "not now"}, nil)
+				if err == nil && status != http.StatusOK {
+					err = fmt.Errorf("cancel: %d %s", status, raw)
+				}
+				return nil, err
+			}
+			return nil, errors.New("no approved record holds operations")
+		}
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
 			"incident": found[0].ID.String(), "approve": w.subject(), "dismiss": dismissed, "customer": w.kept.customer.String(), "kept": w.keptSub.String()},
-			nil, "console-duplicate-records-cancel-and-refund-or-dismiss")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"], "the X dismisses its item")
+			map[string]consoleAction{"cancel": cancel}, "console-incident-records-cancel-and-refund-or-dismiss-one-by-one")
+		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"], "a dismissal clears its record")
 		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/actions/cancel_and_refund"], "the approval cancels and refunds the other")
 
 		dup := w.stored(t, claimed{schedule: w.second})
@@ -591,15 +610,15 @@ products:
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
-		// The approved item names who approved it and stays open until its
-		// held refunds run.
+		// The approved item names who approved it and stays open; its held
+		// work canceled, it is dismissed, never approved again.
 		open, items := w.duplicates(t, "")
 		require.Len(t, open, 1)
 		require.Len(t, items, 2)
 		for _, item := range items {
 			if item.Key == dismissed {
 				require.NotNil(t, item.ClearedAt, item.Key)
-				require.NotNil(t, item.DismissedAt, "the X dismisses its item")
+				require.NotNil(t, item.DismissedAt, "dismissed, with why")
 				continue
 			}
 			require.Nil(t, item.DismissedAt, "approved, not dismissed")
@@ -607,21 +626,23 @@ products:
 			require.Equal(t, string(incidents.ActionCancelAndRefund), *item.Action)
 			require.NotNil(t, item.ActedBy)
 			require.NotEmpty(t, item.Operations, "it clears once its refunds run")
-			require.Nil(t, item.ClearedAt, "read-only: its refund waits")
+			require.Nil(t, item.ClearedAt, "its work did not run")
+			require.True(t, item.ActionFailed, "its operations were canceled")
+			require.Empty(t, item.Actions, "a cancel and refund is not retried")
 		}
 	})
 
-	t.Run("OR-J38-S123/console-duplicate-records-approve-needs-customer-manage", func(t *testing.T) {
+	t.Run("OR-J38-S123/console-incident-record-actions-need-their-own-permission", func(t *testing.T) {
 		w := newDupWorld(t)
 		found, records := w.duplicates(t, "")
 		require.Len(t, found, 1)
 		require.Len(t, records, 1)
-		// Configuration's manage without customer support's: the X, no
+		// Configuration's manage without customer support's: a dismissal, no
 		// approval. Read-only staff: neither.
 		manager := consoleOperator(t, w.a)
 		reader := consoleStaff(t, w.a, "console-reader", billing.MerchantConfigRead, billing.MerchantCustomerRead)
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": manager, "reader": reader},
-			"incident": found[0].ID.String(), "item": w.subject()}, nil, "console-duplicate-records-approve-needs-customer-manage")
+			"incident": found[0].ID.String(), "item": w.subject()}, nil, "console-incident-record-actions-need-their-own-permission")
 		require.NotZero(t, counts["GET /v1/merchant/incidents/"+found[0].ID.String()+"/items"])
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
@@ -772,7 +793,7 @@ products:
 		// needs customer support's manage.
 		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}}, nil,
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}, "hold": hold.ID.String()}, nil,
 			"console-erasure-hold-resolves-for-one-who-also-manages-customers")
 		require.Equal(t, 2, counts["POST /v1/merchant/incidents/"+hold.ID.String()+"/resolve"], "refused, then resolved")
 		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)

@@ -57,14 +57,14 @@ const heldTone = "bg-held-surface text-held"
 const money = (amount: string | null, currency: string | null) =>
   amount !== null && currency ? formatNativeAmount(amount, currency) : "—"
 
-export function PendingActionsPage() {
-  return usePendingActions() ? <PendingActions /> : null
+export function ForecastPage() {
+  return usePendingActions() ? <ForecastView /> : null
 }
 
-// PendingActions is the forecast of what OpenRails would do were the
-// merchant's controls open, with the operations waiting for them; a hold's
-// incident releases or discards what waits.
-function PendingActions() {
+// ForecastView is what OpenRails would do were the merchant's controls open,
+// with the operations waiting for them; a hold's incident releases what
+// waits.
+function ForecastView() {
   const { adminQueries } = useAdminServices()
   const config = useMerchantConfig()
   const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
@@ -75,10 +75,10 @@ function PendingActions() {
     <div className="flex flex-col gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id="Pending actions" />
+          <AdminMessage id="Forecast" />
         </h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases or discards what waits." />
+          <AdminMessage id="What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits." />
         </p>
       </div>
       {forecast.data && <Controls controls={forecast.data.controls} />}
@@ -156,7 +156,7 @@ function ForecastSection({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">
-            <AdminMessage id="Forecast" />
+            <AdminMessage id="What would happen" />
           </h2>
           {forecast && (
             <p className="text-sm text-muted-foreground">

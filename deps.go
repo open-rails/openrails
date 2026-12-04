@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -68,6 +69,14 @@ type Deps struct {
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
 	// once by New; OpenRails never changes the default.
 	Logger *slog.Logger
+
+	// Meter is where OpenRails reports its own operation for the
+	// deployment's operator: openrails.signals, each counted signal's
+	// occurrences by signal (webhooks refused, accepted or naming no known
+	// account, changes only a provider read found), and
+	// openrails.incidents.open, the open incidents by type and severity. No
+	// instrument names a merchant, PSP or customer. Nil reports nothing.
+	Meter metric.MeterProvider
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails emails a customer or shows
@@ -199,6 +208,7 @@ func engineDeps(deps Deps) engine.Deps {
 			Clock:                deps.Clock,
 			ProviderEndpoints:    config.ProviderEndpoints(deps.ProviderEndpoints),
 			Email:                deps.Email,
+			Meter:                deps.Meter,
 		},
 		MerchantGroups: deps.MerchantGroups,
 		CheckoutAssets: deps.CheckoutAssets,

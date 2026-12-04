@@ -140,6 +140,7 @@ pkg openrails, type Deps struct, Email message.Sender
 pkg openrails, type Deps struct, FXTransport http.RoundTripper
 pkg openrails, type Deps struct, Logger *slog.Logger
 pkg openrails, type Deps struct, MerchantGroups billing.MerchantGroupReader
+pkg openrails, type Deps struct, Meter metric.MeterProvider
 pkg openrails, type Deps struct, NMITransport http.RoundTripper
 pkg openrails, type Deps struct, Notifications NotificationChannels
 pkg openrails, type Deps struct, Postgres *pgxpool.Pool
@@ -1259,6 +1260,7 @@ pkg openrails/billing, type AdminAccess struct, Admin AccessLevel `json:"admin"`
 pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permission `json:"application_permissions"`
 pkg openrails/billing, type AdminAccess struct, Catalog AccessLevel `json:"catalog"`
 pkg openrails/billing, type AdminAccess struct, CatalogSource CatalogSource `json:"catalog_source"`
+pkg openrails/billing, type AdminAccess struct, DeploymentIncidents AccessLevel `json:"deployment_incidents"`
 pkg openrails/billing, type AdminAccess struct, MerchantConfig AccessLevel `json:"merchant_config"`
 pkg openrails/billing, type AdminAccess struct, Metrics bool `json:"metrics"`
 pkg openrails/billing, type AdminAccess struct, PendingActions AccessLevel `json:"pending_actions"`
@@ -2320,6 +2322,8 @@ pkg openrails/billing, type IncidentItem struct
 pkg openrails/billing, type IncidentItem struct, ActedAt *time.Time `json:"acted_at"`
 pkg openrails/billing, type IncidentItem struct, ActedBy *string `json:"acted_by"`
 pkg openrails/billing, type IncidentItem struct, Action *string `json:"action"`
+pkg openrails/billing, type IncidentItem struct, ActionFailed bool `json:"action_failed"`
+pkg openrails/billing, type IncidentItem struct, Actions []string `json:"actions"`
 pkg openrails/billing, type IncidentItem struct, Body map[string]any `json:"body"`
 pkg openrails/billing, type IncidentItem struct, ClearedAt *time.Time `json:"cleared_at"`
 pkg openrails/billing, type IncidentItem struct, DismissedAt *time.Time `json:"dismissed_at"`
@@ -2332,8 +2336,10 @@ pkg openrails/billing, type IncidentItemListParams struct
 pkg openrails/billing, type IncidentItemListParams struct, IncludeCleared bool `form:"include_cleared"`
 pkg openrails/billing, type IncidentItemListParams struct, embedded PageRequest
 pkg openrails/billing, type IncidentListParams struct
+pkg openrails/billing, type IncidentListParams struct, Acknowledged *bool `form:"acknowledged"`
 pkg openrails/billing, type IncidentListParams struct, IDs []IncidentID `form:"ids,comma"`
 pkg openrails/billing, type IncidentListParams struct, IncludeSnoozed bool `form:"include_snoozed"`
+pkg openrails/billing, type IncidentListParams struct, NeedsPerson bool `form:"needs_person"`
 pkg openrails/billing, type IncidentListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type IncidentListParams struct, Scope IncidentScope `form:"scope"`
 pkg openrails/billing, type IncidentListParams struct, Severity string `form:"severity"`

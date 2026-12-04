@@ -383,6 +383,42 @@ func (q *Queries) CountOpenIncidentItems(ctx context.Context, incidentID uuid.UU
 	return column_1, err
 }
 
+const countOpenIncidents = `-- name: CountOpenIncidents :many
+SELECT type, severity, count(*)::bigint AS open
+FROM billing.incidents
+WHERE state = 'open'
+GROUP BY type, severity
+ORDER BY type, severity
+`
+
+type CountOpenIncidentsRow struct {
+	Type     string
+	Severity string
+	Open     int64
+}
+
+// CROSS-MERCHANT: open incidents, every merchant's and the deployment's, by
+// type and severity: the operator's export.
+func (q *Queries) CountOpenIncidents(ctx context.Context) ([]CountOpenIncidentsRow, error) {
+	rows, err := q.db.Query(ctx, countOpenIncidents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountOpenIncidentsRow
+	for rows.Next() {
+		var i CountOpenIncidentsRow
+		if err := rows.Scan(&i.Type, &i.Severity, &i.Open); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dismissIncidentItem = `-- name: DismissIncidentItem :many
 UPDATE billing.incident_items
 SET cleared_at = now(), dismissed_at = now(), dismissed_by = $1::text, updated_at = now(),
@@ -777,12 +813,14 @@ WHERE n.merchant_id IS NULL
   AND n.state = COALESCE($1::text, 'open')
   AND ($2::text IS NULL OR n.type = $2::text OR (right($2::text, 2) = '.*' AND n.type LIKE left($2::text, -1) || '%'))
   AND ($3::text IS NULL OR n.severity = $3::text)
-  AND ($4::boolean OR n.snoozed_until IS NULL OR n.snoozed_until <= $5::timestamptz)
-  AND ($6::int IS NULL
+  AND ($4::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= $5::timestamptz)
+  AND (NOT $6::boolean OR (n.state = 'open' AND n.needs_person))
+  AND ($7::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = $7::boolean)
+  AND ($8::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)
-          > ($6::int, $7::timestamptz, $8::uuid))
+          > ($8::int, $9::timestamptz, $10::uuid))
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id
-LIMIT $9::int
+LIMIT $11::int
 `
 
 type ListDeploymentIncidentsParams struct {
@@ -791,6 +829,8 @@ type ListDeploymentIncidentsParams struct {
 	Severity       *string
 	IncludeSnoozed bool
 	Now            time.Time
+	NeedsPerson    bool
+	Acknowledged   *bool
 	AfterRank      *int32
 	AfterAt        *time.Time
 	AfterID        *uuid.UUID
@@ -805,6 +845,8 @@ func (q *Queries) ListDeploymentIncidents(ctx context.Context, arg ListDeploymen
 		arg.Severity,
 		arg.IncludeSnoozed,
 		arg.Now,
+		arg.NeedsPerson,
+		arg.Acknowledged,
 		arg.AfterRank,
 		arg.AfterAt,
 		arg.AfterID,
@@ -958,12 +1000,14 @@ WHERE n.merchant_id = $1::uuid
   AND ($3::text IS NULL OR n.type = $3::text OR (right($3::text, 2) = '.*' AND n.type LIKE left($3::text, -1) || '%'))
   AND ($4::text IS NULL OR n.severity = $4::text)
   AND ($5::uuid IS NULL OR n.psp_id = $5::uuid)
-  AND ($6::boolean OR n.snoozed_until IS NULL OR n.snoozed_until <= $7::timestamptz)
-  AND ($8::int IS NULL
+  AND ($6::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= $7::timestamptz)
+  AND (NOT $8::boolean OR (n.state = 'open' AND n.needs_person))
+  AND ($9::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = $9::boolean)
+  AND ($10::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)
-          > ($8::int, $9::timestamptz, $10::uuid))
+          > ($10::int, $11::timestamptz, $12::uuid))
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id
-LIMIT $11::int
+LIMIT $13::int
 `
 
 type ListIncidentsParams struct {
@@ -974,6 +1018,8 @@ type ListIncidentsParams struct {
 	PspID          *uuid.UUID
 	IncludeSnoozed bool
 	Now            time.Time
+	NeedsPerson    bool
+	Acknowledged   *bool
 	AfterRank      *int32
 	AfterAt        *time.Time
 	AfterID        *uuid.UUID
@@ -981,7 +1027,9 @@ type ListIncidentsParams struct {
 }
 
 // A merchant's incidents, open unless a state is named, snoozed ones only
-// when asked, most severe first, then oldest; keyset-paged.
+// when asked, most severe first, then oldest; keyset-paged. needs_person
+// keeps the open ones that need a person; acknowledged, those a person did
+// or did not acknowledge.
 func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([]BillingIncident, error) {
 	rows, err := q.db.Query(ctx, listIncidents,
 		arg.MerchantID,
@@ -991,6 +1039,8 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 		arg.PspID,
 		arg.IncludeSnoozed,
 		arg.Now,
+		arg.NeedsPerson,
+		arg.Acknowledged,
 		arg.AfterRank,
 		arg.AfterAt,
 		arg.AfterID,
@@ -1142,44 +1192,6 @@ func (q *Queries) ListItemsOfIntent(ctx context.Context, arg ListItemsOfIntentPa
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOpenIncidentItemKeys = `-- name: ListOpenIncidentItemKeys :many
-SELECT i.key FROM billing.incident_items i
-JOIN billing.incidents n ON n.id = i.incident_id
-WHERE n.merchant_id = $1::uuid AND n.type = $2::text AND n.state <> 'resolved'
-  AND left(n.subject, length($3::text)) = $3::text
-  AND i.cleared_at IS NULL
-ORDER BY i.key
-`
-
-type ListOpenIncidentItemKeysParams struct {
-	MerchantID uuid.UUID
-	Type       string
-	Prefix     string
-}
-
-// The open items of a merchant's type, of its incidents whose subject begins
-// with prefix: a threshold check holds those it already raised to its lower
-// clear line.
-func (q *Queries) ListOpenIncidentItemKeys(ctx context.Context, arg ListOpenIncidentItemKeysParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOpenIncidentItemKeys, arg.MerchantID, arg.Type, arg.Prefix)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		items = append(items, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1368,6 +1380,42 @@ func (q *Queries) ListOpenItemsToClear(ctx context.Context, arg ListOpenItemsToC
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRuleIncidents = `-- name: ListRuleIncidents :many
+SELECT n.subject FROM billing.incidents n
+WHERE n.merchant_id = $1::uuid AND n.type = $2::text AND n.state <> 'resolved'
+  AND left(n.subject, length($3::text)) = $3::text
+ORDER BY n.subject
+`
+
+type ListRuleIncidentsParams struct {
+	MerchantID uuid.UUID
+	Type       string
+	Prefix     string
+}
+
+// The subjects of a merchant's incidents of a type a rule raised (their
+// subject begins with its prefix), open or dismissed: the rule holds them to
+// its clear level, and resolves them once it no longer holds.
+func (q *Queries) ListRuleIncidents(ctx context.Context, arg ListRuleIncidentsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRuleIncidents, arg.MerchantID, arg.Type, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
+			return nil, err
+		}
+		items = append(items, subject)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1923,6 +1971,10 @@ ON CONFLICT (incident_id, key) DO UPDATE SET
             THEN EXCLUDED.body || jsonb_strip_nulls(jsonb_build_object('dismissed_reason', i.body -> 'dismissed_reason'))
         ELSE i.body
     END,
+    action = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.action END,
+    acted_by = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.acted_by END,
+    acted_at = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.acted_at END,
+    intent_ids = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR $6::boolean THEN i.intent_ids END,
     updated_at = now()
 `
 
@@ -1938,7 +1990,8 @@ type UpsertIncidentItemParams struct {
 
 // Records one item of a locked incident, open unless cleared. A dismissed
 // item stays dismissed and cleared: seen again it only stores what it was
-// seen with when kept (a provider fact), keeping why it was dismissed.
+// seen with when kept (a provider fact), keeping why it was dismissed. A
+// cleared item seen open again starts afresh, its approval forgotten.
 func (q *Queries) UpsertIncidentItem(ctx context.Context, arg UpsertIncidentItemParams) error {
 	_, err := q.db.Exec(ctx, upsertIncidentItem,
 		arg.IncidentID,

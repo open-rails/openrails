@@ -4,6 +4,10 @@ package catalog
 // endpoint, pinned to stripeapi.APIVersion, so the operator supplies only the
 // API key. Find-or-create keys on metadata[openrails_managed], never the URL
 // (it drifts on redeploys); url, events and disabled are patched in place.
+// Each managed endpoint carries metadata[openrails_database], the digest of
+// the database that manages it (booktag.Database): one carrying another
+// database's means two deployments share the Stripe account, and the pass
+// then writes nothing to it.
 //
 // Rollover, never delete-then-create: api_version is create-only and the
 // signing secret is returned only at creation, so a version bump needs a new
@@ -18,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -26,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 )
 
@@ -87,6 +93,17 @@ func (e StripeWebhookEndpoint) managed() bool {
 	return strings.EqualFold(strings.TrimSpace(e.Metadata[StripeMetadataOpenRailsManaged]), "true")
 }
 
+// database is the digest of the database that manages the endpoint; "" when
+// it carries none.
+func (e StripeWebhookEndpoint) database() string {
+	return strings.TrimSpace(e.Metadata[booktag.StripeDatabaseKey])
+}
+
+// foreign reports that another database than database manages the endpoint.
+func (e StripeWebhookEndpoint) foreign(database string) bool {
+	return e.database() != "" && e.database() != database
+}
+
 // supersededAt reports when a newer managed endpoint replaced this one. An
 // unparseable stamp reads as NOT superseded — a garbled timestamp must never be
 // the reason an endpoint is deleted.
@@ -112,10 +129,11 @@ type SupersededEndpoint struct {
 }
 
 // CreateWebhookEndpoint registers a new OpenRails-managed webhook endpoint at
-// webhookURL for the given event types, pinned to stripeapi.APIVersion. It returns
-// the endpoint AND its signing secret — the secret is only ever returned here (on
-// create), so the caller MUST persist it for inbound signature verification.
-func (s *StripeCatalogService) CreateWebhookEndpoint(ctx context.Context, webhookURL string, events []string) (StripeWebhookEndpoint, string, error) {
+// webhookURL for the given event types, pinned to stripeapi.APIVersion and
+// tagged with the managing database's digest. It returns the endpoint AND its
+// signing secret — the secret is only ever returned here (on create), so the
+// caller MUST persist it for inbound signature verification.
+func (s *StripeCatalogService) CreateWebhookEndpoint(ctx context.Context, webhookURL string, events []string, database string) (StripeWebhookEndpoint, string, error) {
 	stripeProc := s.stripeRail(ctx)
 	if stripeProc == nil || stripeProc.SecretKey == "" {
 		return StripeWebhookEndpoint{}, "", fmt.Errorf("stripe is not configured")
@@ -127,10 +145,14 @@ func (s *StripeCatalogService) CreateWebhookEndpoint(ctx context.Context, webhoo
 	if len(events) == 0 {
 		return StripeWebhookEndpoint{}, "", fmt.Errorf("at least one enabled_event required")
 	}
+	if database == "" {
+		return StripeWebhookEndpoint{}, "", fmt.Errorf("the managing database's digest is required")
+	}
 	form := url.Values{}
 	form.Set("url", webhookURL)
 	form.Set("api_version", stripeapi.APIVersion)
 	form.Set("metadata["+StripeMetadataOpenRailsManaged+"]", "true")
+	form.Set("metadata["+booktag.StripeDatabaseKey+"]", database)
 	for _, e := range events {
 		if e = strings.TrimSpace(e); e != "" {
 			form.Add("enabled_events[]", e)
@@ -279,6 +301,9 @@ const (
 	WebhookRolledOver WebhookReconcileAction = "rolled_over"
 	WebhookUpdated    WebhookReconcileAction = "updated"
 	WebhookUnchanged  WebhookReconcileAction = "unchanged"
+	// WebhookForeign: endpoints another database manages are on the account
+	// (Foreign); the pass wrote nothing.
+	WebhookForeign WebhookReconcileAction = "foreign"
 )
 
 // DesiredWebhookEndpoint is the target state for reconciliation.
@@ -289,6 +314,9 @@ type DesiredWebhookEndpoint struct {
 	RequirePublishedIdentity bool
 
 	URL string
+	// Database is this database's digest (booktag.Database): the endpoints
+	// this pass creates or keeps carry it, and finding another's stops it.
+	Database string
 	// AcceptURLs are other callbacks an existing endpoint may keep (another
 	// replica's); only an endpoint at none of them, or URL, is moved to URL.
 	AcceptURLs    []string
@@ -335,11 +363,35 @@ type WebhookReconcileResult struct {
 	// with the instant it becomes eligible for retirement. Non-empty is the
 	// operator's cue that a rollover is in flight.
 	Legacy []SupersededEndpoint
+	// Foreign are the account's endpoints another database manages
+	// (WebhookForeign).
+	Foreign []ForeignEndpoint
+}
+
+// ForeignEndpoint is an endpoint another database manages.
+type ForeignEndpoint struct {
+	ID       string `json:"id"`
+	URL      string `json:"url"`
+	Database string `json:"openrails_database"`
+}
+
+// foreignEndpoints are the endpoints of all another database than database
+// manages.
+func foreignEndpoints(all []StripeWebhookEndpoint, database string) []ForeignEndpoint {
+	var out []ForeignEndpoint
+	for _, ep := range all {
+		if ep.foreign(database) {
+			out = append(out, ForeignEndpoint{ID: ep.ID, URL: ep.URL, Database: ep.database()})
+		}
+	}
+	return out
 }
 
 // ReconcileWebhookEndpoint brings the OpenRails-managed webhook endpoints to the
 // desired state, idempotently and additively:
 //
+//   - another database's endpoint on the account -> nothing written (Foreign)
+//   - a managed endpoint carrying no database -> tagged with this one's
 //   - none found, api_version drift, or no held secret -> create a successor
 //     (returns its secret); predecessors are stamped superseded, stay enabled
 //   - url/events/disabled drift -> patch in place (secret preserved)
@@ -355,6 +407,9 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 	if len(desired.EnabledEvents) == 0 {
 		return WebhookReconcileResult{}, fmt.Errorf("desired enabled_events required")
 	}
+	if desired.Database == "" {
+		return WebhookReconcileResult{}, fmt.Errorf("the managing database's digest is required")
+	}
 	now := desired.Now
 	if now.IsZero() {
 		now = time.Now() //openrails:clock default when Now is unset
@@ -365,11 +420,19 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 	if err != nil {
 		return WebhookReconcileResult{}, fmt.Errorf("list webhook endpoints: %w", err)
 	}
-	managed, current := partitionManagedEndpoints(all)
+	if foreign := foreignEndpoints(all, desired.Database); len(foreign) > 0 {
+		// Two deployments are wired to this account: which one should
+		// receive its events is a person's call.
+		return WebhookReconcileResult{Action: WebhookForeign, Foreign: foreign}, nil
+	}
+	managed, current := partitionManagedEndpoints(all, desired.Database)
+	if err := s.tagManagedEndpoints(ctx, managed, desired.Database); err != nil {
+		return WebhookReconcileResult{}, err
+	}
 	if current == nil && len(managed) == 0 && desired.ForbidCreate && desired.HaveSecret {
 		// A caller that cannot create one manages the endpoint the operator
 		// registered at its URL, as declaring its secret asks.
-		if current, err = s.adoptRegisteredEndpoint(ctx, all, desired.accepted()); err != nil {
+		if current, err = s.adoptRegisteredEndpoint(ctx, all, desired.accepted(), desired.Database); err != nil {
 			return WebhookReconcileResult{}, err
 		}
 	}
@@ -411,7 +474,7 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 
 	// CREATE FIRST. Until this succeeds every existing endpoint is untouched, so
 	// a failure here costs nothing but a retry.
-	ep, secret, err := s.CreateWebhookEndpoint(ctx, desired.URL, desired.EnabledEvents)
+	ep, secret, err := s.CreateWebhookEndpoint(ctx, desired.URL, desired.EnabledEvents, desired.Database)
 	if err != nil {
 		return WebhookReconcileResult{}, err
 	}
@@ -448,23 +511,40 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 }
 
 // adoptRegisteredEndpoint marks the unmanaged endpoint at url, at the pinned
-// api_version, as OpenRails-managed. None there is nil.
-func (s *StripeCatalogService) adoptRegisteredEndpoint(ctx context.Context, all []StripeWebhookEndpoint, urls []string) (*StripeWebhookEndpoint, error) {
+// api_version, as managed by database. None there is nil.
+func (s *StripeCatalogService) adoptRegisteredEndpoint(ctx context.Context, all []StripeWebhookEndpoint, urls []string, database string) (*StripeWebhookEndpoint, error) {
 	for i := range all {
 		ep := &all[i]
 		if ep.managed() || !slices.Contains(urls, strings.TrimSpace(ep.URL)) || ep.APIVersion != stripeapi.APIVersion {
 			continue
 		}
-		if err := s.UpdateWebhookEndpoint(ctx, ep.ID, UpdateWebhookEndpointParams{Metadata: map[string]string{StripeMetadataOpenRailsManaged: "true"}}); err != nil {
+		tags := map[string]string{StripeMetadataOpenRailsManaged: "true", booktag.StripeDatabaseKey: database}
+		if err := s.UpdateWebhookEndpoint(ctx, ep.ID, UpdateWebhookEndpointParams{Metadata: tags}); err != nil {
 			return nil, fmt.Errorf("adopt webhook endpoint %s: %w", ep.ID, err)
 		}
 		if ep.Metadata == nil {
 			ep.Metadata = map[string]string{}
 		}
-		ep.Metadata[StripeMetadataOpenRailsManaged] = "true"
+		maps.Copy(ep.Metadata, tags)
 		return ep, nil
 	}
 	return nil, nil
+}
+
+// tagManagedEndpoints tags the managed endpoints carrying no database with
+// database: they are this one's.
+func (s *StripeCatalogService) tagManagedEndpoints(ctx context.Context, managed []*StripeWebhookEndpoint, database string) error {
+	for _, m := range managed {
+		if m.database() != "" {
+			continue
+		}
+		tag := map[string]string{booktag.StripeDatabaseKey: database}
+		if err := s.UpdateWebhookEndpoint(ctx, m.ID, UpdateWebhookEndpointParams{Metadata: tag}); err != nil {
+			return fmt.Errorf("tag webhook endpoint %s with its database: %w", m.ID, err)
+		}
+		maps.Copy(m.Metadata, tag)
+	}
+	return nil
 }
 
 // patchInPlace applies the cheap drifts to the current-version endpoint; the
@@ -495,17 +575,18 @@ func (s *StripeCatalogService) patchInPlace(ctx context.Context, existing *Strip
 	return WebhookReconcileResult{Action: WebhookUpdated, EndpointID: existing.ID}, nil
 }
 
-// partitionManagedEndpoints returns every OpenRails-managed endpoint plus the
-// one that is CURRENT: pinned to stripeapi.APIVersion and not superseded. When
-// several qualify the newest wins (Stripe's `created`, id as the tiebreak), so
-// the successor a rollover just made always outranks the endpoint it replaced —
-// even if stamping that predecessor failed.
-func partitionManagedEndpoints(all []StripeWebhookEndpoint) ([]*StripeWebhookEndpoint, *StripeWebhookEndpoint) {
+// partitionManagedEndpoints returns every endpoint database manages (managed
+// and carrying its digest or none) plus the one that is CURRENT: pinned to
+// stripeapi.APIVersion and not superseded. When several qualify the newest
+// wins (Stripe's `created`, id as the tiebreak), so the successor a rollover
+// just made always outranks the endpoint it replaced — even if stamping that
+// predecessor failed.
+func partitionManagedEndpoints(all []StripeWebhookEndpoint, database string) ([]*StripeWebhookEndpoint, *StripeWebhookEndpoint) {
 	var managed []*StripeWebhookEndpoint
 	var current *StripeWebhookEndpoint
 	for i := range all {
 		ep := &all[i]
-		if !ep.managed() {
+		if !ep.managed() || ep.foreign(database) {
 			continue
 		}
 		if ep.Metadata == nil {
@@ -552,7 +633,10 @@ func supersededEndpoints(managed []*StripeWebhookEndpoint, currentID string, ove
 
 // RetireSupersededParams controls the ONE delete path in this file.
 type RetireSupersededParams struct {
-	Now time.Time
+	// Database is this database's digest: another's endpoints are never
+	// retired.
+	Database string
+	Now      time.Time
 	// Overlap is how long a superseded endpoint must have been replaced before
 	// it may be deleted. Zero = WebhookRolloverOverlap.
 	Overlap time.Duration
@@ -571,6 +655,9 @@ type RetireSupersededResult struct {
 // current-version managed endpoint exists — the account is never left with no
 // way to reach us.
 func (s *StripeCatalogService) RetireSupersededWebhookEndpoints(ctx context.Context, p RetireSupersededParams) (RetireSupersededResult, error) {
+	if p.Database == "" {
+		return RetireSupersededResult{}, fmt.Errorf("the managing database's digest is required")
+	}
 	now := p.Now
 	if now.IsZero() {
 		now = time.Now() //openrails:clock default when Now is unset
@@ -585,7 +672,7 @@ func (s *StripeCatalogService) RetireSupersededWebhookEndpoints(ctx context.Cont
 	if err != nil {
 		return RetireSupersededResult{}, fmt.Errorf("list webhook endpoints: %w", err)
 	}
-	managed, current := partitionManagedEndpoints(all)
+	managed, current := partitionManagedEndpoints(all, p.Database)
 	if current == nil {
 		// No successor is live: retiring now would leave no endpoint.
 		return RetireSupersededResult{Pending: supersededEndpoints(managed, "", overlap)},

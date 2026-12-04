@@ -882,12 +882,15 @@ func adminAccess(e *Env) router.Handler {
 		}
 		g := e.Groups
 		support := has(g.Admin, needAdminRead)
+		// The deployment's incidents are the root: twins' alone.
+		deployment := has(g.MerchantConfig, Pair{Root: needMerchantConfigRead.Root})
 		access := billing.AdminAccess{
 			Admin:                  level(support, support && has(g.Admin, needAdminUpdate)),
 			Catalog:                level(has(g.Catalog, Pair{billing.MerchantCatalogRead, billing.RootCatalogRead}), has(g.Catalog, needCatalog)),
 			MerchantConfig:         level(has(g.MerchantConfig, needMerchantConfigRead), has(g.MerchantConfig, needMerchantConfig)),
 			PendingActions:         level(has(g.MerchantConfig, needPendingActionsRead), has(g.MerchantConfig, needPendingActions)),
 			Metrics:                has(g.Metrics, needMetrics),
+			DeploymentIncidents:    level(deployment, deployment && has(g.MerchantConfig, Pair{Root: needMerchantConfig.Root})),
 			ScopeID:                merchantScope(root, staff.Merchant).ID,
 			ApplicationPermissions: []billing.Permission{},
 		}

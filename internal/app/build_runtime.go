@@ -16,6 +16,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	vaultapi "github.com/hashicorp/vault/api"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/authkit/userinfo"
 
@@ -67,12 +68,12 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 const (
@@ -108,6 +109,7 @@ type runtimeOverrides struct {
 	Migrations           fs.FS
 	Vault                *vaultapi.Client
 	ClickHouse           driver.Conn
+	Meter                metric.MeterProvider
 }
 
 // devnetParityPriceProvider wraps the Pyth client for a merchant whose
@@ -374,10 +376,18 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		MoneyService:        serviceInstances.MoneyService,
 		MetricsService:      serviceInstances.MetricsService,
 		DashboardService:    serviceInstances.DashboardService,
-		WebhookHealth:       &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
 		MoneyCharger:        moneyCharger,
 		RailCustomerService: serviceInstances.RailCustomerService,
 	}
+
+	var exported metric.Int64Counter
+	if overrides.Meter != nil {
+		if exported, runtime.meterRegistration, err = signals.Export(overrides.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
+			return nil, fmt.Errorf("register the operator's metrics: %w", err)
+		}
+	}
+	runtime.Signals = signals.NewCounter(database, clock, logger, exported)
+	runtime.WebhookLiveness = &webhooks.Liveness{DB: database, Signals: runtime.Signals, Clock: clock, Log: logger}
 
 	runtime.Checkouts = checkout.New(database, runtime.Invoices, clock, serviceInstances.CollectionService.AbandonCollection)
 	serviceInstances.CollectionService.SetCheckouts(runtime.Checkouts)
@@ -527,6 +537,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
+	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
@@ -535,6 +546,9 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if abuseState.UsesRedis() {
 		runtime.unshareNMIPacing = nmi.SharePacing(abuseState)
 	}
+	// Counted signals reach signal_counts every few seconds, and once more
+	// at Close.
+	runtime.Go("signal counts", runtime.Signals.Run)
 
 	return runtime, nil
 }

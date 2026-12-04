@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -61,12 +63,12 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 // Runtime aggregates infrastructure clients and application services.
@@ -170,9 +172,15 @@ type Runtime struct {
 	// consoleURL prefixes the links incident notices carry; unset, a link
 	// is a path the console resolves.
 	consoleURL atomic.Pointer[string]
-	// WebhookHealth records inbound-webhook liveness per (merchant, rail) at the
-	// ingest verify seam. Nil-safe: recording never fails a webhook.
-	WebhookHealth *webhookhealth.Recorder
+	// Signals sums this process's counted signals and adds them every few
+	// seconds.
+	Signals *signals.Counter
+	// meterRegistration is the open-incidents callback on Deps.Meter,
+	// unregistered at Close.
+	meterRegistration metric.Registration
+	// WebhookLiveness records what verifying each webhook found about its
+	// source. Nil-safe: recording never fails a webhook.
+	WebhookLiveness *webhooks.Liveness
 	// BasisTheoryWebhooks verifies Basis Theory deliveries against each money
 	// class's published key, fetched over the Basis Theory wire.
 	BasisTheoryWebhooks *basistheory.WebhookVerifiers
@@ -398,6 +406,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
+	if r.meterRegistration != nil {
+		_ = r.meterRegistration.Unregister()
+	}
 	r.leaveReplicaSet()
 	var errs []error
 	if r.Vault != nil {
@@ -642,8 +653,8 @@ func (r *Runtime) CheckoutOrigin() string {
 }
 func (r *Runtime) SetCheckoutOrigin(origin string) { r.checkoutOrigin.Store(&origin) }
 
-// SetConsoleURL prefixes the links incident notices carry with the console's
-// URL. Set it before the workers start.
+// SetConsoleURL prefixes the links incident notices carry with the URL the
+// console serves its billing pages at. Set it before the workers start.
 func (r *Runtime) SetConsoleURL(url string) {
 	url = strings.TrimRight(url, "/")
 	r.consoleURL.Store(&url)

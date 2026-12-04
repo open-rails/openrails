@@ -2449,21 +2449,19 @@ CREATE INDEX webhook_events_completed_at_idx ON billing.webhook_events (merchant
 CREATE TRIGGER immutable_webhook_event_content BEFORE UPDATE ON billing.webhook_events
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
-CREATE TABLE billing.webhook_health_daily (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    psp_id uuid,
-    custodian_id uuid,
-    day_at timestamptz NOT NULL,
-    rejected bigint NOT NULL DEFAULT 0,
-    drift bigint NOT NULL DEFAULT 0,
-    CONSTRAINT webhook_health_daily_psp_id_custodian_id_day_at_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, custodian_id, day_at),
-    CONSTRAINT webhook_health_daily_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT webhook_health_daily_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT webhook_health_daily_source_check CHECK ((psp_id IS NULL) <> (custodian_id IS NULL))
+CREATE TABLE billing.signal_counts (
+    merchant_id uuid REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    signal text NOT NULL CHECK (signal ~ '^[a-z]+(\.[a-z_]+)+$'),
+    subject text NOT NULL CHECK (subject <> ''),
+    hour_at timestamptz NOT NULL,
+    count bigint NOT NULL CHECK (count > 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT signal_counts_hour_key UNIQUE NULLS NOT DISTINCT (merchant_id, signal, subject, hour_at)
 );
-COMMENT ON TABLE billing.webhook_health_daily IS 'Daily counts per PSP or card vault of webhooks that failed verification and of drift: changes a pull found that no webhook had announced. Retention: rows are deleted 13 months (397 days) after day_at.';
+COMMENT ON TABLE billing.signal_counts IS 'Hourly counts of counted signals, occurrences nothing else stores (webhooks refused or accepted, changes only a pull found): each process sums them in memory and adds its sums every few seconds. A merchant''s, or the deployment''s when merchant_id is NULL. Retention: rows are deleted 90 days after hour_at.';
 
-CREATE INDEX webhook_health_daily_day_at_idx ON billing.webhook_health_daily (merchant_id, day_at);
+CREATE INDEX signal_counts_hour_at_idx ON billing.signal_counts (merchant_id, hour_at);
 
 -- ---------------------------------------------------------------------------
 -- Payment attempts and mandates

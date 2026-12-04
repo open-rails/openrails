@@ -8,6 +8,10 @@ const (
 	// cadence, a catalog file at odds with console edits, a blocked price
 	// migration, the payment page's address).
 	ConfigInvalid = "config.invalid"
+	// ConfigForeignDatabase: another database manages a webhook endpoint on a
+	// PSP's Stripe account: two deployments, or a copy of this one, are wired
+	// to it. One per PSP; its endpoints are left alone.
+	ConfigForeignDatabase = "config.foreign_database"
 	// OrphanUnplaced: provider facts kept under the cause that stops OpenRails
 	// placing them (blocks.Keep): an unmapped price, an unlinked customer, an
 	// unknown charge or subscription. One per cause.
@@ -37,8 +41,9 @@ const (
 	SolanaPlanOwner = "hold.solana_plan_owner"
 	// SolanaCranker: a Solana cranker cannot pay its fees (low on SOL).
 	SolanaCranker = "solana.cranker"
-	// PSPWebhooks: a PSP's webhooks are silent, its Stripe endpoint is not
-	// registered, or a signed delivery was refused as a replay.
+	// PSPWebhooks: a PSP's webhooks fall silent, fail verification or miss
+	// what its reads find (internal/signals' rules), its Stripe endpoint is
+	// not registered, or a signed delivery was refused as a replay.
 	PSPWebhooks = "psp.webhooks"
 	// PSPStale: OpenRails cannot read a PSP, past its renewal deadline or with
 	// refused credentials. One per PSP: the writes that act on its stale view
@@ -94,8 +99,9 @@ const (
 	// DisputesReview: a customer with disputes, payment protection waiting, or a
 	// PSP's dispute rate past its program's threshold.
 	DisputesReview = "disputes.review"
-	// PaymentsFailing: new-card declines, rebill failures or provider errors
-	// spiked.
+	// PaymentsFailing: new-card declines, rebill failures or system errors
+	// rose, or NMI refused our account or our renewals (internal/signals'
+	// rules).
 	PaymentsFailing = "payments.failing"
 	// UsageStoreBehind: the event store's usage total for a customer's period
 	// is below what OpenRails already posted (a restore, lost ingestion), so
@@ -142,6 +148,8 @@ const (
 var registry = []Type{
 	{Name: ConfigInvalid, Label: "Configuration OpenRails cannot use", Severity: High, Resolver: ByCondition,
 		Fix: operator + "correct the field, account, price or catalog entry the incident names; it resolves when the configuration is read again."},
+	{Name: ConfigForeignDatabase, Label: "Another database uses this PSP's account", Severity: Critical, Resolver: ByCondition,
+		Fix: operator + "stop the other deployment, or give each its own Stripe account; once only this database uses the account (a restore whose source is gone for good), delete the other database's webhook endpoint or clear its openrails_database metadata at Stripe. The next endpoint pass resolves it."},
 	{Name: OrphanUnplaced, Label: "Provider facts OpenRails cannot place", Severity: High, Resolver: ByCondition, Kept: true, Grouped: true, Exclusive: true,
 		Fix: operator + "map the provider price or link the provider customer; an unknown charge or subscription is placed when it appears. Discard one fact by dismissing its item with why."},
 	{Name: OrphanUnattributed, Label: "Provider subscription naming no plan or customer", Severity: High, Resolver: ByCondition, Exclusive: true,
@@ -164,7 +172,7 @@ var registry = []Type{
 	{Name: SolanaCranker, Label: "Solana cranker low on SOL", Severity: High, Resolver: ByCondition, Exclusive: true,
 		Fix: operator + "top the cranker up with SOL; pulls resume once a pass finds it funded."},
 	{Name: PSPWebhooks, Label: "A PSP's webhooks are not arriving or not trusted", Severity: High, Resolver: ByCondition,
-		Fix: operator + "register the PSP's webhook endpoint and check its delivery; rotate its signing secret when a replay was refused."},
+		Fix: operator + "register the PSP's webhook endpoint and check its delivery and signing secret; rotate the secret when a replay was refused."},
 	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldsPSPActing,
 		Fix: operator + "fix what the incident names (credentials, connection); it resolves once the PSP is read again and its gap caught up."},
 	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Resolver: ByCondition, Deployment: true, Hold: HoldsWrites,

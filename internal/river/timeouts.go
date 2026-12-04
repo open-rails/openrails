@@ -68,6 +68,7 @@ var kinds = map[string]time.Duration{
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
+	KindSignalRules:                      time.Hour,
 	KindHoldRecheck:                      DefaultTimeout,
 	KindReplicaSet:                       DefaultTimeout,
 	controls.DueKind:                     DefaultTimeout,

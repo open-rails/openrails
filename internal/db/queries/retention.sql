@@ -44,10 +44,10 @@ FROM (
         )
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT wh.merchant_id AS mid
-       FROM billing.webhook_health_daily wh
-      WHERE (sqlc.narg(after)::uuid IS NULL OR wh.merchant_id > sqlc.narg(after)::uuid)
-        AND wh.day_at < sqlc.arg(counter_cutoff)::timestamptz
+    (SELECT DISTINCT sg.merchant_id AS mid
+       FROM billing.signal_counts sg
+      WHERE (sqlc.narg(after)::uuid IS NULL OR sg.merchant_id > sqlc.narg(after)::uuid)
+        AND sg.merchant_id IS NOT NULL AND sg.hour_at < sqlc.arg(signal_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT rf.merchant_id AS mid
@@ -247,15 +247,6 @@ WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     ORDER BY e.window_starts_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
-);
-
--- name: DeleteWebhookHealthDaysBefore :execrows
-DELETE FROM billing.webhook_health_daily
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.webhook_health_daily e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.day_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.day_at
-    LIMIT sqlc.arg(row_limit)::int
 );
 
 -- name: ListExpiredKeptFacts :many

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	vaultapi "github.com/hashicorp/vault/api"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit"
@@ -29,6 +31,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
+	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -61,7 +64,10 @@ type config struct {
 	// VaultMount holds merchant configuration in the Vault at VaultAddr
 	// (Config.Vault); NMIURL is a fake NMI gateway the parent runs.
 	VaultAddr, VaultToken, VaultMount, NMIURL string
-	At                                        time.Time
+	// Notices is a file the host's inbox appends every publication to, one
+	// JSON line each, for one operator of every merchant.
+	Notices string
+	At      time.Time
 }
 type merchant struct {
 	ID                                          billing.MerchantID
@@ -103,6 +109,36 @@ func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.URL.Scheme, c.URL.Host, c.Host = w.target.Scheme, w.target.Host, w.target.Host
 	return w.base.RoundTrip(c)
 }
+
+// noticeFile is the host's inbox as a file the parent reads: one operator
+// of every merchant, told of its incidents.
+type noticeFile struct {
+	path string
+	mu   sync.Mutex
+}
+
+func (n *noticeFile) Channel(m billing.MerchantID) *openrails.NotificationChannel {
+	return &openrails.NotificationChannel{Merchant: m, Publisher: n, Operators: []string{"critical-operator"}}
+}
+
+func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...pgx.Tx) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	f, err := os.OpenFile(n.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	for _, p := range pubs {
+		if err := enc.Encode(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *noticeFile) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
 
 // Only a parent critical scenario launches this owned process. Setup uses
 // the shipped Server, AuthKit, and merchant client interfaces exclusively.
@@ -203,6 +239,10 @@ func TestServerFixture(t *testing.T) {
 		vault.SetToken(cfg.VaultToken)
 		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
 	}
+	engineDeps := openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}
+	if cfg.Notices != "" {
+		engineDeps.Notifications = &noticeFile{path: cfg.Notices}
+	}
 	srv, err := server.New(t.Context(), server.Config{
 		Engine: engineCfg,
 		// A hosted product's account policy: a host-owned consent scope and
@@ -222,7 +262,7 @@ func TestServerFixture(t *testing.T) {
 		},
 		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
 		MerchantCreation: merchantCreation(cfg),
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: engineDeps, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	handler := srv.Handler()

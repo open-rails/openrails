@@ -85,7 +85,8 @@ WHERE incident_id = sqlc.arg(incident_id)::uuid AND key = ANY(sqlc.arg(keys)::te
 -- name: UpsertIncidentItem :exec
 -- Records one item of a locked incident, open unless cleared. A dismissed
 -- item stays dismissed and cleared: seen again it only stores what it was
--- seen with when kept (a provider fact), keeping why it was dismissed.
+-- seen with when kept (a provider fact), keeping why it was dismissed. A
+-- cleared item seen open again starts afresh, its approval forgotten.
 INSERT INTO billing.incident_items AS i (incident_id, merchant_id, type, key, body, last_seen_at, cleared_at)
 VALUES (sqlc.arg(incident_id)::uuid, sqlc.narg(merchant_id)::uuid, sqlc.arg(type)::text, sqlc.arg(key)::text,
         sqlc.narg(body)::jsonb, now(), CASE WHEN sqlc.arg(cleared)::boolean THEN now() END)
@@ -101,6 +102,10 @@ ON CONFLICT (incident_id, key) DO UPDATE SET
             THEN EXCLUDED.body || jsonb_strip_nulls(jsonb_build_object('dismissed_reason', i.body -> 'dismissed_reason'))
         ELSE i.body
     END,
+    action = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR sqlc.arg(cleared)::boolean THEN i.action END,
+    acted_by = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR sqlc.arg(cleared)::boolean THEN i.acted_by END,
+    acted_at = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR sqlc.arg(cleared)::boolean THEN i.acted_at END,
+    intent_ids = CASE WHEN i.cleared_at IS NULL OR i.dismissed_at IS NOT NULL OR sqlc.arg(cleared)::boolean THEN i.intent_ids END,
     updated_at = now();
 
 -- name: CountOpenIncidentItems :one
@@ -223,14 +228,18 @@ RETURNING *;
 
 -- name: ListIncidents :many
 -- A merchant's incidents, open unless a state is named, snoozed ones only
--- when asked, most severe first, then oldest; keyset-paged.
+-- when asked, most severe first, then oldest; keyset-paged. needs_person
+-- keeps the open ones that need a person; acknowledged, those a person did
+-- or did not acknowledge.
 SELECT * FROM billing.incidents n
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND n.state = COALESCE(sqlc.narg(state)::text, 'open')
   AND (sqlc.narg(type)::text IS NULL OR n.type = sqlc.narg(type)::text OR (right(sqlc.narg(type)::text, 2) = '.*' AND n.type LIKE left(sqlc.narg(type)::text, -1) || '%'))
   AND (sqlc.narg(severity)::text IS NULL OR n.severity = sqlc.narg(severity)::text)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR n.psp_id = sqlc.narg(psp_id)::uuid)
-  AND (sqlc.arg(include_snoozed)::boolean OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
+  AND (sqlc.arg(include_snoozed)::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
+  AND (NOT sqlc.arg(needs_person)::boolean OR (n.state = 'open' AND n.needs_person))
+  AND (sqlc.narg(acknowledged)::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = sqlc.narg(acknowledged)::boolean)
   AND (sqlc.narg(after_rank)::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)
           > (sqlc.narg(after_rank)::int, sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -244,7 +253,9 @@ WHERE n.merchant_id IS NULL
   AND n.state = COALESCE(sqlc.narg(state)::text, 'open')
   AND (sqlc.narg(type)::text IS NULL OR n.type = sqlc.narg(type)::text OR (right(sqlc.narg(type)::text, 2) = '.*' AND n.type LIKE left(sqlc.narg(type)::text, -1) || '%'))
   AND (sqlc.narg(severity)::text IS NULL OR n.severity = sqlc.narg(severity)::text)
-  AND (sqlc.arg(include_snoozed)::boolean OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
+  AND (sqlc.arg(include_snoozed)::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
+  AND (NOT sqlc.arg(needs_person)::boolean OR (n.state = 'open' AND n.needs_person))
+  AND (sqlc.narg(acknowledged)::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = sqlc.narg(acknowledged)::boolean)
   AND (sqlc.narg(after_rank)::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)
           > (sqlc.narg(after_rank)::int, sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -297,16 +308,23 @@ LIMIT 1;
 SELECT EXISTS (SELECT 1 FROM billing.incident_items
     WHERE type = sqlc.arg(type)::text AND key = sqlc.arg(key)::text AND merchant_id = sqlc.arg(merchant_id)::uuid)::boolean AS recorded;
 
--- name: ListOpenIncidentItemKeys :many
--- The open items of a merchant's type, of its incidents whose subject begins
--- with prefix: a threshold check holds those it already raised to its lower
--- clear line.
-SELECT i.key FROM billing.incident_items i
-JOIN billing.incidents n ON n.id = i.incident_id
+-- name: ListRuleIncidents :many
+-- The subjects of a merchant's incidents of a type a rule raised (their
+-- subject begins with its prefix), open or dismissed: the rule holds them to
+-- its clear level, and resolves them once it no longer holds.
+SELECT n.subject FROM billing.incidents n
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.type = sqlc.arg(type)::text AND n.state <> 'resolved'
   AND left(n.subject, length(sqlc.arg(prefix)::text)) = sqlc.arg(prefix)::text
-  AND i.cleared_at IS NULL
-ORDER BY i.key;
+ORDER BY n.subject;
+
+-- name: CountOpenIncidents :many
+-- CROSS-MERCHANT: open incidents, every merchant's and the deployment's, by
+-- type and severity: the operator's export.
+SELECT type, severity, count(*)::bigint AS open
+FROM billing.incidents
+WHERE state = 'open'
+GROUP BY type, severity
+ORDER BY type, severity;
 
 -- name: ListOpenItemsOnPSP :many
 -- The open items of a merchant's type on one PSP, of its incidents whose

@@ -1378,6 +1378,17 @@ type BillingRunningCharge struct {
 	UpdatedAt    time.Time
 }
 
+// Hourly counts of counted signals, occurrences nothing else stores (webhooks refused or accepted, changes only a pull found): each process sums them in memory and adds its sums every few seconds. A merchant's, or the deployment's when merchant_id is NULL. Retention: rows are deleted 90 days after hour_at.
+type BillingSignalCount struct {
+	MerchantID *uuid.UUID
+	Signal     string
+	Subject    string
+	HourAt     time.Time
+	Count      int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 // Vault-held cards (Basis Theory or the platform vault) to check for updates before their next renewal, and when each check is due; a row goes when none is due.
 type BillingStoredCardCheck struct {
 	MerchantID      uuid.UUID
@@ -1572,14 +1583,4 @@ type BillingWebhookEvent struct {
 	EventID     string
 	CreatedAt   time.Time
 	CompletedAt time.Time
-}
-
-// Daily counts per PSP or card vault of webhooks that failed verification and of drift: changes a pull found that no webhook had announced. Retention: rows are deleted 13 months (397 days) after day_at.
-type BillingWebhookHealthDaily struct {
-	MerchantID  uuid.UUID
-	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
-	DayAt       time.Time
-	Rejected    int64
-	Drift       int64
 }

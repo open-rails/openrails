@@ -57,7 +57,7 @@ var ownedTables = []string{
 	"subscriptions",
 	"usage_totals",
 	"webhook_events",
-	"webhook_health_daily",
+	"signal_counts",
 	"replicas",
 }
 

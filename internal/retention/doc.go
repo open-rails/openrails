@@ -24,7 +24,7 @@
 // window ended counts toward none); consumptions a day after window_ends_at;
 // usage_streams with their usage holds 61 days
 // after the last sync; usage_totals two days after their period is last read (UsageTotals after its start);
-// webhook_health_daily 13 months.
+// signal_counts 90 days.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by

@@ -128,7 +128,7 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 		commands = append(commands, command)
 	}
 	for _, id := range refunds {
-		key := incidentRefundKey(incident.ID, id)
+		key := incidentRefundKey(incident.ID, id, "")
 		if found, err := billingSvc.RefundReplayed(ctx, id, key); err != nil {
 			return err
 		} else if found {
@@ -170,7 +170,7 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
-		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, incidentRefundKey(incident.ID, id))
+		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, incidentRefundKey(incident.ID, id, ""))
 		var refused *api.APIError
 		switch {
 		case err != nil && (refusalOf(err) != nil || errors.As(err, &refused)):

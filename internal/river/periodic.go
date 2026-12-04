@@ -26,6 +26,8 @@ var Periodics = []Periodic{
 	{Args: BillingPassArgs{}, Every: BillingPassInterval, Hourly: true},
 	// Health incidents and timed access lapses, for merchants with activity.
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
+	// The rules, for merchants whose signals moved.
+	{Args: SignalRulesArgs{}, Every: SignalRulesInterval},
 	// The causes work waits on: one that cleared by itself releases it.
 	{Args: HoldRecheckArgs{}, Every: HoldRecheckInterval},
 	// The replica set's incidents, as its members' disagreement stands.

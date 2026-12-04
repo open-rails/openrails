@@ -6,7 +6,9 @@ import { ApiError, collectCursorPages } from "#orck/admin/lib/api/client"
 import type {
   CreatePSPParams,
   CreatePriceParams,
+  DismissIncidentParams,
   IncidentActionParams,
+  ResolveIncidentParams,
   UpdateMerchantConfigurationParams,
   UpdateMerchantControlsParams,
   UpdatePSPParams,
@@ -24,7 +26,6 @@ import {
   type PaymentFilters,
   type ProductGrant,
   type ProductRequest,
-  type ResolveIncident,
   type UsageMeterRequest,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
@@ -139,7 +140,7 @@ export function createMutations(
       })
   }
 
-  // An incident acted on leaves the ops page's lists and the bell.
+  // An incident acted on refreshes its page, the incident lists and the bell.
   const incidentsChanged =
     (queryClient: QueryClient, keys: ReturnType<typeof merchantQueryKeys>) =>
     () =>
@@ -218,7 +219,7 @@ export function createMutations(
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.ops(), "incidents", "resolve"],
-        mutationFn: ({ id, ...body }: { id: string } & ResolveIncident) =>
+        mutationFn: ({ id, ...body }: { id: string } & ResolveIncidentParams) =>
           resolveIncident(id, body),
         onSuccess: incidentsChanged(queryClient, keys),
       })
@@ -272,15 +273,8 @@ export function createMutations(
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.ops(), "incidents", "dismiss"],
-        mutationFn: ({
-          id,
-          reason,
-          item,
-        }: {
-          id: string
-          reason: string
-          item?: string
-        }) => dismissIncident(id, reason, item),
+        mutationFn: ({ id, ...body }: { id: string } & DismissIncidentParams) =>
+          dismissIncident(id, body),
         onSuccess: incidentsChanged(queryClient, keys),
       })
     },

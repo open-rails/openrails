@@ -50,8 +50,9 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/incidents", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListIncidents", Level: LevelRead,
 		Doc: "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names " +
 			"another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one " +
-			"incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found). params.Scope deployment lists the " +
-			"deployment's own incidents instead, which needs the route's root: permission.",
+			"incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found); params.NeedsPerson keeps the " +
+			"open ones that need a person, params.Acknowledged those a person did or did not acknowledge. params.Scope deployment " +
+			"lists the deployment's own incidents instead, which needs the route's root: permission.",
 		Query: billing.IncidentListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Incident]{}}}, Errors: codes("invalid_cursor", "invalid_param", "permission_required", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.ListIncidents(e.rootCan)) }},
 	{Method: GET, Path: "/v1/merchant/incidents/{id}", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetIncident", Level: LevelRead,
