@@ -22,7 +22,7 @@ const throttlePlan = `schema_version: 1
 meters:
   calls: {event_type: call, value_property: units, aggregation: sum}
   pings: {event_type: ping, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   burst: {issue_after_reset: {amount: '4'}, meter: calls, unit: units, usage_period: {kind: rate, window_seconds: 60}}
   recent: {issue_after_reset: {amount: '3'}, meter: pings, unit: units, usage_period: {kind: rolling, window_seconds: 120}}
 products:

@@ -299,7 +299,7 @@ products:
 		applyAllowances(t, a.alphaRemote, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
-entitlements:
+allowances:
   ai-weekly: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
 `)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a)}}, nil, "console-allowance-edit-keeps-rollover")

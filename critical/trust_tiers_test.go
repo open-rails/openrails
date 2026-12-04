@@ -38,7 +38,7 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	var document strings.Builder
-	document.WriteString("schema_version: 1\nentitlements:\n  free-quota: {meter: rated-spend, unit: USD, issue_after_reset: {amount: '5000000'}, usage_period: {kind: month}}\n")
+	document.WriteString("schema_version: 1\nallowances:\n  free-quota: {meter: rated-spend, unit: USD, issue_after_reset: {amount: '5000000'}, usage_period: {kind: month}}\n")
 	for _, tier := range tiers {
 		document.WriteString(fmt.Sprintf("  %s-quota: {meter: rated-spend, unit: USD, issue_after_reset: {amount: '50000000'}, usage_period: {kind: month}}\n", tier.Name))
 	}

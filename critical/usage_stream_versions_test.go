@@ -31,7 +31,7 @@ import (
 const crossingQuota = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   quota:
     issue_after_reset: {amount: '10'}
     meter: work
@@ -55,7 +55,7 @@ products:
 const burstSession = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   burst:
     issue_after_reset: {amount: '100'}
     meter: work
@@ -79,7 +79,7 @@ products:
 const minuteQuota = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   minute:
     issue_after_reset: {amount: '0'}
     meter: work
@@ -108,7 +108,7 @@ meters:
   work-week: {event_type: work, value_property: units, aggregation: sum}
   work-visit: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   quota:
     issue_after_reset: {amount: '100'}
     meter: work
@@ -159,7 +159,7 @@ meters:
   work-ever: {event_type: work, value_property: units, aggregation: sum}
   work-week: {event_type: work, value_property: units, aggregation: sum}
   work-month: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   quota: {issue_after_reset: {amount: '100'}, meter: work-quota, unit: units, usage_period: {kind: fixed, window_seconds: 3600, anchor: first_use}}
   tiles: {issue_after_reset: {amount: '100'}, meter: work-tiles, unit: units, usage_period: {kind: fixed, window_seconds: 604800, anchor: subscription}}
   visit: {issue_after_reset: {amount: '100'}, meter: work-visit, unit: units, usage_period: {kind: session, window_seconds: 3600}}
@@ -904,7 +904,7 @@ func TestAllowanceArchive(t *testing.T) {
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-month: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   ever:
     issue_after_reset: {amount: '1000'}
     meter: work

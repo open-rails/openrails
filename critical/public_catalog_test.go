@@ -216,7 +216,7 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(jsonb_build_object('xmin', r.xmin::text, 'row', to_jsonb(r)) ORDER BY to_jsonb(r)::text), '[]')::text FROM "+table(name)+" r").Scan(&value))
 			return value
 		}
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","entitlements":["cap"],"prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"entitlements":{"cap":{"meter":"events","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}},"default_entitlements":["cap"]}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","entitlements":["cap"],"prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"allowances":{"cap":{"meter":"events","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}},"default_entitlements":["cap"]}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
 			receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), document)
@@ -562,7 +562,7 @@ products:
 		references, err := catalog.ParseApplicationJSON([]byte(`{
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
-			"entitlements":{
+			"allowances":{
 				"mixed":{"meter":"Mixed Case","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}},
 				"jobs":{"meter":"Jobs","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}
 			},
@@ -786,7 +786,7 @@ products:
 			"schema_version": 1,
 			"products": {"declared": {"display_name": "Original", "entitlements": ["cap"], "prices": {"standard": {"kind":"fixed","fixed":{"amount":"9.99 USD"}}}}, "peer": {"display_name": "Peer"}},
 			"meters": {"calls": {"aggregation":"count","event_type":"calls"}},
-			"entitlements": {"cap": {"meter":"calls","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}}
+			"allowances": {"cap": {"meter":"calls","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}}
 		}`))
 		require.NoError(t, err)
 		first, err := a.alphaRemote.Catalog().Apply(ctx, document)
@@ -808,9 +808,9 @@ products:
 			meter := app.Meters["calls"]
 			meter.EventType = catalog.Value(event)
 			app.Meters["calls"] = meter
-			limit := app.Entitlements["cap"]
+			limit := app.Allowances["cap"]
 			limit.UsagePeriod = catalog.Value(catalog.UsagePeriod{Kind: catalog.PeriodFixed, WindowSeconds: window, Anchor: catalog.AnchorFirstUse})
-			app.Entitlements["cap"] = limit
+			app.Allowances["cap"] = limit
 		}
 		replace(newer, "Current", "current-calls", 11_000_000, 86400)
 		latest, err := a.alphaRemote.Catalog().Apply(ctx, newer)
@@ -830,7 +830,7 @@ products:
 		require.Equal(t, "Older", live.Products["declared"].DisplayName.Value)
 		require.EqualValues(t, 17_000_000, live.Products["declared"].Prices["standard"].UnitAmount.Value)
 		require.Equal(t, "old-calls", live.Meters["calls"].EventType.Value)
-		require.Equal(t, 1800, live.Entitlements["cap"].UsagePeriod.Value.WindowSeconds)
+		require.Equal(t, 1800, live.Allowances["cap"].UsagePeriod.Value.WindowSeconds)
 
 		// The first document again: the catalog is it, the product it never
 		// declared archived.

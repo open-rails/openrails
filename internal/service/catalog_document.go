@@ -49,7 +49,7 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 		}
 		return out
 	}
-	products, meters, entitlements := map[string]object{}, map[string]object{}, map[string]object{}
+	products, meters, allowances := map[string]object{}, map[string]object{}, map[string]object{}
 	tiers := object{}
 	var defaults json.RawMessage
 	for obj, st := range state {
@@ -60,7 +60,7 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 		case obj.kind == billing.CatalogObjectMeter:
 			meters[obj.key] = declared(obj.kind, st)
 		case obj.kind == billing.CatalogObjectAllowance:
-			entitlements[obj.key] = declared(obj.kind, st)
+			allowances[obj.key] = declared(obj.kind, st)
 		case obj.kind == billing.CatalogObjectGrant && emptyCatalogValue(st.fields["entitlements"]):
 		case obj.kind == billing.CatalogObjectGrant && obj.key == "":
 			defaults = st.fields["entitlements"]
@@ -104,7 +104,7 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 	if len(tiers) > 0 {
 		document["tier_entitlements"] = tiers
 	}
-	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "entitlements": entitlements} {
+	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "allowances": allowances} {
 		if len(collection) > 0 {
 			document[name] = collection
 		}

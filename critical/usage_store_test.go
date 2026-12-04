@@ -724,7 +724,7 @@ meters:
   work-session: {event_type: work, value_property: units, aggregation: sum}
   work-period: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   fixed:
     issue_after_reset: {amount: '100'}
     meter: work-fixed

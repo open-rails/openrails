@@ -91,7 +91,7 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 }
 
 // Application is a merchant's whole catalog, as a file declares it.
-// Products, prices, meters and entitlements are maps keyed by their key. Applying
+// Products, prices, meters and allowances are maps keyed by their key. Applying
 // it makes each declared object match its declaration, whole (an omitted
 // field is its default), and archives the products and price keys it does
 // not declare. Its canonical content hash identifies it in the receipt and
@@ -103,13 +103,13 @@ type Application struct {
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
 	// DefaultEntitlements are the keys every customer holds, product or
 	// not; TierEntitlements the keys each trust tier's customers hold. A key
-	// naming an allowance in Entitlements grants it.
+	// naming an allowance grants it.
 	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
 	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
 	Meters              map[string]ApplyMeter   `json:"meters,omitempty"`
-	// Entitlements declare the metered entitlements, allowances, by key.
-	Entitlements map[string]ApplyAllowance `json:"entitlements,omitempty"`
+	// Allowances declare the metered entitlements, by key.
+	Allowances map[string]ApplyAllowance `json:"allowances,omitempty"`
 }
 
 // MaxEntitlementReplacements bounds the replacements of one application.
@@ -231,7 +231,7 @@ func (a Application) Validate() error {
 	if err := validateReplacements(a.EntitlementReplacements, a.Products); err != nil {
 		return err
 	}
-	count := len(a.Products) + len(a.Meters) + len(a.Entitlements) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
+	count := len(a.Products) + len(a.Meters) + len(a.Allowances) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
 	if a.DefaultEntitlements.Set {
 		count++
 		if a.DefaultEntitlements.Null || a.DefaultEntitlements.Value == nil {
@@ -374,11 +374,11 @@ func (a Application) Validate() error {
 			return fmt.Errorf("meter %q: %w", key, err)
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(a.Entitlements)) {
+	for _, key := range slices.Sorted(maps.Keys(a.Allowances)) {
 		if err := syntax.ValidateAllowanceKey(key); err != nil {
 			return err
 		}
-		allowance := a.Entitlements[key]
+		allowance := a.Allowances[key]
 		if err := allowance.validate(); err != nil {
 			return fmt.Errorf("allowance %q: %w", key, err)
 		}

@@ -27,7 +27,7 @@ const allowancesCatalog = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   session-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
-entitlements:
+allowances:
   five_hour:
     issue_after_reset: {amount: '1000'}
     meter: session-tokens
@@ -189,17 +189,17 @@ func TestUsageAllowances(t *testing.T) {
 		require.Contains(t, string(raw), `"rollover":true,"max_balance":"30"`, "max_balance travels as a decimal string")
 
 		for _, invalid := range []string{
-			"schema_version: 1\nmeters:\n  m: {event_type: e, aggregation: count}\nentitlements:\n  x: {meter: m, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true}\n",
-			"schema_version: 1\nmeters:\n  m: {event_type: e, aggregation: count}\nentitlements:\n  x: {meter: m, issue_after_reset: {amount: 10}, usage_period: {kind: week}, max_balance: 30}\n",
-			"schema_version: 1\nmeters:\n  m: {event_type: e, aggregation: count}\nentitlements:\n  x: {meter: m, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 5}\n",
-			"schema_version: 1\nentitlements:\n  balance: {unit: credits, usage_period: {kind: lifetime}}\n",
-			"schema_version: 1\nentitlements:\n  spend: {unit: USD, usage_period: {kind: lifetime}, counts: [{meter: input-tokens}]}\n",
-			"schema_version: 1\nentitlements:\n  tokens: {unit: requests, usage_period: {kind: lifetime}, counts: [{meter: input-tokens, per: -1}]}\n",
-			"schema_version: 1\nentitlements:\n  hourly: {unit: requests, usage_period: {kind: fixed, window_seconds: 3600}}\n",
-			"schema_version: 1\nentitlements:\n  forever: {unit: requests, usage_period: {kind: lifetime, window_seconds: 60}}\n",
+			"schema_version: 1\nmeters:\n  m: {event_type: e, aggregation: count}\nallowances:\n  x: {meter: m, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true}\n",
+			"schema_version: 1\nmeters:\n  m: {event_type: e, aggregation: count}\nallowances:\n  x: {meter: m, issue_after_reset: {amount: 10}, usage_period: {kind: week}, max_balance: 30}\n",
+			"schema_version: 1\nmeters:\n  m: {event_type: e, aggregation: count}\nallowances:\n  x: {meter: m, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 5}\n",
+			"schema_version: 1\nallowances:\n  balance: {unit: credits, usage_period: {kind: lifetime}}\n",
+			"schema_version: 1\nallowances:\n  spend: {unit: USD, usage_period: {kind: lifetime}, counts: [{meter: input-tokens}]}\n",
+			"schema_version: 1\nallowances:\n  tokens: {unit: requests, usage_period: {kind: lifetime}, counts: [{meter: input-tokens, per: -1}]}\n",
+			"schema_version: 1\nallowances:\n  hourly: {unit: requests, usage_period: {kind: fixed, window_seconds: 3600}}\n",
+			"schema_version: 1\nallowances:\n  forever: {unit: requests, usage_period: {kind: lifetime, window_seconds: 60}}\n",
 			"schema_version: 1\nproducts:\n  pro: {allowances: {weekly: \"-1\"}}\n",
-			"schema_version: 1\nentitlements:\n  weekly: {product: pro, meter: input-tokens, issue_after_reset: {amount: 1}, usage_period: {kind: week}}\n",
-			"schema_version: 1\nentitlements:\n  weekly: {tier: free, meter: input-tokens, issue_after_reset: {amount: 1}, usage_period: {kind: week}}\n",
+			"schema_version: 1\nallowances:\n  weekly: {product: pro, meter: input-tokens, issue_after_reset: {amount: 1}, usage_period: {kind: week}}\n",
+			"schema_version: 1\nallowances:\n  weekly: {tier: free, meter: input-tokens, issue_after_reset: {amount: 1}, usage_period: {kind: week}}\n",
 		} {
 			_, err := catalog.ParseApplicationYAML([]byte(invalid))
 			require.Error(t, err, invalid)
@@ -225,7 +225,7 @@ func TestUsageAllowances(t *testing.T) {
 			require.ErrorIs(t, err, billing.ErrNotFound, key)
 		}
 		// An allowance naming no meter fails alone; the product granting it applies.
-		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost, entitlements: [ghost_limit]}\nentitlements:\n  ghost_limit: {meter: undeclared, issue_after_reset: {amount: 1}, usage_period: {kind: week}}\n"))
+		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost, entitlements: [ghost_limit]}\nallowances:\n  ghost_limit: {meter: undeclared, issue_after_reset: {amount: 1}, usage_period: {kind: week}}\n"))
 		require.NoError(t, err)
 		failedReceipt, err := declare(t, a.alphaRemote, document)
 		requireCode(t, err, billing.CodeCatalogApplyFailed)
@@ -272,12 +272,12 @@ products:
 	})
 	t.Run("OR-J23-S36/a-catalog-naming-an-unknown-allowance-field-is-refused-and-applies-nothing", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		const document = "schema_version: 1\nmeters:\n  tokens: {event_type: chat, value_property: tokens, aggregation: sum}\nentitlements:\n  weekly:\n    unit: usage_units\n    usage_period: {kind: lifetime}\n    rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: \"1\"}}}]\n"
+		const document = "schema_version: 1\nmeters:\n  tokens: {event_type: chat, value_property: tokens, aggregation: sum}\nallowances:\n  weekly:\n    unit: usage_units\n    usage_period: {kind: lifetime}\n    rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: \"1\"}}}]\n"
 		_, err := catalog.ParseApplicationYAML([]byte(document))
 		require.ErrorContains(t, err, `unknown field "rate_cards"`)
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(`{"schema_version": 1,
 			"meters": {"tokens": {"event_type": "chat", "value_property": "tokens", "aggregation": "sum"}},
-			"entitlements": {"weekly": {"unit": "usage_units", "usage_period": {"kind": "lifetime"}, "rate_cards": [{"meter": "tokens", "price": {"model": "per_unit", "per_unit": {"unit_amount": "1"}}}]}}}`))
+			"allowances": {"weekly": {"unit": "usage_units", "usage_period": {"kind": "lifetime"}, "rate_cards": [{"meter": "tokens", "price": {"model": "per_unit", "per_unit": {"unit_amount": "1"}}}]}}}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `unknown field \"rate_cards\"`, "the refusal names the field")
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "weekly")
@@ -450,7 +450,7 @@ func TestCalendarProductAllowances(t *testing.T) {
 		mixed, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   free_month: {meter: work, unit: units, issue_after_reset: {amount: 100}, usage_period: {kind: month}}
   pro_week: {meter: work, unit: units, issue_after_reset: {amount: 60}, usage_period: {kind: week}}
 `))
@@ -472,7 +472,7 @@ products:
   pro: {display_name: Pro, tier_group: plans, tier_rank: 2, entitlements: [pro_week]}
   proplus: {display_name: ProPlus, tier_group: plans, tier_rank: 3, entitlements: [proplus_week]}
   metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
-entitlements:
+allowances:
   free_month: {meter: work-month, unit: units, issue_after_reset: {amount: 100}, usage_period: {kind: month}}
   pro_week: {meter: work, unit: units, issue_after_reset: {amount: 60}, usage_period: {kind: week}}
   proplus_week: {meter: work, unit: units, issue_after_reset: {amount: 100}, usage_period: {kind: week}}

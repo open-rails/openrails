@@ -177,7 +177,7 @@ func declare(t *testing.T, client *openrails.Client, doc *catalog.Application) (
 	whole.TierEntitlements = overlaid(whole.TierEntitlements, doc.TierEntitlements)
 	whole.Products = overlaid(whole.Products, doc.Products)
 	whole.Meters = overlaid(whole.Meters, doc.Meters)
-	whole.Entitlements = overlaid(whole.Entitlements, doc.Entitlements)
+	whole.Allowances = overlaid(whole.Allowances, doc.Allowances)
 	return client.Catalog().Apply(t.Context(), whole)
 }
 

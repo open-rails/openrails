@@ -15524,7 +15524,7 @@
               "$ref": "#/components/schemas/ApplyMeter"
             }
           },
-          "entitlements": {
+          "allowances": {
             "type": "object",
             "additionalProperties": {
               "$ref": "#/components/schemas/ApplyAllowance"

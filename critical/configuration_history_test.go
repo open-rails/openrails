@@ -131,7 +131,7 @@ func TestConfigurationHistory(t *testing.T) {
 			app, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
-entitlements:
+allowances:
   daily:
     meter: tokens
     issue_after_reset: {amount: "100"}

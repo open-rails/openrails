@@ -3,7 +3,7 @@ schema_version: 1
 meters:
   translation-votes: {aggregation: count}
 default_entitlements: [votes-free] # every customer, signed up or not
-entitlements:
+allowances:
   votes-free: {meter: translation-votes, issue_after_reset: {amount: '1'}, usage_period: {kind: week}}
   votes-premium: {meter: translation-votes, issue_after_reset: {amount: '10'}, usage_period: {kind: week}}
 products:

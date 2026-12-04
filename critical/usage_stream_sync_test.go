@@ -59,7 +59,7 @@ func lineOf(t *testing.T, v billing.View, limit string) billing.ViewAllowance {
 const quotaPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   quota:
     issue_after_reset: {amount: '1000'}
     meter: work

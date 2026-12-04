@@ -25,7 +25,7 @@ const votesCatalog = `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
   translation-requests: {event_type: translation-request, aggregation: count}
-entitlements:
+allowances:
   votes-free: {meter: translation-votes, issue_after_reset: {amount: 1}, usage_period: {kind: week}}
   votes-premium: {meter: translation-votes, issue_after_reset: {amount: 10}, usage_period: {kind: week}}
   requests-premium: {meter: translation-requests, issue_after_reset: {amount: 4}, usage_period: {kind: week}}
@@ -113,7 +113,7 @@ func reversalUnits(t *testing.T, w *world, id billing.ConsumptionID) map[string]
 const aiPlans = `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
-entitlements:
+allowances:
   ai-basic: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
   ai-premium: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}}
   ai-pro: {meter: ai-requests, issue_after_reset: {amount: 20}, usage_period: {kind: week}}
@@ -426,7 +426,7 @@ func TestAllowances(t *testing.T) {
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
-entitlements:
+allowances:
   votes-daily: {meter: translation-votes, issue_after_reset: {amount: 2}, usage_period: {kind: rolling, window_seconds: 86400}}
   votes-weekly: {meter: translation-votes, issue_after_reset: {amount: 3}, usage_period: {kind: week}}
   spend-everyone: {meter: rated-spend, unit: USD, issue_after_reset: {amount: 3000}, usage_period: {kind: month}}
@@ -500,7 +500,7 @@ tier_entitlements: {gold: [spend-gold]}
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
-entitlements:
+allowances:
   ai-weekly: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
 default_entitlements: [ai-weekly]
 `)
@@ -581,7 +581,7 @@ default_entitlements: [ai-weekly]
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
-entitlements:
+allowances:
   votes-daily: {meter: translation-votes, issue_after_reset: {amount: 2}, usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}}
   votes-weekly: {meter: translation-votes, issue_after_reset: {amount: 3}, usage_period: {kind: week}}
 default_entitlements: [votes-daily, votes-weekly]
@@ -662,7 +662,7 @@ default_entitlements: [votes-daily, votes-weekly]
 		applyAllowances(t, a.alphaRemote, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
-entitlements:
+allowances:
   votes-bulk: {meter: translation-votes, issue_after_reset: {amount: 1000}, usage_period: {kind: week}}
 default_entitlements: [votes-bulk]
 `)

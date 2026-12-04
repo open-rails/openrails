@@ -154,7 +154,7 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 const weeklyCompute = `schema_version: 1
 meters:
   compute: {event_type: compute, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   weekly: {issue_after_reset: {amount: '1000000'}, meter: compute, unit: units, usage_period: {kind: fixed, window_seconds: 604800, anchor: subscription}}
 products:
   plan: {display_name: Plan, entitlements: [weekly]}

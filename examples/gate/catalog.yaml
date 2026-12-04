@@ -1,7 +1,7 @@
 schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   hourly:
     issue_after_reset: {amount: '1000'}
     meter: work

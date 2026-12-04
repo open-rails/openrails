@@ -102,7 +102,7 @@ export type Application = {
   tier_entitlements?: Record<string, string[]>
   products?: Record<string, ApplyProduct>
   meters?: Record<string, ApplyMeter>
-  entitlements?: Record<string, ApplyAllowance>
+  allowances?: Record<string, ApplyAllowance>
 }
 
 export type ApplyAllowance = {

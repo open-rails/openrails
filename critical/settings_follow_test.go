@@ -83,7 +83,7 @@ func graduatedMeter(t *testing.T, client *openrails.Client) {
 const sessionCatalog = `schema_version: 1
 meters:
   session-uses: {event_type: session-use, aggregation: count}
-entitlements:
+allowances:
   sessions: {meter: session-uses, issue_after_reset: {amount: 3}, usage_period: {kind: session, window_seconds: 3600}}
 default_entitlements: [sessions]
 `

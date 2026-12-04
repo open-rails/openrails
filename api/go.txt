@@ -4383,9 +4383,9 @@ pkg openrails/catalog, method (UsagePeriodKind) Windowed() bool
 pkg openrails/catalog, type Aggregation string
 pkg openrails/catalog, type AllowanceAmount int64
 pkg openrails/catalog, type Application struct
+pkg openrails/catalog, type Application struct, Allowances map[string]ApplyAllowance `json:"allowances,omitempty"`
 pkg openrails/catalog, type Application struct, DefaultEntitlements Field[[]string] `json:"default_entitlements,omitzero"`
 pkg openrails/catalog, type Application struct, EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
-pkg openrails/catalog, type Application struct, Entitlements map[string]ApplyAllowance `json:"entitlements,omitempty"`
 pkg openrails/catalog, type Application struct, Meters map[string]ApplyMeter `json:"meters,omitempty"`
 pkg openrails/catalog, type Application struct, Products map[string]ApplyProduct `json:"products,omitempty"`
 pkg openrails/catalog, type Application struct, SchemaVersion int `json:"schema_version"`

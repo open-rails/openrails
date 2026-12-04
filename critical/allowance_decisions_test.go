@@ -22,7 +22,7 @@ const tokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
-entitlements:
+allowances:
   five_hour:
     issue_after_reset: {amount: '1000'}
     meter: input-tokens
@@ -53,7 +53,7 @@ products:
 const unitPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   quota:
     issue_after_reset: {amount: '100'}
     meter: work
@@ -77,7 +77,7 @@ const sharedTokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   output-tokens: {event_type: chat, value_property: output_tokens, aggregation: sum, dimensions: {model: model}}
-entitlements:
+allowances:
   tokens:
     issue_after_reset: {amount: '100'}
     meter: input-tokens

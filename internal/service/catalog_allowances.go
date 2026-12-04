@@ -145,12 +145,12 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 		return err
 	}
 	declared := map[string]allowances.Definition{}
-	for key, decl := range doc.Entitlements {
+	for key, decl := range doc.Allowances {
 		if d, err := declaredAllowance(key, decl); err == nil {
 			declared[key] = d
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(doc.Entitlements)) {
+	for _, key := range slices.Sorted(maps.Keys(doc.Allowances)) {
 		if _, err := s.applyCatalogObject(ctx, receipt, allowanceObject(key), func(ctx context.Context, s *Service) error {
 			q := s.catalogDatabase().Gen(ctx)
 			current, err := allowances.Get(ctx, q, mid.UUID(), key)
@@ -161,7 +161,7 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 			case !errors.Is(err, allowances.ErrNotFound):
 				return err
 			}
-			next, err := declaredAllowance(key, doc.Entitlements[key])
+			next, err := declaredAllowance(key, doc.Allowances[key])
 			if err != nil {
 				return err
 			}

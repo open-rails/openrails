@@ -33,7 +33,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 		SchemaVersion: params.SchemaVersion,
 		Products:      map[string]catalogwire.ApplyProduct{},
 		Meters:        map[string]catalogwire.ApplyMeter{},
-		Entitlements:  map[string]catalogwire.ApplyAllowance{},
+		Allowances:    map[string]catalogwire.ApplyAllowance{},
 	}, fields: map[string]bool{}}
 	renamed, err := renamedProducts(live, params.EntitlementReplacements)
 	if err != nil {
@@ -104,10 +104,10 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 			plan.document.Meters[key] = decl
 		}
 	}
-	for key, decl := range params.Entitlements {
+	for key, decl := range params.Allowances {
 		fields, err := documentAllowanceFields(key, decl)
 		if st := live[allowanceObject(key)]; err != nil || st == nil || !catalogFieldsEqual(st, fields) {
-			plan.document.Entitlements[key] = decl
+			plan.document.Allowances[key] = decl
 		}
 	}
 	return plan, nil

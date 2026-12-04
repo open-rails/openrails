@@ -27,7 +27,7 @@ import (
 const usageCatalog = `schema_version: 1
 meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
-entitlements:
+allowances:
   daily:
     issue_after_reset: {amount: '100'}
     meter: tokens

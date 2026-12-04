@@ -29,7 +29,7 @@ const gatePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-day: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   hourly:
     issue_after_reset: {amount: '100'}
     meter: work
@@ -59,7 +59,7 @@ const sessionPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
-entitlements:
+allowances:
   session:
     issue_after_reset: {amount: '1000'}
     meter: input-tokens
@@ -89,7 +89,7 @@ products:
 const tickPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-entitlements:
+allowances:
   tick:
     issue_after_reset: {amount: '5'}
     meter: work

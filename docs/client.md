@@ -426,7 +426,7 @@ return err
 
 ## Allowances and the Gate
 
-An allowance under `entitlements` is what it counts and how much: `meter`, `issue_after_reset` and `usage_period`. A named-unit allowance counts its meter's quantity; its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency allowance names a currency in `unit`, the `rated-spend` meter, and counts the rated amount. Who holds an allowance is an entitlement key: an allowance's key granted every customer (`default_entitlements`), a trust tier (`tier_entitlements`) or a product's holders (its `entitlements`). A meter needs no price.
+An allowance under `allowances` is what it counts and how much: `meter`, `issue_after_reset` and `usage_period`. A named-unit allowance counts its meter's quantity; its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency allowance names a currency in `unit`, the `rated-spend` meter, and counts the rated amount. Who holds an allowance is an entitlement key: an allowance's key granted every customer (`default_entitlements`), a trust tier (`tier_entitlements`) or a product's holders (its `entitlements`). A meter needs no price.
 
 On each meter and usage period the customer's line is the largest allowance it holds, the lowest key on a tie; allowances on one meter with different windows all bind; every rated-spend allowance it holds applies. The allowances on one meter and usage period count usage alike, so a customer who upgrades or downgrades reads what it already used. A customer holding no allowance on a meter some allowance counts is refused `allowance_not_granted`. `Gate.Allowances` answers each line with its `meter`.
 
@@ -435,7 +435,7 @@ schema_version: 1
 meters:
   translation-votes: {aggregation: count}
 default_entitlements: [votes-free] # every customer, signed up or not
-entitlements:
+allowances:
   votes-free: {meter: translation-votes, issue_after_reset: {amount: '1'}, usage_period: {kind: week}}
   votes-premium: {meter: translation-votes, issue_after_reset: {amount: '10'}, usage_period: {kind: week}}
 products:
