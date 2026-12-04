@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const shards = 24 // ci.yaml's CRITICAL_SHARDS
+const shards = 28 // ci.yaml's CRITICAL_SHARDS
 
 func repo(t *testing.T) *suite {
 	t.Helper()

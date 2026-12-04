@@ -232,8 +232,8 @@ jobs:
           CHANGES: ${{ toJSON(steps.changes.outputs) }}
           CRITICAL: ${{ inputs.critical }}
           # The whole suite runs on this many runners (public: free); a
-          # shard's tests take about seven minutes.
-          CRITICAL_SHARDS: 24
+          # shard's tests take about seven minutes, eight on a slow runner.
+          CRITICAL_SHARDS: 28
         run: |
           set -euo pipefail
           on() { [[ "$(jq -r --arg f "$1" '.[$f] // "false"' <<<"$CHANGES")" == true ]]; }
@@ -698,13 +698,10 @@ jobs:
       - uses: ./.github/actions/critical-binaries
         with:
           step: wait
-      # The tests run one at a time; the race detector's work gets all four
-      # cores (the fixture processes they start keep two).
       - name: Require the shard's or the selected critical scenarios
         env:
           SHARD: ${{ matrix.shard }}
           SELECTION: ${{ needs.scope.outputs.critical }}
-          GOMAXPROCS: "4"
         run: |
           args=()
           if [[ "$SHARD" == selected ]]; then
