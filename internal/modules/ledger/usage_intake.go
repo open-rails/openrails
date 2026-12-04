@@ -62,6 +62,10 @@ import (
 // ahead of the clock.
 var ErrUsageOutsideIngestWindow = apperr.Invalidf("timestamp must be within the last %d days and not in the future", int(retention.UsageIngestWindow/retention.Day)).WithParam("timestamp")
 
+// ErrUsageAdmittedOutsideIngestWindow refuses usage a gate admitted before
+// the ingest window: it would count in windows no read walks again.
+var ErrUsageAdmittedOutsideIngestWindow = apperr.Invalidf("admitted_at must be within the last %d days", int(retention.UsageIngestWindow/retention.Day)).WithParam("admitted_at")
+
 // ErrUsagePropertiesTooLarge refuses usage whose properties, as compact JSON,
 // are longer than billing.MaxUsagePropertiesBytes.
 var ErrUsagePropertiesTooLarge = apperr.Invalidf("properties must be at most %d bytes as compact JSON", billing.MaxUsagePropertiesBytes).WithParam("properties")
@@ -989,6 +993,8 @@ func (u *UsageCurrencies) Check(ctx context.Context, it *UsageItem, now time.Tim
 		return propertiesErr
 	case it.OccurredAt.Before(now.Add(-retention.UsageIngestWindow)) || it.OccurredAt.After(now.Add(retention.UsageClockSkew)):
 		return ErrUsageOutsideIngestWindow
+	case it.AdmittedAt != nil && it.AdmittedAt.Before(now.Add(-retention.UsageIngestWindow)):
+		return ErrUsageAdmittedOutsideIngestWindow
 	}
 	return nil
 }
