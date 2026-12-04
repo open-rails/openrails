@@ -87,7 +87,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "compute", billing.SetMeterParams{
 		EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: walletUnit},
 	)
 	require.NoError(t, err)
 	spend(t, a.alpha, m.customer, "spend", 2_000_000)
@@ -159,11 +159,11 @@ func refundedPackRaisesNoGrantIncident(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: walletUnit})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)

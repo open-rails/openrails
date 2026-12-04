@@ -146,11 +146,11 @@ func TestUsageExactlyOnce(t *testing.T) {
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, -3, 0, 0)
-		deductions := usageDeductions(t, w.alpha, customer)
-		require.Len(t, deductions, 1)
-		require.EqualValues(t, -3, deductions[0].Amount)
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.Len(t, invoices, 1)
+		require.EqualValues(t, 3, invoices[0].Total)
 		postDays(t, fleet)
-		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "and once")
+		require.EqualValues(t, 3, owed(t, w.alpha, customer), "and once")
 	})
 
 	t.Run("OR-J24-S95/two-replicas-syncing-one-batch-at-once-count-it-once-and-both-answer-it", func(t *testing.T) {
@@ -274,11 +274,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, -4, 0, 0)
-		var posted int64
-		for _, d := range usageDeductions(t, w.alpha, customer) {
-			posted += d.Amount
-		}
-		require.EqualValues(t, -4, posted, "each item posted once")
+		require.EqualValues(t, 4, invoicedByMeter(t, w.alpha, customer)["compute"], "each item posted once")
 	})
 }
 
@@ -353,7 +349,7 @@ func TestUsageRefusedItems(t *testing.T) {
 			require.Equal(t, billedUsage{Requests: 1, Quantity: 2 * catalog.Unit, PeriodQuantity: 2 * catalog.Unit, Units: 2 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), what)
 			require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer), "%s: only the settled item took from the quota", what)
 			now := w.clock.Now()
-			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
+			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker,
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 			require.NoError(t, err)
 			require.Len(t, report.Rows, 1, what)

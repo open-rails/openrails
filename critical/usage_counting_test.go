@@ -574,7 +574,7 @@ func TestUsageCounting(t *testing.T) {
 		next.Invoker = "new"
 		settleUsage(t, w.alpha, stream, next)
 		now := w.clock.Now()
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker,
 			From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 		require.NoError(t, err)
 		amounts := map[string]int64{}
