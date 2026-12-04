@@ -6,7 +6,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 
 | System | Covers | Page |
 |---|---|---|
-| Revenue and balances | Customers' balances (credit lots and balance transactions, usage owed); revenue, deferred revenue and credit liability computed on read from paid lines, payments and lots; the monthly revenue report | [revenue.md](revenue.md) |
+| Revenue and balances | Customers' balances (wallet grants and wallet transactions, usage owed); revenue, deferred revenue and credit liability computed on read from paid lines, payments and grants; the monthly revenue report | [revenue.md](revenue.md) |
 | Catalog | Products, fixed and metered prices, meters and limits; the catalog document and applying it; price migrations | [catalog.md](catalog.md) |
 | Checkout sessions | Frozen purchases, payment links, collections, expiry, and settlement | [checkout.md](checkout.md) |
 | Invoices | Bills for purchases, merchant invoices, renewals, usage, and collection | [invoices.md](invoices.md) |
@@ -17,7 +17,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Payment health | Decline causes and network advice, authorization rates; dispute monitoring and prevention | in [dunning.md](dunning.md), [reporting.md](reporting.md#health-overview) and [refunds.md](refunds.md#dispute-monitoring) |
 | Usage billing | Meters, metered prices, the usage event store, settlement priced on totals, usage invoices in arrears, running charges | [usage-billing.md](usage-billing.md) |
 | Entitlements and limits | Product keys and access; limits per window, the balance limit, spend limits; views and usage syncs; the Go SDK's entitlement cache and gate | [entitlements.md](entitlements.md) |
-| Credits and merchant currencies | Credit lots: staff grants, packs and deposits, recurring credits, expiry, spending from a balance; units a merchant defines, bought, given and spent | [credits.md](credits.md) |
+| Credits and merchant currencies | Wallet grants: staff grants, packs and deposits, recurring credits, expiry, spending from a balance; units a merchant defines, bought, given and spent | [credits.md](credits.md) |
 | Payment providers | NMI, Stripe, CCBill, Solana: charges, refunds, provider-run subscriptions, webhook signatures, staying in sync | [payment-providers.md](payment-providers.md) |
 | Cards and payment methods | Card vaults, saved cards, charge agreements, the card-number firewall | [payment-methods.md](payment-methods.md) |
 | Imports | Subscribers from a PSP, legacy billing books | [imports.md](imports.md) |

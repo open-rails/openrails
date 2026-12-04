@@ -55,7 +55,7 @@ func TestUsageContracts(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 800, 0, 800)
-		ledger, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and one usage deduction")
 		deductions := usageDeductions(t, w.alpha, customer)
@@ -218,7 +218,7 @@ func TestUsageContracts(t *testing.T) {
 		})
 		customer := billing.CustomerID(uuid.New())
 		grant := func(id string, amount int64) {
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
 			require.NoError(t, err)
 		}
 		failed := func(id string, amount int64) billing.UsageEvent {
@@ -226,23 +226,23 @@ func TestUsageContracts(t *testing.T) {
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
-		grant("lot-a", 300)
+		grant("grant-a", 300)
 		stream := newStream()
 		first := []billing.UsageEvent{failed("failed-once", 400)}
 		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
 		// A charged failure posts its own legs at once: 300 past the 100 of grace.
 		balance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
 
-		// Past raw retention lot A is empty and lot B funds the customer. The
+		// Past raw retention grant A is empty and grant B funds the customer. The
 		// gate's resend, marked so, could repeat a copy the store has dropped:
 		// it is refused usage_expired, changed or not, and charges nothing.
 		w.clock.Advance(36 * 24 * time.Hour)
 		storedAgo(t, w, stream, 36*24*time.Hour)
-		grant("lot-b", 1000)
+		grant("grant-b", 1000)
 		changed := first[0]
 		changed.Amount = ptr(int64(500))
 		for _, resend := range [][]billing.UsageEvent{{changed}, first} {
@@ -260,9 +260,9 @@ func TestUsageContracts(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		usageMeter(t, w.beta, 100)
 		customer, own := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
+		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: own, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: own, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
 		// Alpha's correction stops while it holds its usage fence.
 		held, release := make(chan struct{}), make(chan struct{})

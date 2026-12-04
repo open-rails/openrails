@@ -24,7 +24,7 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	if err != nil || reversal.Status == nil || *reversal.Status != "succeeded" || reversal.Amount >= 0 || reversal.DeletedAt != nil {
 		return err
 	}
-	grant, err := q.GetPurchasedCreditGrant(ctx, gen.GetPurchasedCreditGrantParams{MerchantID: mid, PaymentID: original})
+	grant, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid, PaymentID: original})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

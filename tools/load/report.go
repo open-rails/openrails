@@ -132,7 +132,7 @@ func summarize(r *Results) string {
 			p("")
 		}
 		if w.BillingPass != nil {
-			p("Billing pass after the lots lapsed (attempt %d): %s in %.1f s %s.", w.BillingPass.Attempts, w.BillingPass.State, w.BillingPass.Seconds, w.BillingPass.Error)
+			p("Billing pass after the grants lapsed (attempt %d): %s in %.1f s %s.", w.BillingPass.Attempts, w.BillingPass.State, w.BillingPass.Seconds, w.BillingPass.Error)
 			p("")
 		}
 		if w.Outage != nil || len(w.Crash) > 0 || w.Counters != nil && hasPhase(w, "lost-replies") {
@@ -434,7 +434,7 @@ func rowsAndDisk(p func(string, ...any), rows *RowStats, storage []TableStorage)
 		for _, k := range sortedKeys(rows.ByType) {
 			types = append(types, fmt.Sprintf("%s %d", k, rows.ByType[k]))
 		}
-		p("Rows: %d usage events; %d balance transactions over %d customers (%.2f a customer, at most %d); by type: %s. %d usage invoices, %d running totals, %d customers with pending usage.",
+		p("Rows: %d usage events; %d wallet transactions over %d customers (%.2f a customer, at most %d); by type: %s. %d usage invoices, %d running totals, %d customers with pending usage.",
 			rows.UsageEvents, rows.Transactions, rows.Customers, rows.TransfersPerCustomer, rows.PerCustomerMax, strings.Join(types, ", "), rows.UsageInvoices, rows.UsageTotals, rows.Pending)
 		p("")
 	}

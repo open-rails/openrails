@@ -47,7 +47,7 @@ func (s *Service) registryCurrency(ctx context.Context, param, code string) (str
 }
 
 // balanceCurrency is code normalized when it is a registry currency or one of
-// the own units of the merchant in ctx: what a balance, lot or spend may be
+// the own units of the merchant in ctx: what a balance, grant or spend may be
 // in. Any other code is currency_unsupported, naming param.
 func (s *Service) balanceCurrency(ctx context.Context, param, code string) (string, error) {
 	normalized := moneyutil.NormalizeCurrency(code)
@@ -133,7 +133,7 @@ func (s *Service) ownUnit(ctx context.Context, param, code string) error {
 }
 
 // checkCatalogUnits refuses (currency_unsupported) a catalog document whose
-// prices or credit grants name a unit the merchant does not
+// prices or wallet grants name a unit the merchant does not
 // declare. Parsing it already refused any other unknown currency.
 func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Application) error {
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {

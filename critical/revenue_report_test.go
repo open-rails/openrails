@@ -67,7 +67,7 @@ func revenueReport(t *testing.T) {
 	fleet := quietFleet(t, w)
 	a.clock.advanceTo(time.Date(y, time.June, 11, 4, 1, 0, 0, time.UTC))
 	require.False(t, runPass(t, fleet))
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
 
@@ -138,9 +138,9 @@ func revenueReport(t *testing.T) {
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", run), "nothing bought is left")
 	require.EqualValues(t, 1_000_000, held(t, a.alpha, "customer_units", "USD", run), "the gift's last credit")
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", run))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 26_000_000, billing.BalanceTransactionSpend: -1_000_000,
-		billing.BalanceTransactionExpire: -10_000_000, billing.BalanceTransactionRefund: -11_000_000, billing.BalanceTransactionOwedAccrual: 3_000_000,
-		billing.BalanceTransactionOwedRepayment: -3_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 26_000_000, billing.WalletTransactionSpend: -1_000_000,
+		billing.WalletTransactionExpire: -10_000_000, billing.WalletTransactionRefund: -11_000_000, billing.WalletTransactionOwedAccrual: 3_000_000,
+		billing.WalletTransactionOwedRepayment: -3_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 
 	// The accountant's reports: each month's plans and purchase, deferred
 	// revenue as it opens and closes, per product.

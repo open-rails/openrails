@@ -1,4 +1,4 @@
-package reconcile
+package solana
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 func TestSolanaPlanDiscoveryOnBulkRead(t *testing.T) {
@@ -55,22 +56,22 @@ func TestSolanaPlanDiscoveryOnBulkRead(t *testing.T) {
 	defer server.Close()
 
 	rpc := solanaint.RPCClientFor(slog.Default(), solanaint.RPCClientConfig{PublicURL: server.URL, ReadOnly: true})
-	fetcher := NewSolanaFetcher(slog.Default(), rpc, func(context.Context) ([]SolanaSubscriptionRef, error) { return nil, nil })
+	fetcher := NewFetcher(slog.Default(), rpc, func(context.Context) ([]SubscriptionRef, error) { return nil, nil })
 	fetcher.Plans = func(context.Context) ([]string, error) { return []string{first, second, first}, nil }
 
 	morning := time.Date(2026, time.November, 19, 0, 0, 0, 0, time.UTC)
 	for _, now := range []time.Time{morning, morning.Add(12 * time.Hour)} {
-		_, err := fetcher.Fetch(t.Context(), FetchParams{ObservedAt: now})
+		_, err := fetcher.Fetch(t.Context(), reconcile.FetchParams{ObservedAt: now})
 		require.NoError(t, err)
 		require.Len(t, scanned, 2)
 		require.ElementsMatch(t, []string{first, second}, []string{<-scanned, <-scanned})
 	}
 
-	_, err := fetcher.Fetch(t.Context(), FetchParams{ObservedAt: morning, Scope: FetchScopeSkipPlanDiscovery})
+	_, err := fetcher.Fetch(t.Context(), reconcile.FetchParams{ObservedAt: morning, Scope: reconcile.FetchScopeSkipPlanDiscovery})
 	require.NoError(t, err)
 	require.Empty(t, scanned)
 
-	_, err = fetcher.Fetch(t.Context(), FetchParams{ObservedAt: morning, SubscriptionID: first})
+	_, err = fetcher.Fetch(t.Context(), reconcile.FetchParams{ObservedAt: morning, SubscriptionID: first})
 	require.NoError(t, err)
 	require.Empty(t, scanned)
 }

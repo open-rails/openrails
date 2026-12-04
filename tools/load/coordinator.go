@@ -633,7 +633,7 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 	if _, err := c.Catalog().Apply(ctx, doc); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}
-	var grants []billing.CreateCreditGrantParams
+	var grants []billing.CreateWalletGrantParams
 	for i := range customers + drains {
 		id := billing.CustomerID(uuid.New())
 		amount := int64(steadyFunding)
@@ -643,13 +643,13 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 			s.drains = append(s.drains, id)
 			amount = plan.DrainFunding
 		}
-		grants = append(grants, billing.CreateCreditGrantParams{CustomerID: id, Currency: "USD", Amount: amount, Source: "load", SourceID: "fund-" + id.String()})
+		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: id, Currency: "USD", Amount: amount, Source: "load", SourceID: "fund-" + id.String()})
 	}
 	return grantAll(ctx, c, grants)
 }
 
 // grantAll makes grants in batches, a few at a time.
-func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateCreditGrantParams) error {
+func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateWalletGrantParams) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	sem := make(chan struct{}, 8)

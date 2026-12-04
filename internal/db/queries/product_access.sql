@@ -358,7 +358,7 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY pa.source_id, pa.ends_at DESC NULLS FIRST, pa.id;
 
 -- derive.grant.missing: succeeded, positive, non-subscription payments that
--- produced no access and no credit lot (every purchase grants one). A
+-- produced no access and no wallet grant (every purchase grants one). A
 -- refunded purchase keeps its window, so it is not flagged. Surface-only.
 -- NULL customer_id = merchant-wide.
 -- name: ListUngrantedGrantablePayments :many
@@ -376,7 +376,7 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
       SELECT 1 FROM billing.product_access pa
       WHERE pa.merchant_id = p.merchant_id AND (pa.payment_id = p.id OR pa.source_id = p.id::text)
   )
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_lots c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.wallet_grants c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
 ORDER BY p.id
 LIMIT sqlc.arg(row_limit)::int;
 

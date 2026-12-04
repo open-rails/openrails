@@ -17,8 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
-// newBalanceAuditCmd recomputes every credit lot's remaining units and every
-// customer's balance and owed from their balance transactions:
+// newBalanceAuditCmd recomputes every wallet grant's remaining units and every
+// customer's balance and owed from their wallet transactions:
 //
 //	openrails balance-audit [--merchant=<slug|id>] [--format=table|json]
 //
@@ -31,7 +31,7 @@ func newBalanceAuditCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "balance-audit",
 		SilenceUsage: true,
-		Short:        "Verify balances: each credit lot's remaining units and each customer's balance and owed against their balance transactions",
+		Short:        "Verify balances: each wallet grant's remaining units and each customer's balance and owed against their wallet transactions",
 		Args:         cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return runBalanceAudit(c, merchantSlug, format)
@@ -94,7 +94,7 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 			detail := res.Err
 			if detail == "" {
 				var parts []string
-				for _, d := range res.Report.Lots {
+				for _, d := range res.Report.Grants {
 					parts = append(parts, d.String())
 				}
 				for _, d := range res.Report.Balances {
@@ -102,7 +102,7 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 				}
 				detail = strings.Join(parts, "; ")
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Lots)), balanceAuditVerdict(len(res.Report.Balances)), detail)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Grants)), balanceAuditVerdict(len(res.Report.Balances)), detail)
 		}
 		if err := w.Flush(); err != nil {
 			return err

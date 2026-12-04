@@ -87,8 +87,8 @@ func Refusal(err error) *api.APIError {
 		return api.Coded(billing.CodeIdempotencyKeyReused, "")
 	case errors.Is(err, billing.ErrInsufficientCredits):
 		return api.Coded(billing.CodeInsufficientCredits, err.Error())
-	case errors.Is(err, ledger.ErrCreditGrantNotFound):
-		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
+	case errors.Is(err, ledger.ErrWalletGrantNotFound):
+		return api.Coded(billing.CodeWalletGrantNotFound, err.Error())
 	case errors.Is(err, checkout.ErrCollectionValidation):
 		return api.Coded(billing.CodeInvalidParam, err.Error())
 	case errors.Is(err, billing.ErrMerchantUnresolved):

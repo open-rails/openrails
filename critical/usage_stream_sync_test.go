@@ -252,7 +252,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, 0, 0, 0)
 		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 		deductions := usageDeductions(t, w.alpha, customer)
-		require.Len(t, deductions, 2, "the lot's spend and the owed accrual")
+		require.Len(t, deductions, 2, "the grant's spend and the owed accrual")
 		// The owed leg's id adds its share (meter and period) to the posting's.
 		posting := func(id string) string { p, _, _ := strings.Cut(id, "/"); return p }
 		require.Equal(t, posting(deductions[0].SourceID), posting(deductions[1].SourceID), "one posting took it all")

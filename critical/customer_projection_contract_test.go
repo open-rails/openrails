@@ -25,7 +25,7 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
 		_, err = w.alpha.Customers().Update(t.Context(), customer, settings)
 		require.NoError(t, err)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 			CustomerID: customer, Currency: "USD", Amount: 12_000_000,
 			Source: "merchant", SourceID: "customer-read-transfer",
 		}})

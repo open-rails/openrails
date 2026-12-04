@@ -132,7 +132,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		postDays(t, fleet)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 100, 0, 100)
-		ledger, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2)
 		require.ElementsMatch(t, []int64{1000, -900}, []int64{ledger.Items[0].Amount, ledger.Items[1].Amount})

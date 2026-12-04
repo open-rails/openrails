@@ -1,4 +1,4 @@
-package reconcile
+package solana
 
 import (
 	"context"
@@ -13,9 +13,9 @@ import (
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 )
 
-// SolanaTransfer is what one landed transaction paid a wallet, as the chain
+// Transfer is what one landed transaction paid a wallet, as the chain
 // records it: the asset ("" for native SOL), its base units and decimals.
-type SolanaTransfer struct {
+type Transfer struct {
 	Mint      string
 	BaseUnits uint64
 	Decimals  int
@@ -28,29 +28,29 @@ type SolanaTransfer struct {
 	Failed bool
 }
 
-// ErrNoSolanaTransfer is a transaction that moved no single asset into the
+// ErrNoTransfer is a transaction that moved no single asset into the
 // wallet.
-var ErrNoSolanaTransfer = errors.New("solana: no single transfer into the wallet")
+var ErrNoTransfer = errors.New("solana: no single transfer into the wallet")
 
-// ReadSolanaTransfer reads a transaction by its signature and reports the
+// ReadTransfer reads a transaction by its signature and reports the
 // one asset it moved into wallet.
-func ReadSolanaTransfer(ctx context.Context, rpc *solanaint.RPCClient, signature, wallet string) (SolanaTransfer, error) {
+func ReadTransfer(ctx context.Context, rpc *solanaint.RPCClient, signature, wallet string) (Transfer, error) {
 	key, err := solanago.PublicKeyFromBase58(wallet)
 	if err != nil {
-		return SolanaTransfer{}, fmt.Errorf("solana: wallet %q: %w", wallet, err)
+		return Transfer{}, fmt.Errorf("solana: wallet %q: %w", wallet, err)
 	}
-	tx, meta, at, err := (&SolanaFetcher{RPC: rpc}).fetchParsedTxAt(ctx, signature)
+	tx, meta, at, err := (&Fetcher{RPC: rpc}).fetchParsedTxAt(ctx, signature)
 	if err != nil {
-		return SolanaTransfer{}, err
+		return Transfer{}, err
 	}
-	out := SolanaTransfer{At: at}
+	out := Transfer{At: at}
 	if meta != nil && meta.Err != nil {
 		out.Failed = true
 		return out, nil
 	}
 	moved, ok, why := walletTransferMoney(meta, tx, key)
 	if !ok {
-		return out, fmt.Errorf("%w: %s", ErrNoSolanaTransfer, why)
+		return out, fmt.Errorf("%w: %s", ErrNoTransfer, why)
 	}
 	out.Mint, out.BaseUnits, out.Decimals = moved.Mint, moved.BaseUnits, 9
 	if moved.Mint != "" {

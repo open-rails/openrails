@@ -22,13 +22,13 @@ WHERE merchant_id = sqlc.arg(merchant_id) AND billing_policy IS NOT NULL
 LIMIT 1;
 
 -- name: ListMerchantUnitsInUse :many
--- The merchant's own units something counts: a balance or a lot, a price, a
+-- The merchant's own units something counts: a balance or a grant, a price, a
 -- product's credit or a rate card. Every code outside the registry is a
 -- unit. A settings change may not remove or rescale one.
 SELECT DISTINCT u.code::text AS code
 FROM (
     SELECT b.currency AS code FROM billing.money_accounts b WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
-    UNION ALL SELECT l.unit FROM billing.credit_lots l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+    UNION ALL SELECT l.unit FROM billing.wallet_grants l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.credit_grant IS NOT NULL
 ) u

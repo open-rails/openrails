@@ -70,10 +70,10 @@ func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
 	return svc, true
 }
 
-// CreateCreditGrants grants prepaid credit across customers, all or none.
+// CreateWalletGrants grants prepaid credit across customers, all or none.
 // It answers 201, or 200 when every grant replayed one already made.
-func CreateCreditGrants(r *httprequest.Request) {
-	var params billing.CreateCreditGrantBatchParams
+func CreateWalletGrants(r *httprequest.Request) {
+	var params billing.CreateWalletGrantBatchParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -81,9 +81,9 @@ func CreateCreditGrants(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	grants, err := svc.CreateCreditGrants(r.Request.Context(), params.Items)
+	grants, err := svc.CreateWalletGrants(r.Request.Context(), params.Items)
 	if err != nil {
-		writeRefusal(r, err, "credit grant failed")
+		writeRefusal(r, err, "wallet grant failed")
 		return
 	}
 	status := http.StatusOK
@@ -92,12 +92,12 @@ func CreateCreditGrants(r *httprequest.Request) {
 			status = http.StatusCreated
 		}
 	}
-	r.JSON(status, billing.CreateCreditGrantBatchResult{Items: grants})
+	r.JSON(status, billing.CreateWalletGrantBatchResult{Items: grants})
 }
 
-// ListCreditGrants lists a customer's credit grants, newest first.
-func ListCreditGrants(r *httprequest.Request) {
-	var params billing.CreditGrantListParams
+// ListWalletGrants lists a customer's wallet grants, newest first.
+func ListWalletGrants(r *httprequest.Request) {
+	var params billing.WalletGrantListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
@@ -120,26 +120,26 @@ func ListCreditGrants(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	page, err := svc.ListCreditGrants(r.Request.Context(), params)
+	page, err := svc.ListWalletGrants(r.Request.Context(), params)
 	if err != nil {
-		writeRefusal(r, err, "credit grant list failed")
+		writeRefusal(r, err, "wallet grant list failed")
 		return
 	}
 	r.SuccessJSON(page)
 }
 
-func creditGrantParam(r *httprequest.Request) (billing.CreditGrantID, bool) {
-	id, err := billing.ParseCreditGrantID(r.Param("id"))
+func walletGrantParam(r *httprequest.Request) (billing.WalletGrantID, bool) {
+	id, err := billing.ParseWalletGrantID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid credit grant id").WithParam("id"))
-		return billing.CreditGrantID{}, false
+		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid wallet grant id").WithParam("id"))
+		return billing.WalletGrantID{}, false
 	}
 	return id, requireMerchantRoutePrincipal(r)
 }
 
-// GetCreditGrant reads one credit grant.
-func GetCreditGrant(r *httprequest.Request) {
-	id, ok := creditGrantParam(r)
+// GetWalletGrant reads one wallet grant.
+func GetWalletGrant(r *httprequest.Request) {
+	id, ok := walletGrantParam(r)
 	if !ok {
 		return
 	}
@@ -147,44 +147,44 @@ func GetCreditGrant(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	grant, err := svc.GetCreditGrant(r.Request.Context(), id)
+	grant, err := svc.GetWalletGrant(r.Request.Context(), id)
 	if err != nil {
-		writeRefusal(r, err, "credit grant read failed")
+		writeRefusal(r, err, "wallet grant read failed")
 		return
 	}
 	r.SuccessJSON(grant)
 }
 
-// ListBalanceTransactions lists a customer's ledger in one currency.
-func ListBalanceTransactions(r *httprequest.Request) {
+// ListWalletTransactions lists a customer's ledger in one currency.
+func ListWalletTransactions(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
 		return
 	}
-	var params billing.BalanceTransactionListParams
+	var params billing.WalletTransactionListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
 	if params.IDs, ok = listIDs(r, params.IDs); !ok {
 		return
 	}
-	listBalanceTransactions(r, customer, params)
+	listWalletTransactions(r, customer, params)
 }
 
-// MyBalanceTransactionListQuery is a customer's own ledger's query.
-type MyBalanceTransactionListQuery struct {
+// MyWalletTransactionListQuery is a customer's own ledger's query.
+type MyWalletTransactionListQuery struct {
 	billing.PageRequest
 	Currency string `form:"currency"`
 }
 
-func listBalanceTransactions(r *httprequest.Request, customer billing.CustomerID, params billing.BalanceTransactionListParams) {
+func listWalletTransactions(r *httprequest.Request, customer billing.CustomerID, params billing.WalletTransactionListParams) {
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	page, err := svc.ListBalanceTransactions(r.Request.Context(), customer, params)
+	page, err := svc.ListWalletTransactions(r.Request.Context(), customer, params)
 	if err != nil {
-		writeRefusal(r, err, "balance transaction list failed")
+		writeRefusal(r, err, "wallet transaction list failed")
 		return
 	}
 	r.SuccessJSON(page)

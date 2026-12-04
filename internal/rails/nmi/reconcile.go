@@ -2,16 +2,33 @@ package nmi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
+
+func init() {
+	reconcile.RegisterCredentialsRefusedMatcher(func(err error) bool {
+		return errors.Is(err, nmiint.ErrCredentialsRejected) || errors.Is(err, nmiint.ErrEnvironmentMismatch)
+	})
+	reconcile.RegisterNMIProberFactory(func(client any) reconcile.SubscriptionProber {
+		c, _ := client.(*nmiint.NMIClient)
+		if c == nil {
+			return nil
+		}
+		return &SubscriptionProber{Client: c}
+	})
+}
 
 // ArmPull builds the read-only NMI fetcher and subscription prober for scope.
 func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, opts reconcile.ArmOptions) reconcile.ArmedRail {
@@ -55,51 +72,68 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 		return reconcile.ArmedRail{}
 	}
 	return reconcile.ArmedRail{
-		Fetcher:       reconcile.NewNMIFetcher(client),
-		Prober:        &reconcile.NMISubscriptionProber{Client: client},
+		Fetcher:       NewFetcher(client),
+		Prober:        &SubscriptionProber{Client: client},
 		ClearWarnKeys: []string{"nmi-build"},
 	}
 }
 
 // NewPSPReader constructs the batched NMI subscription/transaction/card reader.
 func (r *Rail) NewPSPReader(req reconcile.ReaderRequest) reconcile.PSPReader {
-	client, _ := reconcile.NMIReader(req.Armed)
+	client, _ := nmiReader(req.Armed)
 	if client == nil {
 		return nil
 	}
-	return reconcile.NewNMIPSPReader(client, req.DB, &r.vaults, req.MerchantID, req.PSPID, req.Bootstrap, req.Now)
+	return NewPSPReader(client, req.DB, &r.vaults, req.MerchantID, req.PSPID, req.Bootstrap, req.Now)
 }
 
 // StepHistory reads the PSP's next windows of NMI transaction history backward.
 func (r *Rail) StepHistory(ctx context.Context, req reconcile.HistoryStepRequest) (time.Duration, error) {
-	client, _ := reconcile.NMIReader(req.Armed)
+	client, _ := nmiReader(req.Armed)
 	if client == nil {
 		return 0, nil
 	}
-	return reconcile.StepNMIHistory(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.Now)
+	return StepHistory(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.Now)
 }
 
 // ReadNewTransactions reads NMI's transactions changed since the PSP's daily mark.
 func (r *Rail) ReadNewTransactions(ctx context.Context, req reconcile.TransactionsReadRequest) error {
-	client, _ := reconcile.NMIReader(req.Armed)
+	client, _ := nmiReader(req.Armed)
 	if client == nil {
 		return nil
 	}
-	return reconcile.ReadNMINewTransactions(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.Now)
+	return ReadNewTransactions(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.Now)
 }
 
 // ReadTransactionsWindow reads NMI's transactions changed in [From, To).
 func (r *Rail) ReadTransactionsWindow(ctx context.Context, req reconcile.TransactionsWindowRequest) error {
-	client, _ := reconcile.NMIReader(req.Armed)
+	client, _ := nmiReader(req.Armed)
 	if client == nil {
 		return nil
 	}
-	return reconcile.ReadNMITransactionsWindow(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.From, req.To, req.Now)
+	return ReadTransactionsWindow(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.From, req.To, req.Now)
+}
+
+// PlaceTransactions places NMI charges kept as orphans once their blocking cause releases.
+func (r *Rail) PlaceTransactions(ctx context.Context, req reconcile.PlaceTransactionsRequest) error {
+	client, _ := nmiReader(req.Armed)
+	if client == nil {
+		return fmt.Errorf("place nmi charges of %s: no NMI reader", req.PSPID)
+	}
+	txns := make([]nmiint.QueryTransaction, 0, len(req.Raw))
+	for _, raw := range req.Raw {
+		var t nmiint.QueryTransaction
+		if err := json.Unmarshal(raw, &t); err != nil {
+			return err
+		}
+		txns = append(txns, t)
+	}
+	return recordNMIHistory(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, txns, true, req.Now)
 }
 
 // ReadCharge reads the current standing of one NMI transaction back at NMI.
 func (r *Rail) ReadCharge(ctx context.Context, armed reconcile.MerchantPullClients, transactionID string, paidAt time.Time) (reconcile.ChargeStanding, error) {
-	client, _ := reconcile.NMIReader(armed)
+	client, _ := nmiReader(armed)
 	if client == nil {
 		return reconcile.ChargeStanding{}, reconcile.ErrUnreadable
 	}
@@ -125,9 +159,15 @@ func (r *Rail) ReadCharge(ctx context.Context, armed reconcile.MerchantPullClien
 }
 
 var (
-	_ reconcile.FetcherProvider      = (*Rail)(nil)
-	_ reconcile.ReaderProvider       = (*Rail)(nil)
-	_ reconcile.HistoryProvider      = (*Rail)(nil)
-	_ reconcile.TransactionsProvider = (*Rail)(nil)
-	_ reconcile.ChargeReader         = (*Rail)(nil)
+	_ reconcile.FetcherProvider        = (*Rail)(nil)
+	_ reconcile.ReaderProvider         = (*Rail)(nil)
+	_ reconcile.HistoryProvider        = (*Rail)(nil)
+	_ reconcile.TransactionsProvider   = (*Rail)(nil)
+	_ reconcile.TransactionPlacer      = (*Rail)(nil)
+	_ reconcile.ChargeReader           = (*Rail)(nil)
+	_ reconcile.RosterAbsenceConfirmer = (*Fetcher)(nil)
+	_ reconcile.PaymentMethodConfirmer = (*Fetcher)(nil)
+	_ reconcile.TransactionByIDReader  = (*Fetcher)(nil)
+	_ reconcile.OperationReader        = (*Fetcher)(nil)
+	_ reconcile.RefundDiffer           = (*Fetcher)(nil)
 )

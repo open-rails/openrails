@@ -17,7 +17,7 @@ import (
 // unit's declared scale, except in a document's declaration (ApplyProduct),
 // where a unit's amount counts millionths (UnitScale) until units count
 // millionths everywhere. The accepted terms are frozen at purchase; later
-// catalog edits do not alter a purchased lot. Expiry starts when the credits
+// catalog edits do not alter a purchased grant. Expiry starts when the credits
 // become available.
 type CreditGrantSpec struct {
 	Currency    Currency `json:"currency"`

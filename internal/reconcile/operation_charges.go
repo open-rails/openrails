@@ -2,61 +2,17 @@ package reconcile
 
 import (
 	"context"
-	"encoding/json"
-	"net/url"
-	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // OperationReader names the OpenRails provider operation that made a remote
 // charge, when the rail records it on the charge: zero when none did.
 type OperationReader interface {
 	OperationOf(ctx context.Context, t *RemoteTransaction) (uuid.UUID, error)
-}
-
-// OperationOf reads an NMI sale's order description, which an engine renewal
-// sets to name its operation.
-func (f *NMIFetcher) OperationOf(_ context.Context, t *RemoteTransaction) (uuid.UUID, error) {
-	var raw struct {
-		OrderDescription string `json:"order_description"`
-	}
-	if json.Unmarshal(t.Raw, &raw) != nil {
-		return uuid.Nil, nil
-	}
-	id, ok := subscriptions.ParseSubscriptionCollectionDescription(raw.OrderDescription)
-	if !ok {
-		return uuid.Nil, nil
-	}
-	return id, nil
-}
-
-// OperationOf reads the metadata of a Stripe charge's PaymentIntent, which
-// every PaymentIntent OpenRails creates carries.
-func (f *StripeFetcher) OperationOf(ctx context.Context, t *RemoteTransaction) (uuid.UUID, error) {
-	pi := decodeBreadcrumbs(t.Raw).PaymentIntent
-	if pi == "" {
-		return uuid.Nil, nil
-	}
-	body, err := f.get(ctx, "/v1/payment_intents/"+url.PathEscape(pi))
-	if err != nil {
-		return uuid.Nil, err
-	}
-	var intent struct {
-		Metadata map[string]string `json:"metadata"`
-	}
-	if err := json.Unmarshal(body, &intent); err != nil {
-		return uuid.Nil, err
-	}
-	id, err := uuid.Parse(strings.TrimSpace(intent.Metadata[subscriptions.StripeOperationMetadata]))
-	if err != nil {
-		return uuid.Nil, nil
-	}
-	return id, nil
 }
 
 // deferOperationCharges drops the missing-charge findings for charges an
@@ -67,10 +23,7 @@ func (f *StripeFetcher) OperationOf(ctx context.Context, t *RemoteTransaction) (
 // deferred transaction IDs keep an earlier finding open: execution alone is
 // not evidence that the missing local payment has been recorded.
 func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, pspID uuid.UUID, fetcher RailFetcher, snap *RemoteSnapshot, findings []Finding) ([]Finding, map[string]bool) {
-	if k, ok := fetcher.(keyedFetcher); ok {
-		fetcher = k.RailFetcher
-	}
-	reader, ok := fetcher.(OperationReader)
+	reader, ok := UnwrapFetcher(fetcher).(OperationReader)
 	if !ok {
 		return findings, nil
 	}

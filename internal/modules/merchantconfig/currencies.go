@@ -57,10 +57,10 @@ func UnitsInUse(ctx context.Context, q *gen.Queries, merchant uuid.UUID) ([]stri
 	return q.ListMerchantUnitsInUse(ctx, gen.ListMerchantUnitsInUseParams{MerchantID: merchant, Registry: moneyutil.CurrencyCodes()})
 }
 
-// CountedScales are the scales the merchant's units' lots were written at,
-// by code. A unit only prices name, with no lot yet, has none.
+// CountedScales are the scales the merchant's units' grants were written at,
+// by code. A unit only prices name, with no grant yet, has none.
 func CountedScales(ctx context.Context, q *gen.Queries, merchant uuid.UUID) (map[string]int, error) {
-	rows, err := q.ListLotUnitScales(ctx, gen.ListLotUnitScalesParams{MerchantID: merchant, Registry: moneyutil.CurrencyCodes()})
+	rows, err := q.ListGrantUnitScales(ctx, gen.ListGrantUnitScalesParams{MerchantID: merchant, Registry: moneyutil.CurrencyCodes()})
 	out := make(map[string]int, len(rows))
 	for _, r := range rows {
 		out[r.Unit] = int(r.Scale)
@@ -82,10 +82,10 @@ func ChangedUnits(held []billing.MerchantCurrency, next currency.Registry) []str
 
 // KeepCountedUnits keeps, in a loaded document, each unit in use as it is
 // counted, and answers why; "" when the document keeps every one. A unit the
-// merchant's lots hold (counted, by code) keeps its recorded scale, so a
+// merchant's grants hold (counted, by code) keeps its recorded scale, so a
 // restart is no way around it, and one the document drops keeps serving at
 // it, named by its code: configuration is authored in a file or Vault, but a
-// unit's scale is what its stored amounts mean, evidence its lots supply. Another unit in use keeps the declaration served before
+// unit's scale is what its stored amounts mean, evidence its grants supply. Another unit in use keeps the declaration served before
 // (previous), and one no declaration served is named alone.
 func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing.MerchantCurrency, doc *billing.MerchantSettings) string {
 	served := map[string]billing.MerchantCurrency{}

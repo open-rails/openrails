@@ -1,4 +1,4 @@
-package reconcile
+package nmi
 
 import (
 	"context"
@@ -7,11 +7,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"encoding/json"
+	"github.com/google/uuid"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// NMIFetcher pulls NMI state: GET /v5/subscriptions (live recurring
+// Fetcher pulls NMI state: GET /v5/subscriptions (live recurring
 // schedules), query.php report_type=transaction (date-ranged, declines
 // included) and GET /v5/customers (stored payment methods).
 //
@@ -25,19 +29,19 @@ import (
 //     order_id/ponumber (a local identifier set at signup), kept in Raw.
 //   - Declines are action_type=sale with success=0; response_text is the reason.
 //   - Neither API exposes chargebacks (Chargebacks=false).
-type NMIFetcher struct {
-	Client *nmi.NMIClient
+type Fetcher struct {
+	Client *nmiint.NMIClient
 }
 
-// NewNMIFetcher builds a fetcher over an existing NMI client (query API only).
-func NewNMIFetcher(client *nmi.NMIClient) *NMIFetcher {
-	return &NMIFetcher{Client: client}
+// NewFetcher builds a fetcher over an existing NMI client (query API only).
+func NewFetcher(client *nmiint.NMIClient) *Fetcher {
+	return &Fetcher{Client: client}
 }
 
-func (f *NMIFetcher) Name() string { return string(ProviderNMI) }
+func (f *Fetcher) Name() string { return string(reconcile.ProviderNMI) }
 
-func (f *NMIFetcher) Capabilities() Capabilities {
-	return Capabilities{
+func (f *Fetcher) Capabilities() reconcile.Capabilities {
+	return reconcile.Capabilities{
 		Subscriptions: true,
 		Transactions:  true,
 		Refunds:       true,
@@ -49,10 +53,10 @@ func (f *NMIFetcher) Capabilities() Capabilities {
 // nmiV5PageLimit is the per_page for v5 cursor pagination.
 const nmiV5PageLimit = 100
 
-func (f *NMIFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteSnapshot, error) {
-	now := fetchObservedAt(params)
-	snap := &RemoteSnapshot{
-		Provider:     ProviderNMI,
+func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	now := reconcile.FetchObservedAt(params)
+	snap := &reconcile.RemoteSnapshot{
+		Provider:     reconcile.ProviderNMI,
 		FetchedAt:    now,
 		Capabilities: f.Capabilities(),
 	}
@@ -78,17 +82,17 @@ func (f *NMIFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteSnap
 		snap.Coverage.SubscriptionsExhaustive = true
 	}
 
-	txns, err := f.fetchTransactions(ctx, params, nmi.QueryFilter{})
+	txns, err := f.fetchTransactions(ctx, params, nmiint.QueryFilter{})
 	if err != nil {
 		return nil, fmt.Errorf("nmi transaction query: %w", err)
 	}
 	snap.Transactions = txns
 	// Exhaustive for the window when its read has no end (fetchTransactions);
 	// a chain link lists what changed in it.
-	snap.Coverage.TransactionsExhaustive = params.Chain != ChainLink
+	snap.Coverage.TransactionsExhaustive = params.Chain != reconcile.ChainLink
 	snap.Coverage.TransactionsPaginatedComplete = true
-	snap.Coverage.TransactionWindowSince = timePtrIfSet(params.Since)
-	snap.Coverage.TransactionWindowUntil = timePtrIfSet(params.Until)
+	snap.Coverage.TransactionWindowSince = reconcile.TimePtrIfSet(params.Since)
+	snap.Coverage.TransactionWindowUntil = reconcile.TimePtrIfSet(params.Until)
 
 	return snap, nil
 }
@@ -101,11 +105,11 @@ type nmiCustomerIdentity struct {
 	Book string
 }
 
-func (f *NMIFetcher) fetchSubscriptions(ctx context.Context, params FetchParams, identity map[string]nmiCustomerIdentity, now time.Time) ([]RemoteSubscription, error) {
+func (f *Fetcher) fetchSubscriptions(ctx context.Context, params reconcile.FetchParams, identity map[string]nmiCustomerIdentity, now time.Time) ([]reconcile.RemoteSubscription, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var subs []nmi.V5Subscription
+	var subs []nmiint.V5Subscription
 	if params.SubscriptionID != "" {
 		sub, found, err := f.Client.GetSubscription(ctx, params.SubscriptionID)
 		if err != nil {
@@ -122,9 +126,9 @@ func (f *NMIFetcher) fetchSubscriptions(ctx context.Context, params FetchParams,
 		subs = roster
 	}
 
-	out := make([]RemoteSubscription, 0, len(subs))
+	out := make([]reconcile.RemoteSubscription, 0, len(subs))
 	for _, s := range subs {
-		sub, err := NMIRemoteSubscription(s, now)
+		sub, err := RemoteSubscription(s, now)
 		if err != nil {
 			return nil, err
 		}
@@ -145,8 +149,8 @@ func (f *NMIFetcher) fetchSubscriptions(ctx context.Context, params FetchParams,
 // legal; the read stops only on has_more=false. A page claiming more rows
 // without a cursor, or repeating one, is refused: an incomplete roster must
 // never pass for an exhaustive one.
-func readNMIRoster(ctx context.Context, client *nmi.NMIClient) ([]nmi.V5Subscription, error) {
-	var out []nmi.V5Subscription
+func readNMIRoster(ctx context.Context, client *nmiint.NMIClient) ([]nmiint.V5Subscription, error) {
+	var out []nmiint.V5Subscription
 	cursor, seen := "", map[string]bool{}
 	for {
 		page, err := client.ListSubscriptionsPage(ctx, cursor, nmiV5PageLimit)
@@ -168,21 +172,21 @@ func readNMIRoster(ctx context.Context, client *nmi.NMIClient) ([]nmi.V5Subscrip
 	}
 }
 
-// NMIRemoteSubscription is one v5 subscription as a pull reads it at now.
+// reconcile.RemoteSubscription is one v5 subscription as a pull reads it at now.
 // NMI states no status: one billing today or later is active, earlier past
 // due, paused or undated unknown. Email and username join from its vault.
-func NMIRemoteSubscription(s nmi.V5Subscription, now time.Time) (RemoteSubscription, error) {
+func RemoteSubscription(s nmiint.V5Subscription, now time.Time) (reconcile.RemoteSubscription, error) {
 	if strings.TrimSpace(s.ID) == "" {
-		return RemoteSubscription{}, fmt.Errorf("nmi subscription roster row has no identity")
+		return reconcile.RemoteSubscription{}, fmt.Errorf("nmi subscription roster row has no identity")
 	}
-	sub := RemoteSubscription{
+	sub := reconcile.RemoteSubscription{
 		RailSubscriptionID: strings.TrimSpace(s.ID),
 		// NMI declares no per-subscription status (see fetcher doc);
 		// RawStatus stays empty on purpose.
-		Status:     SubscriptionStatusUnknown,
+		Status:     reconcile.SubscriptionStatusUnknown,
 		CustomerID: strings.TrimSpace(s.CustomerVaultID),
 		Currency:   "", // the subscription resource does not echo currency
-		Raw:        rawJSON(map[string]any{"source": "nmi_recurring_v5", "subscription": s}),
+		Raw:        reconcile.RawJSON(map[string]any{"source": "nmi_recurring_v5", "subscription": s}),
 	}
 	sub.Paused = nmiFlag(s.PausedSubscription)
 	sub.BookID = s.BookID()
@@ -196,16 +200,16 @@ func NMIRemoteSubscription(s nmi.V5Subscription, now time.Time) (RemoteSubscript
 	if next, err := parseNMIV5Date(s.NextBillingDate); err == nil {
 		sub.NextBillingAt = &next
 		if next.Before(now.Truncate(24 * time.Hour)) {
-			sub.Status = SubscriptionStatusPastDue
+			sub.Status = reconcile.SubscriptionStatusPastDue
 		} else {
-			sub.Status = SubscriptionStatusActive
+			sub.Status = reconcile.SubscriptionStatusActive
 		}
 	}
 	if sub.Paused {
 		// A paused schedule bills nothing and is not dead: neither live
 		// nor terminal, so status comparison skips it and the drift check
 		// reports it.
-		sub.Status, sub.RawStatus = SubscriptionStatusUnknown, "paused"
+		sub.Status, sub.RawStatus = reconcile.SubscriptionStatusUnknown, "paused"
 	}
 	return sub, nil
 }
@@ -233,30 +237,30 @@ func parseNMIV5Date(raw string) (time.Time, error) {
 // Until and keeps every action; the chain's end keeps every action dated up
 // to Until, whatever a link before it could not list (Chain). No condition or
 // action_type is sent, so declines are included.
-func (f *NMIFetcher) fetchTransactions(ctx context.Context, params FetchParams, filter nmi.QueryFilter) ([]RemoteTransaction, error) {
+func (f *Fetcher) fetchTransactions(ctx context.Context, params reconcile.FetchParams, filter nmiint.QueryFilter) ([]reconcile.RemoteTransaction, error) {
 	if !params.Since.IsZero() {
-		filter.StartDate = params.Since.UTC().Format(nmi.QueryTimeFormat)
+		filter.StartDate = params.Since.UTC().Format(nmiint.QueryTimeFormat)
 	}
-	if params.Chain == ChainLink {
-		filter.EndDate = params.Until.UTC().Add(-time.Second).Format(nmi.QueryTimeFormat) // end_date is inclusive
+	if params.Chain == reconcile.ChainLink {
+		filter.EndDate = params.Until.UTC().Add(-time.Second).Format(nmiint.QueryTimeFormat) // end_date is inclusive
 		return f.readTransactions(ctx, filter, time.Time{}, nil)
 	}
 	since, until := params.Since.Truncate(time.Second), params.Until
-	if params.Chain == ChainEnd {
+	if params.Chain == reconcile.ChainEnd {
 		since = time.Time{}
 	}
 	in := func(at time.Time) bool {
 		return !at.IsZero() && (since.IsZero() || !at.Before(since)) && (until.IsZero() || !at.After(until))
 	}
-	return f.readTransactions(ctx, filter, fetchObservedAt(params), func(t nmi.QueryTransaction, txn RemoteTransaction) bool {
-		return in(txn.OccurredAt) || txn.Type == TransactionTypeVoid && in(nmiVoidedAt(t))
+	return f.readTransactions(ctx, filter, reconcile.FetchObservedAt(params), func(t nmiint.QueryTransaction, txn reconcile.RemoteTransaction) bool {
+		return in(txn.OccurredAt) || txn.Type == reconcile.TransactionTypeVoid && in(nmiVoidedAt(t))
 	})
 }
 
 // nmiVoidedAt dates a voided transaction's void by its own action, or by the
 // transaction's last action when the report shows only the canceled
 // condition. A void record keeps its sale's date (normalizeNMITransaction).
-func nmiVoidedAt(t nmi.QueryTransaction) time.Time {
+func nmiVoidedAt(t nmiint.QueryTransaction) time.Time {
 	var voided, last time.Time
 	for _, action := range t.Actions {
 		at, ok := action.At()
@@ -277,17 +281,17 @@ func nmiVoidedAt(t nmi.QueryTransaction) time.Time {
 }
 
 // readTransactions reads the transaction report filter selects
-// (nmi.PageTransactions, an open one through asOf and then its tail), each
+// (nmiint.PageTransactions, an open one through asOf and then its tail), each
 // transaction's actions normalized, keeping those keep accepts (nil keeps
 // every one) as each page arrives. A transaction read twice is kept once, as
 // it was read last.
-func (f *NMIFetcher) readTransactions(ctx context.Context, filter nmi.QueryFilter, asOf time.Time, keep func(nmi.QueryTransaction, RemoteTransaction) bool) ([]RemoteTransaction, error) {
+func (f *Fetcher) readTransactions(ctx context.Context, filter nmiint.QueryFilter, asOf time.Time, keep func(nmiint.QueryTransaction, reconcile.RemoteTransaction) bool) ([]reconcile.RemoteTransaction, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var order []string
-	byID := map[string][]RemoteTransaction{}
-	if err := f.Client.PageTransactions(ctx, filter, asOf, func(page []nmi.QueryTransaction) error {
+	byID := map[string][]reconcile.RemoteTransaction{}
+	if err := f.Client.PageTransactions(ctx, filter, asOf, func(page []nmiint.QueryTransaction) error {
 		for _, t := range page {
 			if err := qualifyNMITransaction(t); err != nil {
 				return err
@@ -296,7 +300,7 @@ func (f *NMIFetcher) readTransactions(ctx context.Context, filter nmi.QueryFilte
 			if _, seen := byID[id]; !seen {
 				order = append(order, id)
 			}
-			kept := []RemoteTransaction{}
+			kept := []reconcile.RemoteTransaction{}
 			for _, txn := range normalizeNMITransaction(t) {
 				if keep == nil || keep(t, txn) {
 					kept = append(kept, txn)
@@ -308,46 +312,46 @@ func (f *NMIFetcher) readTransactions(ctx context.Context, filter nmi.QueryFilte
 	}); err != nil {
 		return nil, err
 	}
-	var out []RemoteTransaction
+	var out []reconcile.RemoteTransaction
 	for _, id := range order {
 		out = append(out, byID[id]...)
 	}
 	return out, nil
 }
 
-// NMIChangedTransactions reads every action of the transactions NMI last
+// ChangedTransactions reads every action of the transactions NMI last
 // changed in [since, until); a zero until reads through now, asOf being the
 // read's start. Consecutive windows read through now list each transaction
 // once, in the window of its last change, wherever its actions are dated.
-func NMIChangedTransactions(ctx context.Context, client *nmi.NMIClient, since, until, asOf time.Time) ([]RemoteTransaction, error) {
-	var filter nmi.QueryFilter
+func ChangedTransactions(ctx context.Context, client *nmiint.NMIClient, since, until, asOf time.Time) ([]reconcile.RemoteTransaction, error) {
+	var filter nmiint.QueryFilter
 	if !since.IsZero() {
-		filter.StartDate = since.UTC().Format(nmi.QueryTimeFormat)
+		filter.StartDate = since.UTC().Format(nmiint.QueryTimeFormat)
 	}
 	if !until.IsZero() {
-		filter.EndDate = until.UTC().Add(-time.Second).Format(nmi.QueryTimeFormat) // end_date is inclusive
+		filter.EndDate = until.UTC().Add(-time.Second).Format(nmiint.QueryTimeFormat) // end_date is inclusive
 	}
-	return NewNMIFetcher(client).readTransactions(ctx, filter, asOf, nil)
+	return NewFetcher(client).readTransactions(ctx, filter, asOf, nil)
 }
 
-// NMISubscriptionTransactions reads one subscription's transactions dated
+// SubscriptionTransactions reads one subscription's transactions dated
 // since since, normalized as the pull reads them.
-func NMISubscriptionTransactions(ctx context.Context, client *nmi.NMIClient, subscriptionID string, since time.Time) ([]RemoteTransaction, error) {
-	return NewNMIFetcher(client).fetchTransactions(ctx, FetchParams{Since: since}, nmi.QueryFilter{SubscriptionID: subscriptionID})
+func SubscriptionTransactions(ctx context.Context, client *nmiint.NMIClient, subscriptionID string, since time.Time) ([]reconcile.RemoteTransaction, error) {
+	return NewFetcher(client).fetchTransactions(ctx, reconcile.FetchParams{Since: since}, nmiint.QueryFilter{SubscriptionID: subscriptionID})
 }
 
-// TransactionsByID reads transactions by id, nmi.MaxQueryIDs per Query API
+// TransactionsByID reads transactions by id, nmiint.MaxQueryIDs per Query API
 // request, each as its charge action (chargeAction). An id NMI does not
 // report, or reports unreadably, is absent from the result.
-func (f *NMIFetcher) TransactionsByID(ctx context.Context, ids []string) (map[string]RemoteTransaction, error) {
-	out := make(map[string]RemoteTransaction, len(ids))
+func (f *Fetcher) TransactionsByID(ctx context.Context, ids []string) (map[string]reconcile.RemoteTransaction, error) {
+	out := make(map[string]reconcile.RemoteTransaction, len(ids))
 	for len(ids) > 0 {
-		n := min(len(ids), nmi.MaxQueryIDs)
-		raw, err := f.Client.SearchTransactions(ctx, nmi.QueryFilter{TransactionID: strings.Join(ids[:n], ",")})
+		n := min(len(ids), nmiint.MaxQueryIDs)
+		raw, err := f.Client.SearchTransactions(ctx, nmiint.QueryFilter{TransactionID: strings.Join(ids[:n], ",")})
 		if err != nil {
 			return nil, err
 		}
-		report, err := nmi.ParseTransactionReport(raw)
+		report, err := nmiint.ParseTransactionReport(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -365,9 +369,9 @@ func (f *NMIFetcher) TransactionsByID(ctx context.Context, ids []string) (map[st
 }
 
 // chargeAction is a transaction's charge: its sale, decline or void.
-func chargeAction(t nmi.QueryTransaction) *RemoteTransaction {
+func chargeAction(t nmiint.QueryTransaction) *reconcile.RemoteTransaction {
 	for _, c := range normalizeNMITransaction(t) {
-		if c.Type == TransactionTypeSale || c.Type == TransactionTypeDecline || c.Type == TransactionTypeVoid {
+		if c.Type == reconcile.TransactionTypeSale || c.Type == reconcile.TransactionTypeDecline || c.Type == reconcile.TransactionTypeVoid {
 			return &c
 		}
 	}
@@ -376,7 +380,7 @@ func chargeAction(t nmi.QueryTransaction) *RemoteTransaction {
 
 // An unreadable money fact cannot disappear while its window is marked read.
 // Non-financial actions and additional fields retain their existing semantics.
-func qualifyNMITransaction(t nmi.QueryTransaction) error {
+func qualifyNMITransaction(t nmiint.QueryTransaction) error {
 	if err := moneyutil.RequireFiatCurrency(t.Currency); err != nil {
 		return err
 	}
@@ -403,7 +407,7 @@ func qualifyNMITransaction(t nmi.QueryTransaction) error {
 	return nil
 }
 
-func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
+func normalizeNMITransaction(t nmiint.QueryTransaction) []reconcile.RemoteTransaction {
 	// A reversed sale is neither a payment nor a decline. A void must still
 	// be observed: a retained local allocation may need reconciliation. Keep
 	// its original sale reference, amount and date, not an invented refund.
@@ -422,15 +426,15 @@ func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
 		}
 	}
 	voidRecorded := false
-	var out []RemoteTransaction
+	var out []reconcile.RemoteTransaction
 	for _, a := range t.Actions {
 		txnType, ok := normalizeNMIAction(strings.TrimSpace(strings.ToLower(a.ActionType)))
-		if ok && reversed && txnType == TransactionTypeSale {
+		if ok && reversed && txnType == reconcile.TransactionTypeSale {
 			amount, err := moneyutil.DecimalToRailMinor(t.Currency, a.Amount)
 			if !voided || voidRecorded || !a.Succeeded() || err != nil || amount <= 0 {
 				continue
 			}
-			txnType, voidRecorded = TransactionTypeVoid, true
+			txnType, voidRecorded = reconcile.TransactionTypeVoid, true
 		}
 		if !ok {
 			// settle/check/void/etc. — settlement plumbing, not a
@@ -438,10 +442,10 @@ func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
 			continue
 		}
 		success := a.Succeeded()
-		if txnType == TransactionTypeSale && !success {
-			txnType = TransactionTypeDecline
+		if txnType == reconcile.TransactionTypeSale && !success {
+			txnType = reconcile.TransactionTypeDecline
 		}
-		txn := RemoteTransaction{
+		txn := reconcile.RemoteTransaction{
 			TransactionID: strings.TrimSpace(t.TransactionID),
 			// Most NMI reports omit schedule identity; preserve it when present
 			// instead of weakening exact attribution into a vault match.
@@ -454,7 +458,7 @@ func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
 			Success:        success,
 			Currency:       strings.TrimSpace(t.Currency),
 			Answer:         t.Evidence(a),
-			Raw: rawJSON(map[string]any{
+			Raw: reconcile.RawJSON(map[string]any{
 				"source":            "nmi_transaction",
 				"condition":         strings.TrimSpace(t.Condition),
 				"order_id":          strings.TrimSpace(t.OrderID),
@@ -466,10 +470,10 @@ func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
 				"actions":           t.Actions,
 			}),
 		}
-		if txnType == TransactionTypeRefund {
+		if txnType == reconcile.TransactionTypeRefund {
 			txn.OriginalTransactionID = original
 		}
-		txn.setAmount(a.Amount)
+		txn.SetAmount(a.Amount)
 		if ts, ok := a.At(); ok {
 			txn.OccurredAt = ts
 		}
@@ -480,24 +484,24 @@ func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
 	}
 	return out
 }
-func normalizeNMIAction(actionType string) (TransactionType, bool) {
+func normalizeNMIAction(actionType string) (reconcile.TransactionType, bool) {
 	switch actionType {
 	case "sale":
-		return TransactionTypeSale, true
+		return reconcile.TransactionTypeSale, true
 	case "auth":
-		return TransactionTypeAuth, true
+		return reconcile.TransactionTypeAuth, true
 	case "refund", "credit":
-		return TransactionTypeRefund, true
+		return reconcile.TransactionTypeRefund, true
 	default:
 		return "", false
 	}
 }
 
-func (f *NMIFetcher) fetchPaymentMethods(ctx context.Context, params FetchParams) ([]RemotePaymentMethod, map[string]nmiCustomerIdentity, error) {
+func (f *Fetcher) fetchPaymentMethods(ctx context.Context, params reconcile.FetchParams) ([]reconcile.RemotePaymentMethod, map[string]nmiCustomerIdentity, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	var customers []nmi.V5Customer
+	var customers []nmiint.V5Customer
 	if id := strings.TrimSpace(params.CustomerID); id != "" {
 		customer, found, err := f.Client.GetCustomer(ctx, id)
 		if err != nil {
@@ -534,20 +538,20 @@ func (f *NMIFetcher) fetchPaymentMethods(ctx context.Context, params FetchParams
 
 // ConfirmPaymentMethods re-reads one vault (GET /v5/customers/{id}); an
 // absent vault yields no cards.
-func (f *NMIFetcher) ConfirmPaymentMethods(ctx context.Context, railCustomerRef string) ([]RemotePaymentMethod, error) {
+func (f *Fetcher) ConfirmPaymentMethods(ctx context.Context, railCustomerRef string) ([]reconcile.RemotePaymentMethod, error) {
 	customer, found, err := f.Client.GetCustomer(ctx, railCustomerRef)
 	if err != nil || !found {
 		return nil, err
 	}
-	out, _, err := f.paymentMethodsFromCustomers([]nmi.V5Customer{customer})
+	out, _, err := f.paymentMethodsFromCustomers([]nmiint.V5Customer{customer})
 	return out, err
 }
 
-func (f *NMIFetcher) paymentMethodsFromCustomers(customers []nmi.V5Customer) ([]RemotePaymentMethod, map[string]nmiCustomerIdentity, error) {
-	out := make([]RemotePaymentMethod, 0, len(customers))
+func (f *Fetcher) paymentMethodsFromCustomers(customers []nmiint.V5Customer) ([]reconcile.RemotePaymentMethod, map[string]nmiCustomerIdentity, error) {
+	out := make([]reconcile.RemotePaymentMethod, 0, len(customers))
 	identity := make(map[string]nmiCustomerIdentity, len(customers))
 	for _, c := range customers {
-		cards, err := NMIRemotePaymentMethods(c)
+		cards, err := RemotePaymentMethods(c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -563,28 +567,28 @@ func (f *NMIFetcher) paymentMethodsFromCustomers(customers []nmi.V5Customer) ([]
 	return out, identity, nil
 }
 
-// NMIRemotePaymentMethods is one v5 customer vault as a pull reads it: one
+// RemotePaymentMethods is one v5 customer vault as a pull reads it: one
 // entry per card, primary first; a vault without cards is one bare entry.
-func NMIRemotePaymentMethods(c nmi.V5Customer) ([]RemotePaymentMethod, error) {
+func RemotePaymentMethods(c nmiint.V5Customer) ([]reconcile.RemotePaymentMethod, error) {
 	if strings.TrimSpace(c.ID) == "" {
 		return nil, fmt.Errorf("nmi customer roster row has no identity")
 	}
-	entry := RemotePaymentMethod{
+	entry := reconcile.RemotePaymentMethod{
 		RailCustomerRef: strings.TrimSpace(c.ID),
-		Raw:             rawJSON(map[string]any{"source": "nmi_customer_vault_v5", "customer": c}),
+		Raw:             reconcile.RawJSON(map[string]any{"source": "nmi_customer_vault_v5", "customer": c}),
 	}
 	primary := c.PrimaryBilling()
 	if primary == nil {
-		return []RemotePaymentMethod{entry}, nil
+		return []reconcile.RemotePaymentMethod{entry}, nil
 	}
 	// A multi-card vault's other cards are compared on their own billing ids.
-	billings := []*nmi.V5CustomerBilling{primary}
+	billings := []*nmiint.V5CustomerBilling{primary}
 	for i := range c.Billing {
 		if &c.Billing[i] != primary {
 			billings = append(billings, &c.Billing[i])
 		}
 	}
-	out := make([]RemotePaymentMethod, 0, len(billings))
+	out := make([]reconcile.RemotePaymentMethod, 0, len(billings))
 	for _, billing := range billings {
 		card := entry
 		card.RailMethodRef = strings.TrimSpace(billing.ID)
@@ -627,4 +631,33 @@ func nmiDate(s string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// ConfirmRosterAbsence re-reads one schedule omitted from the recurring roster
+// to distinguish a deletion tombstone from an unheld key.
+func (f *Fetcher) ConfirmRosterAbsence(ctx context.Context, railSubscriptionID string) (found, deleted bool, err error) {
+	if f.Client == nil {
+		return true, false, nil
+	}
+	live, err := f.Client.GetRecurringLiveness(ctx, railSubscriptionID)
+	if err != nil {
+		return false, false, err
+	}
+	return live.Found, live.Deleted, nil
+}
+
+// OperationOf reads an NMI sale's order description, which an engine renewal
+// sets to name its operation.
+func (f *Fetcher) OperationOf(_ context.Context, t *reconcile.RemoteTransaction) (uuid.UUID, error) {
+	var raw struct {
+		OrderDescription string `json:"order_description"`
+	}
+	if json.Unmarshal(t.Raw, &raw) != nil {
+		return uuid.Nil, nil
+	}
+	id, ok := subscriptions.ParseSubscriptionCollectionDescription(raw.OrderDescription)
+	if !ok {
+		return uuid.Nil, nil
+	}
+	return id, nil
 }
