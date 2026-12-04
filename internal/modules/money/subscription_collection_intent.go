@@ -24,12 +24,9 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
@@ -91,7 +88,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	method, _, _, err := h.validateAndFence(ctx, in, p, nil)
 	if err != nil {
-		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, charge.ErrInstrumentChanged) {
+		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.completeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
 		}
 		return intents.Parked(err.Error())
@@ -113,7 +110,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
-		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, charge.ErrInstrumentChanged) {
+		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.completeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
 		}
 		return intents.Parked("fence engine submission: " + err.Error())
@@ -302,37 +299,37 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 			return errEngineObligationChanged
 		}
 		if p.Instrument.Proxied() {
-			handle := paymentmethods.CustodianHandle{Custodian: p.Instrument.CustodianID, Method: p.Instrument.RailMethodRef}
-			if err := paymentmethods.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
+			handle := payments.CustodianHandle{Custodian: p.Instrument.CustodianID, Method: p.Instrument.RailMethodRef}
+			if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
 				return err
 			}
-			if err := paymentmethods.RequireCustodianHandleAvailable(ctx, q, in.MerchantID, handle); err != nil {
-				return errors.Join(charge.ErrInstrumentChanged, err)
+			if err := payments.RequireCustodianHandleAvailable(ctx, q, in.MerchantID, handle); err != nil {
+				return errors.Join(payments.ErrInstrumentChanged, err)
 			}
 		}
 		method, err = q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != p.Renewal.CustomerID || !paymentmethods.Chargeable(method) || method.ChargeVia != "pan_proxy" {
-			return charge.ErrInstrumentChanged
+		if method.CustomerID != p.Renewal.CustomerID || !payments.Chargeable(method) || method.ChargeVia != "pan_proxy" {
+			return payments.ErrInstrumentChanged
 		}
 		if err := p.Instrument.Matches(method); err != nil {
 			return err
 		}
 		if method.Custodian == models.CustodianPlatform {
-			agreement, err := mandates.SubscriptionAgreement(ctx, q, in.MerchantID, p.Renewal.CustomerID, sub.ID, method.ID)
+			agreement, err := payments.SubscriptionAgreement(ctx, q, in.MerchantID, p.Renewal.CustomerID, sub.ID, method.ID)
 			if err != nil {
-				return errors.Join(charge.ErrInstrumentChanged, err)
+				return errors.Join(payments.ErrInstrumentChanged, err)
 			}
-			if *mandates.Lineage(agreement) != *p.Instrument.Mandate {
-				return charge.ErrInstrumentChanged
+			if *payments.MandateLineage(agreement) != *p.Instrument.Mandate {
+				return payments.ErrInstrumentChanged
 			}
 			if err := nmiproxy.ValidateRecurringAccount(agreement.PspID, p.Instrument.PSPID); err != nil {
 				return err
 			}
-		} else if err := mandates.Recheck(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
-			return errors.Join(charge.ErrInstrumentChanged, err)
+		} else if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
+			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		var reg *custodians.Registry
 		var deploymentURL string
@@ -342,7 +339,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 				deploymentURL = h.Resolver.Config.HyperSwitch.APIBaseURL
 			}
 		}
-		if err := charge.RecheckCustodianBinding(ctx, reg, q, charge.CustodyOf(h.DB), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+		if err := payments.RecheckCustodianBinding(ctx, reg, q, payments.CustodyOf(h.DB), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
 			return err
 		}
 		if fence != nil {
@@ -591,7 +588,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 // period, or, when the lifecycle moved on, the payment kept for review.
 func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, retained intents.CollectedReceipt, params *subscriptions.RenewMembershipParams, sub *models.Subscription) error {
 	{
-		if err := recordEngineAttempt(ctx, d, in, p, attempts.Attempt{Approved: true, TransactionID: retained.TransactionID()}, h.now()); err != nil {
+		if err := recordEngineAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: retained.TransactionID()}, h.now()); err != nil {
 			return err
 		}
 		current := sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) && sub.PriceID == p.Renewal.FromPriceID && sub.ProductID == p.Renewal.FromProductID
@@ -668,7 +665,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		declined = h.now()
 	}
 	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
-		if err := recordEngineAttempt(ctx, d, in, p, attempts.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
+		if err := recordEngineAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
 			return err
 		}
 		if in.Rail == "nmi" {
@@ -748,18 +745,18 @@ var _ intents.OperatorResolver = (*SubscriptionCollectionHandler)(nil)
 
 // recordEngineAttempt records an engine charge's answer for its rebill cycle
 // in the completion transaction.
-func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, a attempts.Attempt, at time.Time) error {
+func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, in.Rail
-	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerEngine, at, "charge"
+	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerEngine, at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
-	a.Renewal = &attempts.Renewal{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd}
+	a.Renewal = &payments.RenewalAttempt{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd}
 	// Each try names the renewal invoice its case runs on.
 	if p.InvoiceID != uuid.Nil {
 		a.InvoiceID = &p.InvoiceID
 	}
 	a.TokenType = payments.DefaultTokenType(in.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
-	return attempts.Record(ctx, d.Gen(ctx), a)
+	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 
 // A restored book may have lost the original operation, while its stable

@@ -10,8 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64) error {
@@ -21,7 +20,7 @@ func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID
 	}
 	for _, row := range paid {
 		if status := models.SubscriptionStatus(row.BillingSubscription.Status); status.Live() || status == models.StatusPending {
-			return paymentmethods.ErrPaymentMethodInUse
+			return payments.ErrPaymentMethodInUse
 		}
 	}
 	n, err := q.CountUnresolvedOperationsNamingPaymentMethod(ctx, gen.CountUnresolvedOperationsNamingPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
@@ -29,14 +28,14 @@ func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID
 		return err
 	}
 	if n > accepted {
-		return paymentmethods.ErrPaymentMethodInUse
+		return payments.ErrPaymentMethodInUse
 	}
 	n, err = q.CountInFlightChargeIntentsForPaymentMethod(ctx, gen.CountInFlightChargeIntentsForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		return paymentmethods.ErrPaymentMethodInUse
+		return payments.ErrPaymentMethodInUse
 	}
 	return nil
 }
@@ -54,7 +53,7 @@ func (h *hyperswitchMethodDeleteAdapter) Admit(ctx context.Context, store *Store
 		return operation, err
 	}
 	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || h.Config == nil {
-		return operation, paymentmethods.ErrPaymentMethodDeleteUnsafe
+		return operation, payments.ErrPaymentMethodDeleteUnsafe
 	}
 	origin, actor := paymentMethodDeleteAuthority(ctx, pm.CustomerID)
 	key := MethodDeleteKey(pm.ID)
@@ -72,7 +71,7 @@ func (h *hyperswitchMethodDeleteAdapter) Admit(ctx context.Context, store *Store
 				return err
 			}
 			if p.CustomerID != pm.CustomerID || p.PaymentMethodID != pm.ID {
-				return paymentmethods.ErrPaymentMethodDeleteUnsafe
+				return payments.ErrPaymentMethodDeleteUnsafe
 			}
 			operation = prior
 			return nil
@@ -80,8 +79,8 @@ func (h *hyperswitchMethodDeleteAdapter) Admit(ctx context.Context, store *Store
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		handle := paymentmethods.CustodianHandle{Custodian: pm.CustodianID, Method: pm.RailMethodRef}
-		if err := paymentmethods.LockCustodianHandles(ctx, q, mid.UUID(), handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: pm.CustodianID, Method: pm.RailMethodRef}
+		if err := payments.LockCustodianHandles(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
 		current, err := q.LockPaymentMethodForCustodyRemap(ctx, gen.LockPaymentMethodForCustodyRemapParams{MerchantID: mid.UUID(), ID: pm.ID})
@@ -89,9 +88,9 @@ func (h *hyperswitchMethodDeleteAdapter) Admit(ctx context.Context, store *Store
 			return err
 		}
 		if !sameDeletionTarget(current, pm) || current.NetworkTokenID != nil || current.ChargeVia != "pan_proxy" {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		if err := paymentmethods.RequireCustodianHandleAvailable(ctx, q, mid.UUID(), handle); err != nil {
+		if err := payments.RequireCustodianHandleAvailable(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
 		if err := deletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0); err != nil {
@@ -102,7 +101,7 @@ func (h *hyperswitchMethodDeleteAdapter) Admit(ctx context.Context, store *Store
 			return err
 		}
 		if aliases.ForeignCustomers != 0 || aliases.Total == 0 {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		if _, err := q.LockCustodianDeletionAccount(ctx, gen.LockCustodianDeletionAccountParams{MerchantID: mid.UUID(), ID: pm.CustodianID}); err != nil {
 			return err
@@ -116,13 +115,13 @@ func (h *hyperswitchMethodDeleteAdapter) Admit(ctx context.Context, store *Store
 			return err
 		}
 		if !ok {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		binding, err := deletionBinding(account, h.Config)
 		if err != nil {
-			return errors.Join(paymentmethods.ErrPaymentMethodProviderUnavailable, err)
+			return errors.Join(payments.ErrPaymentMethodProviderUnavailable, err)
 		}
-		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: pm.CustodianID, IntentType: TypeMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true, Payload: HyperSwitchMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1, Instrument: charge.FreezeCustody(current), Binding: binding, Environment: account.Environment}})
+		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: pm.CustodianID, IntentType: TypeMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true, Payload: HyperSwitchMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1, Instrument: payments.FreezeCustody(current), Binding: binding, Environment: account.Environment}})
 		if err != nil {
 			return err
 		}
@@ -140,8 +139,8 @@ func (h *hyperswitchMethodDeleteAdapter) checkRemoval(ctx context.Context, in ge
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}
-		handle := paymentmethods.CustodianHandle{Custodian: *in.CustodianID, Method: p.Instrument.RailMethodRef}
-		if err := paymentmethods.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: *in.CustodianID, Method: p.Instrument.RailMethodRef}
+		if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
 			return err
 		}
 		row, err := q.LockPaymentMethodForCustodyRemap(ctx, gen.LockPaymentMethodForCustodyRemapParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
@@ -149,14 +148,14 @@ func (h *hyperswitchMethodDeleteAdapter) checkRemoval(ctx context.Context, in ge
 			return err
 		}
 		if row.CustomerID != p.CustomerID || !removalOf(in, row) || p.Instrument.Matches(row) != nil {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: in.MerchantID, CustodianID: *in.CustodianID, MethodRef: p.Instrument.RailMethodRef, CustomerID: p.CustomerID})
 		if err != nil {
 			return err
 		}
 		if aliases.ForeignCustomers != 0 || (!p.DetachOnly && aliases.Total != 1) || (p.DetachOnly && aliases.Total < 2) {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		return deletionMethodUnused(ctx, q, in.MerchantID, p.PaymentMethodID, 1)
 	})

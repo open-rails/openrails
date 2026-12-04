@@ -33,8 +33,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
@@ -126,18 +124,18 @@ func (s *SubscriptionLifecycleService) SetConfig(cfg *billing.Config) {
 // number), decided from the stored card alone. Every other holder already
 // charged its current card. The job reads the vault's arming and asks the
 // customer when it is not armed.
-func declinedCardRefresh(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, chargedRef string) (paymentmethods.StoredCardRefreshArgs, bool) {
+func declinedCardRefresh(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, chargedRef string) (payments.StoredCardRefreshArgs, bool) {
 	method, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: methodID})
-	if err != nil || !paymentmethods.AsksForUpdates(method) {
-		return paymentmethods.StoredCardRefreshArgs{}, false
+	if err != nil || !payments.AsksForUpdates(method) {
+		return payments.StoredCardRefreshArgs{}, false
 	}
-	return paymentmethods.StoredCardRefreshFor(method, true, chargedRef), true
+	return payments.StoredCardRefreshFor(method, true, chargedRef), true
 }
 
 // queueDeclinedRefresh queues a declined card's refresh in tx. A refresh of
 // the card still waiting reads after this commits; one already running may
 // have asked before it, so the decline gets its own after it.
-func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args paymentmethods.StoredCardRefreshArgs) error {
+func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args payments.StoredCardRefreshArgs) error {
 	for range 4 {
 		opts := args.InsertOpts()
 		res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
@@ -1179,14 +1177,14 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				}
 				return err
 			}
-			observedInstrument := charge.FreezeInstrument(method, subscription.PspID)
+			observedInstrument := payments.FreezeInstrument(method, subscription.PspID)
 			if method.PspID == nil {
-				handle := paymentmethods.CustodianHandle{Custodian: method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
-				if err := paymentmethods.LockCustodianHandles(ctx, q, subscription.MerchantID, handle); err != nil {
+				handle := payments.CustodianHandle{Custodian: method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
+				if err := payments.LockCustodianHandles(ctx, q, subscription.MerchantID, handle); err != nil {
 					return err
 				}
-				if err := paymentmethods.RequireCustodianHandleAvailable(ctx, q, subscription.MerchantID, handle); err != nil {
-					if errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing) || errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe) {
+				if err := payments.RequireCustodianHandleAvailable(ctx, q, subscription.MerchantID, handle); err != nil {
+					if errors.Is(err, payments.ErrPaymentMethodDeleteProcessing) || errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe) {
 						return fmt.Errorf("resume engine: %w", ErrCardUnusable)
 					}
 					return err
@@ -1199,14 +1197,14 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				}
 				return err
 			}
-			if err := charge.MayCharge(ctx, q, method, subscription.PspID); err != nil {
+			if err := payments.MayCharge(ctx, q, method, subscription.PspID); err != nil {
 				return fmt.Errorf("resume engine: %w", err)
 			}
 			protocol := custodians.ProtocolOf(method.Custodian)
-			if method.CustomerID != subscription.CustomerID || !paymentmethods.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && protocol != custodians.ProtocolBasisTheory) || method.RailMethodRef == nil || protocol == "" || observedInstrument.Matches(method) != nil {
+			if method.CustomerID != subscription.CustomerID || !payments.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && protocol != custodians.ProtocolBasisTheory) || method.RailMethodRef == nil || protocol == "" || observedInstrument.Matches(method) != nil {
 				return fmt.Errorf("resume engine: %w", ErrCardUnusable)
 			}
-			if _, err := mandates.ForSubscription(ctx, q, subscription.MerchantID, subscription.CustomerID, subscription.ID, method.ID, subscription.PspID); err != nil {
+			if _, err := payments.MandateForSubscription(ctx, q, subscription.MerchantID, subscription.CustomerID, subscription.ID, method.ID, subscription.PspID); err != nil {
 				return fmt.Errorf("resume engine: %w", err)
 			}
 		}
@@ -2201,7 +2199,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			return err
 		}
-		var args paymentmethods.StoredCardRefreshArgs
+		var args payments.StoredCardRefreshArgs
 		refresh := needsPaymentMethodUpdate && charged != nil &&
 			(decline.HolderMayHoldNewCard(billing.DeclineReason(data.FailureReason)) ||
 				decline.HolderMayHoldNewCard(billing.DeclineReason(decline.ReasonFor(string(subscription.Rail), data.FailureCode))))

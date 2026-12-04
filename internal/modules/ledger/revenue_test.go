@@ -1,0 +1,231 @@
+package ledger
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func at(t *testing.T, s string) time.Time {
+	t.Helper()
+	v, err := time.Parse(time.RFC3339Nano, s)
+	require.NoError(t, err)
+	return v
+}
+
+type revPosting struct {
+	At      string
+	Account Account
+	Amount  int64
+}
+
+func postings(ps []Posting) []revPosting {
+	var out []revPosting
+	for _, p := range ps {
+		out = append(out, revPosting{p.At.UTC().Format(time.RFC3339Nano), p.Account, p.Amount})
+	}
+	return out
+}
+
+func byAccount(ps []Posting) map[Account]int64 {
+	out := map[Account]int64{}
+	for _, p := range ps {
+		out[p.Account] += p.Amount
+	}
+	return out
+}
+
+func TestRecognitionFollowsTheMonth(t *testing.T) {
+	far := at(t, "2030-01-01T00:00:00Z")
+
+	// A month bought mid-June: 15.5 of 30 days in June.
+	start := at(t, "2026-06-15T12:00:00Z")
+	month := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: start, Ends: start.AddDate(0, 1, 0)}, Paid: start, Moves: []Move{{At: start, Amount: 10_000_000}}}
+	require.Equal(t, []revPosting{
+		{"2026-06-30T23:59:59.999999Z", SubscriptionRevenue, 5_166_666},
+		{"2026-07-15T11:59:59.999999Z", SubscriptionRevenue, 4_833_334},
+	}, postings(month.Postings(time.UTC, far, far)))
+	require.EqualValues(t, 4_833_334, month.Deferred(time.UTC, at(t, "2026-07-01T00:00:00Z"), far))
+	require.EqualValues(t, 4_833_334, month.Deferred(time.UTC, at(t, "2026-07-10T00:00:00Z"), far), "deferral moves at the month's end, not daily")
+	require.Zero(t, month.Deferred(time.UTC, far, far))
+
+	// A year by the calendar month: a twelfth each, leap February included.
+	year := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: at(t, "2024-01-01T00:00:00Z"), Ends: at(t, "2025-01-01T00:00:00Z"), Months: 12},
+		Paid: at(t, "2024-01-01T00:00:00Z"), Moves: []Move{{At: at(t, "2024-01-01T00:00:00Z"), Amount: 120_000_000}}}
+	got := year.Postings(time.UTC, at(t, "2024-03-01T01:00:00Z"), far)
+	require.Equal(t, []revPosting{
+		{"2024-01-31T23:59:59.999999Z", SubscriptionRevenue, 10_000_000},
+		{"2024-02-29T23:59:59.999999Z", SubscriptionRevenue, 10_000_000},
+	}, postings(got))
+	all := year.Postings(time.UTC, far, far)
+	require.Len(t, all, 12)
+	require.EqualValues(t, 120_000_000, byAccount(all)[SubscriptionRevenue])
+
+	// New York's April starts at 04:00 UTC once DST began: 743 of 744 hours
+	// fall in March.
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	bought := time.Date(2026, time.March, 1, 0, 0, 0, 0, ny).UTC()
+	nyMonth := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: bought, Ends: bought.AddDate(0, 1, 0)}, Paid: bought, Moves: []Move{{At: bought, Amount: 10_000_000}}}
+	require.Equal(t, []revPosting{
+		{"2026-04-01T03:59:59.999999Z", SubscriptionRevenue, 9_986_559},
+		{"2026-04-01T04:59:59.999999Z", SubscriptionRevenue, 13_441},
+	}, postings(nyMonth.Postings(ny, far, far)))
+
+	// An immediate cancellation six hours into a day earns the rest there.
+	day := at(t, "2026-09-10T08:00:00Z")
+	ended := day.Add(6 * time.Hour)
+	cut := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: day, Ends: day.Add(24 * time.Hour)}, Ended: &ended, Paid: day, Moves: []Move{{At: day, Amount: 10_000_000}}}
+	require.Equal(t, []revPosting{{"2026-09-10T13:59:59.999999Z", SubscriptionRevenue, 10_000_000}}, postings(cut.Postings(time.UTC, far, far)))
+
+	// Recognition starts at payment: an hour of a 720-hour period paid late.
+	period := at(t, "2026-08-03T00:00:00Z")
+	late := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: period, Ends: period.Add(720 * time.Hour)}, Paid: period.Add(time.Hour), Moves: []Move{{At: period.Add(time.Hour), Amount: 18_000_000}}}
+	require.Equal(t, revPosting{"2026-08-03T01:00:00Z", SubscriptionRevenue, 25_000}, postings(late.Postings(time.UTC, far, far))[0])
+
+	// Delivery at once.
+	once := RevenueLine{Account: OneTimeRevenue, Service: ServicePeriod{Starts: period, Ends: period}, Paid: period, Moves: []Move{{At: period, Amount: 25_000_000}}}
+	require.Equal(t, []revPosting{{"2026-08-03T00:00:00Z", OneTimeRevenue, 25_000_000}}, postings(once.Postings(time.UTC, far, far)))
+}
+
+func TestReversalsReduceThePrice(t *testing.T) {
+	far := at(t, "2030-01-01T00:00:00Z")
+	start := at(t, "2026-06-01T00:00:00Z")
+	plan := ServicePeriod{Starts: start, Ends: start.AddDate(0, 1, 0)}
+	first, second := start.Add(156*time.Hour), start.Add(240*time.Hour)
+
+	// Refunds in pieces each reduce the price from where the last left it.
+	bill := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}},
+		Payments: []Payment{{ID: "p", At: start, Amount: 10_000_000, Reversals: []Reversal{
+			{ID: "r1", Kind: ReversalRefund, At: first, Recorded: first, Amount: 4_000_000},
+			{ID: "r2", Kind: ReversalRefund, At: second, Recorded: second, Amount: 2_000_000},
+		}}}}
+	a := bill.Apply()
+	require.WithinDuration(t, start, a.Paid, 0)
+	line := RevenueLine{Account: SubscriptionRevenue, Service: plan, Paid: a.Paid, Moves: a.Lines[0]}
+	require.Equal(t, []revPosting{
+		{"2026-06-07T12:00:00Z", SubscriptionRevenue, 2_166_666},
+		{"2026-06-07T12:00:00Z", Refunds, -866_666},
+		{"2026-06-11T00:00:00Z", SubscriptionRevenue, 700_000},
+		{"2026-06-11T00:00:00Z", Refunds, -666_667},
+		{"2026-06-30T23:59:59.999999Z", SubscriptionRevenue, 2_666_667},
+	}, postings(line.Postings(time.UTC, far, far)))
+	require.EqualValues(t, 4_000_000-1_333_333, line.Deferred(time.UTC, second.Add(time.Hour), far))
+
+	// A refund of a two-line bill takes each line pro rata.
+	two := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}, {Amount: 20_000_000}},
+		Payments: []Payment{{ID: "p", At: start, Amount: 30_000_000, Reversals: []Reversal{{ID: "r", Kind: ReversalRefund, At: first, Recorded: first, Amount: 6_000_000}}}}}
+	a = two.Apply()
+	planLine := RevenueLine{Account: SubscriptionRevenue, Service: plan, Paid: a.Paid, Moves: a.Lines[0]}
+	kitLine := RevenueLine{Account: OneTimeRevenue, Service: ServicePeriod{Starts: a.Paid, Ends: a.Paid}, Paid: a.Paid, Moves: a.Lines[1]}
+	require.Equal(t, map[Account]int64{SubscriptionRevenue: 10_000_000 - 2_000_000 + 433_333, Refunds: -433_333}, byAccount(planLine.Postings(time.UTC, far, far)))
+	require.Equal(t, map[Account]int64{OneTimeRevenue: 20_000_000, Refunds: -4_000_000}, byAccount(kitLine.Postings(time.UTC, far, far)))
+	require.EqualValues(t, 8_000_000-1_733_333, planLine.Deferred(time.UTC, first.Add(time.Microsecond), far))
+
+	// A duplicate capture's refund returns it from unapplied cash.
+	twice := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}}, Payments: []Payment{
+		{ID: "first", At: start, Amount: 10_000_000},
+		{ID: "second", At: start, Amount: 10_000_000, Reversals: []Reversal{{ID: "r", Kind: ReversalRefund, At: first, Recorded: first, Amount: 10_000_000}}},
+	}}
+	a = twice.Apply()
+	require.Equal(t, []Move{{At: start, Amount: 10_000_000}}, a.Lines[0]) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
+	require.Empty(t, a.Postings)
+
+	// A mixed credit invoice: the credit line's 10.00 comes out of its grant's
+	// deferral, 30.00 of the delivered toolkit is contra; the other 60.00
+	// is charged back and won, each dollar once.
+	mixed := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000, Credit: true}, {Amount: 90_000_000}}, Payments: []Payment{
+		{ID: "p", At: start, Amount: 100_000_000, Credit: 10_000_000, Reversals: []Reversal{
+			{ID: "refund", Kind: ReversalRefund, At: first, Recorded: first, Amount: 40_000_000, Released: 10_000_000},
+			{ID: "chargeback", Kind: ReversalChargeback, At: second, Recorded: second, Amount: 60_000_000},
+			{ID: "won", Kind: ReversalDisputeWon, At: second.Add(time.Hour), Recorded: second.Add(time.Hour), Amount: 60_000_000},
+		}},
+	}}
+	a = mixed.Apply()
+	require.Nil(t, a.Lines[0], "the credit line's money is its grant's")
+	require.Empty(t, a.Postings, "the refund's credit part came out of the grant's deferral")
+	toolkit := RevenueLine{Account: OneTimeRevenue, Service: ServicePeriod{Starts: a.Paid, Ends: a.Paid}, Paid: a.Paid, Moves: a.Lines[1]}
+	require.Equal(t, map[Account]int64{OneTimeRevenue: 90_000_000, Refunds: -30_000_000, Chargebacks: 0}, byAccount(toolkit.Postings(time.UTC, far, far)))
+}
+
+func TestAWonDisputeRestoresWhatItsChargebackTook(t *testing.T) {
+	far := at(t, "2030-01-01T00:00:00Z")
+	// A day's membership charged back six hours in, won after the day ended:
+	// the chargeback's contra comes back to it, the rest is earned at once.
+	start := at(t, "2026-06-15T10:00:00Z")
+	bill := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}}, Payments: []Payment{{ID: "p", At: start, Amount: 10_000_000, Reversals: []Reversal{
+		{ID: "cb", Kind: ReversalChargeback, At: start.Add(6 * time.Hour), Recorded: start.Add(6 * time.Hour), Amount: 10_000_000},
+		{ID: "won", Kind: ReversalDisputeWon, At: start.Add(78 * time.Hour), Recorded: start.Add(78 * time.Hour), Amount: 10_000_000},
+	}}}}
+	a := bill.Apply()
+	day := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: start, Ends: start.Add(24 * time.Hour)}, Paid: a.Paid, Moves: a.Lines[0]}
+	require.Equal(t, []revPosting{
+		{"2026-06-15T16:00:00Z", SubscriptionRevenue, 2_500_000},
+		{"2026-06-15T16:00:00Z", Chargebacks, -2_500_000},
+		{"2026-06-18T16:00:00Z", Chargebacks, 2_500_000},
+		{"2026-06-18T16:00:00Z", SubscriptionRevenue, 7_500_000},
+	}, postings(day.Postings(time.UTC, far, far)))
+	require.Zero(t, day.Deferred(time.UTC, far, far))
+
+	// Won while it still serves: the price is restored with catch-up.
+	serving := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}}, Payments: []Payment{{ID: "p", At: start, Amount: 10_000_000, Reversals: []Reversal{
+		{ID: "cb", Kind: ReversalChargeback, At: start.Add(6 * time.Hour), Recorded: start.Add(6 * time.Hour), Amount: 10_000_000},
+		{ID: "won", Kind: ReversalDisputeWon, At: start.Add(12 * time.Hour), Recorded: start.Add(12 * time.Hour), Amount: 10_000_000},
+	}}}}
+	a = serving.Apply()
+	day.Moves = a.Lines[0]
+	require.Equal(t, map[Account]int64{SubscriptionRevenue: 7_500_000, Chargebacks: 2_500_000}, byAccount(day.Postings(time.UTC, far, far)), "half the day earned at the restored price comes back to chargebacks")
+}
+
+func TestAGrantIsWorthItsRate(t *testing.T) {
+	// 55 credits for $50.00: each spend releases the grant's money at its
+	// rate, the last credit the remainder.
+	const paid, units = 50_000_000, 55_000_000
+	remaining := int64(units)
+	var released []int64
+	for _, spend := range []int64{1_000_000, 10_000_000, 43_000_000, 1_000_000} {
+		before := Worth(paid, units, remaining)
+		remaining -= spend
+		released = append(released, before-Worth(paid, units, remaining))
+	}
+	require.Equal(t, []int64{909_090, 9_090_910, 39_090_909, 909_091}, released)
+	require.Zero(t, Worth(paid, units, 0))
+	require.Zero(t, Worth(0, units, units), "a gift is worth nothing")
+	// 11 credits for $10.00 with ten left are worth $9.090910.
+	require.EqualValues(t, 9_090_910, Worth(10_000_000, 11_000_000, 10_000_000))
+}
+
+func TestSpreadSumsExactly(t *testing.T) {
+	require.Equal(t, []int64{2_000_000, 4_000_000}, Spread(6_000_000, []int64{10_000_000, 20_000_000}))
+	require.Equal(t, []int64{1, 1, 1}, Spread(3, []int64{1, 1, 1}))
+	require.Equal(t, []int64{0, 1, 0, 1}, Spread(2, []int64{1, 1, 1, 1}))
+	require.Equal(t, int64(7), sum(Spread(7, []int64{3, 5, 0, 11})))
+	require.Equal(t, []int64{0, 0}, Spread(5, []int64{-1, 0}))
+}
+
+func TestTheClockAndTheEndOrderRecognition(t *testing.T) {
+	far := at(t, "2030-01-01T00:00:00Z")
+	start := at(t, "2026-06-01T00:00:00Z")
+	pass := ServicePeriod{Starts: start, Ends: start.Add(720 * time.Hour)}
+
+	// Nothing is earned past the clock: deferral stays until it gets there.
+	month := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: start, Ends: start.AddDate(0, 1, 0)}, Paid: start, Moves: []Move{{At: start, Amount: 10_000_000}}}
+	require.EqualValues(t, 10_000_000, month.Deferred(time.UTC, far, start.Add(time.Hour)))
+	require.Zero(t, month.Deferred(time.UTC, far, far))
+
+	// A full refund at the instant access is revoked comes before the
+	// forfeit: the five days earned are reversed, the rest leaves deferral.
+	revoked := start.Add(120 * time.Hour)
+	full := RevenueLine{Account: OneTimeRevenue, Service: pass, Ended: &revoked, Paid: start, Moves: []Move{{At: start, Amount: 9_000_000}, {At: revoked, Amount: -9_000_000, Account: Refunds}}}
+	require.Equal(t, map[Account]int64{OneTimeRevenue: 1_500_000, Refunds: -1_500_000}, byAccount(full.Postings(time.UTC, far, far)))
+	require.Zero(t, full.Deferred(time.UTC, far, far))
+
+	// A refund after the forfeit posted is contra.
+	after := RevenueLine{Account: OneTimeRevenue, Service: pass, Ended: &revoked, Paid: start, Moves: []Move{{At: start, Amount: 9_000_000}, {At: revoked.Add(2 * time.Hour), Amount: -3_000_000, Account: Refunds}}}
+	require.Equal(t, map[Account]int64{OneTimeRevenue: 9_000_000, Refunds: -3_000_000}, byAccount(after.Postings(time.UTC, far, far)))
+
+	// A line paid after its service ended earns it all at payment.
+	late := RevenueLine{Account: SubscriptionRevenue, Service: pass, Paid: pass.Ends.Add(time.Hour), Moves: []Move{{At: pass.Ends.Add(time.Hour), Amount: 9_000_000}}}
+	require.Equal(t, []revPosting{{"2026-07-01T01:00:00Z", SubscriptionRevenue, 9_000_000}}, postings(late.Postings(time.UTC, far, far)))
+}

@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/stretchr/testify/require"
 )
 
@@ -270,7 +270,7 @@ func TestUsageContracts(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
 		var hold, open sync.Once
 		t.Cleanup(failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.AfterFence && site.Kind == money.MeterCorrectionFailpointKind {
+			if site.Point == failpoint.AfterFence && site.Kind == ledger.MeterCorrectionFailpointKind {
 				hold.Do(func() { close(held) })
 				<-release
 			}

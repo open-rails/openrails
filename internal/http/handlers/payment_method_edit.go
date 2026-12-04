@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -72,9 +72,9 @@ func writeOwnedPaymentMethod(r *httprequest.Request, customer billing.CustomerID
 }
 
 func writePaymentMethodChangeError(r *httprequest.Request, err error) {
-	var refused *paymentmethods.PaymentMethodError
+	var refused *payments.PaymentMethodError
 	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
+	case errors.Is(err, payments.ErrPaymentMethodNotFound):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 	case errors.Is(err, billingservice.ErrPaymentMethodNotUsable):
 		r.ErrorCode(billing.CodePaymentMethodNotUsable, "This payment method is closed, replaced, removed or being deleted.")
@@ -84,7 +84,7 @@ func writePaymentMethodChangeError(r *httprequest.Request, err error) {
 		r.ErrorCode(billing.CodePaymentProviderRejected, "The payment provider refused the change; the card is unchanged.")
 	case errors.As(err, &refused):
 		writePaymentMethodError(r, refused)
-	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, paymentmethods.ErrPaymentMethodProviderUnavailable):
+	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, payments.ErrPaymentMethodProviderUnavailable):
 		r.ErrorCode(billing.CodeServiceUnavailable, "Payment rail credentials are temporarily unavailable")
 	default:
 		if ambiguous := createPaymentMethodProviderError(err); ambiguous != nil {

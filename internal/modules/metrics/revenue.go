@@ -10,12 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	unit "github.com/open-rails/openrails/internal/currency"
-	"github.com/open-rails/openrails/internal/modules/money/revenue"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // Revenue, deferred revenue and credit balances are computed on read from
-// the billing record (internal/modules/money/revenue): paid invoice lines with
+// the billing record (internal/modules/ledger): paid invoice lines with
 // their service periods and the payments and reversals that fund them, credit
 // grants with their wallet transactions, and owed movements. The loaders read
 // by index for the range: lines still earning after it starts, and invoices
@@ -25,8 +25,8 @@ import (
 // incomeAccounts are recognized_revenue's: revenue adds, contra revenue
 // subtracts.
 var incomeAccounts = func() []string {
-	out := make([]string, len(revenue.Accounts))
-	for i, a := range revenue.Accounts {
+	out := make([]string, len(ledger.Accounts))
+	for i, a := range ledger.Accounts {
 		out[i] = string(a)
 	}
 	return out
@@ -38,7 +38,7 @@ var balanceAccounts = []string{"deferred_revenue", "deferred_revenue_credit", "u
 
 // paymentAccounts are the revenue accounts a payment's bill funds, as cash
 // and payments split by account.
-var paymentAccounts = []string{string(revenue.SubscriptionRevenue), string(revenue.OneTimeRevenue), string(revenue.UsageRevenue)}
+var paymentAccounts = []string{string(ledger.SubscriptionRevenue), string(ledger.OneTimeRevenue), string(ledger.UsageRevenue)}
 
 // accountValues is the account dimension's vocabulary.
 var accountValues = func() []string {
@@ -54,7 +54,7 @@ var accountValues = func() []string {
 // paymentAccount is the revenue account a payment's bill funds: a usage
 // invoice's or a bill of credit lines only is usage revenue (a grant's money is
 // recognised as it is spent or lapses), a subscription's subscription
-// revenue, any other one-time revenue.
+// revenue, any other one-time ledger.
 const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
 		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
@@ -189,7 +189,7 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed)::bigint A
     WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
 )
 
-// revenueRead is what one plan reads of revenue.
+// revenueRead is what one plan reads of ledger.
 type revenueRead struct {
 	plan     *Plan
 	merchant uuid.UUID
@@ -323,8 +323,8 @@ func (r *revenueRead) add(groups map[string]*group, leaf *Measure, bucket time.T
 	g.vals[leaf.Name] = v
 }
 
-// recognize folds a posting into recognized_revenue.
-func (r *revenueRead) recognize(groups map[string]*group, currency, product string, p revenue.Posting) {
+// recognize folds a posting into recognized_ledger.
+func (r *revenueRead) recognize(groups map[string]*group, currency, product string, p ledger.Posting) {
 	if b, ok := r.bucket(p.At); ok {
 		r.add(groups, r.recognized, b, map[string]string{"currency": currency, "account": string(p.Account), "product_id": product}, p.Amount)
 	}
@@ -376,10 +376,10 @@ func (s *Service) runRevenue(ctx context.Context, tx pgx.Tx, plan *Plan, merchan
 // revenueLine is one line's revenue with what it is read by.
 type revenueLine struct {
 	currency, product string
-	line              revenue.Line
+	line              ledger.RevenueLine
 	// postings are the line's own; bill are its bill's outside any line
 	// (non-cash settlement, a wallet grant's consumed share), read once.
-	bill []revenue.Posting
+	bill []ledger.Posting
 }
 
 // foldLines folds each line's recognitions, its deferral at each edge and
@@ -407,7 +407,7 @@ func (r *revenueRead) foldLines(groups map[string]*group, lines []revenueLine) {
 		if r.scheduled != nil {
 			// What the clock has yet to reach: every posting less those it
 			// has, if nothing reverses the line.
-			scheduled := func(ps []revenue.Posting, sign int64) {
+			scheduled := func(ps []ledger.Posting, sign int64) {
 				for _, p := range ps {
 					if b, ok := r.bucket(p.At); ok {
 						r.add(groups, r.scheduled, b, map[string]string{"currency": l.currency, "account": string(p.Account), "product_id": l.product}, sign*p.Amount)
@@ -442,7 +442,7 @@ var endOfTime = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 func grantMoney(paid *int64, units int64, source, currency string, before, after int64) int64 {
 	switch {
 	case paid != nil:
-		return revenue.Worth(*paid, units, before) - revenue.Worth(*paid, units, after)
+		return ledger.Worth(*paid, units, before) - ledger.Worth(*paid, units, after)
 	case source == "usage_reversal" && !unit.IsUnitCode(currency):
 		return before - after
 	}
@@ -486,8 +486,8 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	post := func(currency, product string, at time.Time, account revenue.Account, amount int64) {
-		r.recognize(groups, currency, product, revenue.Posting{At: at, Account: account, Amount: amount})
+	post := func(currency, product string, at time.Time, account ledger.Account, amount int64) {
+		r.recognize(groups, currency, product, ledger.Posting{At: at, Account: account, Amount: amount})
 	}
 	for _, m := range moves {
 		money := int64(0)
@@ -501,25 +501,25 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		}
 		switch {
 		case m.typ == "spend" && m.amount < 0 && !m.paysBill:
-			post(currency, m.product, m.at, revenue.UsageRevenue, money)
+			post(currency, m.product, m.at, ledger.UsageRevenue, money)
 		case m.typ == "spend" && m.amount > 0:
 			// Usage given back: the revenue taken back, as a grant at face.
-			post(currency, m.product, m.at, revenue.RevenueAdjustments, -m.amount)
+			post(currency, m.product, m.at, ledger.RevenueAdjustments, -m.amount)
 		case m.typ == "expire", m.typ == "refund" && !m.ownRefund:
-			post(currency, m.product, m.at, revenue.BreakageRevenue, money)
+			post(currency, m.product, m.at, ledger.BreakageRevenue, money)
 		case m.typ == "owed_repayment":
 			// Owed accrued at face; a grant worth less paid it at a discount,
 			// one worth more brings the rest as usage.
 			if face := -m.amount; money < face {
-				post(currency, m.product, m.at, revenue.RevenueAdjustments, money-face)
+				post(currency, m.product, m.at, ledger.RevenueAdjustments, money-face)
 			} else {
-				post(currency, m.product, m.at, revenue.UsageRevenue, money-face)
+				post(currency, m.product, m.at, ledger.UsageRevenue, money-face)
 			}
 		case m.typ == "owed_accrual" && m.owed > 0:
 			// Usage owed is revenue as it accrues.
-			post(currency, "", m.at, revenue.UsageRevenue, m.owed)
+			post(currency, "", m.at, ledger.UsageRevenue, m.owed)
 		case m.typ == "owed_writeoff", m.typ == "owed_accrual" && m.owed < 0:
-			post(currency, "", m.at, revenue.RevenueAdjustments, m.owed)
+			post(currency, "", m.at, ledger.RevenueAdjustments, m.owed)
 		}
 	}
 
@@ -543,15 +543,15 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		}
 		switch {
 		case kind == "refund" && amount < 0:
-			post(currency, "", at, revenue.Refunds, amount)
+			post(currency, "", at, ledger.Refunds, amount)
 		case kind == "chargeback" && amount < 0:
 			loss := -amount - owed
 			lost += loss
-			post(currency, "", at, revenue.Chargebacks, -loss)
+			post(currency, "", at, ledger.Chargebacks, -loss)
 		case kind == "dispute_reversal" && amount > 0:
 			back := min(amount-owed, lost)
 			lost -= back
-			post(currency, "", at, revenue.Chargebacks, back)
+			post(currency, "", at, ledger.Chargebacks, back)
 		}
 	}
 	return revRows.Err()
@@ -570,7 +570,7 @@ func (r *revenueRead) foldGrants(ctx context.Context, tx pgx.Tx, groups map[stri
 		currency        string
 		units           int64
 		source, product string
-		moves           []revenue.Posting
+		moves           []ledger.Posting
 	}
 	var grants []*grant
 	var cur uuid.UUID
@@ -587,7 +587,7 @@ func (r *revenueRead) foldGrants(ctx context.Context, tx pgx.Tx, groups map[stri
 			grants = append(grants, &grant{paid: l.paid, currency: l.currency, units: l.units, source: l.source, product: l.product})
 		}
 		last := grants[len(grants)-1]
-		last.moves = append(last.moves, revenue.Posting{At: at, Amount: amount})
+		last.moves = append(last.moves, ledger.Posting{At: at, Amount: amount})
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -731,7 +731,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		}
 		credit[payment] = paid
 		if reversal != nil && amount != nil && before != nil {
-			released[*reversal] += revenue.Worth(paid, units, *before) - revenue.Worth(paid, units, *before+*amount)
+			released[*reversal] += ledger.Worth(paid, units, *before) - ledger.Worth(paid, units, *before+*amount)
 		}
 	}
 	rows.Close()
@@ -791,16 +791,16 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 	var out []revenueLine
 	for _, id := range order {
 		b := bills[id]
-		line := func(l lineRow, paid time.Time, moves []revenue.Move) revenue.Line {
-			account := revenue.OneTimeRevenue
+		line := func(l lineRow, paid time.Time, moves []ledger.Move) ledger.RevenueLine {
+			account := ledger.OneTimeRevenue
 			if l.recurring {
-				account = revenue.SubscriptionRevenue
+				account = ledger.SubscriptionRevenue
 			}
-			svc := revenue.Service{Starts: paid, Ends: paid}
+			svc := ledger.ServicePeriod{Starts: paid, Ends: paid}
 			if l.starts != nil && l.ends != nil && l.ends.After(*l.starts) {
-				svc = revenue.Service{Starts: *l.starts, Ends: *l.ends, Months: int(l.months)}
+				svc = ledger.ServicePeriod{Starts: *l.starts, Ends: *l.ends, Months: int(l.months)}
 			}
-			return revenue.Line{Account: account, Service: svc, Ended: l.ended, Paid: paid, Moves: moves}
+			return ledger.RevenueLine{Account: account, Service: svc, Ended: l.ended, Paid: paid, Moves: moves}
 		}
 		if unit.IsUnitCode(b.currency) {
 			// Each line's money is its spends', per currency the grants were
@@ -810,7 +810,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 				if l.starts == nil {
 					continue
 				}
-				byCurrency := map[string][]revenue.Move{}
+				byCurrency := map[string][]ledger.Move{}
 				var currencies []string
 				for _, s := range spends[id] {
 					if s.line != l.id.String() {
@@ -823,7 +823,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 					if byCurrency[s.currency] == nil {
 						currencies = append(currencies, s.currency)
 					}
-					byCurrency[s.currency] = append(byCurrency[s.currency], revenue.Move{At: at, Amount: s.money})
+					byCurrency[s.currency] = append(byCurrency[s.currency], ledger.Move{At: at, Amount: s.money})
 				}
 				for _, c := range currencies {
 					out = append(out, revenueLine{currency: c, product: l.product, line: line(l, paid, byCurrency[c])})
@@ -834,11 +834,11 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		if _, ok := unit.Lookup(b.currency); !ok {
 			continue
 		}
-		bill := revenue.Bill{Completed: b.completed, NonCash: nonCash[id]}
+		bill := ledger.Bill{Completed: b.completed, NonCash: nonCash[id]}
 		for _, l := range b.lines {
 			// A line that sells no service takes nothing; a provider's discount
 			// line still reduces the others.
-			bill.Lines = append(bill.Lines, revenue.BillLine{Amount: l.amount, Credit: l.credit, Skip: l.skip || l.starts == nil && l.amount > 0})
+			bill.Lines = append(bill.Lines, ledger.BillLine{Amount: l.amount, Credit: l.credit, Skip: l.skip || l.starts == nil && l.amount > 0})
 		}
 		receipts := map[uuid.UUID]int{}
 		ps := payments[id]
@@ -857,7 +857,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		for _, p := range ps {
 			if p.receipt {
 				receipts[p.id] = len(bill.Payments)
-				bill.Payments = append(bill.Payments, revenue.Payment{ID: p.id.String(), At: p.at, Amount: p.amount, Credit: credit[p.id]})
+				bill.Payments = append(bill.Payments, ledger.Payment{ID: p.id.String(), At: p.at, Amount: p.amount, Credit: credit[p.id]})
 			}
 		}
 		for _, p := range ps {
@@ -872,7 +872,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 			if amount < 0 {
 				amount = -amount
 			}
-			bill.Payments[i].Reversals = append(bill.Payments[i].Reversals, revenue.Reversal{ID: p.id.String(), Kind: revenue.ReversalKind(p.kind),
+			bill.Payments[i].Reversals = append(bill.Payments[i].Reversals, ledger.Reversal{ID: p.id.String(), Kind: ledger.ReversalKind(p.kind),
 				At: p.at, Recorded: p.recorded, Amount: amount, Reverses: p.reverses, Released: released[p.id]})
 		}
 		applied := bill.Apply()
@@ -885,7 +885,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 				rl.line = line(l, applied.Paid, applied.Lines[i])
 			}
 			if i < len(applied.NonCash) && applied.NonCash[i] > 0 {
-				rl.bill = []revenue.Posting{{At: applied.Paid, Account: revenue.RevenueAdjustments, Amount: -applied.NonCash[i]}}
+				rl.bill = []ledger.Posting{{At: applied.Paid, Account: ledger.RevenueAdjustments, Amount: -applied.NonCash[i]}}
 			}
 			if rl.line.Moves != nil || rl.bill != nil {
 				out = append(out, rl)

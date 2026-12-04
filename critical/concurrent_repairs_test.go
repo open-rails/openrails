@@ -23,7 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
-	balancebook "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -132,7 +132,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		w.clock.Advance(600 * time.Second)
 		// Replica one's clock runs two seconds ahead: its billing (an
 		// agreement's end) takes the charge through its own now.
-		money := embedded.Graph(w.engine).Runtime.MoneyService
+		money := embedded.Graph(w.engine).Runtime.LedgerService
 		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
 		require.NoError(t, err)
 		require.NotNil(t, invoice)
@@ -163,13 +163,13 @@ func TestConcurrentRepairs(t *testing.T) {
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		key := balancebook.Coord{Operation: balancebook.OpSpend, Source: "critical", SourceID: "replayed-spend"}
+		key := ledger.Coord{Operation: ledger.OpSpend, Source: "critical", SourceID: "replayed-spend"}
 		spend := func() bool {
 			t.Helper()
 			var applied bool
 			require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				applied, err = balancebook.New(database.NewWithPgxTx(tx).Gen(ctx), w.alpha.MerchantID().UUID(), w.clock.Now).
+				applied, err = ledger.NewBook(database.NewWithPgxTx(tx).Gen(ctx), w.alpha.MerchantID().UUID(), w.clock.Now).
 					Spend(ctx, customer.UUID(), "USD", 100, customer.String(), "", key)
 				return err
 			}))

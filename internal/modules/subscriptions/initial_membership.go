@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
@@ -37,15 +38,15 @@ type NMIInitialScheduleTerms struct {
 // native-schedule and engine-custody legs. Terms and Instrument own payment and
 // access authority.
 type InitialMembershipPayload struct {
-	Terms                  InitialMembershipTerms   `json:"terms"`
-	Instrument             charge.FrozenInstrument  `json:"instrument"`
-	RequestFingerprint     string                   `json:"request_fingerprint"`
-	PurchaseIdempotencyKey string                   `json:"purchase_idempotency_key"`
-	NativeSchedule         *NMIInitialScheduleTerms `json:"native_schedule,omitempty"`
-	CustodianBinding       custodians.FrozenBinding `json:"custodian_binding,omitempty"`
-	PSP                    string                   `json:"psp"`
-	Email                  string                   `json:"email,omitempty"`
-	E2ERunID               string                   `json:"e2e_run_id,omitempty"`
+	Terms                  InitialMembershipTerms    `json:"terms"`
+	Instrument             payments.FrozenInstrument `json:"instrument"`
+	RequestFingerprint     string                    `json:"request_fingerprint"`
+	PurchaseIdempotencyKey string                    `json:"purchase_idempotency_key"`
+	NativeSchedule         *NMIInitialScheduleTerms  `json:"native_schedule,omitempty"`
+	CustodianBinding       custodians.FrozenBinding  `json:"custodian_binding,omitempty"`
+	PSP                    string                    `json:"psp"`
+	Email                  string                    `json:"email,omitempty"`
+	E2ERunID               string                    `json:"e2e_run_id,omitempty"`
 	// RequestedPrice is the price reference a tier upgrade named (an id or
 	// price key); a replay may name either it or the canonical price id.
 	RequestedPrice string `json:"requested_price,omitempty"`
@@ -135,7 +136,7 @@ func DecodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMember
 		if p.NativeSchedule != nil || in.CustodianID != nil || p.Terms.Amount <= 0 || (p.Terms.Amount != p.Terms.RecurringAmount && !change) || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {
 			return p, errors.New("engine initial membership requires its positive customer charge and permanent custody, without a native schedule")
 		}
-		return p, charge.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding)
+		return p, payments.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding)
 	}
 	schedule := p.NativeSchedule
 	if in.Rail != "nmi" || schedule == nil || !custodians.BindingEmpty(p.CustodianBinding) || in.CustodianID != nil || p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" || strings.TrimSpace(schedule.PlanID) == "" || schedule.DayFrequency <= 0 || schedule.PlanPayments < 0 {

@@ -15,9 +15,9 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -39,8 +39,8 @@ const RescueAfter = 10 * time.Minute
 var kinds = map[string]time.Duration{
 	jobargs.KindBalanceDeadline:          DefaultTimeout,
 	usageerasure.Kind:                    DefaultTimeout,
-	money.KindUsageInvoices:              DefaultTimeout,
-	money.KindUsageBalances:              DefaultTimeout,
+	ledger.KindUsageInvoices:             DefaultTimeout,
+	ledger.KindUsageBalances:             DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,
 	KindProviderObjectObserve:            DefaultTimeout,
 	jobargs.KindCustomerConverge:         DefaultTimeout,
@@ -51,7 +51,7 @@ var kinds = map[string]time.Duration{
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
 	jobargs.KindProviderOperation:        DefaultTimeout,
-	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
+	payments.KindStoredCardRefresh:       DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
 	merchants.UsagePurgeArgs{}.Kind():    DefaultTimeout,

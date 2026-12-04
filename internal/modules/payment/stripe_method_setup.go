@@ -18,8 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -130,7 +129,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	setup, err := account.service.ConfirmEngineSetup(ctx, account.params, token)
 	var declined *subscriptions.StripeSetupDeclined
 	if errors.As(err, &declined) {
-		return SavedCard{}, &paymentmethods.PaymentMethodError{Err: err, LocalizationID: declined.DeclineCode, Message: "card verification failed", Rail: string(models.RailStripe)}
+		return SavedCard{}, &payments.PaymentMethodError{Err: err, LocalizationID: declined.DeclineCode, Message: "card verification failed", Rail: string(models.RailStripe)}
 	}
 	if err != nil {
 		return SavedCard{}, err
@@ -143,11 +142,11 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	case "requires_action":
 		method.SetupRef = setup.ID
 	default:
-		return SavedCard{}, &paymentmethods.PaymentMethodError{Err: errors.New("the bank did not save the card"), Message: "card verification failed", Rail: string(models.RailStripe)}
+		return SavedCard{}, &payments.PaymentMethodError{Err: errors.New("the bank did not save the card"), Message: "card verification failed", Rail: string(models.RailStripe)}
 	}
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		td := d.NewWithPgxTx(tx)
-		if err := paymentmethods.NewPaymentMethodRepo(td).Create(ctx, method); err != nil {
+		if err := payments.NewPaymentMethodRepo(td).Create(ctx, method); err != nil {
 			return err
 		}
 		if method.SetupRef != "" {
@@ -160,10 +159,10 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	}
 	out := SavedCard{Method: method}
 	if method.SetupRef != "" {
-		method.Status = paymentmethods.StatusRequiresAction
+		method.Status = payments.CardStatusRequiresAction
 		out.NextAction = stripeSetupAction(account.psp, setup)
 	} else {
-		method.Status = paymentmethods.StatusActive
+		method.Status = payments.CardStatusActive
 	}
 	return out, nil
 }
@@ -179,7 +178,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	d := s.SubscriptionRepo.Database()
 	row, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: methodID})
 	if db.IsNotFound(err) || err == nil && row.CustomerID.String() != user.ID {
-		return SavedCard{}, paymentmethods.ErrPaymentMethodNotFound
+		return SavedCard{}, payments.ErrPaymentMethodNotFound
 	}
 	if err != nil {
 		return SavedCard{}, err
@@ -188,7 +187,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	if err != nil {
 		return SavedCard{}, err
 	}
-	if row.Status != paymentmethods.StatusRequiresAction || row.Rail != string(models.RailStripe) || row.PspID == nil {
+	if row.Status != payments.CardStatusRequiresAction || row.Rail != string(models.RailStripe) || row.PspID == nil {
 		return SavedCard{Method: method}, nil
 	}
 	if now := s.now(); setupLapsed(row, now) {
@@ -230,20 +229,20 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 		if err != nil {
 			return SavedCard{}, err
 		}
-		method.Status, method.SetupRef = paymentmethods.StatusActive, ""
+		method.Status, method.SetupRef = payments.CardStatusActive, ""
 		return SavedCard{Method: method}, nil
 	}
 	if _, err := d.Gen(ctx).AbandonPaymentMethodSetup(ctx, gen.AbandonPaymentMethodSetupParams{MerchantID: mid.UUID(), ID: row.ID, Now: now}); err != nil {
 		return SavedCard{}, err
 	}
-	return SavedCard{}, &paymentmethods.PaymentMethodError{Err: errors.New("the card's authentication failed"), LocalizationID: "authentication_required",
+	return SavedCard{}, &payments.PaymentMethodError{Err: errors.New("the card's authentication failed"), LocalizationID: "authentication_required",
 		Message: "card verification failed", Rail: string(models.RailStripe), Reason: billing.DeclineAuthenticationRequired}
 }
 
 // recordStripeCardStored records the card-on-file agreement the confirmed
 // off-session SetupIntent stored.
 func recordStripeCardStored(ctx context.Context, q *gen.Queries, method *models.PaymentMethod, setupID string, at time.Time) error {
-	return mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: merchantOf(ctx), CustomerID: method.CustomerID, PaymentMethodID: method.ID, PSPID: *method.PspID,
+	return payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: merchantOf(ctx), CustomerID: method.CustomerID, PaymentMethodID: method.ID, PSPID: *method.PspID,
 		Rail: string(models.RailStripe), Lineage: charge.Mandate{InitialTransactionID: setupID}, AcceptedAt: at})
 }
 

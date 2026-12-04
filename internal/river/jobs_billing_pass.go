@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 const (
@@ -151,7 +151,7 @@ var billingScanBudgets = map[string]time.Duration{
 	KindCreditExpiry:         DefaultTimeout,
 	KindDelinquency:          DefaultTimeout,
 	KindCheckoutExpiry:       DefaultTimeout,
-	money.KindUsageInvoices:  DefaultTimeout,
+	ledger.KindUsageInvoices: DefaultTimeout,
 	KindStoredCardRefreshDue: time.Hour,
 	KindOperationWakes:       DefaultTimeout,
 	KindPriceMigrationPushes: DefaultTimeout,

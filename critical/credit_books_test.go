@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -98,8 +98,8 @@ func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "USD", amount, s.customer.String(), "critical",
-			moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: key})
+		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "USD", amount, s.customer.String(), "critical",
+			ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: key})
 		return err
 	}))
 }
@@ -113,7 +113,7 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	// The host's stream id is minted on the world's clock, which may run past
 	// the replay horizon ahead of the wall.
 	spendOn(t, s.a.alpha, streamMintedAt(w.clock.Now()), s.customer, request, amount)
-	invoice, err := embedded.Graph(w.engine).Runtime.MoneyService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
+	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
 	require.Equal(t, amount, invoice.Total)
@@ -189,7 +189,7 @@ func creditBreakage(t *testing.T) {
 	// pack's 10 credits left are worth $9.090910; the gift is worth nothing.
 	a.clock.Advance(49 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		expired, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+		expired, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
 		require.EqualValues(t, 15_000_000, expired)
 		return err
 	}))

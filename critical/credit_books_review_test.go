@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -245,8 +245,8 @@ func piecedAndUnitRefunds(t *testing.T) {
 		payment := s.cardPayment(t, 20_000_000, "gold-pack")
 		grant := s.issue(t, "GOLD", 400, 20_000_000, payment)
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-			_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "GOLD", 100, s.customer.String(), "critical",
-				moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: "gold-spend"})
+			_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "GOLD", 100, s.customer.String(), "critical",
+				ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "gold-spend"})
 			return err
 		}))
 		require.Equal(t, map[string]int64{"usage_revenue": 5_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "100 GOLD at $0.05")
@@ -301,8 +301,8 @@ func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment
 	var grant uuid.UUID
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
-		issued, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, moneybalance.Issue{
-			Customer: s.customer.UUID(), Unit: unit, Units: units, Funding: moneybalance.Purchase, PaidAmount: ptr(paid), PaidCurrency: ptr("USD"),
+		issued, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, ledger.Issue{
+			Customer: s.customer.UUID(), Unit: unit, Units: units, Funding: ledger.Purchase, PaidAmount: ptr(paid), PaidCurrency: ptr("USD"),
 			Source: "payment", SourceID: payment.String(), Invoker: s.customer.String(), Payment: &payment,
 		})
 		grant = issued.ID

@@ -12,17 +12,17 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
-var _ paymentmethods.AccountUpdaters = (*MerchantCollectionAdapterBuilder)(nil)
+var _ payments.AccountUpdaters = (*MerchantCollectionAdapterBuilder)(nil)
 
 // AccountUpdater arms the real-time Account Updater for a card held by a
 // custodian that implements custodians.AccountUpdaterProvider, when its vault
 // arms it and the card network is covered. Every other holder updates its cards
 // in place.
-func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m gen.BillingPaymentMethod) (paymentmethods.AccountUpdater, bool, error) {
-	if !paymentmethods.AsksForUpdates(m) {
+func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m gen.BillingPaymentMethod) (payments.AccountUpdater, bool, error) {
+	if !payments.AsksForUpdates(m) {
 		return nil, false, nil
 	}
 	provider, ok := custodians.As[custodians.AccountUpdaterProvider](b.custodiansRegistry(), m.Custodian)
@@ -51,35 +51,35 @@ func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m
 	return custodianAccountUpdater{updater: updater}, true, nil
 }
 
-var _ paymentmethods.NetworkTokens = (*MerchantCollectionAdapterBuilder)(nil)
+var _ payments.NetworkTokens = (*MerchantCollectionAdapterBuilder)(nil)
 
 // NetworkToken provisions the network token of a card held by a custodian that
 // implements custodians.NetworkTokenProvider, when its vault provisions them:
 // from the stored token, no customer present.
-func (b *MerchantCollectionAdapterBuilder) NetworkToken(ctx context.Context, m gen.BillingPaymentMethod, key string) (paymentmethods.Card, bool, error) {
+func (b *MerchantCollectionAdapterBuilder) NetworkToken(ctx context.Context, m gen.BillingPaymentMethod, key string) (payments.Card, bool, error) {
 	if b == nil || b.merchants() == nil || models.DerefStr(m.RailMethodRef) == "" {
-		return paymentmethods.Card{}, false, nil
+		return payments.Card{}, false, nil
 	}
 	provider, ok := custodians.As[custodians.NetworkTokenProvider](b.custodiansRegistry(), m.Custodian)
 	if !ok {
-		return paymentmethods.Card{}, false, nil
+		return payments.Card{}, false, nil
 	}
 	svc := b.merchants()
 	custody, creds, armed, err := b.custodianCredentials(ctx, svc, m)
 	if err != nil {
-		return paymentmethods.Card{}, false, err
+		return payments.Card{}, false, err
 	}
 	if !armed || !custody.NetworkTokens {
-		return paymentmethods.Card{}, false, nil
+		return payments.Card{}, false, nil
 	}
 	nt, err := provider.ProvisionNetworkToken(ctx, creds, models.DerefStr(m.RailMethodRef), key)
 	if err != nil {
 		if errors.Is(err, custodians.ErrTestWireLiveRefused) {
-			return paymentmethods.Card{}, false, errors.New("network token: card custody identity changed")
+			return payments.Card{}, false, errors.New("network token: card custody identity changed")
 		}
-		return paymentmethods.Card{}, true, err
+		return payments.Card{}, true, err
 	}
-	return paymentmethods.Card{NetworkTokenID: nt.ID, NetworkTokenStatus: nt.Status, NetworkTokenPAR: nt.PAR}, true, nil
+	return payments.Card{NetworkTokenID: nt.ID, NetworkTokenStatus: nt.Status, NetworkTokenPAR: nt.PAR}, true, nil
 }
 
 func (b *MerchantCollectionAdapterBuilder) custodianCredentials(ctx context.Context, svc *merchants.Service, m gen.BillingPaymentMethod) (*config.ResolvedCustodian, custodians.Credentials, bool, error) {
@@ -113,24 +113,24 @@ type custodianAccountUpdater struct {
 	updater custodians.CardAccountUpdater
 }
 
-func (u custodianAccountUpdater) Update(ctx context.Context, key string) (paymentmethods.AccountUpdate, error) {
+func (u custodianAccountUpdater) Update(ctx context.Context, key string) (payments.AccountUpdate, error) {
 	res, err := u.updater.Update(ctx, key)
 	if err != nil {
 		switch {
 		case errors.Is(err, custodians.ErrAccountUpdaterUnauthorized):
-			return paymentmethods.AccountUpdate{}, fmt.Errorf("%w: %w", paymentmethods.ErrAccountUpdaterUnauthorized, err)
+			return payments.AccountUpdate{}, fmt.Errorf("%w: %w", payments.ErrAccountUpdaterUnauthorized, err)
 		case errors.Is(err, custodians.ErrAccountUpdateRefused):
-			return paymentmethods.AccountUpdate{}, fmt.Errorf("%w: %w", paymentmethods.ErrAccountUpdateRefused, err)
+			return payments.AccountUpdate{}, fmt.Errorf("%w: %w", payments.ErrAccountUpdateRefused, err)
 		default:
-			return paymentmethods.AccountUpdate{}, err
+			return payments.AccountUpdate{}, err
 		}
 	}
-	out := paymentmethods.AccountUpdate{
+	out := payments.AccountUpdate{
 		ResultCode: res.ResultCode,
 		NoUpdate:   res.NoUpdate,
 	}
 	if res.MethodRef != "" {
-		out.Card = paymentmethods.Card{
+		out.Card = payments.Card{
 			Card:          res.Card,
 			Fingerprint:   res.Fingerprint,
 			RailMethodRef: res.MethodRef,
@@ -138,9 +138,9 @@ func (u custodianAccountUpdater) Update(ctx context.Context, key string) (paymen
 	}
 	switch res.Advice {
 	case custodians.AdviceClosed:
-		out.Advice = paymentmethods.AdviceClosed
+		out.Advice = payments.AdviceClosed
 	case custodians.AdviceContactCardholder:
-		out.Advice = paymentmethods.AdviceContactCardholder
+		out.Advice = payments.AdviceContactCardholder
 	}
 	return out, nil
 }

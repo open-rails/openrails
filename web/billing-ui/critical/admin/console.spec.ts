@@ -1717,7 +1717,7 @@ test("console-limit-edit-keeps-rollover", async ({ page }) => {
   await expect(limits).toContainText("12 ai_requests · week · rolls over to 30")
 })
 
-test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one", async ({
+test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry-a-failed-one", async ({
   page,
 }) => {
   const fx = await fixture<{
@@ -1768,7 +1768,7 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one", async (
   // names who approved it until its refunds run, and can still be dismissed.
   await approve.getByRole("button", { name: "Cancel and refund" }).click()
   const confirm = page.getByRole("dialog")
-  await expect(confirm).toContainText("refunds the charges it names")
+  await expect(confirm).toContainText("refunds what it charged")
   await expect(confirm.getByTestId("action-record")).toContainText("$20.00")
   await expect(confirm.getByTestId("writes-note")).toContainText("read-only")
   await confirm.getByRole("textbox").fill("billed twice")
@@ -1784,17 +1784,27 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one", async (
   ).toHaveCount(0)
   await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
 
-  // Its held work is canceled: the record says so and is dismissed, never
-  // approved again (its provider cancel keeps its subscription's key).
+  // Its held work is canceled: the record says so and offers the approval
+  // again, which stops and refunds anew, or its dismissal.
   await act(page, "cancel")
   await page.reload()
   await expect(approve.locator('[data-item-state="failed"]')).toContainText(
-    "its work did not complete. Dismiss it"
+    "its work did not complete. Approve it again, or dismiss it."
+  )
+  await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
+  await approve.getByRole("button", { name: "Cancel and refund" }).click()
+  const retry = page.getByRole("dialog")
+  await retry.getByRole("textbox").fill("billed twice, again")
+  await retry
+    .getByRole("button", { name: "Cancel and refund", exact: true })
+    .click()
+  await expect(page.getByText("Cancel and refund: 1 queued")).toBeVisible()
+  await expect(approve.locator('[data-item-state="approved"]')).toContainText(
+    "it clears once its operations have run"
   )
   await expect(
     approve.getByRole("button", { name: "Cancel and refund" })
   ).toHaveCount(0)
-  await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
 })
 
 test("console-incident-record-actions-need-their-own-permission", async ({
@@ -2281,7 +2291,7 @@ test("console-hold-releases-the-count-it-holds", async ({ page }) => {
   // Releasing says how many it releases, and asks why.
   await controls.getByRole("button", { name: "Release what it holds" }).click()
   const release = page.getByRole("dialog")
-  await expect(release.getByTestId("release-count")).toHaveText(
+  await expect(release.getByTestId("held-count")).toHaveText(
     `It holds ${fx.operations} operations.`
   )
   const confirm = release.getByRole("button", {
@@ -2293,6 +2303,30 @@ test("console-hold-releases-the-count-it-holds", async ({ page }) => {
   await confirm.click()
   await expect(
     page.getByText(`Release what it holds: ${fx.operations} done`)
+  ).toBeVisible()
+})
+
+test("console-hold-discards-the-count-it-holds", async ({ page }) => {
+  const fx = await fixture<{ hold: string; operations: number }>(page)
+  await open(page, `/ops/incidents/${fx.hold}`)
+  const controls = page.getByTestId("incident-controls")
+  // Discarding says how many it holds, and asks why.
+  await controls.getByRole("button", { name: "Discard what it holds" }).click()
+  const discard = page.getByRole("dialog")
+  await expect(discard).toContainText("a renewal or a bill's payment is owed")
+  await expect(discard.getByTestId("held-count")).toHaveText(
+    `It holds ${fx.operations} operations.`
+  )
+  const confirm = discard.getByRole("button", {
+    name: "Discard what it holds",
+    exact: true,
+  })
+  await expect(confirm).toBeDisabled()
+  await discard.getByRole("textbox").fill("legacy schedule")
+  await confirm.click()
+  // The renewals are owed: only the recovery is discarded.
+  await expect(
+    page.getByText("Discard what it holds: 1 done, 2 skipped")
   ).toBeVisible()
 })
 

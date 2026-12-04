@@ -20,18 +20,17 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 type PlatformMethodDeletePayload struct {
-	CustomerID      uuid.UUID               `json:"customer_id"`
-	PaymentMethodID uuid.UUID               `json:"payment_method_id"`
-	Instrument      charge.FrozenInstrument `json:"instrument"`
-	TenantID        string                  `json:"tenant_id"`
-	Environment     string                  `json:"environment"`
+	CustomerID      uuid.UUID                 `json:"customer_id"`
+	PaymentMethodID uuid.UUID                 `json:"payment_method_id"`
+	Instrument      payments.FrozenInstrument `json:"instrument"`
+	TenantID        string                    `json:"tenant_id"`
+	Environment     string                    `json:"environment"`
 }
 
 func DecodePlatformMethodDelete(in gen.BillingProviderIntent) (PlatformMethodDeletePayload, error) {
@@ -62,20 +61,20 @@ func DecodePlatformMethodDelete(in gen.BillingProviderIntent) (PlatformMethodDel
 		strings.Contains(p.TenantID, "/") ||
 		p.Environment != "test" && p.Environment != "live" ||
 		!methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
-		return p, paymentmethods.ErrPaymentMethodDeleteUnsafe
+		return p, payments.ErrPaymentMethodDeleteUnsafe
 	}
 	return p, p.Instrument.ValidateCustody()
 }
 
 type platformMethodDeleteAdapter struct {
 	DB      *db.DB
-	Methods *paymentmethods.RailPaymentMethodService
+	Methods *payments.RailPaymentMethodService
 	Clock   clockwork.Clock
 }
 
 var _ MethodDeleteAdapter = (*platformMethodDeleteAdapter)(nil)
 
-func newPlatformMethodDeleteAdapter(d *db.DB, rails *paymentmethods.RailPaymentMethodService, clock clockwork.Clock) *platformMethodDeleteAdapter {
+func newPlatformMethodDeleteAdapter(d *db.DB, rails *payments.RailPaymentMethodService, clock clockwork.Clock) *platformMethodDeleteAdapter {
 	return &platformMethodDeleteAdapter{DB: d, Methods: rails, Clock: timeutil.FirstClock(clock)}
 }
 
@@ -199,8 +198,8 @@ func (h *platformMethodDeleteAdapter) complete(ctx context.Context, in gen.Billi
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}
-		handle := paymentmethods.CustodianHandle{Custodian: *in.CustodianID, Method: p.Instrument.RailMethodRef}
-		if err := paymentmethods.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: *in.CustodianID, Method: p.Instrument.RailMethodRef}
+		if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
 			return err
 		}
 		current, err := q.LockCustodianMethodDelete(ctx, gen.LockCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID})
@@ -208,7 +207,7 @@ func (h *platformMethodDeleteAdapter) complete(ctx context.Context, in gen.Billi
 			return err
 		}
 		if !bytes.Equal(current.Payload, in.Payload) || current.CustodianID == nil || *current.CustodianID != *in.CustodianID {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		if current.Status == StatusSucceeded {
 			return nil
@@ -218,7 +217,7 @@ func (h *platformMethodDeleteAdapter) complete(ctx context.Context, in gen.Billi
 			return err
 		}
 		if method.CustomerID != p.CustomerID || !removalOf(in, method) || p.Instrument.Matches(method) != nil {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		if err := removalErased(ctx, q, in.MerchantID, p.PaymentMethodID, h.Clock.Now()); err != nil {
 			return err
@@ -232,7 +231,7 @@ func (h *platformMethodDeleteAdapter) complete(ctx context.Context, in gen.Billi
 			return err
 		}
 		if n != 1 {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		return finishIntentActionTx(ctx, tx, in, destructive.OutcomeSucceeded)
 	})

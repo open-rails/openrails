@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -69,16 +69,16 @@ func New(logger *slog.Logger, rt *app.Runtime) (*Service, error) {
 
 func (s *Service) now() time.Time { return timeutil.FirstClock(s.rt.Clock).Now() }
 
-var ErrInsufficientCredits = money.ErrInsufficientCredits
+var ErrInsufficientCredits = ledger.ErrInsufficientCredits
 
 // ErrIdempotencyKeyReused is the money-write refusal a caller can act on: the
 // key already committed, and THIS retry carries different charging terms.
 // It is re-exported here because the rule lives in internal/ — a host
 // could see the failure but not name it, so it could not tell a caller bug
 // apart from an engine fault. Wrapped errors carry the detail
-// (money.IdempotencyConflict: which field, committed vs retried).
-var ErrIdempotencyKeyReused = money.ErrIdempotencyKeyReused
+// (ledger.IdempotencyConflict: which field, committed vs retried).
+var ErrIdempotencyKeyReused = ledger.ErrIdempotencyKeyReused
 
 // ErrUsageOutsideIngestWindow refuses usage whose occurred_at is older than
 // the ingest window or ahead of the clock.
-var ErrUsageOutsideIngestWindow = money.ErrUsageOutsideIngestWindow
+var ErrUsageOutsideIngestWindow = ledger.ErrUsageOutsideIngestWindow

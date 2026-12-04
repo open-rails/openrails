@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -28,7 +29,7 @@ func engineCustodianID(method gen.BillingPaymentMethod) uuid.UUID {
 // engineCollectionBinding checks psp, the account the charge goes through,
 // against the card and freezes a custodian card's binding.
 func engineCollectionBinding(ctx context.Context, reg *custodians.Registry, q *gen.Queries, custody *merchants.Service, method gen.BillingPaymentMethod, psp uuid.UUID, deployment string) (custodians.FrozenBinding, error) {
-	if err := charge.MayCharge(ctx, q, method, psp); err != nil {
+	if err := payments.MayCharge(ctx, q, method, psp); err != nil {
 		return nil, err
 	}
 	account, err := q.GetPSP(ctx, gen.GetPSPParams{MerchantID: method.MerchantID, ID: psp})
@@ -38,11 +39,11 @@ func engineCollectionBinding(ctx context.Context, reg *custodians.Registry, q *g
 	if account.Rail != method.Rail {
 		return nil, errors.New("engine account is mismatched")
 	}
-	binding, err := charge.FreezeCustodianBinding(ctx, reg, q, custody, method, psp, deployment)
+	binding, err := payments.FreezeCustodianBinding(ctx, reg, q, custody, method, psp, deployment)
 	if err != nil {
 		return nil, err
 	}
-	if err := charge.ValidateEngineInstrumentWith(reg, method.Rail, charge.FreezeInstrument(method, psp), binding); err != nil {
+	if err := payments.ValidateEngineInstrumentWith(reg, method.Rail, payments.FreezeInstrument(method, psp), binding); err != nil {
 		return nil, err
 	}
 	return binding, nil
@@ -57,7 +58,7 @@ func prepareEngineNMICharge(ctx context.Context, resolver *MerchantCollectionAda
 	if resolver == nil {
 		return nil, errors.New("engine NMI collection is unavailable")
 	}
-	if err := charge.MayCharge(ctx, resolver.DB.Gen(ctx), method, psp); err != nil {
+	if err := payments.MayCharge(ctx, resolver.DB.Gen(ctx), method, psp); err != nil {
 		return nil, err
 	}
 	custodian, ok := resolver.custodiansRegistry().Lookup(method.Custodian)

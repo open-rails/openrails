@@ -154,7 +154,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 	if err != nil {
 		return nil, err
 	}
-	invoice, err := s.moneyService().FinalizeUsage(ctx, customer, cur, from, to, s.now())
+	invoice, err := s.ledgerService().FinalizeUsage(ctx, customer, cur, from, to, s.now())
 	if err != nil || invoice == nil {
 		return nil, err
 	}

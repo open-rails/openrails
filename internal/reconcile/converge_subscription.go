@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
@@ -90,7 +89,7 @@ func subscriptionStateFor(ctx context.Context, database *db.DB, sub *models.Subs
 		return state, err
 	}
 	switch {
-	case m.Status == paymentmethods.StatusClosed:
+	case m.Status == payments.CardStatusClosed:
 		state.CardAdvice = billing.DeclineInvalidAccount
 	case m.ContactCardholderAt != nil && !m.ContactCardholderAt.Before(*sub.CurrentPeriodStartsAt):
 		state.CardAdvice = billing.DeclineCallIssuer

@@ -13,9 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -34,17 +32,17 @@ var ErrEngineMethodUnusable = errors.New("the subscription's payment method cann
 // engineCollectionMethod checks the local instrument and account facts shared
 // by admission and recovery readback. Call with the customer/subscription locked;
 // the handle lock precedes the method lock, as it does in method retirement.
-func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
+func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingPaymentMethod, payments.FrozenInstrument, custodians.FrozenBinding, error) {
 	var method gen.BillingPaymentMethod
-	var instrument charge.FrozenInstrument
+	var instrument payments.FrozenInstrument
 	var binding custodians.FrozenBinding
-	unsupported := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
+	unsupported := func(err error) (gen.BillingPaymentMethod, payments.FrozenInstrument, custodians.FrozenBinding, error) {
 		return method, instrument, binding, fmt.Errorf("%w: %w", intents.ErrRebillUnsupported, err)
 	}
-	unusable := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
+	unusable := func(err error) (gen.BillingPaymentMethod, payments.FrozenInstrument, custodians.FrozenBinding, error) {
 		return method, instrument, binding, fmt.Errorf("%w: %w: %w", intents.ErrRebillUnsupported, ErrEngineMethodUnusable, err)
 	}
-	readFailure := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
+	readFailure := func(err error) (gen.BillingPaymentMethod, payments.FrozenInstrument, custodians.FrozenBinding, error) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unusable(err)
 		}
@@ -64,12 +62,12 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 		return readFailure(err)
 	}
 	if observed.PspID == nil {
-		handle := paymentmethods.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
-		if err := paymentmethods.LockCustodianHandles(ctx, q, sub.MerchantID, handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
+		if err := payments.LockCustodianHandles(ctx, q, sub.MerchantID, handle); err != nil {
 			return readFailure(err)
 		}
-		if err := paymentmethods.RequireCustodianHandleAvailable(ctx, q, sub.MerchantID, handle); err != nil {
-			if errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe) || errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing) {
+		if err := payments.RequireCustodianHandleAvailable(ctx, q, sub.MerchantID, handle); err != nil {
+			if errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe) || errors.Is(err, payments.ErrPaymentMethodDeleteProcessing) {
 				return unusable(err)
 			}
 			return readFailure(err)
@@ -79,13 +77,13 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	if err != nil {
 		return readFailure(err)
 	}
-	if err := charge.FreezeInstrument(observed, sub.PspID).Matches(method); err != nil {
+	if err := payments.FreezeInstrument(observed, sub.PspID).Matches(method); err != nil {
 		return unusable(err)
 	}
-	if method.CustomerID != sub.CustomerID || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
+	if method.CustomerID != sub.CustomerID || method.Rail != string(sub.Rail) || !payments.Chargeable(method) {
 		return unusable(errors.New("engine recurring method is not qualified for this obligation"))
 	}
-	if err := charge.MayCharge(ctx, q, method, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+	if err := payments.MayCharge(ctx, q, method, sub.PspID); errors.Is(err, payments.ErrPSPCannotCharge) {
 		return unusable(err)
 	} else if err != nil {
 		return readFailure(err)
@@ -94,9 +92,9 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	if configuration == nil {
 		return readFailure(errors.New("merchant configuration is unavailable"))
 	}
-	agreement, err := mandates.SubscriptionAgreement(ctx, q, sub.MerchantID, sub.CustomerID, sub.ID, method.ID)
+	agreement, err := payments.SubscriptionAgreement(ctx, q, sub.MerchantID, sub.CustomerID, sub.ID, method.ID)
 	if err != nil {
-		if errors.Is(err, mandates.ErrMissing) || errors.Is(err, mandates.ErrNotActive) {
+		if errors.Is(err, payments.ErrMandateMissing) || errors.Is(err, payments.ErrMandateNotActive) {
 			return unusable(err)
 		}
 		return readFailure(err)
@@ -108,7 +106,7 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 			return unsupported(err)
 		}
 	} else if agreement.PspID != psp {
-		return unusable(mandates.ErrMissing)
+		return unusable(payments.ErrMandateMissing)
 	}
 	account, ok, err := configuration.PSPScopeByID(ctx, billing.MerchantID(sub.MerchantID), psp)
 	if err != nil {
@@ -139,10 +137,10 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	if err != nil {
 		return unsupported(err)
 	}
-	instrument = charge.FreezeInstrument(method, psp)
-	if err := charge.ValidateEngineInstrumentWith(s.custodiansRegistry(), method.Rail, instrument, binding); err != nil {
+	instrument = payments.FreezeInstrument(method, psp)
+	if err := payments.ValidateEngineInstrumentWith(s.custodiansRegistry(), method.Rail, instrument, binding); err != nil {
 		return unusable(err)
 	}
-	instrument.Mandate = mandates.Lineage(agreement)
+	instrument.Mandate = payments.MandateLineage(agreement)
 	return method, instrument, binding, nil
 }

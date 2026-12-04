@@ -2,7 +2,6 @@ package payments
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,8 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -76,89 +73,13 @@ func SnapshotPaymentCard(ctx context.Context, database *db.DB, txnIDs []string, 
 	}
 	// A brand moves a card sale to its network's activity.
 	for _, f := range filled {
-		if err := paymentlog.ChangedFrom(ctx, q, merchantID.UUID(), f.ID, func(p *gen.BillingPayment) { p.CardBrand, p.CardLast4 = f.OldCardBrand, nil }); err != nil {
+		if err := LogChangedFrom(ctx, q, merchantID.UUID(), f.ID, func(p *gen.BillingPayment) { p.CardBrand, p.CardLast4 = f.OldCardBrand, nil }); err != nil {
 			return fmt.Errorf("snapshot payment card: %w", err)
 		}
 	}
 	return nil
 }
 
-// LinkStripeInvoicePayment records Stripe's concrete payment identifiers on an
-// invoice-keyed payment row and copies an already-known card snapshot onto it.
-// Stripe preview invoice.paid events can arrive with only invoice.id; the later
-// invoice_payment.paid event links that invoice to the payment_intent/charge.
-func LinkStripeInvoicePayment(ctx context.Context, database *db.DB, invoiceID, chargeID, paymentIntentID string) error {
-	if database == nil {
-		return nil
-	}
-	invoiceID = strings.TrimSpace(invoiceID)
-	if invoiceID == "" {
-		return nil
-	}
-
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	pspID, err := db.RequirePSPID(ctx)
-	if err != nil {
-		return err
-	}
-	metadata := map[string]any{}
-	if chargeID = strings.TrimSpace(chargeID); chargeID != "" {
-		metadata["stripe_charge_id"] = chargeID
-	}
-	if paymentIntentID = strings.TrimSpace(paymentIntentID); paymentIntentID != "" {
-		metadata["stripe_payment_intent_id"] = paymentIntentID
-	}
-	aliases := compactStrings(chargeID, paymentIntentID)
-	if len(aliases) == 0 {
-		return nil
-	}
-	encoded, err := json.Marshal(metadata)
-	if err != nil {
-		return fmt.Errorf("marshal stripe invoice payment metadata: %w", err)
-	}
-	if err := database.Gen(ctx).MergeStripePaymentMetadata(ctx, gen.MergeStripePaymentMetadataParams{MerchantID: mid.UUID(), PspID: pspID,
-		Patch:         encoded,
-		TransactionID: invoiceID,
-	}); err != nil {
-		return fmt.Errorf("link stripe invoice payment metadata: %w", err)
-	}
-
-	source, err := database.Gen(ctx).GetStripeAliasCardSnapshot(ctx, gen.GetStripeAliasCardSnapshotParams{MerchantID: mid.UUID(), PspID: pspID, TransactionIds: aliases})
-	if db.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("load stripe alias card snapshot: %w", err)
-	}
-	if source.CardLast4 == nil || strings.TrimSpace(*source.CardLast4) == "" {
-		return nil
-	}
-	card := &models.Card{Last4: strings.TrimSpace(*source.CardLast4)}
-	if source.CardBrand != nil {
-		card.Brand = strings.TrimSpace(*source.CardBrand)
-	}
-	return SnapshotPaymentCard(ctx, database, []string{invoiceID}, card)
-}
-
-func compactStrings(values ...string) []string {
-	out := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; ok {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		out = append(out, trimmed)
-	}
-	return out
-}
 
 // UpsertStripeCardForCustomer mirrors one currently attached Stripe card,
 // reporting whether it created the mirror. It never decides which card a
@@ -198,10 +119,10 @@ func UpsertStripeCardForCustomer(
 		now = clock.Now()
 	}
 
-	methods := paymentmethods.NewPaymentMethodRepo(database)
+	methods := NewPaymentMethodRepo(database)
 	pm, err = methods.GetByRailMethodRefForPSP(ctx, string(models.RailStripe), pspID, paymentMethodID)
 	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
+	case errors.Is(err, ErrPaymentMethodNotFound):
 		pm = &models.PaymentMethod{
 			ID:              uuidutil.NewV7(),
 			CustomerID:      customer.UUID(),
@@ -211,7 +132,7 @@ func UpsertStripeCardForCustomer(
 			RailMethodRef:   paymentMethodID,
 			Fingerprint:     method.Fingerprint,
 			Card:            *card,
-			Status:          paymentmethods.StatusActive,
+			Status:          CardStatusActive,
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}

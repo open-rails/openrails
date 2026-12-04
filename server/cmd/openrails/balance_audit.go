@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // newBalanceAuditCmd recomputes every wallet grant's remaining units and every
@@ -43,10 +43,10 @@ func newBalanceAuditCmd() *cobra.Command {
 }
 
 type balanceAuditResult struct {
-	MerchantID   uuid.UUID      `json:"merchant_id"`
-	MerchantSlug string         `json:"merchant_slug"`
-	Report       balance.Report `json:"report"`
-	Err          string         `json:"error,omitempty"`
+	MerchantID   uuid.UUID     `json:"merchant_id"`
+	MerchantSlug string        `json:"merchant_slug"`
+	Report       ledger.Report `json:"report"`
+	Err          string        `json:"error,omitempty"`
 }
 
 func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
@@ -68,7 +68,7 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 		runErr := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			// The connection is pinned to this merchant; the explicit id is
 			// the predicate that scopes the check.
-			rep, err := balance.Audit(ctx, database.Qx(ctx), target.id.UUID())
+			rep, err := ledger.Audit(ctx, database.Qx(ctx), target.id.UUID())
 			res.Report = rep
 			return err
 		})

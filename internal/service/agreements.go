@@ -20,8 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -262,11 +262,11 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 	var billed []uuid.UUID
 	for _, currency := range currencies {
 		// A merchant's own units are never owed.
-		if money.IsMerchantUnit(currency) {
+		if ledger.IsMerchantUnit(currency) {
 			continue
 		}
 		// What the customer's usage cost is billed before the agreement ends.
-		invoice, err := s.rt.MoneyService.BillUsageNow(ctx, customer.UUID(), currency, now)
+		invoice, err := s.rt.LedgerService.BillUsageNow(ctx, customer.UUID(), currency, now)
 		if err != nil {
 			return nil, err
 		}
@@ -288,7 +288,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		if err != nil {
 			return err
 		}
-		failure := billing.PaymentFailure{Reason: charge.AgreementRequiredCode, Message: "The customer revoked the agreement to charge its card for usage; it pays this invoice itself."}
+		failure := billing.PaymentFailure{Reason: payments.AgreementRequiredCode, Message: "The customer revoked the agreement to charge its card for usage; it pays this invoice itself."}
 		type owed struct {
 			due    int64
 			latest uuid.UUID

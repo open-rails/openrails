@@ -23,15 +23,10 @@ const (
 	// refund_reason (billing.RefundReason, optional); kept_access_id (uuid,
 	// optional: a duplicate purchase's kept one, which must still stand).
 	ActionRefundCharge = "refund_charge"
-	// ActionCancelAndRefund cancels a subscription (its provider stop goes
-	// through the intents ledger) and refunds. With kept_subscription_id it
-	// cancels a duplicate of that subscription and refunds what the
-	// duplicate charged since the kept one began; else it refunds
-	// refund_payment_id when named. CCBill refunds are refused before either
-	// leg.
-	// Params: subscription_id (sub_<uuid>); kept_subscription_id
-	// (sub_<uuid>, optional); refund_payment_id (pay_<uuid>, optional);
-	// kept_access_id (uuid, optional: as refund_charge's).
+	// ActionCancelAndRefund cancels a duplicate of kept_subscription_id (its
+	// provider stop goes through the intents ledger) and refunds what the
+	// duplicate charged since the kept one began.
+	// Params: subscription_id (sub_<uuid>); kept_subscription_id (sub_<uuid>).
 	ActionCancelAndRefund = "cancel_and_refund"
 	// ActionRevokeAccess revokes one product-access window as of a time, or
 	// what a subscription grants.
@@ -116,15 +111,6 @@ func RefundChargeRec(payment billing.PaymentID, amount int64, why billing.Refund
 		params["amount"] = strconv.FormatInt(amount, 10)
 	}
 	return Recommendation{Action: ActionRefundCharge, Params: params}
-}
-
-// CancelAndRefundRec cancels subscription and refunds payment, when named.
-func CancelAndRefundRec(subscription billing.SubscriptionID, payment billing.PaymentID) Recommendation {
-	params := map[string]any{"subscription_id": subscription.String()}
-	if !payment.IsZero() {
-		params["refund_payment_id"] = payment.String()
-	}
-	return Recommendation{Action: ActionCancelAndRefund, Params: params}
 }
 
 // CancelDuplicateRec cancels duplicate, which bills a customer a second time

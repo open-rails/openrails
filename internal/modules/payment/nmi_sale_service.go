@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -29,7 +29,7 @@ var ErrPurchaseProcessing = errors.New("payment is processing; retry with the sa
 
 type NMISaleService struct {
 	clock                    clockwork.Clock
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
+	RailPaymentMethodService *payments.RailPaymentMethodService
 	// ResolveNMIClient arms the ctx merchant's NMI client from the armed rail
 	// state: the only client source; nil fails closed.
 	ResolveNMIClient func(context.Context, string) (*nmi.NMIClient, error)
@@ -51,7 +51,7 @@ type NMISaleService struct {
 	Custodians *custodians.Registry
 }
 
-func NewNMISaleService(clock clockwork.Clock, railPMService *paymentmethods.RailPaymentMethodService) *NMISaleService {
+func NewNMISaleService(clock clockwork.Clock, railPMService *payments.RailPaymentMethodService) *NMISaleService {
 	return &NMISaleService{clock: timeutil.FirstClock(clock), RailPaymentMethodService: railPMService}
 }
 

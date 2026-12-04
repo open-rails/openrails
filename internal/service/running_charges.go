@@ -54,7 +54,7 @@ func (s *Service) StartRunningCharge(ctx context.Context, params billing.StartRu
 // StartRunningChargeTx is the host-transaction form.
 func (s *Service) StartRunningChargeTx(ctx context.Context, tx pgx.Tx, params billing.StartRunningChargeParams) (charge *billing.RunningCharge, started bool, err error) {
 	err = s.inRunningChargeTx(ctx, tx, func(ctx context.Context, txDB *db.DB) error {
-		charge, started, err = s.moneyService().StartRunningChargeInTx(ctx, txDB, params)
+		charge, started, err = s.ledgerService().StartRunningChargeInTx(ctx, txDB, params)
 		return err
 	})
 	return charge, started, err
@@ -72,7 +72,7 @@ func (s *Service) StopRunningCharge(ctx context.Context, reference string, param
 // StopRunningChargeTx is the host-transaction form.
 func (s *Service) StopRunningChargeTx(ctx context.Context, tx pgx.Tx, reference string, params billing.StopRunningChargeParams) (charge *billing.RunningCharge, err error) {
 	err = s.inRunningChargeTx(ctx, tx, func(ctx context.Context, txDB *db.DB) error {
-		charge, err = s.moneyService().StopRunningChargeInTx(ctx, txDB, reference, params)
+		charge, err = s.ledgerService().StopRunningChargeInTx(ctx, txDB, reference, params)
 		return err
 	})
 	return charge, err
@@ -85,7 +85,7 @@ func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*bill
 		return nil, err
 	}
 	defer release()
-	return s.moneyService().GetRunningCharge(ctx, reference)
+	return s.ledgerService().GetRunningCharge(ctx, reference)
 }
 
 // ListRunningCharges pages the merchant's charges, newest first.
@@ -95,5 +95,5 @@ func (s *Service) ListRunningCharges(ctx context.Context, params billing.Running
 		return billing.ListPage[billing.RunningCharge]{}, err
 	}
 	defer release()
-	return s.moneyService().ListRunningCharges(ctx, params)
+	return s.ledgerService().ListRunningCharges(ctx, params)
 }

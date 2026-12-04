@@ -15,7 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // A balance's grants and rows are written by Go, one customer at a time; the
@@ -104,8 +104,8 @@ func TestBalanceGuards(t *testing.T) {
 
 		// A grant is emptied once: spent whole, its emptied instant never moves.
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-			_, err := moneybalance.New(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), "USD", 1000, customer.String(), "critical",
-				moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: "s64-spend"})
+			_, err := ledger.NewBook(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), "USD", 1000, customer.String(), "critical",
+				ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "s64-spend"})
 			return err
 		}))
 		var remaining int64

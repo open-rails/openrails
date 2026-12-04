@@ -11,10 +11,10 @@ agreement, and keeps each card true to its vault.
 
 - **Payment method** (`payment_methods`): one stored card, with `rail`, its custodian (`custodian_id`, and `custodian` its kind), `psp_id` when that custodian is a PSP's own vault, and the `billing_details` the customer gave with it (`billing.BillingDetails`, a typed column).
 - **Custodian** (`custodians`): the vault holding a card; every card has one. A PSP's own vault (`nmi`, `stripe`) is created with its PSP and bound to it (`custodians.psp_id`): only that PSP charges its cards, so a card in NMI gateway A's vault is never charged through gateway B. A neutral vault (`basis_theory`, `hyperswitch`, or `platform`, the deployment's vault, one partition per merchant) is declared by key and bound to no PSP: any PSP of the merchant on a rail it reaches, in its money class, may charge its cards. Each kind is a `custodians.Custodian` (bound or not, the rails it reaches, how a charge presents its card, the operation that erases one, whether it is asked for reissues); a merchant declares neutral custodians of a kind.
-- **Who may charge a card**: `charge.MayCharge` answers from the card's record. Routing, renewals, dunning, retries and moves of a subscription onto a card ask it; it refuses any other PSP with `409 payment_method_psp_mismatch` (`charge.ErrPSPCannotCharge`) before any provider call. The database holds a card's `custodian` and `psp_id` equal to its custodian's kind and PSP (`payment_methods_custodian_id_custodian_fkey`, `payment_methods_custodian_id_psp_id_fkey`, `payment_methods_psp_vault_check`).
+- **Who may charge a card**: `payments.MayCharge` answers from the card's record. Routing, renewals, dunning, retries and moves of a subscription onto a card ask it; it refuses any other PSP with `409 payment_method_psp_mismatch` (`payments.ErrPSPCannotCharge`) before any provider call. The database holds a card's `custodian` and `psp_id` equal to its custodian's kind and PSP (`payment_methods_custodian_id_custodian_fkey`, `payment_methods_custodian_id_psp_id_fkey`, `payment_methods_psp_vault_check`).
 - **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
-- **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`paymentmethods.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
+- **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`payments.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
 - **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`, `gone`), and a decision computed on the card compares it.
 - **Default card** (`customers.default_payment_method_id`): one per customer and merchant. A card subscription without a card of its own (`subscriptions.payment_method_id` null) follows it; a purchase's settlement makes the card paid with the default (`subscriptions.AdoptPurchaseCard`), moving every follower's recurring mandate onto it in the same transaction and queueing each following NMI schedule's payment-source swap there, which the operation executor runs (settlement calls no provider), and the purchase's subscriptions keep the card as their own only when the customer kept their default or the default cannot move there. Only the customer's or staff's explicit choice gives an existing subscription its own card.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection on the customer's default card, one per customer) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
@@ -39,25 +39,25 @@ agreement, and keeps each card true to its vault.
 - **Basis Theory or platform vault** (`SaveBasisTheoryCard`), **HyperSwitch**
   (`SaveCustodianCard`, then confirm with `ConfirmCustodianCard`).
 
-A card saved through a PSP lands in the vault the PSP names (its `custodian`): its own, which makes the card that PSP's alone, or a neutral one. A neutral vault's card has no `psp_id`: a charge no obligation binds to a PSP goes to the one live PSP of its rail that names the vault (`charge.RoutePSP`; none or two is `ErrNoRoute`), and one an obligation binds goes through its PSP when `charge.MayCharge` allows. A save left in `requires_action` is removed after 24 hours (`payment.SetupAbandonAfter`).
+A card saved through a PSP lands in the vault the PSP names (its `custodian`): its own, which makes the card that PSP's alone, or a neutral one. A neutral vault's card has no `psp_id`: a charge no obligation binds to a PSP goes to the one live PSP of its rail that names the vault (`payments.RoutePSP`; none or two is `ErrNoRoute`), and one an obligation binds goes through its PSP when `payments.MayCharge` allows. A save left in `requires_action` is removed after 24 hours (`payment.SetupAbandonAfter`).
 
 ### Charging under a mandate
 
-- `mandates.ForSubscription`, `ForCollection` and `Citable` find the active
+- `payments.MandateForSubscription`, `MandateForCollection` and `CitableMandate` find the active
   mandate for the customer, card and PSP; a merchant-initiated charge without
   one is refused (`stored_credential_required`). Lineage belongs to the PSP
   account that ran the storing transaction; another account's never stands in.
-- The charge operation freezes the card and mandate; `mandates.Recheck`
+- The charge operation freezes the card and mandate; `payments.RecheckMandate`
   re-validates the lineage under a share lock before sending.
 - One live mandate per scope (`mandates_recurring_live_key` and its twins);
   lineage is write-once (`guard_mandate_update`). A revoked agreement emits
   `mandate.revoked` ([charge agreements](../client.md#payments-and-refunds)).
 
-An OpenRails-run subscription renews through its `psp_id`, the account holding its recurring mandate. When its customer chooses its card or the default card it follows (paying its renewal invoice with another card does one of them), and a Basis Theory vault (the merchant's or `platform`) holds that card, the subscription first moves to the merchant's most preferred PSP for its price (`psp_routing`) that `charge.MayCharge` allows: the agreement is stored there, by a verification when the card has none on that account, and in the same transaction its `psp_id` and its open renewal invoices on the old account follow. The preference is read before that transaction; a verification the preferred PSP refuses leaves the subscription where it is. A card in a PSP's own vault, a provider-run subscription and a staff change stay where they are; a card change waits (`rebill_terms_committed`) while a renewal attempt is unresolved, which finishes on its own account.
+An OpenRails-run subscription renews through its `psp_id`, the account holding its recurring mandate. When its customer chooses its card or the default card it follows (paying its renewal invoice with another card does one of them), and a Basis Theory vault (the merchant's or `platform`) holds that card, the subscription first moves to the merchant's most preferred PSP for its price (`psp_routing`) that `payments.MayCharge` allows: the agreement is stored there, by a verification when the card has none on that account, and in the same transaction its `psp_id` and its open renewal invoices on the old account follow. The preference is read before that transaction; a verification the preferred PSP refuses leaves the subscription where it is. A card in a PSP's own vault, a provider-run subscription and a staff change stay where they are; a card change waits (`rebill_terms_committed`) while a renewal attempt is unresolved, which finishes on its own account.
 
 ### Card changes
 
-`paymentmethods.ApplyCardLifecycle` is the one writer, for every source: Stripe
+`payments.ApplyCardLifecycle` is the one writer, for every source: Stripe
 `payment_method.automatically_updated` and `.updated`, NMI Account Updater
 notices, Basis Theory token events, reconcile and customer edits. Each change
 updates the row and its `version`, `card_changed_at` and `card_change_source`; the
@@ -68,7 +68,7 @@ once it moves.
 
 - A same-brand reissue updates the card and keeps its mandates; waiting
   memberships retry on it.
-- A brand change sets its mandates `requires_reconsent` (`mandates.RequireReconsent`)
+- A brand change sets its mandates `requires_reconsent` (`payments.RequireMandateReconsent`)
   until the customer pays with the card present.
 - A closed account closes the card and ends its mandates; its memberships wait
   for another card and are never canceled.

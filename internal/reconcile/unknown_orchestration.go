@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/retention"
 )
@@ -89,7 +89,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				}
 				return err
 			}
-			currency := money.NormalizeCurrency(t.Currency)
+			currency := ledger.NormalizeCurrency(t.Currency)
 			if currency == "" {
 				return fmt.Errorf("provider receipt %s has no billed currency", t.TransactionID)
 			}

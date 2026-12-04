@@ -16,8 +16,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/metrics"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/sqlschema"
 )
 
@@ -243,7 +243,7 @@ func expireLapsed(t *testing.T, s *creditShop) {
 	t.Helper()
 	w := s.a.world
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
 		return err
 	}))
 }

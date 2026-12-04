@@ -197,8 +197,6 @@ func thinResource(event thinEnvelope, eventType string) (string, string, error) 
 		kind, collection, prefix = "payment_intent", "payment_intents", "pi_"
 	case strings.HasPrefix(eventType, "invoice."):
 		kind, collection, prefix = "invoice", "invoices", "in_"
-	case eventType == "invoice_payment.paid":
-		kind, collection, prefix = "invoice_payment", "invoice_payments", "inpay_"
 	case strings.HasPrefix(eventType, "checkout.session."):
 		kind, collection, prefix = "checkout.session", "checkout/sessions", "cs_"
 	case strings.HasPrefix(eventType, "customer.subscription."):

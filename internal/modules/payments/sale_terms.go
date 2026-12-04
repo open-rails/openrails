@@ -32,18 +32,18 @@ type NMISalePayload struct {
 	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
-	RequestFingerprint string                  `json:"request_fingerprint"`
-	Provider           string                  `json:"provider"`
-	PSP                string                  `json:"psp"`
-	Amount             int64                   `json:"amount,string"`
-	Currency           string                  `json:"currency"`
-	Description        string                  `json:"description"`
-	UserID             string                  `json:"user_id"`
-	E2ERunID           string                  `json:"e2e_run_id,omitempty"`
-	PaymentMethodID    uuid.UUID               `json:"payment_method_id"`
-	Instrument         charge.FrozenInstrument `json:"instrument"`
-	PaymentID          uuid.UUID               `json:"payment_id"`
-	AcceptedAt         time.Time               `json:"accepted_at"`
+	RequestFingerprint string           `json:"request_fingerprint"`
+	Provider           string           `json:"provider"`
+	PSP                string           `json:"psp"`
+	Amount             int64            `json:"amount,string"`
+	Currency           string           `json:"currency"`
+	Description        string           `json:"description"`
+	UserID             string           `json:"user_id"`
+	E2ERunID           string           `json:"e2e_run_id,omitempty"`
+	PaymentMethodID    uuid.UUID        `json:"payment_method_id"`
+	Instrument         FrozenInstrument `json:"instrument"`
+	PaymentID          uuid.UUID        `json:"payment_id"`
+	AcceptedAt         time.Time        `json:"accepted_at"`
 	// InvoiceID or CheckoutSessionID is what the sale pays: the operation is
 	// its collection.
 	InvoiceID         uuid.UUID `json:"order_id,omitzero"`
@@ -156,7 +156,7 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 	// A HyperSwitch-held card pays an invoice that opens a subscription, as its
 	// recurring storing charge. A merchant Basis Theory card pays one-time lines as
 	// its token intent presents it: a new card, or one the customer holds.
-	if err := charge.ValidateCustodianBinding(nil, p.Instrument.Custodian, p.CustodianBinding); err != nil {
+	if err := ValidateCustodianBinding(nil, p.Instrument.Custodian, p.CustodianBinding); err != nil {
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
 	custody := true
@@ -202,7 +202,7 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 
 // invalidInvoiceCustodianAddress: a sale of a Basis Theory or platform-held
 // card is addressed to exactly its custodian, any other sale to none.
-func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument charge.FrozenInstrument) bool {
+func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument FrozenInstrument) bool {
 	if custodians.ProtocolOf(instrument.Custodian) != custodians.ProtocolBasisTheory {
 		return in.CustodianID != nil
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -40,7 +41,7 @@ type StripeEnginePaymentParams struct {
 	MerchantInitiated bool
 
 	MerchantID, PSPID, CustomerID, OperationID uuid.UUID
-	Instrument                                 charge.FrozenInstrument
+	Instrument                                 payments.FrozenInstrument
 	AmountMinor                                moneyutil.Cents
 	Currency                                   string
 	Initial                                    bool

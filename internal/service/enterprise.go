@@ -4,16 +4,17 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // Arrears seams: meters and exposure-freshness sweeps.
 
 // Usage collection methods, as money's.
 const (
-	CollectionChargeAutomatically = money.CollectionChargeAutomatically
-	CollectionSendInvoice         = money.CollectionSendInvoice
+	CollectionChargeAutomatically = ledger.CollectionChargeAutomatically
+	CollectionSendInvoice         = ledger.CollectionSendInvoice
 )
 
 func (s *Service) ensureUsageMeter(ctx context.Context, spec catalogrules.Meter, checkPrice bool) error {
@@ -26,7 +27,7 @@ func (s *Service) ensureUsageMeter(ctx context.Context, spec catalogrules.Meter,
 	if s == nil || s.rt == nil {
 		return fmt.Errorf("service not initialized")
 	}
-	return money.NewMoneyService(s.catalogDatabase()).EnsureUsageMeter(ctx, spec, checkPrice)
+	return ledger.NewService(s.catalogDatabase()).EnsureUsageMeter(ctx, spec, checkPrice, catalogrev.Write)
 }
 
 // SetUsageMeter declares a meter at its expected definition revision.

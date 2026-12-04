@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -225,7 +225,7 @@ func withoutVaultID(r row, v string) string {
 	return v
 }
 
-// customerKeyKinds are the kind of customer payment key (charge.CustomerPaymentKey)
+// customerKeyKinds are the kind of customer payment key (payments.CustomerPaymentKey)
 // each operation type is admitted under: a customer's subscription collection
 // is admitted as a rebill.
 var customerKeyKinds = map[string]string{
@@ -265,7 +265,7 @@ func operationKey(r row, v string) string {
 		// A subscription's collection names its customer in its renewal.
 		customer, _ = uuid.Parse(r.jsonText("payload", "renewal", "customer_id"))
 	}
-	if kind := customerKeyKinds[typ]; kind != "" && customer != uuid.Nil && charge.CustomerPaymentKeyValid(kind, customer, v) {
+	if kind := customerKeyKinds[typ]; kind != "" && customer != uuid.Nil && payments.CustomerPaymentKeyValid(kind, customer, v) {
 		return v[:len(v)-64]
 	}
 	invoice, _ := uuid.Parse(r.text("invoice_id"))
@@ -285,7 +285,7 @@ func collectionKey(r row, v string) string {
 		return v
 	}
 	switch {
-	case customer != uuid.Nil && charge.CustomerPaymentKeyValid(intents.TypeInvoiceCollection, customer, v):
+	case customer != uuid.Nil && payments.CustomerPaymentKeyValid(intents.TypeInvoiceCollection, customer, v):
 		return v[:len(v)-64]
 	case intents.InvoiceCollectionRetryKeyValid(invoice, v):
 		return v[:len(v)-32]

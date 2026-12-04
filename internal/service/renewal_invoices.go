@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -170,7 +170,7 @@ func (s *Service) reconsentPaying(ctx context.Context, customer, method uuid.UUI
 		return nil
 	}
 	err := s.reconsentCard(ctx, customer, method, key)
-	if errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) || errors.Is(err, ErrPaymentMethodNotUsable) || errors.Is(err, ErrPaymentMethodEditUnsupported) {
+	if errors.Is(err, payments.ErrPaymentMethodNotFound) || errors.Is(err, ErrPaymentMethodNotUsable) || errors.Is(err, ErrPaymentMethodEditUnsupported) {
 		return nil
 	}
 	return err

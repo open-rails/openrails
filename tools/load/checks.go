@@ -19,8 +19,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/limits"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // boundWindow is how far back the bound counts others' admissions: a view
@@ -293,10 +293,10 @@ func (e *env) checkLedger(ctx context.Context, w *WorldResult, schema string, se
 	}
 	for _, slug := range sortedKeys(seeds) {
 		id := seeds[slug].id
-		var rep balance.Report
+		var rep ledger.Report
 		err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
 			var err error
-			rep, err = balance.Audit(ctx, database.Qx(ctx), id.UUID())
+			rep, err = ledger.Audit(ctx, database.Qx(ctx), id.UUID())
 			return err
 		})
 		detail := fmt.Sprintf("grants %d, balances %d", len(rep.Grants), len(rep.Balances))

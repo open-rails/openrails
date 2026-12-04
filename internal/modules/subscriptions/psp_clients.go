@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -52,13 +52,13 @@ func NMIClientForExistingSubscription(ctx context.Context, resolver railresolve.
 
 // ValidatePaymentMethodProviderAccount enforces the provider-account boundary:
 // the subscription's PSP must be one the card's record lets charge it
-// (charge.MayCharge). Callers may validate over HTTP first, but this check
+// (payments.MayCharge). Callers may validate over HTTP first, but this check
 // must remain at the side-effect boundary too.
 func ValidatePaymentMethodProviderAccount(ctx context.Context, q *gen.Queries, pm *models.PaymentMethod, sub *models.Subscription) error {
 	if pm == nil || sub == nil {
 		return errors.New("payment method and subscription are required")
 	}
-	if err := charge.MayChargeCard(ctx, q, sub.MerchantID, pm, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+	if err := payments.MayChargeCard(ctx, q, sub.MerchantID, pm, sub.PspID); errors.Is(err, payments.ErrPSPCannotCharge) {
 		return fmt.Errorf("%w: %w; card re-entry on the active provider is required", ErrPaymentMethodProviderAccountMismatch, err)
 	} else if err != nil {
 		return err

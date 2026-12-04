@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // newMerchantPurgeCmd purges one merchant: alone it takes and prints the
@@ -82,7 +82,7 @@ func withPurgeMerchants(cmd *cobra.Command, run func(context.Context, *db.DB, *m
 			return err
 		}
 		database.SetEventStore(events)
-		database.SetUsageLedger(money.NewMoneyService(database))
+		database.SetUsageLedger(ledger.NewService(database))
 		rt, closeMerchants, err := openCLIMerchants(ctx, database, billing.MerchantID{})
 		if err != nil {
 			return err

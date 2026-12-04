@@ -806,7 +806,7 @@ A provider operation that has not run is a pending action, a forecast item namin
 | Action | What it does |
 |---|---|
 | `release_held` | Each waiting system operation it holds (those `operations` names, else every one, which must number `expect`, the count its `operations` evidence showed: `expected_count_mismatch` releases nothing) becomes the approver's request, naming who approved it and why (`approved_by`, `approval_reason`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
-| `discard_held` | Cancels each operation `operations` names that never reached its provider, as `openrails intents cancel` does (`canceled`). A collection (a renewal's, or one paying an invoice or checkout) is an obligation and is not discarded. |
+| `discard_held` | Cancels each operation it holds that never reached its provider (those `operations` names, else every one, which must number `expect`: `expected_count_mismatch` discards nothing), as `openrails intents cancel` does (`canceled`). A collection (a renewal's, or one paying an invoice or checkout) is an obligation and is not discarded. |
 
 Reading the forecast needs `merchant:pending-actions:read`; releasing and discarding need `merchant:pending-actions:manage` and `merchant:config:manage` and a person (or their `root:` twins); the merchant's owner holds them.
 

@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -23,19 +24,19 @@ const TypeSubscriptionCollection = "subscription_collection"
 type SubscriptionCollectionPayload struct {
 	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
 	// (no address: a keyed hash of it) for worker completion.
-	InvoiceCaptchaSubjects   []string                 `json:"order_captcha_subjects,omitempty"`
-	Initiator                charge.Initiator         `json:"initiator"`
-	RequestedPaymentMethodID *uuid.UUID               `json:"requested_payment_method_id,omitempty"`
-	Renewal                  RenewalTerms             `json:"renewal"`
-	PreviousPeriodEnd        time.Time                `json:"previous_period_end"`
-	AcceptedAt               time.Time                `json:"accepted_at"`
-	PaymentMethodID          uuid.UUID                `json:"payment_method_id"`
-	Instrument               charge.FrozenInstrument  `json:"instrument"`
-	CustodianBinding         custodians.FrozenBinding `json:"custodian_binding,omitempty"`
-	Attempt                  int                      `json:"attempt"`
-	FailureCount             int                      `json:"failure_count"`
-	AmountMinor              moneyutil.Cents          `json:"amount_minor,string"`
-	OrderReference           string                   `json:"order_reference"`
+	InvoiceCaptchaSubjects   []string                  `json:"order_captcha_subjects,omitempty"`
+	Initiator                charge.Initiator          `json:"initiator"`
+	RequestedPaymentMethodID *uuid.UUID                `json:"requested_payment_method_id,omitempty"`
+	Renewal                  RenewalTerms              `json:"renewal"`
+	PreviousPeriodEnd        time.Time                 `json:"previous_period_end"`
+	AcceptedAt               time.Time                 `json:"accepted_at"`
+	PaymentMethodID          uuid.UUID                 `json:"payment_method_id"`
+	Instrument               payments.FrozenInstrument `json:"instrument"`
+	CustodianBinding         custodians.FrozenBinding  `json:"custodian_binding,omitempty"`
+	Attempt                  int                       `json:"attempt"`
+	FailureCount             int                       `json:"failure_count"`
+	AmountMinor              moneyutil.Cents           `json:"amount_minor,string"`
+	OrderReference           string                    `json:"order_reference"`
 	// InvoiceID is the renewal invoice this collection is an attempt on.
 	InvoiceID uuid.UUID `json:"order_id,omitzero"`
 }
@@ -91,10 +92,10 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingProviderIntent) (Subscrip
 	if err := p.Instrument.Validate(); err != nil {
 		return p, err
 	}
-	if err := charge.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding); err != nil {
+	if err := payments.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding); err != nil {
 		return p, err
 	}
-	if err := charge.ValidateRenewalMandate(p.Instrument); err != nil {
+	if err := payments.ValidateRenewalMandate(p.Instrument); err != nil {
 		return p, err
 	}
 	// A renewal through a neutral vault's proxy is addressed to that vault;
@@ -123,7 +124,7 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingProviderIntent) (Subscrip
 
 	key := SubscriptionCollectionKey(p.Renewal.SubscriptionID, p.PreviousPeriodEnd, p.Attempt)
 	if p.Initiator == charge.InitiatorCustomer {
-		if in.Origin != "user" || in.Actor == nil || *in.Actor != p.Renewal.CustomerID.String() || !charge.CustomerPaymentKeyValid(TypeManualRebill, p.Renewal.CustomerID, in.IdempotencyKey) {
+		if in.Origin != "user" || in.Actor == nil || *in.Actor != p.Renewal.CustomerID.String() || !payments.CustomerPaymentKeyValid(TypeManualRebill, p.Renewal.CustomerID, in.IdempotencyKey) {
 			return p, errors.New("engine customer retry lacks its accepted customer action")
 		}
 		key = in.IdempotencyKey

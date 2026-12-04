@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // A customer's balance is its wallet grants and their append-only balance
@@ -152,11 +152,11 @@ func concurrentBalanceMoves(t *testing.T) {
 
 	spendTx := func(customer billing.CustomerID, amount int64, key string) error {
 		return booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-			grants := moneybalance.New(q, mid, w.clock.Now)
+			grants := ledger.NewBook(q, mid, w.clock.Now)
 			if err := grants.LockCustomer(ctx, customer.UUID()); err != nil {
 				return err
 			}
-			_, err := grants.Spend(ctx, customer.UUID(), "USD", amount, customer.String(), "critical", moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: key})
+			_, err := grants.Spend(ctx, customer.UUID(), "USD", amount, customer.String(), "critical", ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: key})
 			return err
 		})
 	}
@@ -175,7 +175,7 @@ func concurrentBalanceMoves(t *testing.T) {
 		func() error { return spendTx(s.customer, 7_000_000, "s65-second") },
 		func() error {
 			return booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-				_, err := moneybalance.New(q, mid, w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+				_, err := ledger.NewBook(q, mid, w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
 				return err
 			})
 		},
@@ -205,7 +205,7 @@ func concurrentBalanceMoves(t *testing.T) {
 
 	var insufficient int
 	for _, err := range errs {
-		if errors.Is(err, moneybalance.ErrInsufficientCredits) {
+		if errors.Is(err, ledger.ErrInsufficientCredits) {
 			insufficient++
 			continue
 		}

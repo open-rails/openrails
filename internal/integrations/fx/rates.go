@@ -250,3 +250,16 @@ func (r *Rates) fresh(p pair) (rate, bool) {
 	}
 	return held, true
 }
+
+// Convert converts amount in minor units from one currency to another using r's
+// quoted rate.
+func (r *Rates) Convert(ctx context.Context, from, to string, amount int64) (int64, error) {
+	if r == nil {
+		return 0, fmt.Errorf("FX conversion required for %s -> %s", from, to)
+	}
+	quote, err := r.Quote(ctx, from, to)
+	if err != nil {
+		return 0, err
+	}
+	return ConvertAtRate(from, to, amount, quote.Rate)
+}
