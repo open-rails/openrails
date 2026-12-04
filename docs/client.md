@@ -221,7 +221,7 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 
-**Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant, and an account deletion (`Delete`) clears the customer's.
+**Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant. Set a customer's key before sending usage by it: usage naming a key no customer holds is refused for good (`customer_not_found`), not held until one does. An account deletion (`Delete`) clears the customer's key with its other personal data; when the erasure is held past its budget, the key stays until the hold clears. A merchant purge clears every customer's key.
 
 ```go guide:customers
 c, err := shop.Customers().Get(ctx, customer) // settings, balances, contact; 404 if it never billed
