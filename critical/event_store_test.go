@@ -306,10 +306,10 @@ func rawEventsKept(t *testing.T) {
 	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(30) ")
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
-	usageMeter(t, client, 100)
+	walletMeter(t, client, 100)
 	customer := billing.CustomerID(uuid.New())
 	fund(t, client, customer, "kept", 1000)
-	settleUsage(t, client, newStream(), usageInput(customer, "kept", 1))
+	settleUsage(t, client, newStream(), walletInput(customer, "kept", 1))
 	now := w.clock.Now()
 	read := func(from time.Time) error {
 		_, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: from, To: now.Add(time.Hour)})
@@ -374,13 +374,13 @@ func concurrentStoreMigrations(t *testing.T) {
 	require.EqualValues(t, 1, stores, "one store identity")
 	first, err := declaredMerchant(engines[0], "alpha")
 	require.NoError(t, err)
-	usageMeter(t, first, 100)
+	walletMeter(t, first, 100)
 	for i, engine := range engines {
 		client, err := declaredMerchant(engine, "alpha")
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, client, customer, "funded", 1000)
-		settleUsage(t, client, newStream(), usageInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))
-		balance(t, client, customer, 900, 100, 1000)
+		settleUsage(t, client, newStream(), walletInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))
+		walletBalance(t, client, customer, 900, 100, 1000)
 	}
 }

@@ -581,7 +581,7 @@ products:
 		}
 		gateFlush(t, g)
 		require.EqualValues(t, 50, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
-		balance(t, a.alpha, customer, 970, 30, 1000)
+		walletBalance(t, a.alpha, customer, 970, 30, 1000)
 		// The events route counts the same reading toward the limit.
 		require.Empty(t, createEvents(t, a.alpha, billing.UsageEvent{ID: "batch-chat", CustomerID: customer, Currency: "USD", EventType: "chat", Properties: chat("gpt-y", 5)}).Refused)
 		require.EqualValues(t, 55, customerLimit(t, a.alpha, customer, "daily-tokens").Used)

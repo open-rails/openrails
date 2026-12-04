@@ -347,7 +347,7 @@ func TestLimitDecisions(t *testing.T) {
 
 		// An open ticket holds the balance and the spend window alike; the
 		// balance's money moves only once its usage settles.
-		a := admitOne(t, w.alpha, reservation(customer, "a", 4000))
+		a := admitOne(t, w.alpha, walletReservation(customer, "a", 4000))
 		require.True(t, a.Allowed())
 		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
 		line := customerLimit(t, w.alpha, customer, "balance")
@@ -355,12 +355,12 @@ func TestLimitDecisions(t *testing.T) {
 		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
 			"balance is a limit: the prepaid balance, what is spent, what gates hold and what remains")
 
-		refusal := requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), "monthly")
+		refusal := requireLimitReached(t, admitOne(t, w.alpha, walletReservation(customer, "b", 2000)), "monthly")
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
 		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
 
-		c := admitOne(t, w.alpha, reservation(customer, "c", 1000))
+		c := admitOne(t, w.alpha, walletReservation(customer, "c", 1000))
 		require.True(t, c.Allowed(), "the window has exactly 1000 left")
 		c.release(t)
 		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
@@ -368,19 +368,19 @@ func TestLimitDecisions(t *testing.T) {
 		// The capture is pending against the balance and settles in the window.
 		a.capture(t, computeUsage)
 		walletBalance(t, w.alpha, customer, 4000, 4000, 8000)
-		requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "d", 1500)), "monthly")
-		require.True(t, admitOne(t, w.alpha, reservation(customer, "e", 1000)).Allowed(), "4000 settled leaves 1000 in the window")
+		requireLimitReached(t, admitOne(t, w.alpha, walletReservation(customer, "d", 1500)), "monthly")
+		require.True(t, admitOne(t, w.alpha, walletReservation(customer, "e", 1000)).Allowed(), "4000 settled leaves 1000 in the window")
 
 		// The balance refuses while the window has room: the window takes nothing.
 		thin := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, thin, "thin", 500)
-		requireDenied(t, admitOne(t, w.alpha, reservation(thin, "x", 800)), billing.DenyInsufficientBalance)
+		requireDenied(t, admitOne(t, w.alpha, walletReservation(thin, "x", 800)), billing.DenyInsufficientBalance)
 		walletBalance(t, w.alpha, thin, 500, 0, 500)
-		require.True(t, admitOne(t, w.alpha, reservation(thin, "y", 500)).Allowed())
+		require.True(t, admitOne(t, w.alpha, walletReservation(thin, "y", 500)).Allowed())
 		fund(t, w.alpha, thin, "more", 4500)
-		require.True(t, admitOne(t, w.alpha, reservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
+		require.True(t, admitOne(t, w.alpha, walletReservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
 		fund(t, w.alpha, thin, "spare", 1000)
-		requireLimitReached(t, admitOne(t, w.alpha, reservation(thin, "q", 1)), "monthly")
+		requireLimitReached(t, admitOne(t, w.alpha, walletReservation(thin, "q", 1)), "monthly")
 		walletBalance(t, w.alpha, thin, 6000, 0, 6000)
 	})
 
@@ -444,10 +444,10 @@ func TestLimitDecisions(t *testing.T) {
 			p.Invoker, p.InvokerType = "agent:"+uuid.NewString(), billing.InvokerTypeDelegated
 			return p
 		}
-		for _, p := range []billing.AdmitParams{delegated(reservation(customer, "money", 100)), delegated(work("units"))} {
+		for _, p := range []billing.AdmitParams{delegated(walletReservation(customer, "money", 100)), delegated(work("units"))} {
 			requireDenied(t, admitOne(t, w.alpha, p), billing.DenyDelegatedSpendNotAllowed)
 		}
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 		quota := customerLimit(t, w.alpha, customer, "quota")
 		require.Nil(t, quota.WindowStartsAt, "a refused request opens no window")
 		require.Zero(t, quota.Held)
@@ -465,9 +465,9 @@ func TestLimitDecisions(t *testing.T) {
 			p.Invoker = invoker
 			return p
 		}
-		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-one", 600), "apiKey:one")).Allowed())
-		requireLimitReached(t, admitOne(t, w.alpha, key(reservation(customer, "key-two", 600), "apiKey:two")), "free-month")
-		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-two-small", 400), "apiKey:two")).Allowed())
+		require.True(t, admitOne(t, w.alpha, key(walletReservation(customer, "key-one", 600), "apiKey:one")).Allowed())
+		requireLimitReached(t, admitOne(t, w.alpha, key(walletReservation(customer, "key-two", 600), "apiKey:two")), "free-month")
+		require.True(t, admitOne(t, w.alpha, key(walletReservation(customer, "key-two-small", 400), "apiKey:two")).Allowed())
 		// Open tickets hold their windows. No charge is posted before capture.
 		walletBalance(t, w.alpha, customer, 10_000, 0, 10_000)
 	})
@@ -477,7 +477,7 @@ func TestLimitDecisions(t *testing.T) {
 			w.deps.FXTransport = fixedFX(t, map[[2]string]float64{{"eur", "usd"}: 1.25, {"usd", "eur"}: 0.8})
 		})
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
-		_, price := usageMeter(t, w.alpha, 10_000_000)
+		_, price := walletMeter(t, w.alpha, 10_000_000)
 		price.Currency = "EUR"
 		_, err := setMeterAndPrice(t.Context(), w.alpha, "euro-compute",
 			billing.SetMeterParams{EventType: "euro-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
@@ -497,16 +497,16 @@ func TestLimitDecisions(t *testing.T) {
 			require.NoError(t, err)
 			grantTierKeys(t, w.alpha, tier, "requests-"+tier)
 		}
-		euro := usageInput(customer, "euro", 4)
+		euro := walletInput(customer, "euro", 4)
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "dollar", 5), euro)
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "dollar", 5), euro)
 		require.EqualValues(t, 100_000_000, customerLimit(t, w.alpha, customer, "hourly").Used,
 			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
 		// The EUR tier's grant counts the request; both tiers' limits on the
 		// meter and window count it alike, and the larger is the line.
 		require.EqualValues(t, 4, customerLimit(t, w.alpha, customer, "requests-gold").Used)
 		require.NotContains(t, limitKeys(mustLimits(t, w.alpha, customer)), "requests-free")
-		more := reservation(customer, "over", 1)
+		more := walletReservation(customer, "over", 1)
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")
@@ -608,4 +608,11 @@ func TestLimitDecisions(t *testing.T) {
 		require.LessOrEqual(t, window.Remaining, int64(0), "the window refuses")
 		require.EqualValues(t, 20_000_000, set.CreditLine)
 	})
+}
+
+// walletReservation is reservation in walletUnit.
+func walletReservation(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
+	p := reservation(customer, id, amount)
+	p.Currency = walletUnit
+	return p
 }

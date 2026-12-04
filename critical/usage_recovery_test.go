@@ -243,10 +243,10 @@ func TestUsageRecovery(t *testing.T) {
 			conn = &failingConn{Conn: w.deps.ClickHouse}
 			w.deps.ClickHouse = conn
 		})
-		usageMeter(t, a.alpha, 100)
+		walletMeter(t, a.alpha, 100)
 		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
-		settleUsage(t, a.alpha, newStream(), usageInput(customer, "first", 2), usageInput(customer, "second", 3))
+		settleUsage(t, a.alpha, newStream(), walletInput(customer, "first", 2), walletInput(customer, "second", 3))
 		w := a.world
 
 		// The erasure's job stops at the events' update; River runs it again.
@@ -268,7 +268,7 @@ func TestUsageRecovery(t *testing.T) {
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR properties != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
 		require.Equal(t, [2]int64{2, 5}, before, "each event once, quantities once")
-		balance(t, a.alpha, customer, 500, 500, 1000)
+		walletBalance(t, a.alpha, customer, 500, 500, 1000)
 	})
 
 	t.Run("OR-J24-S72/a-resend-after-a-lost-reply-adds-nothing-to-pending", func(t *testing.T) {

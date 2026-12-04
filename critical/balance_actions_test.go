@@ -101,7 +101,7 @@ func TestBalanceActions(t *testing.T) {
 			fund(t, m.a.alpha, m.customer, "kept", 300)
 			_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
 			require.NoError(t, err)
-			balance(t, m.a.alpha, m.customer, 300, 0, 300)
+			walletBalance(t, m.a.alpha, m.customer, 300, 0, 300)
 			checkLowActions(t, m.a.world, m.customer, 1)
 		})
 		t.Run("expiry-commits-its-alert-at-the-grant-deadline", func(t *testing.T) {

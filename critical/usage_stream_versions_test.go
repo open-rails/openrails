@@ -279,7 +279,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	})
 	t.Run("OR-J24-S19/stream-ids-are-uuidv7-an-id-past-the-replay-horizon-is-not-found-and-a-usage-only-close-ends-an-earlier-stream", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		usageMeter(t, a.alphaRemote, 100)
+		walletMeter(t, a.alphaRemote, 100)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		fund(t, a.alphaRemote, alice, "funded", 1000)
 
@@ -293,31 +293,31 @@ func TestUsageStreamVersions(t *testing.T) {
 		// An id minted before the replay horizon names a stream that may be
 		// forgotten: its usage never posts again.
 		old := streamMintedAt(a.clock.Now().Add(-retention.UsageStreams))
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: old, Events: []billing.UsageEvent{usageInput(alice, "forgotten", 1)}})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: old, Events: []billing.UsageEvent{walletInput(alice, "forgotten", 1)}})
 		requireCode(t, err, billing.CodeUsageStreamNotFound)
-		balance(t, a.alphaRemote, alice, 1000, 0, 1000)
+		walletBalance(t, a.alphaRemote, alice, 1000, 0, 1000)
 
 		// A process resending an earlier stream's usage with close settles it
 		// and ends the stream.
 		stream := newStream()
-		syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(alice)}})
+		syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(alice)}})
 		a.clock.Advance(limits.StreamLifetime + time.Second)
-		closed := syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{usageInput(alice, "outbox", 1)}, Close: true, Resend: true})
+		closed := syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(alice, "outbox", 1)}, Close: true, Resend: true})
 		require.Empty(t, closed.Refused)
 		require.False(t, closed.Stream.ExpiresAt.After(a.clock.Now()))
-		balance(t, a.alphaRemote, alice, 900, 100, 1000)
+		walletBalance(t, a.alphaRemote, alice, 900, 100, 1000)
 	})
 
 	t.Run("OR-J24-S93/the-usage-sync-names-its-usage-stream-on-the-wire", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		usageMeter(t, a.alphaRemote, 100)
+		walletMeter(t, a.alphaRemote, 100)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		fund(t, a.alphaRemote, alice, "funded", 1000)
 
 		stream := newStream()
 		require.True(t, strings.HasPrefix(stream.String(), "ust_"), stream.String())
 		status, raw := a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret,
-			map[string]any{"stream_id": stream.String(), "events": []billing.UsageEvent{usageInput(alice, "wire", 1)}})
+			map[string]any{"stream_id": stream.String(), "events": []billing.UsageEvent{walletInput(alice, "wire", 1)}})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var out struct {
 			Stream struct {
@@ -329,10 +329,10 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Equal(t, stream.String(), out.Stream.ID)
 		require.NotNil(t, out.Refused, "refused is present, empty")
 		require.Empty(t, out.Refused)
-		balance(t, a.alphaRemote, alice, 900, 100, 1000)
+		walletBalance(t, a.alphaRemote, alice, 900, 100, 1000)
 		// The numbered spelling is gone too.
 		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret,
-			map[string]any{"stream_id": stream.String(), "usage": []billing.UsageEvent{usageInput(alice, "numbered", 1)}})
+			map[string]any{"stream_id": stream.String(), "usage": []billing.UsageEvent{walletInput(alice, "numbered", 1)}})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"unknown_field"`)
 
@@ -344,7 +344,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": "lse_" + newStream().UUID().String()})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invalid_param"`)
-		balance(t, a.alphaRemote, alice, 900, 100, 1000)
+		walletBalance(t, a.alphaRemote, alice, 900, 100, 1000)
 	})
 
 	t.Run("OR-J24-S20/views-price-with-the-cards-in-force-and-gate-usage-settles-at-them", func(t *testing.T) {
@@ -463,15 +463,15 @@ func TestUsageStreamVersions(t *testing.T) {
 	})
 	t.Run("OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
-		req := computeView(customer)
+		req := walletView(customer)
 		req.Invoker = "apiKey:plain"
 		stream := newStream()
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
-			StreamID: stream, Events: []billing.UsageEvent{usageInput(customer, "before-promotion", 3)}, Views: []billing.ViewParams{req},
+			StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "before-promotion", 3)}, Views: []billing.ViewParams{req},
 		})
 		require.Empty(t, out.Refused)
 		require.Equal(t, []string{"balance", "free-month"}, out.LimitSets[0].Limits)
@@ -629,14 +629,14 @@ func TestUsageStreamVersions(t *testing.T) {
 
 	t.Run("OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		setGoldSpendLimits(t, w)
 		free, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		fund(t, w.alpha, free, "funded", 10_000)
 		fund(t, w.alpha, gold, "funded", 10_000)
 		setCustomerTier(t, w, gold, "USD", "gold")
 
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(free), computeView(gold)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(free), walletView(gold)}})
 		require.Equal(t, []string{"balance", "free-month"}, out.LimitSets[0].Limits)
 		require.Equal(t, []string{"balance", "gold-month"}, out.LimitSets[1].Limits)
 		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, free), "free-month").Capacity)

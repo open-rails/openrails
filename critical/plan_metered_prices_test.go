@@ -136,15 +136,15 @@ func planUpgradeSplit(t *testing.T) {
 	sub := buyAs(t, a, p, a.aliceToken, basicPlan, 10_000_000, "metered-basic")
 	fund(t, a.alpha, alice, "funded-alice", 10_000)
 	stream := newStream()
-	settleUsage(t, a.alpha, stream, usageInput(alice, "on-basic", 2))
+	settleUsage(t, a.alpha, stream, walletInput(alice, "on-basic", 2))
 
 	a.clock.Advance(time.Hour)
 	upgradedAt := a.clock.Now()
 	upgradeAs(t, a, a.aliceToken, sub.ID, proPlan, "metered-upgrade")
 	a.clock.Advance(time.Hour)
-	late := usageInput(alice, "late-on-basic", 1)
+	late := walletInput(alice, "late-on-basic", 1)
 	late.Timestamp = upgradedAt.Add(-30 * time.Minute)
-	settleUsage(t, a.alpha, stream, usageInput(alice, "on-pro", 3), late)
+	settleUsage(t, a.alpha, stream, walletInput(alice, "on-pro", 3), late)
 
 	fleet := startFleet(t, a.world)
 	nextDay(a.world)
@@ -172,7 +172,7 @@ func planDefault(t *testing.T) {
 	nobody := billing.CustomerID(uuid.New())
 	fund(t, w.alpha, nobody, "funded-nobody", 10_000)
 	month, _ := monthOf(w.clock.Now())
-	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "basic", 4), usageInput(onFree, "free", 4), usageInput(nobody, "nobody", 4))
+	settleUsage(t, w.alpha, newStream(), walletInput(onBasic, "basic", 4), walletInput(onFree, "free", 4), walletInput(nobody, "nobody", 4))
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -249,14 +249,14 @@ func planChangeOwnTerms(t *testing.T) {
 	require.NoError(t, err)
 	month, _ := monthOf(w.clock.Now())
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, usageInput(customer, "on-basic", 150))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "on-basic", 150))
 
 	w.clock.Advance(time.Hour)
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[0].ID, billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
 	_, err = w.alpha.Access().Grant(t.Context(), "pro", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
 	w.clock.Advance(time.Minute)
-	settleUsage(t, w.alpha, stream, usageInput(customer, "on-pro", 1700))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "on-pro", 1700))
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -281,7 +281,7 @@ func planOnlyRefused(t *testing.T) {
 	require.NoError(t, err)
 	grants, err := w.alpha.Access().Grant(t.Context(), "revoked", []billing.CreateProductAccessParams{{CustomerID: revoked, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
-	settleUsage(t, w.alpha, newStream(), usageInput(lapsed, "lapsed-held", 1), usageInput(revoked, "revoked-held", 1), usageInput(holder, "holder-held", 1))
+	settleUsage(t, w.alpha, newStream(), walletInput(lapsed, "lapsed-held", 1), walletInput(revoked, "revoked-held", 1), walletInput(holder, "holder-held", 1))
 
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"}))
 	w.clock.Advance(2 * time.Hour)
@@ -289,7 +289,7 @@ func planOnlyRefused(t *testing.T) {
 		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
 	}
 	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(),
-		Events: []billing.UsageEvent{usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)},
+		Events: []billing.UsageEvent{walletInput(lapsed, "lapsed", 1), walletInput(revoked, "revoked", 1), walletInput(holder, "holder", 1)},
 		Views:  []billing.ViewParams{view(lapsed), view(holder)}})
 	for i := range 2 {
 		require.Equal(t, billing.CodeUsageNotPriced, refusedItem(t, out, i).Error.Code, "event %d", i)

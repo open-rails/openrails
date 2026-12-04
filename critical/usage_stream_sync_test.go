@@ -167,7 +167,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		}
 		settleUsage(t, w.alpha, newStream(), items...)
 		// 1,234,000 tokens at $0.15 per million.
-		balance(t, w.alpha, customer, 1_000_000-185_100, 185_100, 1_000_000)
+		walletBalance(t, w.alpha, customer, 1_000_000-185_100, 185_100, 1_000_000)
 	})
 
 	t.Run("OR-J24-S10/periods-and-rate-card-revisions-are-priced-apart", func(t *testing.T) {
@@ -192,7 +192,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		current := late
 		current.ID, current.Timestamp = "current", time.Time{}
 		settleUsage(t, w.alpha, newStream(), late, current)
-		balance(t, w.alpha, periods, 1000-16, 16, 1000)
+		walletBalance(t, w.alpha, periods, 1000-16, 16, 1000)
 	})
 
 	t.Run("OR-J24-S11/a-period-posts-once-at-its-end-and-a-top-up-posts-nothing", func(t *testing.T) {
@@ -345,18 +345,18 @@ func TestUsageStreamSyncs(t *testing.T) {
 
 	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
 		setCustomerTier(t, w, customer, "USD", "gold")
-		attributed := computeView(customer)
+		attributed := walletView(customer)
 		attributed.Invoker = "apiKey:customer"
-		work := usageInput(customer, "attributed", 2)
+		work := walletInput(customer, "attributed", 2)
 		work.Invoker = attributed.Invoker
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
-			StreamID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "batch", 3), work},
-			Views: []billing.ViewParams{computeView(customer), attributed},
+			StreamID: newStream(), Events: []billing.UsageEvent{walletInput(customer, "batch", 3), work},
+			Views: []billing.ViewParams{walletView(customer), attributed},
 		})
 		require.Empty(t, out.Refused)
 		require.Equal(t, []string{"balance", "gold-month"}, out.LimitSets[0].Limits)

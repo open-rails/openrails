@@ -575,7 +575,7 @@ func TestGate(t *testing.T) {
 				refusals := 0
 				for n := 0; n < 200 && refusals < 3; n++ {
 					time.Sleep(100 * time.Millisecond)
-					ticket, err := admitCaptured(t.Context(), g, computeWork(customer, fmt.Sprintf("race-%d-%d", i, n), 1))
+					ticket, err := admitCaptured(t.Context(), g, walletWork(customer, fmt.Sprintf("race-%d-%d", i, n), 1))
 					if err != nil {
 						t.Errorf("consume: %v", err)
 						return
@@ -618,7 +618,7 @@ func TestGate(t *testing.T) {
 		// Each gate syncs while the other is live, as active gates do.
 		for round := range 2 {
 			for i, p := range processes {
-				_, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("warm-%d-%d", round, i), 1))
+				_, err := admitCaptured(t.Context(), p.gate, walletWork(customer, fmt.Sprintf("warm-%d-%d", round, i), 1))
 				require.NoError(t, err)
 				gateFlush(t, p.gate)
 			}
@@ -628,7 +628,7 @@ func TestGate(t *testing.T) {
 		}
 		// Each learns at its next sync that OpenRails is unreachable.
 		for i, p := range processes {
-			_, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("noticed-%d", i), 1))
+			_, err := admitCaptured(t.Context(), p.gate, walletWork(customer, fmt.Sprintf("noticed-%d", i), 1))
 			require.NoError(t, err)
 		}
 		time.Sleep(1500 * time.Millisecond)
@@ -636,7 +636,7 @@ func TestGate(t *testing.T) {
 		spent := make([]int64, len(processes))
 		for i, p := range processes {
 			for n := range 200 {
-				ticket, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("offline-%d-%d", i, n), 1))
+				ticket, err := admitCaptured(t.Context(), p.gate, walletWork(customer, fmt.Sprintf("offline-%d-%d", i, n), 1))
 				if errors.Is(err, openrails.ErrUnavailable) {
 					break
 				}
@@ -737,4 +737,11 @@ func TestGate(t *testing.T) {
 		gateFlush(t, g)
 		require.EqualValues(t, 1, customerLimit(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")
 	})
+}
+
+// walletWork is computeWork in walletUnit.
+func walletWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
+	p := computeWork(customer, id, units)
+	p.Currency = walletUnit
+	return p
 }

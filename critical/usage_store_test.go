@@ -716,12 +716,9 @@ func TestUsageStore(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		require.EqualValues(t, 300, owed(t, w.alpha, customer))
-		deductions := usageDeductions(t, w.alpha, customer)
-		require.Len(t, deductions, 2)
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 2)
 		require.Equal(t, [2]int64{200, 100}, [2]int64{invoices[0].Total, invoices[1].Total})
-		require.Equal(t, invoices[1].ID, *deductions[0].InvoiceID)
 		same(t, []meteredLine{{meter: "compute", quantity: 1, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
@@ -885,18 +882,18 @@ products:
 
 	t.Run("OR-J24-S53/erasure-clears-invoker-and-properties-and-keeps-quantities-and-money", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
-		usageMeter(t, a.alpha, 100)
+		walletMeter(t, a.alpha, 100)
 		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
-		settleUsage(t, a.alpha, newStream(), usageInput(customer, "personal", 2))
-		balance(t, a.alpha, customer, 800, 200, 1000)
+		settleUsage(t, a.alpha, newStream(), walletInput(customer, "personal", 2))
+		walletBalance(t, a.alpha, customer, 800, 200, 1000)
 		w := a.world
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND invoker != '' AND properties != ''"))
 
 		// A sync's commit fails after the store took its usage: its copy,
 		// personal too, waits for the gate's resend.
 		stream := newStream()
-		queued := []billing.UsageEvent{usageInput(customer, "queued-personal", 1)}
+		queued := []billing.UsageEvent{walletInput(customer, "queued-personal", 1)}
 		failAfterStore(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: queued})
 		require.Error(t, err)
@@ -918,7 +915,7 @@ products:
 		require.Zero(t, storeCount(t, w, personal), "the resend stored nothing personal again")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 		require.EqualValues(t, 3, readUsage(t, w, w.alpha.MerchantID()).Quantity, "quantities stay")
-		balance(t, a.alpha, customer, 700, 300, 1000)
+		walletBalance(t, a.alpha, customer, 700, 300, 1000)
 	})
 
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {

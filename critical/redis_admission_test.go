@@ -54,7 +54,7 @@ func replicaClients(t *testing.T, set *replicaSet) []*openrails.Client {
 func TestRedisAdmission(t *testing.T) {
 	t.Run("OR-J23-S76/gates-on-two-replicas-racing-long-jobs-share-their-holds-through-redis-and-overspend-at-most-the-bound", func(t *testing.T) {
 		w := newWorld(t, withRedis(t))
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		const funded = 20_000
 		fund(t, w.alpha, customer, "funded", funded)
@@ -74,7 +74,7 @@ func TestRedisAdmission(t *testing.T) {
 				refusals := 0
 				for n := 0; n < 400 && refusals < 3; n++ {
 					time.Sleep(100 * time.Millisecond)
-					ticket, err := g.Admit(t.Context(), computeWork(customer, fmt.Sprintf("job-%d-%d", i, n), 1))
+					ticket, err := g.Admit(t.Context(), walletWork(customer, fmt.Sprintf("job-%d-%d", i, n), 1))
 					if err != nil {
 						t.Errorf("admit: %v", err)
 						return

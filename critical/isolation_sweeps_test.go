@@ -632,13 +632,13 @@ func TestIsolationSweeps(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			applyLimits(t, client, votesCatalog)
-			usageMeter(t, client, 100)
+			walletMeter(t, client, 100)
 			hostProduct(t, client, "isolation-pass")
 		}
 		fund(t, w.alpha, customer, "alpha-funds", 1000)
 		fund(t, w.beta, customer, "beta-funds", 5000)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "alpha-work", 3))
-		settleUsage(t, w.beta, newStream(), usageInput(customer, "beta-work", 7))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "alpha-work", 3))
+		settleUsage(t, w.beta, newStream(), walletInput(customer, "beta-work", 7))
 		vote(t, w.alpha, customer, "alpha-vote")
 		_, err := w.alpha.Customers().Update(ctx, customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "gold"}}})
 		require.NoError(t, err)
@@ -646,7 +646,7 @@ func TestIsolationSweeps(t *testing.T) {
 		require.NoError(t, err)
 		// A gate at alpha holds two units of the customer's balance there.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
-		held := gateAdmit(t, g, computeWork(customer, "alpha-held", 2))
+		held := gateAdmit(t, g, walletWork(customer, "alpha-held", 2))
 		t.Cleanup(func() { _ = held.Release(context.Background()) })
 		gateFlush(t, g)
 		deadline := time.Now().Add(15 * time.Second)
@@ -656,8 +656,8 @@ func TestIsolationSweeps(t *testing.T) {
 		}
 
 		// Balances, the balance's limit line and its holds.
-		balance(t, w.alpha, customer, 700, 300, 1000)
-		balance(t, w.beta, customer, 4300, 700, 5000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.beta, customer, 4300, 700, 5000)
 		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
 			customerLimit(t, w.alpha, customer, catalog.BalanceLimit))
 		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
