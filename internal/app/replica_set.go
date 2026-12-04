@@ -37,6 +37,9 @@ func (r *Runtime) JoinReplicaSet(ctx context.Context, declarations []billing.Mer
 			r.Log.ErrorContext(ctx, fmt.Sprintf("replica set: this process differs from the others running OpenRails on this database; once that lasts %s, every provider write that depends on it waits", replicaset.Settle),
 				"differs_on", strings.Join(diffs, "; "), "replica", m.ID.String())
 		}
+		if n := replicaset.WithoutRedis(live); n > 1 {
+			r.Log.WarnContext(ctx, "replica set: "+replicaset.NoRedisAction(n), "replica", m.ID.String())
+		}
 	}
 	r.Go("replica set heartbeat", func(ctx context.Context) { m.Run(ctx, q) })
 }

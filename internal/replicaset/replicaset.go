@@ -325,6 +325,17 @@ func (m *Member) Differences(live []gen.BillingReplica) []string {
 	return out
 }
 
+// WithoutRedis counts the live replicas when every one, this one too, runs
+// with no Redis; 0 when any has one.
+func WithoutRedis(live []gen.BillingReplica) int {
+	for _, r := range live {
+		if r.Redis == nil || *r.Redis != none {
+			return 0
+		}
+	}
+	return len(live)
+}
+
 func configOf(configs map[string]string, fallback, slug string) string {
 	if c, ok := configs[slug]; ok {
 		return c
@@ -375,6 +386,13 @@ func Action(what string, held bool) string {
 	return "The processes running OpenRails on this billing database disagree on its " + what +
 		": every provider write of the merchant waits. Give every replica the same Redis, ClickHouse and merchant configuration " +
 		"(or stop the one that differs); writes resume once they agree."
+}
+
+// NoRedisAction is the finding's action while n replicas run with no Redis:
+// each keeps its abuse state in its own memory.
+func NoRedisAction(n int) string {
+	return fmt.Sprintf("%d replicas run OpenRails on this billing database with no Redis: each keeps its own rate limits, card-testing counts, "+
+		"captcha challenges and lockouts, so each limit is %d times looser. Give every replica the same Redis (redis.url, or Deps.Redis embedded), or run one replica.", n, n)
 }
 
 // Joined names what disagrees, in one phrase.

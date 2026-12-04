@@ -29,12 +29,16 @@ SELECT * FROM billing.replicas WHERE seen_at > now() - interval '1 minute' ORDER
 -- What the live replicas disagree on that every merchant's provider writes
 -- depend on ('' when they agree): GetMerchantControls' deployment-wide part.
 -- versions lists their OpenRails versions when they differ, which holds
--- nothing.
+-- nothing. without_redis counts the settled replicas running with no Redis
+-- while no live one has a Redis: each keeps its own abuse state, which holds
+-- nothing either (0 when any live replica has a Redis).
 SELECT concat_ws(', ',
     CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
     CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement,
     CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1
-        THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions
+        THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions,
+    CASE WHEN count(*) FILTER (WHERE r.redis IS DISTINCT FROM 'none') = 0
+        THEN count(*) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE 0 END::int AS without_redis
 FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute';
 
 -- name: ListLivePublicURLs :many
