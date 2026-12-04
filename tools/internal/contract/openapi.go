@@ -127,6 +127,9 @@ func (m *model) memberSchema(f field) *obj {
 	if f.written {
 		s = newObj("type", "string", "description", "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).", "examples", []string{"9.99 USD", "1 SOL", "500 CREDITS"})
 	}
+	if f.quantity {
+		s = newObj("type", "string", "description", "A quantity in its meter's unit, a decimal to six places, exactly.", "examples", []string{"1.5", "1000"})
+	}
 	if f.nullable {
 		return newObj("oneOf", []any{s, newObj("type", "null")})
 	}

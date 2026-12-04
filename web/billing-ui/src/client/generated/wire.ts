@@ -1488,7 +1488,7 @@ export type MeteredPrice = {
 export type MeteredPriceDocument = {
   meter: string
   filter?: Record<string, string[]>
-  included?: number
+  included?: string
   pricing: RatePriceDocument
 }
 
@@ -1835,8 +1835,8 @@ export type PackagePrice = {
 
 export type PackagePriceDocument = {
   amount?: string
-  package_size?: number
-  free_units?: number
+  package_size?: string
+  free_units?: string
 }
 
 export type PayParams = {
@@ -2316,7 +2316,7 @@ export type RateTier = {
 }
 
 export type RateTierDocument = {
-  up_to: number | null
+  up_to: string | null
   unit_amount?: string
   flat_amount?: string
 }

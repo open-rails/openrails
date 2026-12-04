@@ -22932,7 +22932,12 @@
             }
           },
           "included": {
-            "type": "integer"
+            "type": "string",
+            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
+            "examples": [
+              "1.5",
+              "1000"
+            ]
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePriceDocument"
@@ -24647,10 +24652,20 @@
             ]
           },
           "package_size": {
-            "type": "integer"
+            "type": "string",
+            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
+            "examples": [
+              "1.5",
+              "1000"
+            ]
           },
           "free_units": {
-            "type": "integer"
+            "type": "string",
+            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
+            "examples": [
+              "1.5",
+              "1000"
+            ]
           }
         }
       },
@@ -27386,7 +27401,12 @@
           "up_to": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "string",
+                "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
+                "examples": [
+                  "1.5",
+                  "1000"
+                ]
               },
               {
                 "type": "null"
