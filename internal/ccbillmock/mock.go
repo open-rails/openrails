@@ -1,7 +1,7 @@
 // Package ccbillmock is a stateful CCBill DataLink for tests and test
 // fixtures: the ACTIVEMEMBERS roster, NEW, REBILL, CANCELLATION, EXPIRE and
 // CHARGEBACK transaction exports and the subscription-management (SMS)
-// status and cancel actions. Point
+// status, cancel and refund actions. Point
 // Deps.ProviderEndpoints.CCBillDataLinkURL at URL. Only tests and test
 // fixtures may import it.
 //
@@ -19,6 +19,12 @@
 // guide lists; otherwise 2 (rebilling) for a member with a rebill date, 1
 // with its expirationDate for one with an expiry instead, or one canceled,
 // and -3 (no record) for any other id; a refused login answers -1.
+//
+// refundTransaction does what CCBill's API guide says it does: it refunds the
+// amount sent and cancels and expires the subscription (status 0, cancel and
+// expiration dates today, refundsIssued counted), answering 1; a subscription
+// already refunded answers 0, and an unknown one -3. AnswerNext makes the next
+// call of an action answer a code instead, with or without its effect.
 //
 // Known differences from real CCBill: credentials are checked only after
 // RequireCredentials; a roster row fills only its id, sub-account, date,
@@ -100,6 +106,19 @@ type Status struct {
 	Rebills, Chargebacks, Refunds, Voids int
 }
 
+// Refund is one refundTransaction CCBill carried out: its amount as sent.
+type Refund struct {
+	SubscriptionID, Amount string
+	At                     time.Time
+}
+
+// answer is the code the next call of an action answers, and whether the
+// action takes effect first.
+type answer struct {
+	code     string
+	executed bool
+}
+
 // Call is one SMS action CCBill received.
 type Call struct {
 	Path string
@@ -130,6 +149,8 @@ type Mock struct {
 	chargebacks   []Chargeback
 	statuses      map[string]Status
 	cancels       map[string]int
+	refunds       []Refund
+	next          map[string]answer
 	calls         []Call
 	requests      []Request
 	lastLive      map[string]time.Time
@@ -150,7 +171,7 @@ var mst = time.FixedZone("MST", -7*60*60)
 
 // New starts DataLink on a loopback listener; Close stops it.
 func New() *Mock {
-	m := &Mock{cancels: map[string]int{}, statuses: map[string]Status{}, lastLive: map[string]time.Time{}, clock: time.Now}
+	m := &Mock{cancels: map[string]int{}, statuses: map[string]Status{}, next: map[string]answer{}, lastLive: map[string]time.Time{}, clock: time.Now}
 	m.server = httptest.NewServer(m)
 	return m
 }
@@ -247,6 +268,29 @@ func (m *Mock) Canceled(id string) int {
 	return m.cancels[id]
 }
 
+// AnswerNext makes the next call of action answer code (-7: an internal
+// error), carrying the action out first when executed.
+func (m *Mock) AnswerNext(action, code string, executed bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.next[action] = answer{code: code, executed: executed}
+}
+
+// Refund is a refund the merchant makes in CCBill's admin: it does what
+// refundTransaction does and answers its code.
+func (m *Mock) Refund(id, amount string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.refund(id, amount)
+}
+
+// Refunds are the refunds CCBill carried out, in order.
+func (m *Mock) Refunds() []Refund {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Refund(nil), m.refunds...)
+}
+
 // Calls are every SMS action received, in order: status reads and cancels.
 func (m *Mock) Calls() []Call {
 	m.mu.Lock()
@@ -254,7 +298,7 @@ func (m *Mock) Calls() []Call {
 	return append([]Call(nil), m.calls...)
 }
 
-// Mutations are the SMS actions that change a subscription (cancels).
+// Mutations are the SMS actions that change a subscription (cancels, refunds).
 func (m *Mock) Mutations() []Call {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -338,7 +382,22 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "<results><subscriptionStatus>"+status+"</subscriptionStatus>"+dates+"</results>")
 		case "cancelSubscription":
 			m.cancels[id]++
+			if st, ok := m.statuses[id]; ok && st.Status == 2 {
+				st.Status, st.Cancel = 1, m.clock().UTC()
+				m.statuses[id] = st
+			}
 			_, _ = io.WriteString(w, "<results>1</results>")
+		case "refundTransaction":
+			next, injected := m.next["refundTransaction"]
+			delete(m.next, "refundTransaction")
+			code := "1"
+			if !injected || next.executed {
+				code = m.refund(id, r.Form.Get("amount"))
+			}
+			if injected {
+				code = next.code
+			}
+			_, _ = io.WriteString(w, "<results>"+code+"</results>")
 		default:
 			m.odd = append(m.odd, "sms "+r.Form.Get("action"))
 			w.WriteHeader(http.StatusBadRequest)
@@ -424,6 +483,27 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.odd = append(m.odd, r.Method+" "+r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// refund carries out a refundTransaction of id and answers its code: the
+// subscription is canceled and expired today, its refund counted.
+func (m *Mock) refund(id, amount string) string {
+	st, ok := m.statuses[id]
+	if !ok {
+		mem := m.member(id)
+		if mem == nil {
+			return "-3"
+		}
+		st = Status{SubscriptionID: id, Status: 2, Recurring: true, Signup: mem.Signup}
+	}
+	if st.Refunds > 0 {
+		return "0"
+	}
+	now := m.clock().UTC()
+	st.Status, st.Refunds, st.Cancel, st.Expires = 0, st.Refunds+1, now, now
+	m.statuses[id] = st
+	m.refunds = append(m.refunds, Refund{SubscriptionID: id, Amount: amount, At: now})
+	return "1"
 }
 
 // member is the roster's member id, or nil.

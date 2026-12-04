@@ -151,7 +151,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `rebill_terms_committed` | 409 | `invalid_request_error` | An accepted recurring payment owns the pending price terms. |
 | `refund_failed` | 502 | `api_error` | The provider refused the refund. |
 | `refund_rail_unavailable` | 409 | `invalid_request_error` | The payment's rail cannot accept a refund right now. |
-| `refund_unsupported` | 400 | `invalid_request_error` | The payment's rail has no automatic refund. |
+| `refund_unsupported` | 400 | `invalid_request_error` | The payment's rail cannot refund it automatically. |
 | `request_body_too_large` | 413 | `invalid_request_error` | The request body exceeds the deployment's cap. |
 | `resource_access_denied` | 403 | `authorization_error` | The credential may not access this resource. |
 | `resource_conflict` | 409 | `invalid_request_error` | The request conflicts with the resource's current state. |

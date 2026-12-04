@@ -431,6 +431,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 SELECT * FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND idempotency_key = sqlc.arg(idempotency_key)::text;
 
+-- The refund operation of a payment that reserved reservation_id.
+-- name: GetRefundIntentByReservation :one
+SELECT * FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
+  AND intent_type = sqlc.arg(intent_type)::text AND payload->>'reservation_id' = sqlc.arg(reservation_id)::text;
+
 -- The one unresolved tier change that owns a subscription
 -- (provider_intents_subscription_id_tier_change_subscription_key).
 -- name: GetLiveTierChangeProviderIntent :one
@@ -795,6 +801,21 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? sqlc.arg(key)::text)
   AND (sqlc.arg(key)::text <> 'initial_submitted'
        OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'));
+
+-- Takes back a progress marker the claim holding the operation wrote: its
+-- send was refused before the wire.
+-- name: TakeBackProviderIntentProgress :execrows
+UPDATE billing.provider_intents
+SET result_evidence = result_evidence - sqlc.arg(key)::text, updated_at = now()
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND status = 'in_flight' AND claim_token = sqlc.arg(claim_token)::int;
+
+-- The CCBill refunds of a subscription, leading zeros ignored
+-- (provider_intents_ccbill_refund_target_idx).
+-- name: ListCCBillRefundsOfSubscription :many
+SELECT * FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_type = 'ccbill_refund'
+  AND ltrim(payload ->> 'provider_target', '0') = ltrim(sqlc.arg(subscription)::text, '0');
 
 -- The references among refs that name an unresolved operation of the
 -- merchant: its own id (a sale, an enrollment, an upgrade) or a renewal's

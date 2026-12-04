@@ -52,6 +52,13 @@ var refundPayloadJSON = object(map[string]jsonRule{"original_payment_id": uuidVa
 var refundEvidenceJSON = nullable(object(map[string]jsonRule{"provider_refund_id": textValue, "refund_status": textValue, "recovered_receipt": booleanValue, "verified_existing": booleanValue,
 	"destructive_no_effect": booleanValue, "status_code": integerValue, "response_code": integerValue, "failure_reason": textValue, "operator_resolution": operatorResolutionJSON}))
 
+// ccbillRefundEvidenceJSON is what a CCBill refund read and was answered; its
+// refund id comes from CCBill's Refund notice, on the booked reservation.
+var ccbillRefundEvidenceJSON = nullable(object(map[string]jsonRule{"rail_subscription_id": textValue, "amount": textValue, "results": textValue, "refund_refused": textValue,
+	"raw_status": textValue, "timesRebilled": integerValue, "refundsIssued": integerValue, "voidsIssued": integerValue, "chargebacksIssued": integerValue,
+	"via_verifier": booleanValue, "booked": booleanValue, "refund_sent_at": textValue, "refund_confirmed_at": textValue, "provider_reference": textValue,
+	"destructive_no_effect": booleanValue, "destructive_before_effect": booleanValue, "operator_resolution": operatorResolutionJSON}))
+
 func refundReasonValue(v any) bool { s, ok := v.(string); return ok && billing.RefundReason(s).Valid() }
 
 // mandateJSON is the mandate lineage an operation cites; it is not card data.
@@ -508,6 +515,8 @@ var jsonRules = map[string]jsonRule{
 	// nothing refunded. A slimmed tombstone keeps no evidence.
 	"provider_intents.nmi_refund.payload":            refundPayloadJSON,
 	"provider_intents.stripe_refund.payload":         refundPayloadJSON,
+	"provider_intents.ccbill_refund.payload":         refundPayloadJSON,
+	"provider_intents.ccbill_refund.result_evidence": ccbillRefundEvidenceJSON,
 	"provider_intents.nmi_refund.result_evidence":    refundEvidenceJSON,
 	"provider_intents.stripe_refund.result_evidence": refundEvidenceJSON,
 	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue, "operator_resolution": operatorResolutionJSON, "push_sent_at": textValue})),

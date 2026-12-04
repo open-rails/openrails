@@ -11,16 +11,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // DataLink Subscription Management System: per-subscription read
-// (viewSubscriptionStatus) and merchant-initiated cancel (cancelSubscription)
-// via POST {BaseURL}/utils/subscriptionManagement.cgi. Verified against a live
-// account: responses are <?xml version='1.0'?><results>…</results>; cancel
-// success is a bare <results>1</results>. A status read returns leaf fields
-// (subscriptionStatus, recurringSubscription, nextBillingDate, expirationDate,
-// cancelDate, signupDate, timesRebilled, refundsIssued, …). Dates are YYYYMMDD
-// (nextBillingDate) or YYYYMMDDHHMMSS (the others).
+// (viewSubscriptionStatus), merchant-initiated cancel (cancelSubscription) and
+// refund (refundTransaction) via POST {BaseURL}/utils/subscriptionManagement.cgi.
+// Verified against a live account: responses are <?xml version='1.0'?><results>…</results>;
+// cancel success is a bare <results>1</results>. A status read returns leaf
+// fields (subscriptionStatus, recurringSubscription, nextBillingDate,
+// expirationDate, cancelDate, signupDate, timesRebilled, refundsIssued, …).
+// Dates are YYYYMMDD (nextBillingDate) or YYYYMMDDHHMMSS (the others).
+//
+// refundTransaction, per CCBill's API guide: subscriptionId and an optional
+// amount, a decimal in major units ("5.95"); without one it refunds the
+// subscription's initial transaction whole, and no refund exceeds it. It takes
+// no transaction id, answers 1 on success, and cancels and expires the
+// subscription whether the refund is partial or full.
 
 const subscriptionManagementPath = "/utils/subscriptionManagement.cgi"
 
@@ -28,6 +36,7 @@ const subscriptionManagementPath = "/utils/subscriptionManagement.cgi"
 const (
 	actionViewSubscriptionStatus = "viewSubscriptionStatus"
 	actionCancelSubscription     = "cancelSubscription"
+	actionRefundTransaction      = "refundTransaction"
 )
 
 // ErrProviderReadOnly is returned by every CCBill mutation in readonly mode,
@@ -49,9 +58,14 @@ var ErrStatusUnanswered = errors.New("ccbill viewSubscriptionStatus: no status r
 // ErrCancelRejected requires a provider-state read before any retry or completion.
 var ErrCancelRejected = errors.New("ccbill datalink: cancelSubscription rejected")
 
-// ErrRefundUnsupported prevents an unqualified subscription-level operation from
-// being presented as an exact payment refund (see the package doc).
-var ErrRefundUnsupported = errors.New("automatic CCBill refunds are unavailable; use the CCBill admin portal and verify the transaction, amount, and subscription state")
+// ErrRefundRejected is one of the refusal codes CCBill's API guide documents
+// (refusedCodes); a status read confirms nothing was refunded.
+var ErrRefundRejected = errors.New("ccbill datalink: refundTransaction rejected")
+
+// ErrRefundUnsupported: DataLink refunds a subscription, never one of its
+// charges, and cancels it, so OpenRails refunds through it only a
+// subscription's one charge, whole (see the package doc).
+var ErrRefundUnsupported = errors.New("CCBill refunds a subscription's one charge, whole, and cancels the subscription")
 
 // maxSubscriptionManagementResponseBytes bounds one SMS response (tiny XML).
 const maxSubscriptionManagementResponseBytes = 1 << 20
@@ -156,9 +170,49 @@ func (r SubscriptionStatusResult) Count(field string) (int, bool) {
 	return n, err == nil && n >= 0
 }
 
+// StatusRebills is the status read's count of rebills (timesRebilled).
+const StatusRebills = "timesRebilled"
+
+// SoleSale is why the subscription is not one untouched sale: rebilled,
+// refunded, voided or charged back, or a count missing. Empty when it is: its
+// refund returns that sale and nothing else.
+func (r SubscriptionStatusResult) SoleSale() string {
+	if _, err := r.Active(); err != nil {
+		return err.Error()
+	}
+	for _, field := range []string{StatusRebills, StatusRefunds, StatusVoids, StatusChargebacks} {
+		n, ok := r.Count(field)
+		switch {
+		case !ok:
+			return "CCBill's status read carries no " + field
+		case n > 0:
+			return fmt.Sprintf("CCBill reports %s=%d", field, n)
+		}
+	}
+	return ""
+}
+
+// Refunded reports a subscription CCBill refunded and no longer bills: a
+// refund issued and its status inactive or canceled. An unrecognized status
+// is an error.
+func (r SubscriptionStatusResult) Refunded() (bool, error) {
+	rebilling, err := r.Rebilling()
+	if err != nil {
+		return false, err
+	}
+	n, ok := r.Count(StatusRefunds)
+	return ok && n > 0 && !rebilling, nil
+}
+
 // CancelResult carries the verbatim provider answer to cancelSubscription.
 type CancelResult struct {
 	Results string // verbatim results token ("1" on success)
+}
+
+// RefundResult carries the verbatim provider answer to refundTransaction.
+type RefundResult struct {
+	Results string // verbatim results token ("1" on success)
+	Amount  string // the amount sent, in major units
 }
 
 // ViewSubscriptionStatus reads one subscription's provider state (allowed
@@ -239,6 +293,90 @@ func (c *DataLinkClient) CancelSubscription(ctx context.Context, subscriptionID 
 	return CancelResult{Results: results}, fmt.Errorf("%w: results=%q", ErrCancelRejected, results)
 }
 
+// Writable reports whether a mutation may be sent: ErrProviderReadOnly in
+// readonly mode, providerposture.ErrDisarmed for an unproven sandbox.
+func (c *DataLinkClient) Writable() error {
+	if c.ReadOnly {
+		return ErrProviderReadOnly
+	}
+	return c.requireArmed()
+}
+
+// RefundTransaction refunds amount (rail minor units of currency, sent as a
+// decimal in major units) of the subscription's initial transaction, which
+// also cancels and expires it. Error classes:
+//
+//	ErrProviderReadOnly         — not attempted (readonly mode)
+//	providerposture.ErrDisarmed — not attempted (sandbox posture unproven)
+//	ErrDataLinkAuth             — explicit authentication/access rejection
+//	ErrRefundRejected           — a documented refusal code (verify)
+//	anything else               — the refund MAY have executed (verify, never resend)
+func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID string, amount moneyutil.Cents, currency string) (RefundResult, error) {
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID == "" {
+		return RefundResult{}, fmt.Errorf("ccbill datalink: subscription id is required")
+	}
+	wire, err := WireAmount(amount, currency)
+	if err != nil {
+		return RefundResult{}, err
+	}
+	if err := c.Writable(); err != nil {
+		return RefundResult{}, err
+	}
+	form := c.subscriptionManagementForm(actionRefundTransaction, subscriptionID)
+	form.Set("amount", wire)
+	body, err := c.postSubscriptionManagementForm(ctx, actionRefundTransaction, form)
+	if err != nil {
+		return RefundResult{Amount: wire}, err
+	}
+	fields, bare, err := parseSubscriptionManagementBody(body)
+	if err != nil {
+		return RefundResult{Amount: wire}, fmt.Errorf("ccbill refundTransaction: unparseable response: %w", err)
+	}
+	results := bare
+	if results == "" {
+		results = strings.TrimSpace(fields["results"])
+	}
+	switch {
+	case results == "1":
+		return RefundResult{Results: results, Amount: wire}, nil
+	case refusedCodes[results]:
+		return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrRefundRejected, results)
+	}
+	// -7, no code, or one the guide does not document: it may have refunded.
+	return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrDataLinkIndeterminate, results)
+}
+
+// refusedCodes are the answers CCBill's API guide documents as a refusal: the
+// action failed (0), its login, subscription, account, arguments or action
+// were refused (-1 to -6, -8 to -12) or a limit refused it (-15, -16, -23,
+// -24). -7 includes internal errors and is not among them.
+var refusedCodes = map[string]bool{"0": true, "-1": true, "-2": true, "-3": true, "-4": true, "-5": true, "-6": true,
+	"-8": true, "-9": true, "-10": true, "-11": true, "-12": true, "-15": true, "-16": true, "-23": true, "-24": true}
+
+// WireAmount is a refund amount as DataLink takes it: rail minor units of a
+// fiat currency as a decimal in major units, two places at least ("10.00",
+// "1000.00" yen).
+func WireAmount(amount moneyutil.Cents, currency string) (string, error) {
+	if amount <= 0 {
+		return "", fmt.Errorf("ccbill datalink: refund amount must be positive")
+	}
+	if err := moneyutil.RequireFiatCurrency(currency); err != nil {
+		return "", err
+	}
+	units, _ := moneyutil.LookupCurrency(currency)
+	digits := strconv.FormatInt(int64(amount), 10)
+	decimals := units.MinorDecimals
+	if len(digits) <= decimals {
+		digits = strings.Repeat("0", decimals-len(digits)+1) + digits
+	}
+	whole, fraction := digits[:len(digits)-decimals], digits[len(digits)-decimals:]
+	if len(fraction) < 2 {
+		fraction += strings.Repeat("0", 2-len(fraction))
+	}
+	return whole + "." + fraction, nil
+}
+
 // CCBill documents -7 for both input/authentication failures and internal
 // database errors. An observed denial cannot make every -7 safe to resend.
 func classifyResultsCode(code string) error {
@@ -268,7 +406,10 @@ func (c *DataLinkClient) subscriptionManagementForm(action, subscriptionID strin
 // postSubscriptionManagement performs one view/cancel round-trip. The intent
 // runner owns retries: blind HTTP retries on this mutation endpoint are unsafe.
 func (c *DataLinkClient) postSubscriptionManagement(ctx context.Context, action, subscriptionID string) (string, error) {
-	form := c.subscriptionManagementForm(action, subscriptionID)
+	return c.postSubscriptionManagementForm(ctx, action, c.subscriptionManagementForm(action, subscriptionID))
+}
+
+func (c *DataLinkClient) postSubscriptionManagementForm(ctx context.Context, action string, form url.Values) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+subscriptionManagementPath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", fmt.Errorf("ccbill %s: build request: %w", action, err)

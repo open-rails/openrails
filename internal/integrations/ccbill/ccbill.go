@@ -201,6 +201,11 @@ func (c *CCBillClient) flexFormResponse(flexID string, query url.Values) *FlexFo
 // TransactionID is a CCBill transaction id in its one spelling, the number:
 // webhooks pad it with a leading zero (0912…), DataLink lists it as an
 // integer (912…). Every CCBill transaction id OpenRails keeps is so spelled.
+// SaleSubscriptionKey is the payment metadata naming the CCBill subscription
+// a FlexForm sale opened: a sale held for refund has no subscription of its
+// own, and its refund targets that one.
+const SaleSubscriptionKey = "rail_subscription_id"
+
 func TransactionID(id string) string {
 	id = strings.TrimSpace(id)
 	if n := strings.TrimLeft(id, "0"); n != "" {

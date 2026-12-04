@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -1078,12 +1077,8 @@ func executeCancelAndRefund(r *httprequest.Request, incident gen.BillingIncident
 		if r.State.PaymentService == nil {
 			return errors.New("payment service unavailable")
 		}
-		payment, err := r.State.PaymentService.GetByID(r.Request.Context(), paymentID)
-		if err != nil {
+		if _, err := r.State.PaymentService.GetByID(r.Request.Context(), paymentID); err != nil {
 			return paramErrorf("refund payment %s not found", paymentID)
-		}
-		if payment.Rail == models.RailCCBill {
-			return paramErrorf("%s", ccbill.ErrRefundUnsupported)
 		}
 	}
 

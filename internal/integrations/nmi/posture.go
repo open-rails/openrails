@@ -84,6 +84,18 @@ func (c *NMIClient) CheckPosture(ctx context.Context) (providerposture.Verdict, 
 	}
 }
 
+// RequireWrite runs the gates a mutation meets before any bytes leave
+// (configuration, readonly posture, armed credentials) without sending one.
+func (c *NMIClient) RequireWrite(ctx context.Context) error {
+	if err := c.checkConfiguration(); err != nil {
+		return err
+	}
+	if c.ReadOnly {
+		return ErrProviderReadOnly
+	}
+	return c.requireArmed(ctx, c.v5BaseURL())
+}
+
 // requireArmed gates every mutation: the credential must hold a cached verdict
 // matching its declared environment (live, or simulated for test and
 // sandbox); an unseen credential is verified inline. An armed verdict stands
