@@ -126,7 +126,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   5 minutes (a literal in the Stripe path of `handlers/webhook.go`); NMI's is a
   nonce, so an NMI replay is answered by the event's `event_id` alone. A thin
   Stripe event is read back first. CCBill signs nothing: its source address
-  (`webhookauth.CCBillIPAllowed`), the PSP's webhook token in the URL
+  (`handlers.CCBillIPAllowed`), the PSP's webhook token in the URL
   (`checkCCBillWebhook`, compared in constant time with the current token, then
   the previous one inside its overlap) and the payload's account authenticate
   it; a delivery must pass both checks. A PSP that declares `webhook_token`
@@ -183,7 +183,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
 
 ### Staying in sync
 
-- **Wake jobs** (`wakejobs.Enqueue`): unique per object until complete, debounced
+- **Wake jobs** (`jobargs.EnqueueWake`): unique per object until complete, debounced
   5 s; a wake landing on a running job chains a follow-up, since that job may
   have read before the cause.
 - **Convergence**: `reconcile.Decide` is the one pure decision table. Webhook
@@ -198,7 +198,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
 - **Late landings**: a subscription a converge or a pull lands after it began keeps its provider's start (Stripe's `start_date`; none stated, its first period's start, the earliest evidence) and is announced to no one; its access runs over the provider's period, held from when it is granted when that period's start is unknown.
 - **Provider attempts**: a provider schedule's charges are recorded as its renewals' attempts (`payment_attempts.renewal_due_at`) in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither, such as CCBill's `RenewalFailure`, is recorded with neither, its renewal billing the price, and dated when the provider says. Each renewal falls one cycle of the price after the last; without a price only the first is placed. A renewal's bill (`invoices.source_kind` `provider_cycle`) is on the terms in force at its due (the earliest `terms` subscription change taking effect after it, else the subscription's `terms_*` columns), named and owned as the subscription's last bill of that product: a product renamed since keeps its accepted name. A paused Stripe subscription is not ended: nothing is decided from it until Stripe resumes or ends it.
 - **Customer convergence**: `openrails.customer_converge` commits with the
-  mutation that changed the customer (`internal/convergejob`).
+  mutation that changed the customer (`internal/jobargs`).
 
 ### Posture
 
@@ -330,8 +330,8 @@ Webhooks share the `webhook` rate-limit bucket (1200 a minute) and per-rail body
 
 Checks:
 - `readLimitedWebhookBody` wraps every body in `http.MaxBytesReader` and answers 413.
-- Stripe's public path checks its signed time within 5 minutes; only the queued re-verification skips it. NMI's signed `t` is a nonce (`sigverify.VerifyNMI`): no window, and a replay is its `event_id`, applied once (`DeduplicationService.ProcessWebhook`).
-- `webhookauth.CCBillIPAllowed` refuses an allowlisted source when the account's money class is unknown; `internal/config` drops a `/0` entry and reports it.
+- Stripe's public path checks its signed time within 5 minutes; only the queued re-verification skips it. NMI's signed `t` is a nonce (`webhooks.VerifyNMI`): no window, and a replay is its `event_id`, applied once (`DeduplicationService.ProcessWebhook`).
+- `handlers.CCBillIPAllowed` refuses an allowlisted source when the account's money class is unknown; `internal/config` drops a `/0` entry and reports it.
 
 ### 9. Destructive-action safeguards
 

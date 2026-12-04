@@ -53,7 +53,7 @@ future one (`deleted_at`): `RevokeAccess`, `RevokeRefundedPaymentAccess`,
 updates the window; who revoked it is its `revoke_access` or `refund`
 destructive action. Staff grants and
 revocations queue the customer's convergence in the same transaction
-(`convergejob.Queue`). A staff revoke of the customer's last live window records
+(`jobargs.QueueCustomerConverge`). A staff revoke of the customer's last live window records
 `premium_ended` in that transaction. The convergence NOTIFY pass sends notices
 for grant and purchase ends and payment-reversal revokes; it files
 `notify.access_ended.missing` only when a subscription or grace end's notice is

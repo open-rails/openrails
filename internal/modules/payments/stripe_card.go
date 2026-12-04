@@ -167,13 +167,12 @@ func compactStrings(values ...string) []string {
 func UpsertStripeCardForCustomer(
 	ctx context.Context,
 	database *db.DB,
-	customers *RailCustomerService,
 	clock clockwork.Clock,
 	customerID string,
 	method *StripePaymentMethodState,
 ) (pm *models.PaymentMethod, created bool, err error) {
 	customerID = strings.TrimSpace(customerID)
-	if method == nil || customerID == "" || strings.TrimSpace(method.ID) == "" || database == nil || customers == nil || method.Card == nil {
+	if method == nil || customerID == "" || strings.TrimSpace(method.ID) == "" || database == nil || method.Card == nil {
 		return nil, false, nil
 	}
 	paymentMethodID, card := strings.TrimSpace(method.ID), method.Card
@@ -181,7 +180,7 @@ func UpsertStripeCardForCustomer(
 	if err != nil {
 		return nil, false, fmt.Errorf("upsert stripe payment method %s: %w", paymentMethodID, err)
 	}
-	userID, err := customers.GetUserIDByCustomerID(ctx, string(models.RailStripe), customerID)
+	userID, err := GetUserIDByRailCustomerID(ctx, database, string(models.RailStripe), customerID)
 	if db.IsNotFound(err) {
 		// No user mapping yet (e.g. customer created out-of-band); nothing to link.
 		return nil, false, nil

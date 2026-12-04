@@ -17,13 +17,13 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/psphold"
-	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
@@ -374,7 +374,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 }
 
 // heldKinds are the jobs that park on a held PSP (psphold).
-var heldKinds = []string{pspreads.Kind, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
+var heldKinds = []string{jobargs.KindPSPReads, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
 
 // wakeHeld runs the merchant's work a held PSP held, now that PSPs of it
 // changed, and catches each of them up: the operations waiting on their

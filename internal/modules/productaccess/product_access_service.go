@@ -19,10 +19,10 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -133,7 +133,7 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	if window == nil || window.SourceID != g.IdempotencyKey || window.CustomerID != g.CustomerID || window.ProductID != g.ProductID {
 		return nil, false, ErrIdempotencyKeyReused
 	}
-	return window, true, convergejob.Queue(ctx, s.db, mid, g.CustomerID)
+	return window, true, jobargs.QueueCustomerConverge(ctx, s.db, mid, g.CustomerID)
 }
 
 // sameGrantTerms reports whether g asks for the grant recorded under its key.
@@ -211,7 +211,7 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now()); err != nil {
 			return true, err
 		}
-		return true, convergejob.Queue(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
+		return true, jobargs.QueueCustomerConverge(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
 	})
 	return true, err
 }
@@ -275,7 +275,7 @@ func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.Entitl
 			subscriptionID = billing.SubscriptionID(id)
 		}
 	}
-	return subscriptions.NewNotificationService(txDB).RecordAccessEnded(ctx, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual")
+	return subscriptions.RecordAccessEnded(ctx, txDB, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual")
 }
 
 // HasPermanentAccess reports whether the customer holds the product

@@ -325,8 +325,8 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.now(), []*billing.EntitlementChange{&change}); err != nil {
 			return nil, err
 		}
-		if s.catalogKeyChanges != nil {
-			*s.catalogKeyChanges = append(*s.catalogKeyChanges, change)
+		if s.catalog.keyChanges != nil {
+			*s.catalog.keyChanges = append(*s.catalog.keyChanges, change)
 		}
 	}
 
@@ -424,7 +424,7 @@ func (s *Service) createPriceCommand(ctx context.Context, req billing.CreatePric
 			return nil, err
 		}
 		return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.Price, error) {
-			scoped.catalogPreparedLinks = links
+			scoped.catalog.preparedLinks = links
 			return scoped.createPrice(ctx, req)
 		})
 	}
@@ -556,9 +556,9 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	rails := map[string]map[string]string{}
 	if req.Metered != nil {
 		rails = nil
-	} else if prepared, ok := s.catalogPreparedLinks[[2]string{product.Key, key}]; ok {
+	} else if prepared, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]; ok {
 		rails = cloneRails(prepared)
-	} else if s.catalogWriteLocked {
+	} else if s.catalog.writeLocked {
 		// A provider call never runs under the catalog lock.
 		return nil, fmt.Errorf("price %q has no provider links prepared before the catalog transaction", key)
 	} else if rails, err = s.createPriceLinks(ctx, req, priceID, existing); err != nil {
@@ -749,7 +749,7 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 		}
 		if req.Archived != nil && *req.Archived != current.Archived {
 			lifecycle := *scoped
-			lifecycle.localCatalogOnly = true
+			lifecycle.catalog.localOnly = true
 			if *req.Archived {
 				_, err = lifecycle.deactivatePrice(ctx, id)
 			} else {

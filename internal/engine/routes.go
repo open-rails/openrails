@@ -13,7 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
-	"github.com/open-rails/openrails/internal/http/routebundle"
+	"github.com/open-rails/openrails/internal/http/router"
 )
 
 // Routes materializes the HTTP surface sel selects for the host's root
@@ -21,7 +21,7 @@ import (
 // nothing is ever mounted open. It is the public, customer and webhook routes
 // and the route groups sel.RouteGroups turns on, under sel.Prefix. A
 // standalone server's engine refuses: its surface is the server's.
-func (e *Engine) Routes(sel config.Routes) (routes []routebundle.Route, err error) {
+func (e *Engine) Routes(sel config.Routes) (routes []router.Route, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -34,17 +34,17 @@ func (e *Engine) Routes(sel config.Routes) (routes []routebundle.Route, err erro
 	// limits are shared rather than reset per mount.
 	key := fmt.Sprintf("%#v", sel)
 	if routes, ok := e.routes[key]; ok {
-		return append([]routebundle.Route(nil), routes...), nil
+		return append([]router.Route(nil), routes...), nil
 	}
 	routes, err = e.buildRoutes(sel)
 	if err != nil {
 		return nil, err
 	}
 	if e.routes == nil {
-		e.routes = map[string][]routebundle.Route{}
+		e.routes = map[string][]router.Route{}
 	}
 	e.routes[key] = routes
-	return append([]routebundle.Route(nil), routes...), nil
+	return append([]router.Route(nil), routes...), nil
 }
 
 // PublicConfig is the document GET /v1/config serves on the mount sel
@@ -89,7 +89,7 @@ func (e *Engine) CustomerConfig(sel config.Routes, r *http.Request) (int, []byte
 	return 0, nil, fmt.Errorf("openrails: the mount serves no GET %s", path)
 }
 
-func (e *Engine) buildRoutes(sel config.Routes) (routes []routebundle.Route, err error) {
+func (e *Engine) buildRoutes(sel config.Routes) (routes []router.Route, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			mount, ok := v.(httproutes.MountError)
@@ -116,11 +116,11 @@ func (e *Engine) buildRoutes(sel config.Routes) (routes []routebundle.Route, err
 		return nil, err
 	}
 	logMount(e.Log, sel, len(table.Entries))
-	routes = routebundle.FromTable(table)
+	routes = router.FromTable(table)
 	return e.guardRouteLifetimes(routes), nil
 }
 
-func (e *Engine) guardRouteLifetimes(routes []routebundle.Route) []routebundle.Route {
+func (e *Engine) guardRouteLifetimes(routes []router.Route) []router.Route {
 	for i := range routes {
 		handler := routes[i].Handler
 		routes[i].Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

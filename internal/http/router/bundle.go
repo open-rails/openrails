@@ -1,13 +1,10 @@
-// Package routebundle binds framework-neutral native route registrations.
-package routebundle
+package router
 
 import (
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
-
-	"github.com/open-rails/openrails/internal/http/router"
 )
 
 type Route struct {
@@ -20,7 +17,7 @@ type Route struct {
 // matches in registration order must see a literal segment before a
 // wildcard at the same position, so the routes are ordered that way whatever
 // order they were declared in.
-func FromTable(table *router.Table) []Route {
+func FromTable(table *Table) []Route {
 	routes := make([]Route, 0, len(table.Entries))
 	for _, entry := range table.Entries {
 		routes = append(routes, Route{Method: entry.Method, Path: entry.Path, Handler: BindPathValues(entry.Path, entry.Handler)})

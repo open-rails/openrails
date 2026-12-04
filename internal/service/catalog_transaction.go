@@ -30,7 +30,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 	if s == nil || s.rt == nil {
 		return out, fmt.Errorf("catalog service not initialized")
 	}
-	if s.catalogWriteLocked {
+	if s.catalog.writeLocked {
 		return fn(ctx, s)
 	}
 	ctx, release, err := s.pin(ctx)
@@ -68,10 +68,10 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 			return err
 		}
 		scoped := *s
-		scoped.catalogTx = s.catalogDatabase().NewWithPgxTx(tx)
-		scoped.catalogWriteLocked = true
-		scoped.catalogCommittedWork = &committedWork
-		scoped.catalogSource = billing.CatalogSource(lock.CatalogSource)
+		scoped.catalog.tx = s.catalogDatabase().NewWithPgxTx(tx)
+		scoped.catalog.writeLocked = true
+		scoped.catalog.committedWork = &committedWork
+		scoped.catalog.source = billing.CatalogSource(lock.CatalogSource)
 		if writes {
 			if err := scoped.refuseOtherWriter(); err != nil {
 				return err
@@ -85,10 +85,10 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		if err != nil {
 			return err
 		}
-		if scoped.catalogBefore, err = readCatalogState(ctx, q, mid.UUID()); err != nil {
+		if scoped.catalog.before, err = readCatalogState(ctx, q, mid.UUID()); err != nil {
 			return err
 		}
-		if admission != nil && !sameCatalogTargets(admission, scoped.catalogBefore) {
+		if admission != nil && !sameCatalogTargets(admission, scoped.catalog.before) {
 			return errCatalogSnapshotMoved
 		}
 		var callErr error
@@ -99,7 +99,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		if err != nil {
 			return err
 		}
-		affected := substantiveCatalogTargets(scoped.catalogBefore, after)
+		affected := substantiveCatalogTargets(scoped.catalog.before, after)
 		if admission != nil && admission.finished && len(affected) > 0 {
 			return destructive.ErrActionFinal
 		}
@@ -113,8 +113,8 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 			}
 		}
 		var revisions map[catalogObject]int64
-		if !scoped.catalogApplying {
-			if revisions, err = stepUnmovedRevisions(ctx, q, mid.UUID(), scoped.catalogBefore, after, diffCatalogState(scoped.catalogBefore, after)); err != nil {
+		if !scoped.catalog.applying {
+			if revisions, err = stepUnmovedRevisions(ctx, q, mid.UUID(), scoped.catalog.before, after, diffCatalogState(scoped.catalog.before, after)); err != nil {
 				return err
 			}
 		}

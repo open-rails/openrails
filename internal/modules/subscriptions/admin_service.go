@@ -44,7 +44,6 @@ type AdminSubscriptionService struct {
 	ProductService        *catalog.ProductService
 	PriceService          *catalog.PriceService
 	EntitlementService    *entitlements.EntitlementService
-	NotificationService   *NotificationService
 	PaymentService        *payments.PaymentService
 	StripeService         *StripeService
 	clock                 clockwork.Clock
@@ -338,7 +337,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if current.Lifecycle() != subscription.Lifecycle() {
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
 			}
-			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, nil, s.Clock())
+			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, s.Clock())
 			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: cancelType, Reason: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
 			if err != nil {
 				return false, err
@@ -417,7 +416,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 					return fmt.Errorf("end renewal grace: %w", err)
 				}
 			}
-			if err := NewNotificationService(txdb).CreateIfAbsent(ctx, &models.NotificationEvent{
+			if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
 				ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:admin:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationPremiumEnded, CreatedAt: now,
 				Data: billing.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 			}); err != nil {
@@ -461,20 +460,18 @@ func NewAdminSubscriptionService(
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	entitlementService *entitlements.EntitlementService,
-	notificationService *NotificationService,
 	paymentService *payments.PaymentService,
 	postures controls.View,
 	clocks ...clockwork.Clock,
 ) *AdminSubscriptionService {
 	return &AdminSubscriptionService{
-		SubscriptionRepo:    subscriptionRepo,
-		ProductService:      productService,
-		PriceService:        priceService,
-		EntitlementService:  entitlementService,
-		NotificationService: notificationService,
-		PaymentService:      paymentService,
-		postures:            postures,
-		clock:               timeutil.FirstClock(clocks...),
+		SubscriptionRepo:   subscriptionRepo,
+		ProductService:     productService,
+		PriceService:       priceService,
+		EntitlementService: entitlementService,
+		PaymentService:     paymentService,
+		postures:           postures,
+		clock:              timeutil.FirstClock(clocks...),
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
@@ -16,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -415,7 +416,7 @@ func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingInci
 		if err != nil {
 			return err
 		}
-		if err := disputejob.Wake(ctx, q); err != nil {
+		if err := jobargs.WakeDisputeResponses(ctx, q); err != nil {
 			return err
 		}
 		if f.Type == incidents.HoldErasures {

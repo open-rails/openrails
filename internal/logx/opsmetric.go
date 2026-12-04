@@ -1,13 +1,13 @@
-// Package opsmetric emits operational measurements as structured log lines
-// carrying a stable `metric` name for log-based alerting. The names are a
-// contract with alert rules, so they live here, not at call sites.
-package opsmetric
+package logx
 
 import (
 	"context"
 	"log/slog"
 )
 
+// Operational measurements are log lines carrying a stable `metric` name for
+// log-based alerting. The names are a contract with alert rules, so they live
+// here, not at call sites.
 const (
 	// MetricRosterRatio is emitted on every absence-capable reconcile pass, not
 	// only when the breaker trips, so the ratio can be trended.
@@ -26,14 +26,15 @@ const (
 	MetricAttributionDropped = "checkout.attribution_dropped"
 )
 
-// Emit writes one metric line. Info level: these are measurements, not
+// EmitMetric writes one metric line. Info level: these are measurements, not
 // incidents — the tripped/capped cases keep their own Error/Warn lines.
-func Emit(ctx context.Context, logger *slog.Logger, name string, fields []any) {
-	EmitAt(ctx, logger, slog.LevelInfo, name, fields)
+func EmitMetric(ctx context.Context, logger *slog.Logger, name string, fields []any) {
+	EmitMetricAt(ctx, logger, slog.LevelInfo, name, fields)
 }
 
-// EmitAt is Emit at level, for a measurement whose quiet cases are routine.
-func EmitAt(ctx context.Context, logger *slog.Logger, level slog.Level, name string, fields []any) {
+// EmitMetricAt is EmitMetric at level, for a measurement whose quiet cases
+// are routine.
+func EmitMetricAt(ctx context.Context, logger *slog.Logger, level slog.Level, name string, fields []any) {
 	entry := logger
 	if len(fields) > 0 {
 		entry = entry.With(fields...)

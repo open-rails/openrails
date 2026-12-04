@@ -14,12 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/logx"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/shared/opsmetric"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -290,13 +291,13 @@ func TestBackgroundJobs(t *testing.T) {
 		for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
 			var record entry
 			require.NoError(t, json.Unmarshal([]byte(line), &record))
-			if record.Metric == opsmetric.MetricRetentionSweep {
+			if record.Metric == logx.MetricRetentionSweep {
 				sweeps = append(sweeps, record)
 			}
 		}
 		require.Equal(t, []entry{
-			{Metric: opsmetric.MetricRetentionSweep, Level: "DEBUG"},
-			{Metric: opsmetric.MetricRetentionSweep, Level: "INFO", Incidents: 1},
+			{Metric: logx.MetricRetentionSweep, Level: "DEBUG"},
+			{Metric: logx.MetricRetentionSweep, Level: "INFO", Incidents: 1},
 		}, sweeps, "a pass that deleted nothing is routine; one that deleted reports its totals")
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {

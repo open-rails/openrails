@@ -817,7 +817,7 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 	if method == nil || method.Card == nil {
 		return nil, fmt.Errorf("%w: Stripe has no card %s", ErrPaymentMethodStale, token)
 	}
-	customerRef, err := resolveStripeCustomerWith(ctx, purchase.RailCustomerService, service, in.User)
+	customerRef, err := resolveStripeCustomerWith(ctx, s.db, service, in.User)
 	if err != nil {
 		return nil, err
 	}

@@ -3,11 +3,16 @@ package logx
 import (
 	"regexp"
 	"strings"
-
-	"github.com/open-rails/openrails/internal/shared/redact"
 )
 
+// RedactedPlaceholder replaces a redacted credential value.
+const RedactedPlaceholder = "REDACTED"
+
 var (
+	// secretQueryValueRe matches `?name=value` / `&name=value` pairs whose name
+	// is credential-bearing, in arbitrary text (error strings, log messages)
+	// where the URL is not separable and cannot be parsed.
+	secretQueryValueRe = regexp.MustCompile(`(?i)([?&][a-z0-9_.\-\[\]]*(?:api[-_]?key|access[-_]?token|auth|password|passwd|secret|token|signature)[a-z0-9_.\-\[\]]*=)[^&\s"'` + "`" + `]*`)
 	// A card number: 13 to 19 digits, optionally grouped by spaces or dashes.
 	panPattern = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
 	// A credential named by its key, in a query string, header, JSON or
@@ -17,8 +22,15 @@ var (
 	shapedSecret = regexp.MustCompile(`\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z_]+|whsec_[0-9A-Za-z_]+|hvs\.[0-9A-Za-z_-]+)|(?i:\b(?:bearer|basic)\s+[0-9A-Za-z._~+/=-]+)|://[^/\s:@]+:[^/\s@]+@`)
 )
 
+// RedactSecrets scrubs credential-bearing query parameters out of arbitrary
+// text. Use it on anything derived from an upstream error before logging it or
+// returning it to a caller.
+func RedactSecrets(s string) string {
+	return secretQueryValueRe.ReplaceAllString(s, "${1}"+RedactedPlaceholder)
+}
+
 // Redact is s without card numbers or credentials, credential-bearing query
-// parameters (redact.Secrets) included.
+// parameters (RedactSecrets) included.
 func Redact(s string) string {
 	s = panPattern.ReplaceAllStringFunc(s, func(m string) string {
 		if luhn(m) {
@@ -32,7 +44,7 @@ func Redact(s string) string {
 		}
 		return "[redacted]"
 	})
-	return namedSecret.ReplaceAllString(redact.Secrets(s), "${1}[redacted]")
+	return namedSecret.ReplaceAllString(RedactSecrets(s), "${1}[redacted]")
 }
 
 func luhn(s string) bool {

@@ -472,7 +472,6 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		return nil, fmt.Errorf("notify: scan recently closed access windows: %w", err)
 	}
 	var out []ConvergeFinding
-	repo := subscriptions.NewNotificationService(p.e.DB)
 	for i := range closed {
 		c := closed[i]
 		closedAt := c.ClosedAt.UTC()
@@ -499,7 +498,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		grantOrPurchase := c.SourceType == string(models.AccessSourceGrant) || c.SourceType == string(models.AccessSourcePurchase)
 		paymentRevoke := c.RevokeReason != nil && (*c.RevokeReason == string(models.AccessRevokeRefund) || *c.RevokeReason == string(models.AccessRevokeChargeback) || *c.RevokeReason == string(models.AccessRevokeFraud))
 		if grantOrPurchase || paymentRevoke {
-			if err := repo.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), cust, product, subscriptionID, closedAt, now, "converge_notify"); err != nil {
+			if err := subscriptions.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify"); err != nil {
 				return nil, fmt.Errorf("notify: record access ended: %w", err)
 			}
 			continue
@@ -517,7 +516,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			},
 			Repair: func(ctx context.Context) error {
 				ctx = merchant.WithID(ctx, scope.Merchant)
-				return repo.RecordAccessEnded(ctx, cust, product, subscriptionID, closedAt, now, "converge_notify")
+				return subscriptions.RecordAccessEnded(ctx, p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify")
 			},
 		})
 	}

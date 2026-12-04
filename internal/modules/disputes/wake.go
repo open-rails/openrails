@@ -8,11 +8,11 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
-const wakeChannel = disputejob.WakeChannel
+const wakeChannel = jobargs.DisputeWakeChannel
 
 // Wake queues pending protection jobs across merchants.
 // Waiting cases are few and indexed: no case that finished is read.
@@ -24,7 +24,7 @@ func (s *Service) Wake(ctx context.Context) error {
 		}
 		txDB := s.DB.NewWithPgxTx(tx)
 		for _, row := range rows {
-			if err := disputejob.QueueProtection(ctx, txDB, row.MerchantID, row.ID); err != nil {
+			if err := jobargs.QueueDisputeProtection(ctx, txDB, row.MerchantID, row.ID); err != nil {
 				return err
 			}
 		}

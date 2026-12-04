@@ -14,7 +14,7 @@ import (
 	"github.com/gagliardetto/solana-go/rpc"
 	"github.com/gagliardetto/solana-go/rpc/jsonrpc"
 
-	"github.com/open-rails/openrails/internal/shared/redact"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 // RPCEndpoint is one RPC endpoint of a chain.
@@ -227,7 +227,7 @@ func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(
 
 		// Belt-and-braces over the credential-free endpoint URL: upstream error
 		// text is third-party-formatted and must never be logged verbatim.
-		c.Log.DebugContext(ctx, "RPC operation failed, trying next endpoint", "endpoint", endpoint.Name, "operation", operation, "error", redact.Secrets(rpcErrorText(err)))
+		c.Log.DebugContext(ctx, "RPC operation failed, trying next endpoint", "endpoint", endpoint.Name, "operation", operation, "error", logx.RedactSecrets(rpcErrorText(err)))
 	}
 
 	return &allEndpointsFailedError{operation: operation, err: lastErr}
@@ -247,7 +247,7 @@ type allEndpointsFailedError struct {
 }
 
 func (e *allEndpointsFailedError) Error() string {
-	return fmt.Sprintf("all RPC endpoints failed for %s: %s", e.operation, redact.Secrets(rpcErrorText(e.err)))
+	return fmt.Sprintf("all RPC endpoints failed for %s: %s", e.operation, logx.RedactSecrets(rpcErrorText(e.err)))
 }
 
 // rpcErrorText is err as one line: a JSON-RPC error by its code and message,

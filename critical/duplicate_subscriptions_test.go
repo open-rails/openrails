@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
@@ -13,7 +15,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -152,7 +153,7 @@ func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentState) ([]bill
 // converge runs the member's converge now.
 func (w *dupWorld) converge(t *testing.T) {
 	t.Helper()
-	_, err := w.fleet.Insert(t.Context(), convergejob.Args{MerchantID: w.a.alpha.MerchantID().UUID(), CustomerID: w.kept.customer.UUID()}, nil)
+	_, err := w.fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: w.a.alpha.MerchantID().UUID(), CustomerID: w.kept.customer.UUID()}, nil)
 	require.NoError(t, err)
 	settle(t, w.fleet, "openrails.customer_converge")
 }

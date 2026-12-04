@@ -49,14 +49,13 @@ import (
 // SubscriptionLifecycleService handles the complete lifecycle of subscriptions
 // including membership creation, renewal, cancellation, and expiration
 type SubscriptionLifecycleService struct {
-	DB                  *db.DB
-	Config              *billing.Config
-	clock               clockwork.Clock
-	ProductService      *catalog.ProductService
-	PriceService        *catalog.PriceService
-	EntitlementService  *entitlements.EntitlementService
-	NotificationService *NotificationService
-	PaymentService      *payments.PaymentService // For creating Payment records on renewal
+	DB                 *db.DB
+	Config             *billing.Config
+	clock              clockwork.Clock
+	ProductService     *catalog.ProductService
+	PriceService       *catalog.PriceService
+	EntitlementService *entitlements.EntitlementService
+	PaymentService     *payments.PaymentService // For creating Payment records on renewal
 
 	// providerCancel queues the durable provider cancel of a membership the
 	// lifecycle ends (QueueProviderCancel). Injected in the composition root;
@@ -95,17 +94,16 @@ func (s *SubscriptionLifecycleService) assertActiveTransitionAllowed(ctx context
 }
 
 // NewSubscriptionLifecycleService creates a new instance of SubscriptionLifecycleService
-func NewSubscriptionLifecycleService(db *db.DB, productService *catalog.ProductService, priceService *catalog.PriceService, entitlementService *entitlements.EntitlementService, notificationService *NotificationService, paymentService *payments.PaymentService, clocks ...clockwork.Clock) *SubscriptionLifecycleService {
+func NewSubscriptionLifecycleService(db *db.DB, productService *catalog.ProductService, priceService *catalog.PriceService, entitlementService *entitlements.EntitlementService, paymentService *payments.PaymentService, clocks ...clockwork.Clock) *SubscriptionLifecycleService {
 	return &SubscriptionLifecycleService{
-		DB:                  db,
-		Config:              nil,                            // Set via SetConfig if feature flags are needed
-		clock:               timeutil.FirstClock(clocks...), // Default to real clock, can be overridden for tests
-		ProductService:      productService,
-		PriceService:        priceService,
-		EntitlementService:  entitlementService,
-		NotificationService: notificationService,
-		PaymentService:      paymentService,
-		Log:                 db.Log,
+		DB:                 db,
+		Config:             nil,                            // Set via SetConfig if feature flags are needed
+		clock:              timeutil.FirstClock(clocks...), // Default to real clock, can be overridden for tests
+		ProductService:     productService,
+		PriceService:       priceService,
+		EntitlementService: entitlementService,
+		PaymentService:     paymentService,
+		Log:                db.Log,
 	}
 }
 
@@ -314,7 +312,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 
 	priceService := catalog.NewPriceService(dbb)
 	entitlementService := entitlements.NewEntitlementService(dbb, s.Clock())
-	notificationRepo := NewNotificationService(dbb)
 	subRepo := NewSubscriptionRepo(dbb, s.Clock())
 
 	var price *models.Price
@@ -632,7 +629,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			EventType:  models.NotificationPremiumStarted,
 			Data:       data,
 		}
-		if err := notificationRepo.CreateIfAbsent(ctx, notification); err != nil {
+		if err := CreateNotificationIfAbsent(ctx, dbb, notification); err != nil {
 			return nil, nil, fmt.Errorf("record membership started notification: %w", err)
 		}
 		notifications = append(notifications, notification)
@@ -1383,7 +1380,6 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		return nil, errors.New("transaction DB is required")
 	}
 
-	notificationRepo := NewNotificationService(txDB)
 	subRepo := NewSubscriptionRepo(txDB, s.Clock())
 
 	var observed *models.Subscription
@@ -1537,7 +1533,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		Data:       billing.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		CreatedAt:  now,
 	}
-	if err := notificationRepo.CreateIfAbsent(ctx, notification); err != nil {
+	if err := CreateNotificationIfAbsent(ctx, txDB, notification); err != nil {
 		return nil, fmt.Errorf("record membership ended notification: %w", err)
 	}
 	result.Notifications = append(result.Notifications, notification)
@@ -1805,7 +1801,6 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
-		notificationRepo := NewNotificationService(db)
 		subRepo := NewSubscriptionRepo(db, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
@@ -1863,7 +1858,7 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 			Data:       billing.NotificationData{Reason: string(PremiumEndReasonExpired), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 			CreatedAt:  now,
 		}
-		if err := notificationRepo.CreateIfAbsent(ctx, notification); err != nil {
+		if err := CreateNotificationIfAbsent(ctx, db, notification); err != nil {
 			return fmt.Errorf("record membership expired notification: %w", err)
 		}
 		notifications = append(notifications, notification)
@@ -1911,7 +1906,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(db)
-		notificationRepo := NewNotificationService(db)
 		subRepo := NewSubscriptionRepo(db, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
@@ -2238,7 +2232,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			CreatedAt:  now,
 			Ongoing:    inDunningStatus(subscription.Status),
 		}
-		if err := notificationRepo.CreateIfAbsent(ctx, notification); err != nil {
+		if err := CreateNotificationIfAbsent(ctx, db, notification); err != nil {
 			return fmt.Errorf("create payment failed notification: %w", err)
 		}
 		notifications = append(notifications, notification)

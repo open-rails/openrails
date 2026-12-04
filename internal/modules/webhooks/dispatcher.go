@@ -56,13 +56,11 @@ type WebhookDispatcher struct {
 	Clock                        clockwork.Clock
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	NotificationService          *subscriptions.NotificationService
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	PaymentService               *payments.PaymentService
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	ProfileRepo                  *identity.Customers
 	DeduplicationService         *DeduplicationService
-	RailCustomerService          *payments.RailCustomerService
 	// RailConfigs resolves per-merchant armed rail credentials at dispatch
 	// time: the only rail-credential source in this package. The merchant
 	// comes from ctx; an unarmed rail fails closed.
@@ -141,7 +139,6 @@ func (d *WebhookDispatcher) ccbillService(ctx context.Context, accountID string,
 		CCBillClient:                 ccbill.NewRESTClient(ccbillConfig),
 		ProductService:               d.ProductService,
 		PriceService:                 d.PriceService,
-		NotificationService:          d.NotificationService,
 		SubscriptionRepo:             d.SubscriptionRepo,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 		ProfileRepo:                  d.ProfileRepo,
@@ -245,7 +242,6 @@ func (d *WebhookDispatcher) stripeService(paymentState *payments.HTTPStripePayme
 		PaymentService:       d.PaymentService,
 		MoneyService:         d.MoneyService,
 		DeduplicationService: d.DeduplicationService,
-		RailCustomerService:  d.RailCustomerService,
 		CollectionService:    d.CollectionService,
 		Clock:                d.Clock,
 		ConvergeEnqueuer:     d.ConvergeEnqueuer,

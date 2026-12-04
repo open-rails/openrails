@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
-	"github.com/open-rails/openrails/internal/http/routesurface"
+	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
@@ -63,15 +63,15 @@ func wrapCustomerRoutes(logger *slog.Logger, rt *app.Runtime, mux *router.Table,
 // armed PSPs of the merchants Config declares, taken together; a runtime that
 // declares none (a standalone server's) serves every provider route. Explicit
 // selections override rail discovery.
-func ProviderRoutesForRuntime(rt *app.Runtime, override *routesurface.ProviderRoutes) routesurface.ProviderRoutes {
+func ProviderRoutesForRuntime(rt *app.Runtime, override *httproutes.ProviderRoutes) httproutes.ProviderRoutes {
 	if override != nil {
 		return *override
 	}
 	declared := rt.DeclaredMerchants()
 	if len(declared) == 0 || rt.Merchants == nil {
-		return routesurface.AllProviderRoutes()
+		return httproutes.AllProviderRoutes()
 	}
-	var r routesurface.ProviderRoutes
+	var r httproutes.ProviderRoutes
 	for _, mid := range declared {
 		armed := armedProviderRoutes(context.Background(), rt, mid)
 		r.StripePortal = r.StripePortal || armed.StripePortal
@@ -86,14 +86,14 @@ func ProviderRoutesForRuntime(rt *app.Runtime, override *routesurface.ProviderRo
 // railConfigured / effectiveSolanaRailConfig use. This runs ONCE at
 // handler-assembly time (not per request), so one query per rail is not a hot
 // path concern.
-func armedProviderRoutes(ctx context.Context, rt *app.Runtime, mid billing.MerchantID) routesurface.ProviderRoutes {
+func armedProviderRoutes(ctx context.Context, rt *app.Runtime, mid billing.MerchantID) httproutes.ProviderRoutes {
 	armed := func(rail string) bool {
 		_, ok, err := rt.Merchants.ActivePSPScope(ctx, mid, rail)
 		return err == nil && ok
 	}
 	stripe := armed(string(models.RailStripe))
 	solana := armed(string(models.RailSolana))
-	return routesurface.ProviderRoutes{
+	return httproutes.ProviderRoutes{
 		StripePortal: stripe,
 		Solana:       solana,
 		Webhooks:     stripe || armed(string(models.RailNMI)) || armed(string(models.RailCCBill)),
@@ -104,10 +104,10 @@ func armedProviderRoutes(ctx context.Context, rt *app.Runtime, mid billing.Merch
 // custody its credentials are in. Each request checks its selected account
 // and current credential readiness; mounting a route never arms an account or
 // grants secret access.
-func ConfiguredProviderRoutes(ctx context.Context, rt *app.Runtime) (routesurface.ProviderRoutes, error) {
+func ConfiguredProviderRoutes(ctx context.Context, rt *app.Runtime) (httproutes.ProviderRoutes, error) {
 	if rt == nil || rt.Config == nil {
-		return routesurface.ProviderRoutes{}, fmt.Errorf("openrails HTTP: runtime configuration is missing")
+		return httproutes.ProviderRoutes{}, fmt.Errorf("openrails HTTP: runtime configuration is missing")
 	}
-	selected := routesurface.AllProviderRoutes()
+	selected := httproutes.AllProviderRoutes()
 	return ProviderRoutesForRuntime(rt, &selected), nil
 }

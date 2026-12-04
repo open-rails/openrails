@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
-	"github.com/open-rails/openrails/internal/modules/solana/settlement"
 )
 
 // SettleSolanaTransfer is the only path that settles a transfer on a Solana
@@ -162,7 +161,7 @@ func (s *CollectionService) creditSolanaTransfer(ctx context.Context, d *db.DB, 
 		inner := s.db.NewWithPgxTx(sp)
 		// One landed transfer settles at most one purchase, across merchants
 		// and PSPs, and a purchase at most one transfer.
-		if err := settlement.ClaimInvoice(ctx, inner, session.ID, t.Signature); errors.Is(err, settlement.ErrClaimed) {
+		if err := claimSolanaInvoice(ctx, inner, session.ID, t.Signature); errors.Is(err, errSolanaSettlementClaimed) {
 			return solanamodule.ErrSignatureClaimed
 		} else if err != nil {
 			return err

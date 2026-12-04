@@ -485,7 +485,7 @@ func (w StoredCardRefreshDueWorker) Pass(ctx context.Context) error {
 // renewal, the provider's own) have had their turn by then. Work is the
 // week's renewals on expiring cards.
 func (w StoredCardRefreshDueWorker) expiringCards(ctx context.Context, now time.Time) error {
-	lc := subscriptions.NewSubscriptionLifecycleService(w.DB, nil, nil, nil, nil, nil, nil, w.Clock)
+	lc := subscriptions.NewSubscriptionLifecycleService(w.DB, nil, nil, nil, nil, w.Clock)
 	horizon := now.Add(subscriptions.CardExpiringNotice)
 	var errs error
 	after := uuid.Nil

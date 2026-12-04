@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/pgidentity"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
@@ -192,7 +191,7 @@ func (d *DB) ValidateRiverJobBinding(ctx context.Context, pool *pgxpool.Pool, sc
 	if marked, _ := ctx.Value(transactionContextKey{}).(bool); marked || d.pgtx != nil {
 		return fmt.Errorf("River binding must precede caller transactions: %w", ErrCallerTransaction)
 	}
-	if err := pgidentity.RequireSameDatabase(ctx, d.pool, pool); err != nil {
+	if err := RequireSameDatabase(ctx, d.pool, pool); err != nil {
 		return fmt.Errorf("River queue database: %w", err)
 	}
 	if schema == "" {

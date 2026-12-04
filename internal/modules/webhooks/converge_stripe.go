@@ -52,7 +52,6 @@ type StripeConvergeService struct {
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
-	RailCustomerService          *payments.RailCustomerService
 	CollectionService            *payment.CollectionService
 	Log                          *slog.Logger
 }
@@ -178,8 +177,8 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	}
 
 	userID := normalize.FirstNonEmpty(rec.Metadata["user_id"], rec.Metadata["userId"], rec.Metadata["uid"])
-	if userID == "" && s.RailCustomerService != nil && rec.CustomerID != "" {
-		uid, err := s.RailCustomerService.GetUserIDByCustomerID(ctx, string(models.RailStripe), rec.CustomerID)
+	if userID == "" && s.DB != nil && rec.CustomerID != "" {
+		uid, err := payments.GetUserIDByRailCustomerID(ctx, s.DB, string(models.RailStripe), rec.CustomerID)
 		switch {
 		case err == nil:
 			userID = strings.TrimSpace(uid)
@@ -195,8 +194,8 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	case userID == "":
 		return uuid.Nil, u.keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, rec.CustomerID))
 	}
-	if s.RailCustomerService != nil && rec.CustomerID != "" {
-		_ = s.RailCustomerService.Upsert(ctx, userID, string(models.RailStripe), rec.CustomerID)
+	if s.DB != nil && rec.CustomerID != "" {
+		_ = payments.UpsertRailCustomer(ctx, s.DB, userID, string(models.RailStripe), rec.CustomerID)
 	}
 
 	invoice, err := reader.ReadBill(ctx, rec.LatestInvoiceID)

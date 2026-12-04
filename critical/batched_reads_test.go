@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
@@ -21,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -648,7 +649,7 @@ func TestReadShutdown(t *testing.T) {
 		require.NoError(t, err)
 		held := 0
 		for _, job := range running.Jobs {
-			var args pspreads.Args
+			var args jobargs.PSPReadsArgs
 			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
 			if !args.Again {
 				held++
@@ -674,7 +675,7 @@ func TestOneReadsRun(t *testing.T) {
 		catchUpsSettled(t, fleet)
 		// A run queued again, with no other waiting, sleeps as the PSP's job
 		// until a later row is due.
-		asleep, err := fleet.Insert(t.Context(), pspreads.Args{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
+		asleep, err := fleet.Insert(t.Context(), jobargs.PSPReadsArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
 			&river.InsertOpts{ScheduledAt: riverNow(fleet).Add(time.Hour)})
 		require.NoError(t, err)
 

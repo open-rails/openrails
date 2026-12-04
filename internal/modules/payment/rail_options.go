@@ -126,7 +126,7 @@ func (s *CollectionService) railSkipReason(price *models.Price, target railTarge
 			}
 			return ""
 		}
-		if s.solanaPayService == nil && s.solanaTransactionService == nil {
+		if s.solanaTransactionService == nil {
 			return models.PSPRoutingSkipServiceUnavailable
 		}
 		return ""

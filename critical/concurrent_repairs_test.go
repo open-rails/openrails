@@ -21,10 +21,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	balancebook "github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
-	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -112,11 +112,11 @@ func TestConcurrentRepairs(t *testing.T) {
 
 		// A run whose check of the PSP's other runs fails (no queue client
 		// to ask) cannot tell another run is reading: it waits.
-		args := pspreads.Args{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}
+		args := jobargs.PSPReadsArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}
 		raw, err := json.Marshal(args)
 		require.NoError(t, err)
 		attempted := a.clock.Now()
-		job := &river.Job[pspreads.Args]{JobRow: &rivertype.JobRow{ID: 1 << 40, Kind: pspreads.Kind, EncodedArgs: raw, AttemptedAt: &attempted}, Args: args}
+		job := &river.Job[jobargs.PSPReadsArgs]{JobRow: &rivertype.JobRow{ID: 1 << 40, Kind: jobargs.KindPSPReads, EncodedArgs: raw, AttemptedAt: &attempted}, Args: args}
 		err = (&riverjobs.PSPReadsWorker{Verifier: worldVerifier(a.world)}).Work(merchant.WithID(t.Context(), a.alpha.MerchantID()), job)
 		var snooze *rivertype.JobSnoozeError
 		require.ErrorAs(t, err, &snooze, "a run that cannot tell waits")

@@ -14,13 +14,10 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
-type StripePortalService struct {
-	StripeClients *stripeapi.Factory
-	Rails         railresolve.Source
-}
-
-func (s *StripePortalService) CreatePortalSession(ctx context.Context, customerID, returnURL string) (string, error) {
-	_, secretKey, err := RequireStripeSecretKey(ctx, s.Rails)
+// CreateStripePortalSession opens a Stripe Billing Portal session for
+// customerID returning to returnURL.
+func CreateStripePortalSession(ctx context.Context, clients *stripeapi.Factory, rails railresolve.Source, customerID, returnURL string) (string, error) {
+	_, secretKey, err := RequireStripeSecretKey(ctx, rails)
 	if err != nil {
 		return "", err
 	}
@@ -41,7 +38,7 @@ func (s *StripePortalService) CreatePortalSession(ctx context.Context, customerI
 	req.Header.Set("Authorization", "Bearer "+secretKey)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := s.StripeClients.Client(0)
+	client := clients.Client(0)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("stripe portal failed: %w", err)

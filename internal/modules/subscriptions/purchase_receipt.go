@@ -3,8 +3,9 @@ package subscriptions
 import (
 	"context"
 	"fmt"
-	catalogwire "github.com/open-rails/openrails/catalog"
 	"time"
+
+	catalogwire "github.com/open-rails/openrails/catalog"
 
 	"github.com/google/uuid"
 
@@ -46,7 +47,7 @@ func QueuePurchaseReceipt(ctx context.Context, d *db.DB, r PurchaseReceipt) erro
 		Data: billing.NotificationData{Amount: &amount, Currency: catalogwire.Currency(r.Currency), ProductName: r.Items, Rail: billing.Rail(r.Rail),
 			PaymentID: billing.PaymentID(r.PaymentID), InvoiceID: billing.InvoiceID(r.InvoiceID), InvoiceNumber: r.InvoiceNumber},
 	}
-	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
+	if err := CreateNotificationIfAbsent(ctx, d, n); err != nil {
 		return fmt.Errorf("queue receipt of payment %s: %w", r.PaymentID, err)
 	}
 	return nil
@@ -78,7 +79,7 @@ func QueuePaymentAuthenticationRequired(ctx context.Context, d *db.DB, r Authent
 		CustomerID: r.CustomerID, EventType: models.NotificationPaymentAuthenticationRequired, CreatedAt: r.At.UTC(),
 		Data: billing.NotificationData{Amount: &amount, Currency: catalogwire.Currency(r.Currency), ProductName: r.Items, InvoiceID: billing.InvoiceID(r.InvoiceID), RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryAuthenticatePayment},
 	}
-	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
+	if err := CreateNotificationIfAbsent(ctx, d, n); err != nil {
 		return fmt.Errorf("queue authentication notice of invoice %s: %w", r.InvoiceID, err)
 	}
 	return nil

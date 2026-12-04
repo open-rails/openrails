@@ -12,16 +12,16 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
 const (
 	// Threshold prefixes the disputes subject of a PSP's ratio at a
 	// program's warning or excessive level in a month.
-	Threshold = disputejob.Threshold
+	Threshold = jobargs.DisputeThreshold
 	// CustomerReview is the disputes subject asking staff to review the
 	// customers a chargeback was filed against, an item each: only the
 	// disputed card is blocked.

@@ -1,4 +1,4 @@
-package sigverify
+package webhooks
 
 import (
 	"crypto/hmac"

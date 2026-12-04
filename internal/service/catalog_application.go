@@ -82,7 +82,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	}
 	id := fmt.Sprintf("sha256:%x", digest)
 	applier := *s
-	applier.catalogApplying = true
+	applier.catalog.applying = true
 	for attempt := 1; ; attempt++ {
 		prepared, err := applier.prepareCatalogApplication(ctx, params)
 		if err != nil {
@@ -141,13 +141,13 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err := q.SetCatalogBatchMerchant(ctx, mid.String()); err != nil {
 			return nil, err
 		}
-		scoped.localCatalogOnly = true
-		scoped.catalogPreparedLinks = prepared.links
-		scoped.catalogPreparedProviders = prepared.providers
+		scoped.catalog.localOnly = true
+		scoped.catalog.preparedLinks = prepared.links
+		scoped.catalog.preparedProviders = prepared.providers
 		receipt := &billing.CatalogApplicationReceipt{ApplicationID: id, BaseRevision: revision,
 			EntitlementChanges: []billing.EntitlementChange{}, Changes: []billing.CatalogChange{}, Failed: prepared.failed, Warnings: prepared.warnings}
-		scoped.catalogApplicationID = receipt.ApplicationID
-		scoped.catalogKeyChanges = &receipt.EntitlementChanges
+		scoped.catalog.applicationID = receipt.ApplicationID
+		scoped.catalog.keyChanges = &receipt.EntitlementChanges
 		if pairs := plan.document.EntitlementReplacements; len(pairs) > 0 {
 			replacements := catalogObject{kind: billing.CatalogObjectEntitlementReplacements, key: "entitlement_replacements"}
 			if _, err := scoped.applyCatalogObject(ctx, receipt, replacements, func(ctx context.Context, s *Service) error {
@@ -186,7 +186,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err != nil {
 			return nil, err
 		}
-		changes, err := catalogApplyChanges(ctx, q, mid.UUID(), scoped.catalogBefore, after)
+		changes, err := catalogApplyChanges(ctx, q, mid.UUID(), scoped.catalog.before, after)
 		if err != nil {
 			return nil, err
 		}
@@ -222,11 +222,11 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 	if err != nil {
 		return false, err
 	}
-	keyChanges := len(*s.catalogKeyChanges)
+	keyChanges := len(*s.catalog.keyChanges)
 	inner := *s
-	err = s.catalogTx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		inner.catalogTx = s.catalogTx.NewWithPgxTx(tx)
-		q := inner.catalogTx.Gen(ctx)
+	err = s.catalog.tx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		inner.catalog.tx = s.catalog.tx.NewWithPgxTx(tx)
+		q := inner.catalog.tx.Gen(ctx)
 		overlaps, err := q.ListRecurringBenefitOverlaps(ctx, mid.UUID())
 		if err != nil {
 			return err
@@ -237,10 +237,10 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 		return refuseNewBenefitOverlap(ctx, q, mid.UUID(), overlaps)
 	})
 	if err == nil {
-		s.catalogRenames = inner.catalogRenames
+		s.catalog.renames = inner.catalog.renames
 		return true, nil
 	}
-	*s.catalogKeyChanges = (*s.catalogKeyChanges)[:keyChanges]
+	*s.catalog.keyChanges = (*s.catalog.keyChanges)[:keyChanges]
 	if !isRefusal(err) {
 		return false, err
 	}
@@ -320,7 +320,7 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 // does not declare, each alone.
 func (s *Service) archiveUndeclared(ctx context.Context, archive []catalogObject, receipt *billing.CatalogApplicationReceipt) error {
 	for _, obj := range archive {
-		st := s.catalogBefore[obj]
+		st := s.catalog.before[obj]
 		if st == nil {
 			continue
 		}
@@ -429,7 +429,7 @@ func (s *Service) applyDeclaredPrice(ctx context.Context, product *billing.Produ
 		_, err := s.commandCreatePrice(ctx, req)
 		return err
 	}
-	preparedLinks, ok := s.catalogPreparedLinks[[2]string{product.Key, key}]
+	preparedLinks, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]
 	if !ok {
 		return fmt.Errorf("price %q has no prepared application state", key)
 	}
@@ -479,7 +479,7 @@ func (s *Service) applyCatalogProviderPrices(ctx context.Context, product *billi
 		return productLookup(err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(declarations)) {
-		prepared, ok := s.catalogPreparedProviders[[2]string{product.Key, key}]
+		prepared, ok := s.catalog.preparedProviders[[2]string{product.Key, key}]
 		if !ok {
 			return fmt.Errorf("provider price %q has no prepared application state", key)
 		}

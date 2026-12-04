@@ -12,23 +12,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
-	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
@@ -170,7 +168,7 @@ func queuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason s
 			continue
 		}
 		psps = append(psps, psp)
-		if err := pspreads.Wake(ctx, d.Gen(ctx), merchantID, psp); err != nil {
+		if err := jobargs.WakePSPReads(ctx, d.Gen(ctx), merchantID, psp); err != nil {
 			return nil, fmt.Errorf("queue the PSP's reads: %w", err)
 		}
 	}
@@ -444,7 +442,7 @@ func (v *Verifier) walkRosterDaily(ctx context.Context, armed MerchantPullClient
 // of each it landed, in d's transaction.
 func queueRosterGaps(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, provider Provider, landed []uuid.UUID, gaps []string, now time.Time) error {
 	for _, ref := range gaps {
-		if err := wakejobs.Enqueue(ctx, wakejobs.Tx{DB: d}, wakejobs.SubscriptionConvergeArgs{MerchantID: merchantID, PSPID: psp, Rail: string(provider), SubscriptionReference: ref}, 0); err != nil {
+		if err := jobargs.EnqueueWake(ctx, jobargs.WakeTx{DB: d}, jobargs.SubscriptionConvergeArgs{MerchantID: merchantID, PSPID: psp, Rail: string(provider), SubscriptionReference: ref}, 0); err != nil {
 			return fmt.Errorf("converge roster gap %s: %w", ref, err)
 		}
 	}
@@ -708,7 +706,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				}
 			}
 			for customer := range customers {
-				if err := convergejob.Queue(ctx, txdb, mid, customer); err != nil {
+				if err := jobargs.QueueCustomerConverge(ctx, txdb, mid, customer); err != nil {
 					return err
 				}
 			}

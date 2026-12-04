@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/modules/invoices/renewals"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/servicelog"
 )
@@ -148,11 +147,11 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		}
 	}
 	if old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
-		if err := renewals.VoidEnded(ctx, q, *s); err != nil {
+		if err := voidEndedRenewals(ctx, q, *s); err != nil {
 			return err
 		}
 	}
-	return renewals.Repoint(ctx, q, *old, *s)
+	return repointRenewals(ctx, q, *old, *s)
 }
 
 // statusTransition records a status or paid-period change, and an insert.

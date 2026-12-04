@@ -784,7 +784,7 @@ func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, 
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryScheduled, billing.NotificationRecoveryUpdatePaymentMethod
 	}
 	notification := &models.NotificationEvent{ID: id, CustomerID: invoice.CustomerID, EventType: eventType, Data: data, CreatedAt: now}
-	return subscriptions.NewNotificationService(database).CreateIfAbsent(ctx, notification)
+	return subscriptions.CreateNotificationIfAbsent(ctx, database, notification)
 }
 
 func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.BillingProviderIntent, reference string) intents.Outcome {

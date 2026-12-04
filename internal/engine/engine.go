@@ -25,7 +25,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/http/routebundle"
+	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
@@ -59,7 +59,7 @@ type Engine struct {
 	mu          sync.Mutex
 	closed      bool
 	stopWorkers func()
-	routes      map[string][]routebundle.Route
+	routes      map[string][]router.Route
 
 	handlerOnce sync.Once
 	handler     http.Handler

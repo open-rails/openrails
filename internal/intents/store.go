@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/jobargs"
+
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -22,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -418,7 +419,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		if OperationTerminal(row.Status) || ManualPaymentMethodDelete(row) {
 			return nil
 		}
-		return wake.Queue(ctx, s.db, tx, row)
+		return jobargs.QueueProviderOperation(ctx, s.db, tx, row)
 	})
 	return row, err
 }

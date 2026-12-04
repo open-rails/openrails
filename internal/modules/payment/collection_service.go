@@ -48,14 +48,12 @@ const (
 
 type CollectionService struct {
 	db             *db.DB
-	repo           *CollectionRepo
 	priceService   *catalog.PriceService
 	productService *catalog.ProductService
 	// purchaseService resolves a wire selector (a PSP key or a bare rail kind)
 	// to the armed account. Required: every collection lands on a real PSP
 	// (provider_intents_collection_check).
 	purchaseService          *PurchaseService
-	solanaPayService         *solanamodule.SolanaPayService
 	solanaTransactionService *solanamodule.SolanaTransactionService
 	fxProvider               *fx.Rates
 	priceProvider            solanamodule.TokenPriceProvider
@@ -118,7 +116,6 @@ func NewCollectionService(
 	priceService *catalog.PriceService,
 	productService *catalog.ProductService,
 	purchaseService *PurchaseService,
-	solanaPayService *solanamodule.SolanaPayService,
 	solanaTransactionService *solanamodule.SolanaTransactionService,
 	fxProvider *fx.Rates,
 	priceProvider solanamodule.TokenPriceProvider,
@@ -128,11 +125,9 @@ func NewCollectionService(
 ) *CollectionService {
 	return &CollectionService{
 		db:                       db,
-		repo:                     NewCollectionRepo(db),
 		priceService:             priceService,
 		productService:           productService,
 		purchaseService:          purchaseService,
-		solanaPayService:         solanaPayService,
 		solanaTransactionService: solanaTransactionService,
 		fxProvider:               fxProvider,
 		priceProvider:            priceProvider,
@@ -363,7 +358,7 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 	if err := s.requireProviderWrites(ctx); err != nil {
 		return nil, err
 	}
-	if s.repo == nil {
+	if s.db == nil {
 		return nil, ErrCollectionNotFound
 	}
 	if s.solanaTransactionService == nil {
@@ -377,7 +372,7 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 		return nil, fmt.Errorf("%w: account must be a Solana public key", ErrCollectionValidation)
 	}
 
-	session, err := s.repo.GetByID(ctx, sessionID)
+	session, err := s.getCollectionByID(ctx, sessionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return nil, ErrCollectionNotFound
@@ -440,7 +435,7 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 		session.Reference = &reference
 	}
 	session.RailState["payer"] = account
-	if err := s.repo.BindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account}, s.now()); err != nil {
+	if err := s.bindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account}, s.now()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
 	buildReq, err := solanaBuildRequestFromSession(session, account, tokenSymbol)
@@ -529,11 +524,81 @@ func (s *CollectionService) solanaWatch(ctx context.Context, collectionID uuid.U
 // watchSolanaReference puts the session's bound reference under watch from
 // its credit deadline.
 func (s *CollectionService) watchSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *models.Collection) error {
-	if s.solanaPayService == nil || session.Reference == nil || session.ExpiresAt == nil {
+	if s.db == nil || session.Reference == nil || session.ExpiresAt == nil {
 		return fmt.Errorf("%w: solana pay service unavailable", ErrCollectionValidation)
 	}
-	if err := s.solanaPayService.WatchReference(ctx, kind, session.ID, *session.Reference, *session.ExpiresAt); err != nil {
+	if err := solanamodule.StartWatch(ctx, s.db, kind, session.ID, strings.TrimSpace(*session.Reference), *session.ExpiresAt, s.now()); err != nil {
 		return fmt.Errorf("%w: watch solana pay reference: %v", ErrCollectionConflict, err)
+	}
+	return nil
+}
+
+func (s *CollectionService) getCollectionByID(ctx context.Context, id uuid.UUID) (*models.Collection, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: id})
+	if err != nil {
+		return nil, err
+	}
+	return models.CollectionFromGen(row)
+}
+
+func (s *CollectionService) saveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	n, err := s.db.Gen(ctx).SaveSolanaSubscriptionPDA(ctx, gen.SaveSolanaSubscriptionPDAParams{
+		MerchantID: mid.UUID(), ID: id, Reference: reference, Wallet: wallet, SubscriptionPda: pda, UpdatedAt: now,
+	})
+	if err == nil && n != 1 {
+		return ErrCollectionConflict
+	}
+	return err
+}
+
+// bindSolanaTransactionRequest binds the collection's reference and the wallet
+// that asked for its transaction (bound: payer, and a subscribe's
+// subscriber_wallet), leaving the rest of its state as it is.
+func (s *CollectionService) bindSolanaTransactionRequest(ctx context.Context, session *models.Collection, bound map[string]any, now time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	if session == nil {
+		return errors.New("collection is nil")
+	}
+	if session.Reference == nil || strings.TrimSpace(*session.Reference) == "" {
+		return errors.New("collection reference is required")
+	}
+	ref := strings.TrimSpace(*session.Reference)
+	payer, _ := bound["payer"].(string)
+	if strings.TrimSpace(payer) == "" {
+		return errors.New("solana payer is required")
+	}
+	if now.IsZero() {
+		now = time.Now() //openrails:clock updated_at default; expiry lookups pass the time
+	}
+	session.UpdatedAt = now
+	state, err := models.ToJSONB(bound)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.Gen(ctx).BindSolanaCollection(ctx, gen.BindSolanaCollectionParams{
+		MerchantID: mid.UUID(),
+		ID:         session.ID,
+		Reference:  &ref,
+		RailState:  state,
+		UpdatedAt:  now,
+		Payer:      strings.TrimSpace(payer),
+	})
+	if err != nil {
+		return err
+	}
+	if rows < 1 {
+		return fmt.Errorf("solana collection binding conflict")
 	}
 	return nil
 }
@@ -603,7 +668,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 	reference := strings.TrimSpace(*session.Reference)
 	session.RailState["payer"] = account
 	session.RailState["subscriber_wallet"] = account
-	if err := s.repo.BindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account, "subscriber_wallet": account}, s.now()); err != nil {
+	if err := s.bindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account, "subscriber_wallet": account}, s.now()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
 
@@ -646,7 +711,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 
 	// Record the PDA for the poller's confirm. The bundle is one-step (init
 	// folded in for a first-time subscriber), so one signature settles it.
-	if err := s.repo.SaveSolanaSubscriptionPDA(ctx, session.ID, reference, account, res.SubscriptionPDA, s.now()); err != nil {
+	if err := s.saveSolanaSubscriptionPDA(ctx, session.ID, reference, account, res.SubscriptionPDA, s.now()); err != nil {
 		return nil, err
 	}
 
@@ -664,7 +729,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 // the payment is refused and the poller moves on to the reference's other
 // signatures. A settled attempt confirms again as a no-op.
 func (s *CollectionService) ConfirmSolanaSubscribeSession(ctx context.Context, attemptID uuid.UUID, signature string) error {
-	attempt, err := s.repo.GetByID(ctx, attemptID)
+	attempt, err := s.getCollectionByID(ctx, attemptID)
 	if err != nil {
 		return ErrCollectionNotFound
 	}

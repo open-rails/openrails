@@ -1,4 +1,4 @@
-package routesurface
+package routes
 
 // ProviderRoutes describes provider-specific public routes mounted for one
 // runtime surface.

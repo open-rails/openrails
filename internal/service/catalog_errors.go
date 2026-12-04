@@ -35,9 +35,9 @@ var (
 // other write when a file declares it. Read under the catalog lock.
 func (s *Service) refuseOtherWriter() error {
 	switch {
-	case s.catalogApplying && s.catalogSource == billing.CatalogSourceDashboard:
+	case s.catalog.applying && s.catalog.source == billing.CatalogSourceDashboard:
 		return ErrCatalogManagedByDashboard
-	case !s.catalogApplying && s.catalogSource == billing.CatalogSourceFile:
+	case !s.catalog.applying && s.catalog.source == billing.CatalogSourceFile:
 		return ErrCatalogManagedByFile
 	}
 	return nil

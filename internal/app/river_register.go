@@ -52,7 +52,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	intentRegistry := r.buildIntentRegistry(clock)
 	if r.Verifier == nil {
 		r.Verifier = &reconcile.Verifier{
-			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes, Notifications: r.NotificationService,
+			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes,
 			Builder: r.PullClients(),
 			Log:     r.Log,
 		}
@@ -165,7 +165,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
-		RailCustomerService:          r.RailCustomerService,
 		CollectionService:            r.CollectionService,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,

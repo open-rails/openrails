@@ -751,7 +751,7 @@ func notifyMove(ctx context.Context, d *db.DB, migration, subscription, customer
 		data.ToProductID, data.ToProductName = billing.ProductID(toProduct.ID), toProduct.DisplayName
 	}
 	n := &models.NotificationEvent{ID: uuidutil.ChildV7(migration, "notice:"+subscription.String()), CustomerID: customer, EventType: event, Data: data, CreatedAt: now}
-	return NewNotificationService(d).CreateIfAbsent(ctx, n)
+	return CreateNotificationIfAbsent(ctx, d, n)
 }
 
 // sources are a rule's sources, with their PSP links.

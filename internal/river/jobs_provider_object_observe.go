@@ -16,13 +16,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
-	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
-const KindProviderObjectObserve = wakejobs.KindProviderObjectObserve
+const KindProviderObjectObserve = jobargs.KindProviderObjectObserve
 
 // ProviderObjectObserveEnqueuer implements webhooks.ProviderObjectObserveEnqueuer
 // on the enqueue-only River client.
@@ -34,7 +34,7 @@ func (e ProviderObjectObserveEnqueuer) EnqueueProviderObjectObserve(ctx context.
 	if req.MerchantID == uuid.Nil || req.PSPID == uuid.Nil || strings.TrimSpace(req.Ref) == "" {
 		return fmt.Errorf("observe %s: incomplete identity", req.Kind)
 	}
-	return wakejobs.Enqueue(ctx, wakejobs.Client{River: e.Client}, wakejobs.ProviderObjectObserveArgs{
+	return jobargs.EnqueueWake(ctx, jobargs.WakeClient{River: e.Client}, jobargs.ProviderObjectObserveArgs{
 		MerchantID: req.MerchantID, PSPID: req.PSPID, ObjectKind: req.Kind, Ref: strings.TrimSpace(req.Ref), EventType: req.EventType,
 	}, 0)
 }
@@ -44,21 +44,21 @@ func (e ProviderObjectObserveEnqueuer) EnqueueProviderObjectObserve(ctx context.
 // record true to it; a product re-reads each bound price under it. Provider
 // errors retry; a lost read is caught by the next event, a pull or a verify.
 type ProviderObjectObserveWorker struct {
-	WorkerDefaults[wakejobs.ProviderObjectObserveArgs]
+	WorkerDefaults[jobargs.ProviderObjectObserveArgs]
 	Catalogs func() *providercatalog.Catalogs
 	Log      *slog.Logger
 }
 
 func (ProviderObjectObserveWorker) Kind() string { return KindProviderObjectObserve }
 
-func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[wakejobs.ProviderObjectObserveArgs]) error {
+func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[jobargs.ProviderObjectObserveArgs]) error {
 	args := job.Args
 	if args.MerchantID == uuid.Nil || args.PSPID == uuid.Nil || args.Ref == "" || (args.ObjectKind != "product" && args.ObjectKind != "price") {
 		w.Log.WarnContext(ctx, "provider object observe: incomplete identity; dropping job", "kind", args.ObjectKind, "ref", args.Ref)
 		return nil
 	}
 	if args.After != 0 && predecessorRunning(ctx, args.After) {
-		return river.JobSnooze(wakejobs.Debounce)
+		return river.JobSnooze(jobargs.WakeDebounce)
 	}
 	catalogs := w.Catalogs()
 	if catalogs == nil || catalogs.Merchants == nil {
