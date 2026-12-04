@@ -401,4 +401,54 @@ products:
 		w.clock.advanceTo(week1.AddDate(0, 0, 14).Add(time.Hour))
 		require.EqualValues(t, -30, customerAllowance(t, w.alpha, customer, "tokens").Remaining, "-70, -40, -10, then this week's ten less premium's thirty")
 	})
+
+	t.Run("OR-J24-S195/the-fold-job-reads-the-windows-that-ended-by-their-end-not-every-window-the-merchant-keeps", func(t *testing.T) {
+		w := newWorld(t)
+		start := nextWeekday(w, time.Wednesday)
+		w.clock.advanceTo(start)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+  seats: {event_type: seat, value_property: n, aggregation: sum}
+allowances:
+  weekly: {meter: work, amount: "100", usage_period: {interval: "1 week"}}
+  seats: {meter: seats, amount: "1000000"}
+`)
+		// Two thousand customers hold a window that never ends; one a week
+		// that ends on Monday.
+		seats := make([]billing.UsageEvent, 2000)
+		for i := range seats {
+			c := billing.CustomerID(uuid.New())
+			seats[i] = billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "seat",
+				Properties: billing.UsageProperties{"n": 1}, Source: "critical", ID: "seat-" + strconv.Itoa(i)}
+		}
+		for first := 0; first < len(seats); first += 1000 {
+			settleUsage(t, w.alpha, newStream(), seats[first:first+1000]...)
+		}
+		customer := billing.CustomerID(uuid.New())
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
+		ageUsage(t, w, "1", 5*time.Minute)
+		rollUp(t, w)
+		require.EqualValues(t, 2001, storeCount(t, w, "SELECT count() FROM (SELECT customer_id, limit_key FROM {db}.limit_usage FINAL WHERE ingest_window = 0 AND merchant_id = {m} GROUP BY customer_id, limit_key)"))
+
+		monday := mondayAfter(start)
+		w.clock.advanceTo(monday.Add(ledger.AllowanceFoldDelay + time.Minute))
+		fleet := startFleet(t, w)
+		from := storeNow(t, w)
+		runRegistered(t, fleet, "openrails.allowance_folds", 1)
+		to := storeNow(t, w)
+		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100, WindowStartsAt: monday}}, storedBalances(t, w, customer))
+
+		// The read of the windows that ended goes through the rows sorted by
+		// their end, and reads fewer rows than the merchant keeps.
+		storeExec(t, w, "SYSTEM FLUSH LOGS")
+		rows := storeRows(t, w, fmt.Sprintf(`SELECT toString(read_rows), toString(has(projections, '%[1]s.limit_usage.by_window_end'))
+FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limit_usage') AND match(query, 'window_ends_at > ')
+  AND event_time_microseconds BETWEEN toDateTime64('%[2]s', 6, 'UTC') AND toDateTime64('%[3]s', 6, 'UTC')`, w.schema, from.Format(clickHouseTime), to.Format(clickHouseTime)))
+		require.Len(t, rows, 1, "one read of the windows that ended")
+		require.Equal(t, "1", rows[0][1], "read through the projection by window end")
+		read, err := strconv.Atoi(rows[0][0])
+		require.NoError(t, err)
+		require.Less(t, read, 2001, "fewer rows than the merchant's windows")
+	})
 }

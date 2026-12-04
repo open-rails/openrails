@@ -135,7 +135,9 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- clock skew and syncs in flight. An allowance's go 40 days after it ends:
 -- balances read them until a fold burns them into the customer's grant, which
 -- the fold job does minutes after the window closes. A window without an end
--- (a lifetime allowance) stays.
+-- (a lifetime allowance) stays. by_window_end sorts the rows by the end of
+-- their window, for the fold job's read of the windows that ended since its
+-- last pass: it reads those, not every window a merchant keeps.
 CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     ingest_window UInt32,
     merchant_id UUID,
@@ -145,10 +147,12 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     window_ends_at SimpleAggregateFunction(anyLast, Nullable(DateTime64(6, 'UTC'))),
     units SimpleAggregateFunction(sum, Int128),
     rolled_through SimpleAggregateFunction(max, UInt32),
-    checked_through SimpleAggregateFunction(max, UInt32)
+    checked_through SimpleAggregateFunction(max, UInt32),
+    PROJECTION by_window_end (SELECT ingest_window, merchant_id, window_ends_at, customer_id, limit_key, rolled_through
+        ORDER BY ingest_window, merchant_id, window_ends_at)
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
 TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND NOT startsWith(limit_key, 'allowance:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
     toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild';

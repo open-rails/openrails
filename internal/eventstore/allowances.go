@@ -65,7 +65,9 @@ func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerI
 // AllowanceWindowsEnded are the customers with an allowance window that
 // ended in (from, to]: those whose grants a fold may move. A bucket of a
 // window its first use opens ends where that window would, from the
-// bucket's start.
+// bucket's start. The rollup is read through limit_usage's projection by
+// window end, so the read grows with the windows that ended, not with the
+// windows the merchant keeps.
 func (s *Store) AllowanceWindowsEnded(ctx context.Context, from, to time.Time) ([]billing.CustomerID, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
