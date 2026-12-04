@@ -11,6 +11,7 @@ package admissionstate
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"time"
 
@@ -66,6 +67,18 @@ type Count struct {
 	Units    int64
 }
 
+// AddCount adds n to counts, once per throttle: the limits of one meter and
+// reset (a group) count a use once, at the largest of their capacities.
+func AddCount(counts []Count, n Count) []Count {
+	for i, c := range counts {
+		if c.Throttle == n.Throttle {
+			counts[i].Capacity = max(c.Capacity, n.Capacity)
+			return counts
+		}
+	}
+	return append(counts, n)
+}
+
 // Hold is a usage hold a sync reports.
 type Hold struct {
 	Customer    uuid.UUID
@@ -104,7 +117,7 @@ func (r Read) HeldOf(limit string) int64 {
 	var out int64
 	for k, v := range r.Held {
 		if k.Limit == limit {
-			out = clamp(out + v)
+			out = addSat(out, v)
 		}
 	}
 	return out
@@ -159,7 +172,7 @@ func merged(holds []Hold) []Hold {
 		}
 		k := key{h.Customer, h.Limit, h.Unit}
 		if i, ok := at[k]; ok {
-			out[i].Amount = clamp(out[i].Amount + h.Amount)
+			out[i].Amount = addSat(out[i].Amount, h.Amount)
 			continue
 		}
 		at[k] = len(out)
@@ -192,6 +205,18 @@ func streamKey(merchant, stream uuid.UUID) string {
 }
 
 func clamp(v int64) int64 { return min(max(v, -MaxAmount), MaxAmount) }
+
+// addSat is a+b, saturating at int64's bounds: several streams' holds, each
+// within MaxAmount, may add up past it.
+func addSat(a, b int64) int64 {
+	switch {
+	case b > 0 && a > math.MaxInt64-b:
+		return math.MaxInt64
+	case b < 0 && a < math.MinInt64-b:
+		return math.MinInt64
+	}
+	return a + b
+}
 
 // bucketOf is the start (Unix seconds) of the rolling bucket at falls in.
 func bucketOf(t Throttle, at time.Time) int64 {

@@ -20,6 +20,7 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -430,5 +431,28 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Nil(t, current.Payment.PaymentID, "nothing is granted for it")
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
 		holds(t, func() bool { return repairs() == 1 }, time.Second, 100*time.Millisecond, "a replay raises it once")
+	})
+	t.Run("OR-J28-S29/a-stripe-delivery-refused-for-good-is-answered-refused-with-its-code", func(t *testing.T) {
+		a, p := ownershipWorld(t)
+		_, price := soleProduct(t, a, "refused-page", 5_000_000, nil, nil)
+		session := newCheckout(t, a, "refused", price)
+		page := startHosted(t, a, session, "refused-pay")
+		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",
+			a.alpha.MerchantID().UUID(), session.ID.UUID())
+		require.NoError(t, err)
+		_, err = p.core.CompleteCheckoutSession(t.Context(), page)
+		require.NoError(t, err)
+		var paid stripemock.Object
+		for _, s := range p.core.CheckoutSessions() {
+			if s["id"] == page {
+				paid = s
+			}
+		}
+		require.NotNil(t, paid)
+		body := stripeNotice(t, "evt_refused_page_direct", "checkout.session.completed", paid)
+		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
+		require.Equal(t, http.StatusOK, status, "a refusal is acknowledged, as redelivery cannot change it: %s", response)
+		require.Contains(t, response, `"status":"refused"`, "never mistaken for acceptance")
+		require.Contains(t, response, `"code":"`+payment.StripeCheckoutUnhonored+`"`)
 	})
 }

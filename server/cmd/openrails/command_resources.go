@@ -117,9 +117,9 @@ func openCLIMerchants(ctx context.Context, database *db.DB, merchant billing.Mer
 	}
 	var opened *merchantbootstrap.Merchants
 	if merchant.IsZero() {
-		opened, err = merchantbootstrap.OpenMerchants(ctx, cfg, database, vault)
+		opened, err = merchantbootstrap.OpenMerchants(ctx, cfg, database, vault, nil)
 	} else {
-		opened, err = merchantbootstrap.OneOffMerchants(ctx, cfg, database, vault, merchant, nil, "")
+		opened, err = merchantbootstrap.OneOffMerchants(ctx, cfg, database, vault, nil, merchant, nil, "")
 	}
 	if err != nil {
 		return nil, nil, err

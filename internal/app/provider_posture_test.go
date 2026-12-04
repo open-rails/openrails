@@ -24,8 +24,10 @@ import (
 // A live Stripe key is proven at load like a test one: its mode and its
 // declared account (OR-J06-S09 drives the check itself).
 func TestEveryStripeKeyIsProvenAtLoad(t *testing.T) {
+	r := &Runtime{Log: slog.Default()}
+	r.WireRails()
 	for _, environment := range []string{config.EnvironmentLive, config.EnvironmentTest} {
-		require.True(t, verifiesPosture(merchants.PSPScope{Rail: "stripe", Environment: environment}), environment)
+		require.True(t, r.verifiesPosture(merchants.PSPScope{Rail: "stripe", Environment: environment}), environment)
 	}
 }
 

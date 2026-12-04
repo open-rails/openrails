@@ -13,7 +13,8 @@ import (
 // initiates wait, are each merchant's controls.
 // A field left zero takes DefaultConfig's value (WithDefaults).
 type Config struct {
-	// Database names the Postgres schemas New creates or upgrades.
+	// Database names the Postgres schemas New creates or upgrades, or only
+	// checks.
 	Database DatabaseConfig `yaml:"database"`
 	// ClickHouse names the database of the event store, Deps.ClickHouse. The
 	// standalone server takes it from clickhouse.url's path. Set in code.
@@ -76,10 +77,16 @@ type Config struct {
 type DatabaseConfig struct {
 	// Schema holds OpenRails' tables: a plain identifier.
 	Schema string `yaml:"schema"`
+	// SkipMigrations makes New check the schemas and apply nothing: a
+	// migration missing, or recorded with other content, is
+	// ErrMigrationsRequired. Run openrails.Migrate (and MigrateClickHouse)
+	// first.
+	SkipMigrations bool `yaml:"skip_migrations"`
 }
 
 // ClickHouseConfig names the ClickHouse database the event store keeps its
-// tables in. New creates or upgrades it, as openrails.MigrateClickHouse does.
+// tables in. New creates or upgrades it, as openrails.MigrateClickHouse does;
+// with Database.SkipMigrations it only checks it.
 type ClickHouseConfig struct {
 	// Database holds the event store's tables.
 	Database string `yaml:"-"`

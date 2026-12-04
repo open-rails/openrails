@@ -87,8 +87,11 @@ type Engine struct {
 // Config.Database.Schema and its River queue's beside them (the schema plus
 // "_river"); the pool's role owns them. That is idempotent, replicas booting
 // together take turns on an advisory lock, and a schema a newer build already
-// migrated is left as it is. It starts no workers: Start does, and jobs
-// queued before it wait in the queue for whichever replica runs them. ctx bounds the
+// migrated is left as it is. With Config.Database.SkipMigrations it only
+// checks them, and is refused with billing.ErrMigrationsRequired until
+// Migrate (and MigrateClickHouse) has run for this build. It starts no
+// workers: Start does, and jobs queued before it wait in the queue for
+// whichever replica runs them. ctx bounds the
 // wait for the database; nothing else does. It provisions each merchant
 // Config.Merchants declares and never changes a catalog: a catalog document
 // is an operator's ApplyCatalog. Vault, PSP posture checks and Redis

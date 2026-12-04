@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // keepEvent keeps a provider event about an object OpenRails has no record
@@ -50,31 +51,43 @@ func keepEvent(ctx context.Context, database *db.DB, cause blocks.Cause, rail, e
 // once its object is recorded, as its webhook would: verified and
 // deduplicated when it arrived, it is neither again. The PSP is on ctx.
 func (d *WebhookDispatcher) Replay(ctx context.Context, rail, eventType, key string, body json.RawMessage) error {
-	switch models.Rail(rail) {
-	case models.RailStripe:
-		service := d.stripeService(nil, d.Log)
-		switch {
-		case strings.HasPrefix(eventType, "charge.dispute."):
-			return service.handleDispute(ctx, eventType, body)
-		case strings.HasPrefix(eventType, "radar.early_fraud_warning."):
-			return service.handleEarlyFraudWarning(ctx, body)
-		}
-	case models.RailCCBill:
-		account, err := d.pspAccount(ctx)
-		if err != nil {
-			return err
-		}
-		service, err := d.ccbillService(ctx, account, CCBillWebhookEvent{EventType: CCBillWebhookEventType(eventType), EventBody: body}, d.Log)
-		if err != nil {
-			return err
-		}
-		return service.handleCCBillWebhookDispatch(ctx)
-	case models.RailNMI:
-		service := d.nmiWebhookService()
-		service.Data = NMIWebhookEvent{EventID: key, EventType: NMIWebhookEventType(eventType), EventBody: body}
-		return service.handleWebhook(ctx)
+	replayer, ok := rails.As[rails.OrphanEventReplayer](d.Rails, models.Rail(rail))
+	if !ok {
+		return fmt.Errorf("replay %s %s: no such kept event", rail, eventType)
 	}
-	return fmt.Errorf("replay %s %s: no such kept event", rail, eventType)
+	return replayer.ReplayOrphan(ctx, eventType, key, body)
+}
+
+// ReplayStripeOrphan replays a kept Stripe dispute or early-fraud-warning event.
+func (d *WebhookDispatcher) ReplayStripeOrphan(ctx context.Context, eventType string, body json.RawMessage) error {
+	service := d.stripeService(nil, d.Log)
+	switch {
+	case strings.HasPrefix(eventType, "charge.dispute."):
+		return service.handleDispute(ctx, eventType, body)
+	case strings.HasPrefix(eventType, "radar.early_fraud_warning."):
+		return service.handleEarlyFraudWarning(ctx, body)
+	}
+	return fmt.Errorf("replay stripe %s: no such kept event", eventType)
+}
+
+// ReplayCCBillOrphan replays a kept CCBill webhook event.
+func (d *WebhookDispatcher) ReplayCCBillOrphan(ctx context.Context, eventType string, body json.RawMessage) error {
+	account, err := d.pspAccount(ctx)
+	if err != nil {
+		return err
+	}
+	service, err := d.ccbillService(ctx, account, CCBillWebhookEvent{EventType: CCBillWebhookEventType(eventType), EventBody: body}, d.Log)
+	if err != nil {
+		return err
+	}
+	return service.handleCCBillWebhookDispatch(ctx)
+}
+
+// ReplayNMIOrphan replays a kept NMI webhook event.
+func (d *WebhookDispatcher) ReplayNMIOrphan(ctx context.Context, eventType, key string, body json.RawMessage) error {
+	service := d.nmiWebhookService()
+	service.Data = NMIWebhookEvent{EventID: key, EventType: NMIWebhookEventType(eventType), EventBody: body}
+	return service.handleWebhook(ctx)
 }
 
 // picked is the fields of a provider's JSON object an event's handler reads:

@@ -19,15 +19,15 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/pagination"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -39,16 +39,9 @@ import (
 type Importer struct {
 	DB        *db.DB
 	Merchants *merchants.Service
-	// NMI builds the import's NMI clients; they are made read-only.
-	NMI *railresolve.NMIFactory
-	// Stripe builds the import's write-blocked Stripe clients.
-	Stripe *stripeapi.Factory
+	Rails     *rails.Registry
 	// Catalogs reads the plans and prices the PSP's provider prices bind.
 	Catalogs *providercatalog.Catalogs
-	// CCBillDataLinkURL points DataLink at a loopback fake (Deps.ProviderEndpoints).
-	CCBillDataLinkURL string
-	// DataLinkPacing paces live CCBill accounts' DataLink requests.
-	DataLinkPacing ccbill.Pacing
 	// WireDataLink adjusts each DataLink client a pull builds (test seam).
 	WireDataLink func(*ccbill.DataLinkClient)
 	Directory    identity.Directory
@@ -147,7 +140,7 @@ func (im *Importer) Create(ctx context.Context, p billing.CreatePSPImportParams)
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := sources[scope.Rail]; !ok {
+	if _, ok := rails.As[rails.ImportSourceProvider](im.Rails, models.Rail(scope.Rail)); !ok {
 		return nil, apperr.Invalidf("PSP %q is on %s, which has no import yet", scope.Key, scope.Rail).WithParam("psp")
 	}
 	// Rules default to the PSP's latest import's.

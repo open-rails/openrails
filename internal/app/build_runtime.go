@@ -159,7 +159,12 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	// OpenRails' and River's tables, before anything else touches the database.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)
 	if err == nil {
-		err = migrate.Apply(ctx, migrationPool, migrate.Options{Schema: config.SchemaName(cfg), RiverSchema: config.RiverSchemaName(cfg), Chain: opts.Migrations, Logger: logger})
+		mopts := migrate.Options{Schema: config.SchemaName(cfg), RiverSchema: config.RiverSchemaName(cfg), Chain: opts.Migrations, Logger: logger}
+		if cfg.Database.SkipMigrations {
+			err = migrate.Validate(ctx, migrationPool, mopts)
+		} else {
+			err = migrate.Apply(ctx, migrationPool, mopts)
+		}
 		releaseMigrationPool()
 	}
 	if err != nil {
@@ -380,6 +385,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		runtime.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
 	}
 	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: opts.BasisTheoryTransport}
+	runtime.WireRails()
 	if err := runtime.wireMerchantConfig(ctx, opts.Vault, opts.BasisTheoryTransport); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}

@@ -16,7 +16,6 @@ const getBalanceAlerts = `-- name: GetBalanceAlerts :one
 SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
   AND currency=$3::text
-FOR NO KEY UPDATE
 `
 
 type GetBalanceAlertsParams struct {
@@ -30,8 +29,8 @@ type GetBalanceAlertsRow struct {
 	DepletedAlertedAt *time.Time
 }
 
-// An account's alert state, locked for its check: when each alert was told
-// in its current crossing, NULL while armed.
+// An account's alert state, unlocked: when each alert was told in its
+// current crossing, NULL while armed. SetBalanceAlerts moves it.
 func (q *Queries) GetBalanceAlerts(ctx context.Context, arg GetBalanceAlertsParams) (GetBalanceAlertsRow, error) {
 	row := q.db.QueryRow(ctx, getBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var i GetBalanceAlertsRow
@@ -243,30 +242,42 @@ func (q *Queries) RearmLowBalanceAlertsBefore(ctx context.Context, arg RearmLowB
 	return err
 }
 
-const setBalanceAlerts = `-- name: SetBalanceAlerts :exec
+const setBalanceAlerts = `-- name: SetBalanceAlerts :execrows
 UPDATE billing.money_accounts
 SET low_alerted_at=CASE WHEN $1::timestamptz IS NOT NULL THEN COALESCE(low_alerted_at, clock_timestamp()) END,
     depleted_alerted_at=$2::timestamptz
 WHERE merchant_id=$3::uuid AND customer_id=$4::uuid
   AND currency=$5::text
+  AND low_alerted_at IS NOT DISTINCT FROM $6::timestamptz
+  AND depleted_alerted_at IS NOT DISTINCT FROM $7::timestamptz
 `
 
 type SetBalanceAlertsParams struct {
-	LowAlertedAt      *time.Time
-	DepletedAlertedAt *time.Time
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
-	Currency          string
+	LowAlertedAt          *time.Time
+	DepletedAlertedAt     *time.Time
+	MerchantID            uuid.UUID
+	CustomerID            uuid.UUID
+	Currency              string
+	ReadLowAlertedAt      *time.Time
+	ReadDepletedAlertedAt *time.Time
 }
 
+// A check moves an account's alert state from what it read (read_*) to what
+// it decided, or finds it moved by another check first and changes nothing:
+// only an account whose alerts change is locked, until its check commits.
 // A low alert is stamped by the database clock, as the changes that re-arm it.
-func (q *Queries) SetBalanceAlerts(ctx context.Context, arg SetBalanceAlertsParams) error {
-	_, err := q.db.Exec(ctx, setBalanceAlerts,
+func (q *Queries) SetBalanceAlerts(ctx context.Context, arg SetBalanceAlertsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setBalanceAlerts,
 		arg.LowAlertedAt,
 		arg.DepletedAlertedAt,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
+		arg.ReadLowAlertedAt,
+		arg.ReadDepletedAlertedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

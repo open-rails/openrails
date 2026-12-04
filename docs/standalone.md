@@ -221,8 +221,9 @@ A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `re
 | `database.url` | `postgres://app:app_password@localhost:5434/openrails_db?sslmode=disable` when neither it nor a libpq variable is set | the connection string (`DATABASE_URL`). Unset, libpq's `PG*` variables name the database, `sslmode` `verify-full` off this machine unless `PGSSLMODE` says otherwise. The default is Compose's Postgres: a deploy that forgets its database fails to connect |
 | `database.session_url` | none | the same database and role without the pooler (`DATABASE_SESSION_URL`), when `database.url` is PgBouncer in transaction mode: the engine's pool then prepares no statement, and its listeners, session locks, migrations, AuthKit's pool and one-off commands connect through `session_url` |
 | `database.schema` | `billing` | every OpenRails table, function and type; a plain identifier. River's jobs are in the schema plus `_river` |
+| `database.skip_migrations` | `false` | boot checks OpenRails', AuthKit's, River's and the event store's migrations and applies none; run `openrails migrate up` yourself ([upgrades](#upgrades-and-migrations)) |
 
-Boot migrates, replicas taking turns on a lock; `openrails migrate up` runs the same ahead of a deploy. A separate pool of 4 connections renews idempotency and webhook claims: count it in `max_connections`.
+Boot migrates, replicas taking turns on a lock, unless `database.skip_migrations`; `openrails migrate up` runs the same ahead of a deploy. A separate pool of 4 connections renews idempotency and webhook claims: count it in `max_connections`.
 
 Boot waits for the database, failing at once on refused credentials or a missing database. A running server that loses it answers 503 on `/health/ready` and 200 on `/health/live`, and serves again once it returns. Failed connections and a database refusing them while it starts back off together, up to 30 seconds apart; River logs the outage once every 30 seconds across its queues.
 
@@ -702,6 +703,8 @@ under an advisory lock before serving: one instance migrates, the rest wait, and
 a failed migration fails the start. `openrails migrate up` runs the same step on
 its own, as a deploy step; `openrails migrate status [--json]` compares the
 applied ledger with the binary's chain and exits non-zero on any mismatch. With ClickHouse, the same step creates or upgrades the event store's database, under the same lock.
+
+With `database.skip_migrations` the start applies nothing: it checks every ledger and is refused with `openrails: database migrations are required` (`authkit: …` for AuthKit's schema) until `openrails migrate up` has run for the binary, which migrates whatever the key says.
 
 Before v1 the schema is one baseline migration that a release may change. A database that applied a migration whose file differs from the binary's by even a byte is refused, and nothing is applied: a database an earlier release built is rebuilt (dropped, migrated fresh, its data imported again). From v1.0.0 the baseline never changes and the schema grows by numbered migrations, each an addition, so the previous build runs on a schema the next one migrated and rolling upgrades are safe. Migrations are never reversed.
 

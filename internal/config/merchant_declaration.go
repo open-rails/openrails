@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	corerails "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -109,7 +109,7 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 	for name, value := range p.Secrets {
 		value = strings.TrimSpace(value)
 		if key := strings.ToLower(strings.TrimSpace(name)); d.Rail == models.RailCCBill && value != "" && (key == "webhook_token" || key == "webhook_token_previous") {
-			if err := ValidateCCBillWebhookToken(value); err != nil {
+			if err := corerails.ValidateCCBillWebhookToken(value); err != nil {
 				return fmt.Errorf("psps.%s.secrets.%s %w", psp, key, err)
 			}
 		}
@@ -140,17 +140,6 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 // RequireWebhookTokenKey is the CCBill PSP setting that, false, still admits
 // a delivery to the tokenless webhook URL; unset or "" is true.
 const RequireWebhookTokenKey = "require_webhook_token"
-
-var ccbillWebhookTokenShape = regexp.MustCompile(`^[A-Za-z0-9_-]{32,}$`)
-
-// ValidateCCBillWebhookToken refuses a webhook token shorter than 32
-// characters or with any but A-Z, a-z, 0-9, _ and -.
-func ValidateCCBillWebhookToken(token string) error {
-	if !ccbillWebhookTokenShape.MatchString(token) {
-		return errors.New("must be at least 32 characters of A-Z, a-z, 0-9, _ and -")
-	}
-	return nil
-}
 
 // documentRetired are the keys a merchant document no longer takes, or never
 // held, with what replaced them or where they belong.

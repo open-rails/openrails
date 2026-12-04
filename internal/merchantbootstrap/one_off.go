@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -20,6 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/rails"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
+	solanarail "github.com/open-rails/openrails/internal/rails/solana"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	"github.com/open-rails/openrails/internal/vaultconn"
 )
 
@@ -34,8 +40,10 @@ type Merchants struct {
 
 // OpenMerchants builds the merchant configuration a one-off process reads:
 // Vault, over client, when a KV mount is named, else an empty file source the
-// caller fills. The database handle reads settings through it.
-func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, client *vaultapi.Client) (*Merchants, error) {
+// caller fills. The database handle reads settings through it. stripe carries
+// its Stripe requests to a fake Stripe (a test seam, as Deps.StripeTransport);
+// nil is Stripe itself.
+func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, client *vaultapi.Client, stripe http.RoundTripper) (*Merchants, error) {
 	conn, err := vaultconn.Open(ctx, database.Log, cfg, client)
 	if err != nil {
 		return nil, err
@@ -65,7 +73,18 @@ func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, cl
 		return nil, err
 	}
 	svc.WithJobs(database)
-	svc.StripeClients = stripeapi.NewFactory(nil, controls.View{DB: database})
+	stripeClients := stripeapi.NewFactory(stripe, controls.View{DB: database})
+	svc.StripeClients = stripeClients
+	if stripe != nil {
+		svc.WithFakeProviders("StripeTransport")
+	}
+	merchantsFn := func() *merchants.Service { return svc }
+	svc.WithRails(rails.NewRegistry(
+		nmirail.New(nmirail.Deps{DB: database, MerchantsFn: merchantsFn, Log: database.Log}),
+		ccbillrail.New(ccbillrail.Deps{MerchantsFn: merchantsFn, Log: database.Log}),
+		striperail.New(striperail.Deps{MerchantsFn: merchantsFn, StripeClients: stripeClients, Log: database.Log}),
+		solanarail.New(solanarail.Deps{}),
+	))
 	if vault, ok := source.(*merchantdocs.VaultSource); ok {
 		key, err := vault.FingerprintKey(ctx)
 		if err == nil {
@@ -107,8 +126,8 @@ func oneOffSync(svc *merchants.Service) merchantdocs.SyncFunc {
 // through: Vault when a KV mount is named; else the merchant's entry in the
 // manifest on disk fills a file source. No manifest and none at the
 // conventional path leaves the merchant without configuration: nothing arms.
-func OneOffMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, client *vaultapi.Client, merchantID billing.MerchantID, manifest *BillingConfig, manifestPath string) (*Merchants, error) {
-	opened, err := OpenMerchants(ctx, cfg, database, client)
+func OneOffMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, client *vaultapi.Client, stripe http.RoundTripper, merchantID billing.MerchantID, manifest *BillingConfig, manifestPath string) (*Merchants, error) {
+	opened, err := OpenMerchants(ctx, cfg, database, client, stripe)
 	if err != nil {
 		return nil, err
 	}

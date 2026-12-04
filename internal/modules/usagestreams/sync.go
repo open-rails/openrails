@@ -437,7 +437,7 @@ func (r *syncRun) settle() (int64, error) {
 		r.sortRefused()
 		return through, nil
 	}
-	if store := r.DB.EventStore(); store != nil && r.attemptedSince(first, end).Before(time.Now().Add(-(store.EventsKept() - expiryMargin))) { //openrails:clock the store keeps raw events by real time
+	if store := r.DB.EventStore(); store != nil && r.attemptedSince(first, end, time.Now()).Before(time.Now().Add(-(store.EventsKept() - expiryMargin))) { //openrails:clock the store keeps raw events by real time
 		err := apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageExpired,
 			"the stream has not settled for longer than the event store keeps raw usage; its unsettled usage is not billed")
 		for i := first; i < end; i++ {
@@ -459,7 +459,7 @@ func (r *syncRun) settle() (int64, error) {
 			u := r.p.Usage[i]
 			probe = append(probe, eventstore.UsageEvent{EventID: eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N), CustomerID: u.CustomerID})
 		}
-		stored, err := store.StoredSince(r.ctx, r.attemptedSince(first, end), probe)
+		stored, err := store.StoredSince(r.ctx, r.attemptedSince(first, end, time.Time{}), probe)
 		if err != nil {
 			return 0, err
 		}
@@ -519,13 +519,18 @@ func (r *syncRun) settle() (int64, error) {
 
 // attemptedSince is the earliest any attempt of the new items first to end
 // could have reached the store: after the stream last settled further and
-// after the earliest of them occurred, less clockSkew.
-// An item that names no instant bounds nothing (intake dates it at each
-// attempt), and none counts as later than the real clock.
-func (r *syncRun) attemptedSince(first, end int) time.Time {
+// after the earliest of them occurred, less clockSkew. None counts as later
+// than the real clock. An item that names no instant occurred at intake,
+// each attempt: it counts as undated, now for its expiry, and zero, bounding
+// nothing, for finding an earlier attempt's copy.
+func (r *syncRun) attemptedSince(first, end int, undated time.Time) time.Time {
 	var earliest time.Time
 	for i := first; i < end; i++ {
-		if at := r.p.Usage[i].OccurredAt; !at.IsZero() && (earliest.IsZero() || at.Before(earliest)) {
+		at := r.p.Usage[i].OccurredAt
+		if at.IsZero() {
+			at = undated
+		}
+		if !at.IsZero() && (earliest.IsZero() || at.Before(earliest)) {
 			earliest = at
 		}
 	}

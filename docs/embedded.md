@@ -56,7 +56,7 @@ if err != nil {
 ```
 
 `New` does, in order: validate `Config`; migrate the billing and River schemas
-under an advisory lock (one replica at a time; a failed migration fails `New`);
+under an advisory lock (one replica at a time; a failed migration fails `New`), or with `SkipMigrations` only check them;
 provision every declared merchant; start
 checking PSP credentials in the background. It starts no workers and never
 changes the catalog. Then:
@@ -110,7 +110,7 @@ an optional section is on once set.
 
 | Field | Meaning |
 |---|---|
-| `Database` | `billing.DatabaseConfig`: `Schema` (default `billing`), a plain identifier; OpenRails' River queue is in the schema plus `_river` ([migrations](#migrations), [River](#river)). |
+| `Database` | `billing.DatabaseConfig`: `Schema` (default `billing`), a plain identifier; OpenRails' River queue is in the schema plus `_river`. `SkipMigrations`: check the schemas and apply nothing ([migrations](#migrations), [River](#river)). |
 | `ClickHouse` | `billing.ClickHouseConfig`: `Database`, the event store's ClickHouse database (default `openrails`), a plain identifier ([event store](#event-store)). |
 | `Merchants` | The merchants this engine serves ([merchants](#merchants)); code only. |
 | `PublicURL` | The external billing prefix without `/v1` (`https://shop.example/billing`), for provider callbacks and billing links. |
@@ -223,6 +223,8 @@ The catalog has its own lifecycle: `New` never applies one ([catalog](client.md#
 `New` migrates through your pool, under an advisory lock, before it serves:
 one instance migrates, the rest wait. To migrate as a deploy step instead, run
 `openrails.Migrate(ctx, pool, cfg.Database)` (or `openrails migrate up`); `New`'s own migration is then a no-op under the same lock. With an event store, also run `openrails.MigrateClickHouse(ctx, pool, conn, cfg.ClickHouse)`, which takes its own advisory lock on `pool`.
+
+With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that every migration of the build is recorded with the build's content, in OpenRails', River's and the event store's ledgers, and is refused with `billing.ErrMigrationsRequired` until `Migrate` (and `MigrateClickHouse`) has run. `Migrate` migrates whatever the field says.
 
 - An older build boots on a schema a newer one migrated (it leaves unknown
   migrations alone), so rolling upgrades work in both directions within v1.

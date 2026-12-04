@@ -8,97 +8,41 @@ package providercatalog
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Price is a plan or price as its provider states it: an NMI plan, a Stripe
-// price. Subscriptions carry one as they state their plan (an import stages
-// it, an orphan record keeps it), so it is also JSON.
-type Price struct {
-	Ref string `json:"ref"`
-	// ProductRef is a Stripe price's product.
-	ProductRef string `json:"product_ref,omitempty"`
-	Name       string `json:"name,omitempty"`
-	// Amount is the decimal major-unit amount the provider states, "" when
-	// it states no fixed one. Currency is "" where the provider names none
-	// (NMI).
-	Amount   string `json:"amount,omitempty"`
-	Currency string `json:"currency,omitempty"`
-	// At most one interval is set.
-	IntervalHours  int `json:"interval_hours,omitempty"`
-	IntervalMonths int `json:"interval_months,omitempty"`
-	// Retired: the provider no longer sells it (inactive, gone, or its
-	// Stripe product is). It keeps resolving and billing.
-	Retired bool `json:"retired,omitempty"`
-	// CreatedAt is when the provider made it (Stripe), zero when unstated.
-	CreatedAt time.Time `json:"-"`
-}
-
-// Stated is the price as a subscription states it: its terms, not whether
-// its provider still sells it.
-func (p Price) Stated() Price {
-	p.Retired = false
-	return p
-}
-
-// Terms are the price's terms as the wire states them.
-func (p Price) Terms() *billing.ProviderCatalogTerms {
-	t := &billing.ProviderCatalogTerms{}
-	if p.Amount != "" {
-		t.StatedAmount = new(p.Amount)
-	}
-	if p.Currency != "" {
-		t.Currency = new(catalog.Currency(p.Currency))
-	}
-	if p.IntervalHours > 0 {
-		t.BillingIntervalHours = new(p.IntervalHours)
-	}
-	if p.IntervalMonths > 0 {
-		t.BillingIntervalMonths = new(p.IntervalMonths)
-	}
-	return t
-}
+// price.
+type Price = rails.CatalogPrice
 
 // ErrNoCatalog is a PSP whose rail has no catalog to read (CCBill).
-var ErrNoCatalog = errors.New("the PSP's rail has no catalog to read")
+var ErrNoCatalog = rails.ErrNoCatalog
 
 // Reader reads one PSP's catalog with read-only clients.
-type Reader interface {
-	// Prices are every price the provider lists, inactive ones included.
-	Prices(ctx context.Context) ([]Price, error)
-	// Price reads one by id; found is false only when the provider answers
-	// it has none.
-	Price(ctx context.Context, ref string) (Price, bool, error)
-}
+type Reader = rails.CatalogReader
 
 // Catalogs reads the merchants' PSP catalogs for the merchant in ctx.
 type Catalogs struct {
 	DB        *db.DB
 	Merchants *merchants.Service
-	// NMI builds NMI clients; Reader makes them read-only.
-	NMI *railresolve.NMIFactory
-	// Stripe builds write-blocked Stripe clients.
-	Stripe *stripeapi.Factory
-	Clock  clockwork.Clock
-	Log    *slog.Logger
+	Rails     *rails.Registry
+	Clock     clockwork.Clock
+	Log       *slog.Logger
 	// Changed hears of each merchant whose bindings a read flagged, so the
 	// process's read caches drop what they hold for it.
 	Changed func(billing.MerchantID)
@@ -117,36 +61,20 @@ func (c *Catalogs) Reader(ctx context.Context, psp merchants.PSPScope) (Reader, 
 	if c.Merchants == nil {
 		return nil, errors.New("provider catalog: merchant configuration is not wired")
 	}
-	switch psp.Rail {
-	case "nmi":
-		if c.NMI == nil {
-			return nil, errors.New("provider catalog: nmi clients are not wired")
-		}
-		client, err := c.NMI.Client(ctx, c.Merchants.Secrets(), mid, psp)
-		if err != nil {
-			return nil, err
-		}
-		client.ReadOnly = true
-		return nmiReader{client: client}, nil
-	case "stripe":
-		if c.Stripe == nil {
-			return nil, errors.New("provider catalog: stripe clients are not wired")
-		}
-		ref, err := psp.SecretRef("secret_key")
-		if err != nil {
-			return nil, err
-		}
-		sec, err := merchants.ReadSecretRef(ctx, c.Merchants.Secrets(), mid, ref)
-		if err != nil {
-			return nil, fmt.Errorf("secret secret_key: %w", err)
-		}
-		key := strings.TrimSpace(sec.Value)
-		if key == "" {
-			return nil, errors.New("secret secret_key is empty")
-		}
-		return newStripeReader(c.Log, key, c.Stripe.ReadOnlyClient(30*time.Second)), nil
+	provider, ok := rails.As[rails.CatalogReaderProvider](c.Rails, models.Rail(psp.Rail))
+	if !ok {
+		return nil, ErrNoCatalog
 	}
-	return nil, ErrNoCatalog
+	return provider.NewCatalogReader(ctx, rails.PSPTarget{
+		MerchantID:  mid,
+		ID:          psp.ID,
+		Key:         psp.Key,
+		Rail:        models.Rail(psp.Rail),
+		Environment: psp.Environment,
+		AccountID:   psp.AccountID,
+		Declared:    psp.Declared,
+		Settings:    psp.Settings,
+	})
 }
 
 // Sighting is what one read of the provider saw of a plan or price, as of the
@@ -181,7 +109,10 @@ func (c *Catalogs) Announce(merchant billing.MerchantID) {
 // proven to be the PSP's account before it was armed. NMI's E_NOT_FOUND is
 // not: it answers the same for a plan another account's key never held, so
 // only a pull whose roster is plausible (Refresh) takes it as gone.
-func MissingRetires(psp merchants.PSPScope) bool { return psp.Rail != "nmi" }
+func MissingRetires(psp merchants.PSPScope) bool {
+	d, ok := rails.Lookup(models.Rail(psp.Rail))
+	return !ok || d.CatalogMissingRetires
+}
 
 // Read reads one plan or price of psp by id and flags its bindings with what
 // it saw. found is false when the provider answers it has none; the price is

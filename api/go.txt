@@ -1884,6 +1884,7 @@ pkg openrails/billing, type DashboardWidget struct, Title string `json:"title"`
 pkg openrails/billing, type DashboardWidget struct, Viz string `json:"viz"`
 pkg openrails/billing, type DatabaseConfig struct
 pkg openrails/billing, type DatabaseConfig struct, Schema string `yaml:"schema"`
+pkg openrails/billing, type DatabaseConfig struct, SkipMigrations bool `yaml:"skip_migrations"`
 pkg openrails/billing, type DeclaredAdminGrant struct
 pkg openrails/billing, type DeclaredAdminGrant struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredAdminGrant struct, EndsAt *time.Time `json:"ends_at,omitempty"`
