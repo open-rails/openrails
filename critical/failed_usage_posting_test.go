@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 )
 
@@ -66,6 +67,25 @@ func hourAndDayGrace(w *world) {
 	m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{
 		{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}, {Key: "daily", WindowSeconds: 86400, Limit: 150, Currency: "USD"}}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
+}
+
+// premiumGrace forgives 100 of failed usage an hour, and 250 to a customer
+// holding premium.
+func premiumGrace(w *world) {
+	m := cfgMerchant(w.cfg, "alpha")
+	m.BillingPolicy = &billing.BillingPolicy{
+		BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}},
+		Levels: []billing.BillingPolicyLevel{{Entitlement: "premium", BillingPolicyTerms: billing.BillingPolicyTerms{
+			BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 250, Currency: "USD"}}}}}}
+	setCfgMerchant(&w.cfg, "alpha", m)
+}
+
+// setGrace sets a Vault-configured merchant's grace windows.
+func setGrace(t *testing.T, a *authorityWorld, windows ...billing.BudgetWindow) error {
+	t.Helper()
+	_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
+		BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}}}})
+	return err
 }
 
 func TestFailedUsagePosting(t *testing.T) {
@@ -210,5 +230,91 @@ func TestFailedUsagePosting(t *testing.T) {
 		balance(t, w.alpha, customer, 650, 0, 650)
 		require.EqualValues(t, 350, failedCharged(t, w, customer))
 		require.Equal(t, map[string]int64{"hourly": 350}, failedPositions(t, w, customer))
+	})
+
+	t.Run("OR-J24-S220/a-grace-raised-mid-window-charges-the-same-whether-or-not-a-posting-ran-between", func(t *testing.T) {
+		charged := func(t *testing.T, postBetween bool) int64 {
+			w := newWorld(t, calendarMonths, premiumGrace)
+			// 23:30 on a month's last day: the hour ends with the month.
+			now := w.clock.Now().UTC()
+			at := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Add(-30 * time.Minute)
+			if !at.After(now) {
+				at = time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC).Add(-30 * time.Minute)
+			}
+			w.clock.advanceTo(at)
+			usageMeter(t, w.alpha, 1)
+			customer, _ := fundedCustomer(t, w)
+			settleUsage(t, w.alpha, newStream(), failure(customer, "before", 300))
+			fleet := startFleet(t, w)
+			late := failure(customer, "after", 10)
+			late.Timestamp = w.clock.Now().Add(15 * time.Minute)
+			if postBetween {
+				nextMonth(w)
+				postDays(t, fleet)
+				require.EqualValues(t, 200, failedCharged(t, w, customer), "the month posts the hour past its grace of 100")
+			} else {
+				w.clock.Advance(20 * time.Minute)
+			}
+			// The customer upgrades, then fails again in the same hour: the hour
+			// keeps the grace of 100 it counted under; 250 applies from the next.
+			holdEntitlement(t, w.alpha, customer, "premium")
+			settleUsage(t, w.alpha, newStream(), late)
+			nextMonth(w)
+			postDays(t, fleet)
+			return failedCharged(t, w, customer)
+		}
+		require.EqualValues(t, 210, charged(t, true), "posted between")
+		require.EqualValues(t, 210, charged(t, false), "posted once")
+	})
+
+	t.Run("OR-J24-S221/a-billing-policy-whose-grace-windows-do-not-nest-is-refused", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		hourly := billing.BudgetWindow{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}
+		refusal := requireCode(t, setGrace(t, a, hourly, billing.BudgetWindow{Key: "ninety", WindowSeconds: 5400, Limit: 150, Currency: "USD"}), billing.CodeInvalidParam)
+		require.Contains(t, refusal.Message, "window_seconds 3600 does not divide 5400")
+		// A level naming a key with another length is refused too.
+		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
+			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{hourly}},
+				Levels: []billing.BillingPolicyLevel{{Entitlement: "premium", BillingPolicyTerms: billing.BillingPolicyTerms{
+					BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 7200, Limit: 250, Currency: "USD"}}}}}}}})
+		refusal = requireCode(t, err, billing.CodeInvalidParam)
+		require.Contains(t, refusal.Message, `key "hourly" has window_seconds 3600 and 7200`)
+		// Lengths that nest are taken.
+		require.NoError(t, setGrace(t, a, billing.BudgetWindow{Key: "quarter", WindowSeconds: 900, Limit: 50, Currency: "USD"}, hourly,
+			billing.BudgetWindow{Key: "daily", WindowSeconds: 86400, Limit: 500, Currency: "USD"}))
+	})
+
+	t.Run("OR-J24-S222/a-window-straddling-a-length-edit-is-left-out-of-the-charge-and-raises-an-incident", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		earlyInMonth(a.world)
+		usageMeter(t, a.alpha, 1)
+		customer, _ := fundedCustomer(t, a.world)
+		noon := a.clock.Now()
+		require.NoError(t, setGrace(t, a, billing.BudgetWindow{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}))
+		before := failure(customer, "ten-past-ten", 400)
+		before.Timestamp = noon.Add(-110 * time.Minute)
+		settleUsage(t, a.alpha, newStream(), before)
+		balance(t, a.alpha, customer, 700, 300, 1000)
+
+		// The key now spans 90 minutes: 10:20 counts in the window from 09:00,
+		// which overlaps 10:00's hour without holding it. The hour is left out
+		// rather than risk charging it twice.
+		require.NoError(t, setGrace(t, a, billing.BudgetWindow{Key: "hourly", WindowSeconds: 5400, Limit: 100, Currency: "USD"}))
+		after := failure(customer, "twenty-past-ten", 50)
+		after.Timestamp = noon.Add(-100 * time.Minute)
+		settleUsage(t, a.alpha, newStream(), after)
+		balance(t, a.alpha, customer, 1000, 0, 1000)
+
+		a.clock.Advance(40 * 24 * time.Hour)
+		postDays(t, startFleet(t, a.world))
+		balance(t, a.alpha, customer, 1000, 0, 1000)
+		require.Zero(t, failedCharged(t, a.world, customer), "nothing extra is charged")
+		raised := incidentsOf(t, a.alpha, incidents.UsageFailedWindowStraddles, customer.String()+":USD", "")
+		require.Len(t, raised, 1)
+		require.Equal(t, "300", raised[0].Evidence["uncharged_amount"], "what the hour would have charged")
+		windows, ok := raised[0].Evidence["windows"].([]any)
+		require.True(t, ok)
+		require.Len(t, windows, 1)
+		require.Equal(t, "hourly", windows[0].(map[string]any)["window"])
 	})
 }
