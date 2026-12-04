@@ -91,9 +91,10 @@ type ClickHouseConfig struct {
 	// Database holds the event store's tables.
 	Database string `yaml:"-"`
 	// EventsKeptDays is how long raw usage events are kept after ingestion
-	// (7 by default, 3 at least): what reads by invoker reach back to, and
-	// how long a gate's unsettled usage is accepted (a day less). The rollups
-	// that meter, limit, price and chart usage are kept regardless.
+	// (7 by default, 3 at least): what reads by invoker reach back to, how
+	// long an event sent again counts once, and how long a gate's resend is
+	// accepted (a day less). The rollups that meter, limit, price and chart
+	// usage are kept regardless.
 	EventsKeptDays int `yaml:"-"`
 }
 

@@ -8,8 +8,8 @@ import (
 // meteringRoutes is spend as it happens: a customer's usage report and
 // series, its own and staff's, the charges that run at a rate until they are
 // stopped, and the provider operations a host settles against its own
-// upstream costs. Usage itself arrives in usage syncs, which gates decide
-// against (limits.go).
+// upstream costs. Usage itself arrives as events: in batches here, and in
+// the usage syncs gates decide against (limits.go).
 var meteringRoutes = []Route{
 	{Method: GET, Path: "/v1/me/usage", EventStore: true, Group: Customer, Auth: AuthCustomer,
 		Query: billing.GetUsageParams{}, Responses: []Reply{{200, billing.Usage{}}}, Errors: codes("currency_unsupported", "invalid_cursor"), Handler: h(handlers.GetMyUsage)},
@@ -26,6 +26,15 @@ var meteringRoutes = []Route{
 			"billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets). The path names the customer " +
 			"by its id or by the merchant's key for it, as GetUsage's does.",
 		Query: billing.GetUsageSeriesParams{}, Responses: []Reply{{200, billing.UsageSeries{}}}, Errors: withCustomer("currency_unsupported", "customer_not_found", "too_many_buckets"), Handler: h(handlers.GetUsageSeries)},
+	{Method: POST, Path: "/v1/app/usage/events", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateUsageEvents",
+		Doc: "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most " +
+			"billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id): one sent again, by " +
+			"this route or a gate, counts once while the store keeps raw events, and is answered as its first copy " +
+			"was; an event with no id is given one, so its retry counts again. It answers the refused events by " +
+			"index, each kept with its code; every other event is stored. While the event store is out of reach " +
+			"nothing is stored (service_unavailable).",
+		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
+		Errors: codes("currency_unsupported", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageNotPriced), Handler: h(handlers.CreateUsageEvents)},
 	{Method: POST, Path: "/v1/app/running-charges", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartRunningCharge",
 		Doc: "StartRunningCharge starts charging a customer at a rate per hour, or answers the charge " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +

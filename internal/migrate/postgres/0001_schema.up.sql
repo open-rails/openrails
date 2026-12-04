@@ -2973,18 +2973,16 @@ CREATE TABLE billing.usage_streams (
     id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     last_sync_at timestamptz NOT NULL,
-    settled_through_n bigint NOT NULL CHECK (settled_through_n >= 0),
-    settled_at timestamptz NOT NULL,
+    stored_at timestamptz NOT NULL,
     closed_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT usage_streams_last_sync_at_check CHECK (last_sync_at >= created_at),
     CONSTRAINT usage_streams_closed_at_check CHECK (closed_at IS NULL OR closed_at >= created_at)
 );
-COMMENT ON TABLE billing.usage_streams IS 'One reporter''s (a usage gate''s or a batch job''s) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
-COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the client chose; ust_ on the wire.';
-COMMENT ON COLUMN billing.usage_streams.settled_through_n IS 'The highest usage item number settled; items settle in order.';
-COMMENT ON COLUMN billing.usage_streams.settled_at IS 'When the stream was created or last settled further, by the database''s clock. A gate sends its unsettled items from the next number on, the same or more each time, so every attempt of them came after it and after they occurred: an earlier copy in the event store is looked for no further back than the later of the two, and items whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.';
-COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Usage against a closed stream still settles.';
+COMMENT ON TABLE billing.usage_streams IS 'A usage gate''s session: its usage holds, liveness and close, and the bound on what it may resend. Its events are in the event store, identified by their own ids; a sync stores them there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
+COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the gate chose; ust_ on the wire.';
+COMMENT ON COLUMN billing.usage_streams.stored_at IS 'When the stream was created or a first send (a sync not marked as a resend) last stored events, by the database''s clock. A gate marks every sync carrying an event it sent before, so every event a later sync carries was first sent after it: an earlier copy is looked for no further back than it and the events'' timestamps, and events whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.';
+COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Events sent on a closed stream are still stored.';
 
 CREATE INDEX usage_streams_last_sync_at_idx ON billing.usage_streams (merchant_id, last_sync_at);
 

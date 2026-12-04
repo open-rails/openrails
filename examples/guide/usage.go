@@ -31,6 +31,40 @@ func RentMachine(ctx context.Context, shop *openrails.Client, customer billing.C
 	return stop, nil
 }
 
+// Call is one chat call a host's API gateway served.
+type Call struct {
+	ID     string
+	At     time.Time
+	Tokens int64
+	Model  string
+}
+
+// ReportCalls sends a batch of a customer's chat calls as usage events, each
+// named by the gateway's own call id: a retry of the batch counts each once.
+func ReportCalls(ctx context.Context, shop *openrails.Client, customerKey string, calls []Call, refused func(billing.UsageEventRefusal)) error {
+	// guide:usage-events
+	events := make([]billing.UsageEvent, 0, len(calls))
+	for _, c := range calls {
+		events = append(events, billing.UsageEvent{
+			ID:          c.ID,          // with Source, the identity: sent again, it counts once
+			Source:      "api-gateway", // optional
+			CustomerKey: customerKey,   // your own key for the customer, or CustomerID
+			EventType:   "chat",        // the meters' event_type
+			Timestamp:   c.At,          // optional: receipt when zero
+			Properties:  billing.UsageProperties{"tokens": c.Tokens, "model": c.Model},
+		})
+	}
+	res, err := shop.Usage().Create(ctx, billing.CreateUsageEventsParams{Events: events})
+	if err != nil {
+		return err // nothing was stored: send the same batch again
+	}
+	for _, r := range res.Refused { // kept with their codes: sent again, they answer the same
+		refused(r)
+	}
+	// guide:end
+	return nil
+}
+
 // CastVote spends one of the customer's weekly votes exactly (the
 // catalog-allowances.yaml allowance), and gives it back if the vote fails.
 func CastVote(ctx context.Context, gate *openrails.Gate, requestID string, customer billing.CustomerID, gallery string,

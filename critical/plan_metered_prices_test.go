@@ -111,7 +111,7 @@ func planRates(t *testing.T) {
 	same(t, map[billing.CustomerID][]billing.PriceID{onBasic: {basicRate}, onPro: {proRate}}, priced)
 
 	month, _ := monthOf(w.clock.Now())
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(onBasic, "on-basic", 5), usageInput(onPro, "on-pro", 5))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "on-basic", 5), usageInput(onPro, "on-pro", 5))
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -136,15 +136,15 @@ func planUpgradeSplit(t *testing.T) {
 	sub := buyAs(t, a, p, a.aliceToken, basicPlan, 10_000_000, "metered-basic")
 	fund(t, a.alpha, alice, "funded-alice", 10_000)
 	stream := newStream()
-	settleUsage(t, a.alpha, stream, numbered(1, usageInput(alice, "on-basic", 2))...)
+	settleUsage(t, a.alpha, stream, usageInput(alice, "on-basic", 2))
 
 	a.clock.Advance(time.Hour)
 	upgradedAt := a.clock.Now()
 	upgradeAs(t, a, a.aliceToken, sub.ID, proPlan, "metered-upgrade")
 	a.clock.Advance(time.Hour)
 	late := usageInput(alice, "late-on-basic", 1)
-	late.OccurredAt = upgradedAt.Add(-30 * time.Minute)
-	settleUsage(t, a.alpha, stream, numbered(2, usageInput(alice, "on-pro", 3), late)...)
+	late.Timestamp = upgradedAt.Add(-30 * time.Minute)
+	settleUsage(t, a.alpha, stream, usageInput(alice, "on-pro", 3), late)
 
 	fleet := startFleet(t, a.world)
 	nextDay(a.world)
@@ -172,7 +172,7 @@ func planDefault(t *testing.T) {
 	nobody := billing.CustomerID(uuid.New())
 	fund(t, w.alpha, nobody, "funded-nobody", 10_000)
 	month, _ := monthOf(w.clock.Now())
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(onBasic, "basic", 4), usageInput(onFree, "free", 4), usageInput(nobody, "nobody", 4))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "basic", 4), usageInput(onFree, "free", 4), usageInput(nobody, "nobody", 4))
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -249,14 +249,14 @@ func planChangeOwnTerms(t *testing.T) {
 	require.NoError(t, err)
 	month, _ := monthOf(w.clock.Now())
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "on-basic", 150))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "on-basic", 150))
 
 	w.clock.Advance(time.Hour)
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[0].ID, billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
 	_, err = w.alpha.Access().Grant(t.Context(), "pro", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
 	w.clock.Advance(time.Minute)
-	settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "on-pro", 1700))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "on-pro", 1700))
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -281,7 +281,7 @@ func planOnlyRefused(t *testing.T) {
 	require.NoError(t, err)
 	grants, err := w.alpha.Access().Grant(t.Context(), "revoked", []billing.CreateProductAccessParams{{CustomerID: revoked, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(lapsed, "lapsed-held", 1), usageInput(revoked, "revoked-held", 1), usageInput(holder, "holder-held", 1))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(lapsed, "lapsed-held", 1), usageInput(revoked, "revoked-held", 1), usageInput(holder, "holder-held", 1))
 
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"}))
 	w.clock.Advance(2 * time.Hour)
@@ -289,12 +289,12 @@ func planOnlyRefused(t *testing.T) {
 		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
 	}
 	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(),
-		Usage: numbered(1, usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)),
+		Events: []billing.UsageEvent{usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)},
 		Views: []billing.ViewParams{view(lapsed), view(holder)}})
-	for n := int64(1); n <= 2; n++ {
-		require.Equal(t, billing.CodeUsageNotPriced, refusedItem(t, out, n).Error.Code, "item %d", n)
+	for i := range 2 {
+		require.Equal(t, billing.CodeUsageNotPriced, refusedItem(t, out, i).Error.Code, "event %d", i)
 	}
-	require.Len(t, out.Usage.Refused, 2, "the holder's item is priced")
+	require.Len(t, out.Refused, 2, "the holder's event is priced")
 	for _, p := range out.Pricing {
 		var prices []billing.PriceID
 		for _, card := range p.MeteredPrices {

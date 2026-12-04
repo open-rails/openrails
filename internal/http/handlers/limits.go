@@ -129,9 +129,9 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// SyncUsage is a gate's usage sync: its usage settles in order, its
-// usage holds are replaced and each view it names is answered. The sync answers 200; each refused item
-// carries its own error.
+// SyncUsage is a gate's usage sync: its events are taken, its usage holds
+// are replaced and each view it names is answered. The sync answers 200;
+// each refused event carries its own error.
 func SyncUsage(r *httprequest.Request) {
 	var params billing.SyncUsageParams
 	if !r.BindJSON(&params) {
@@ -149,12 +149,40 @@ func SyncUsage(r *httprequest.Request) {
 		writeRefusal(r, err, "usage sync failed")
 		return
 	}
-	for i := range out.Usage.Refused {
-		if out.Usage.Refused[i].Error != nil {
-			out.Usage.Refused[i].Error.RequestID = r.RequestID()
+	stampRefusals(r, out.Refused)
+	r.JSON(http.StatusOK, out)
+}
+
+// CreateUsageEvents takes a batch of usage events: 200, each refused event
+// carrying its own error.
+func CreateUsageEvents(r *httprequest.Request) {
+	var params billing.CreateUsageEventsParams
+	if !r.BindJSON(&params) {
+		return
+	}
+	if !requireMerchantRoutePrincipal(r) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.CreateUsageEvents(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
+	if err != nil {
+		writeRefusal(r, err, "usage events failed")
+		return
+	}
+	stampRefusals(r, out.Refused)
+	r.JSON(http.StatusOK, out)
+}
+
+// stampRefusals names the request in each refused event's error.
+func stampRefusals(r *httprequest.Request, refused []billing.UsageEventRefusal) {
+	for i := range refused {
+		if refused[i].Error != nil {
+			refused[i].Error.RequestID = r.RequestID()
 		}
 	}
-	r.JSON(http.StatusOK, out)
 }
 
 // Consume decides a strict admission exactly: 201 with the consumption, 200

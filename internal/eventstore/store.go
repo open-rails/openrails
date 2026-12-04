@@ -2,7 +2,7 @@
 // raw events and the rollups ClickHouse materializes from them, while money
 // stays in PostgreSQL. Usage is its first event family. A family is a table on
 // one envelope (merchant_id, event_id, customer_id, occurred_at, ingested_at,
-// source, source_id, a type and properties) with its own sort key, TTL and
+// source, id, a type and properties) with its own sort key, TTL and
 // rollups; every key leads with merchant_id and every query names it, taken
 // from the context.
 //

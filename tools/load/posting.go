@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
@@ -97,11 +97,10 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 
-	stream := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
-	var items []billing.UsageItem
+	var items []billing.UsageEvent
 	item := func(customer billing.CustomerID, units int64) {
-		items = append(items, billing.UsageItem{N: int64(len(items) + 1), CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-			EventType: "compute", Dimensions: map[string]int64{"units": units}, Source: "load", SourceID: fmt.Sprintf("post-%d", len(items)+1)})
+		items = append(items, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			EventType: "compute", Properties: billing.UsageProperties{"units": units}, Source: "load", ID: fmt.Sprintf("post-%d", len(items)+1)})
 	}
 	units := func() int64 { return plan.Units[0] + rand.Int64N(plan.Units[1]-plan.Units[0]+1) }
 	// Half the events in time order across customers, half grouped by
@@ -117,7 +116,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		item(lapsing, 1000)
 	}
 	start := time.Now()
-	if err := e.syncAll(ctx, c, stream, items, r.Syncs); err != nil {
+	if err := e.sendAll(ctx, c, items, r.Syncs); err != nil {
 		r.fail("ingest: %v", err)
 		return r
 	}
@@ -131,7 +130,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		}
 	}
 	start = time.Now()
-	if err := e.syncAll(ctx, c, stream, items[first:], r.Syncs); err != nil {
+	if err := e.sendAll(ctx, c, items[first:], r.Syncs); err != nil {
 		r.fail("grouped ingest: %v", err)
 		return r
 	}
@@ -186,9 +185,8 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 
 	// The lot lapses; usage after it is the lasting lot's.
 	clock.Advance(lapseAt.Sub(clock.Now()) + time.Second)
-	after := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
-	if err := e.syncAll(ctx, c, after, []billing.UsageItem{{N: 1, CustomerID: lapsing, Invoker: lapsing.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		EventType: "compute", Dimensions: map[string]int64{"units": 500}, Source: "load", SourceID: "after-lapse"}}, r.Syncs); err != nil {
+	if err := e.sendAll(ctx, c, []billing.UsageEvent{{CustomerID: lapsing, Invoker: lapsing.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		EventType: "compute", Properties: billing.UsageProperties{"units": 500}, Source: "load", ID: "after-lapse"}}, r.Syncs); err != nil {
 		r.fail("usage after lapse: %v", err)
 	}
 	r.LotExpiry = runPass(ctx, fleet)
@@ -254,29 +252,19 @@ func creditGrant(ctx context.Context, c *openrails.Client, id billing.CreditGran
 	return &out, nil
 }
 
-// syncAll sends items on stream in syncs of the most a sync takes, resending
-// what a sync left for the next.
-func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.UsageStreamID, items []billing.UsageItem, h *Hist) error {
-	for len(items) > 0 {
-		batch := items[:min(len(items), billing.MaxSyncUsageItems)]
+// sendAll sends events to the usage events route in batches of the most one
+// takes.
+func (e *env) sendAll(ctx context.Context, c *openrails.Client, events []billing.UsageEvent, h *Hist) error {
+	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
 		start := time.Now()
-		var res billing.SyncUsageResult
-		err := engine.Send(ctx, c, "POST /v1/app/usage/sync", nil, "", billing.SyncUsageParams{StreamID: stream, Usage: batch}, &res)
-		if err != nil {
+		var res billing.CreateUsageEventsResult
+		if err := engine.Send(ctx, c, "POST /v1/app/usage/events", nil, "", billing.CreateUsageEventsParams{Events: batch}, &res); err != nil {
 			return err
 		}
 		h.Add(time.Since(start))
-		if len(res.Usage.Refused) > 0 {
-			return fmt.Errorf("%d items refused, first: %+v", len(res.Usage.Refused), res.Usage.Refused[0])
+		if len(res.Refused) > 0 {
+			return fmt.Errorf("%d events refused, first: %+v", len(res.Refused), res.Refused[0])
 		}
-		done := 0
-		for done < len(batch) && batch[done].N <= res.Usage.ThroughN {
-			done++
-		}
-		if done == 0 {
-			return fmt.Errorf("a sync settled nothing (through %d)", res.Usage.ThroughN)
-		}
-		items = items[done:]
 	}
 	return nil
 }
@@ -303,29 +291,16 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	}
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
-	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, source_id, "+
-		"stream_id, n, occurred_at, admitted_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
+	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, id, "+
+		"stream_id, occurred_at, admitted_at, period_starts_at, properties, stated, charged, forgiven, "+
 		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, "+
 		"`limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`) "+
-		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, concat(source_id, '-', toString(number)), "+
-		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
+		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, concat(id, '-', toString(number)), "+
+		"stream_id, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, properties, stated, charged, forgiven, "+
 		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units "+
 		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[3]d) AS num WHERE src.merchant_id = toUUID('%[4]s') AND src.customer_id = toUUID('%[5]s')",
 		database, back, n, merchant, customer)
-	if err := e.ch.Exec(ctx, q); err != nil {
-		return err
-	}
-	// The copies are numbered past their stream's settled number: they settle
-	// there, as a sync would, or no posting takes them.
-	var stream uuid.UUID
-	var through int64
-	if err := e.ch.QueryRow(ctx, fmt.Sprintf("SELECT stream_id, toInt64(max(n)) FROM `%s`.usage_events WHERE merchant_id = toUUID('%s') AND customer_id = toUUID('%s') GROUP BY stream_id ORDER BY 2 DESC LIMIT 1",
-		database, merchant, customer)).Scan(&stream, &through); err != nil {
-		return fmt.Errorf("the heavy customer's stream: %w", err)
-	}
-	_, err := e.pool.Exec(ctx, "UPDATE "+pgx.Identifier{database}.Sanitize()+".usage_streams SET settled_through_n = GREATEST(settled_through_n, $3) WHERE merchant_id = $1 AND id = $2",
-		uuid.UUID(merchant), stream, through)
-	return err
+	return e.ch.Exec(ctx, q)
 }
 
 // runPass runs one billing pass on fleet and waits for it.

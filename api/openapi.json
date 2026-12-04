@@ -8164,6 +8164,72 @@
         ]
       }
     },
+    "/v1/app/usage/events": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "CreateUsageEvents",
+        "description": "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id): one sent again, by this route or a gate, counts once while the store keeps raw events, and is answered as its first copy was; an event with no id is given one, so its retry counts again. It answers the refused events by index, each kept with its code; every other event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUsageEventsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateUsageEventsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_param",
+          "service_unavailable",
+          "usage_not_priced"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
+          "event_store"
+        ]
+      }
+    },
     "/v1/app/running-charges": {
       "post": {
         "tags": [
@@ -8970,7 +9036,7 @@
           "app"
         ],
         "operationId": "SyncUsage",
-        "description": "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the new usage it carries, or none, and answers how far the usage settled (a resend of settled usage is matched by stream and number and settles nothing again), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "description": "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it takes all of its events or none, and answers the events it refused by index (an event sent again, by any path, counts once and is answered as its first copy was; a resend marked so finds those copies), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -9024,7 +9090,6 @@
           "service_unavailable",
           "usage_expired",
           "usage_not_priced",
-          "usage_out_of_order",
           "usage_stream_not_found"
         ],
         "x-openrails-error-sets": [
@@ -18148,6 +18213,31 @@
           }
         }
       },
+      "CreateUsageEventsParams": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEvent"
+            }
+          }
+        }
+      },
+      "CreateUsageEventsResult": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEventRefusal"
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ]
+      },
       "CreditGrant": {
         "type": "object",
         "properties": {
@@ -20236,8 +20326,8 @@
               "usage_meter_invalid",
               "usage_meter_not_found",
               "usage_not_priced",
-              "usage_out_of_order",
               "usage_stream_not_found",
+              "usage_value_missing",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -29425,10 +29515,10 @@
           "stream_id": {
             "type": "string"
           },
-          "usage": {
+          "events": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/UsageItem"
+              "$ref": "#/components/schemas/UsageEvent"
             }
           },
           "holds": {
@@ -29457,8 +29547,11 @@
           "stream": {
             "$ref": "#/components/schemas/UsageStream"
           },
-          "usage": {
-            "$ref": "#/components/schemas/UsageItemsResult"
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEventRefusal"
+            }
           },
           "views": {
             "type": "array",
@@ -29490,7 +29583,7 @@
         },
         "required": [
           "stream",
-          "usage",
+          "refused",
           "views",
           "limit_sets",
           "refused_views",
@@ -30223,17 +30316,97 @@
           "event_type": {
             "type": "string"
           },
-          "dimensions": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "integer"
-            }
-          },
-          "metadata": {
+          "properties": {
             "type": "object",
             "additionalProperties": {}
           }
         }
+      },
+      "UsageEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "customer_key": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "currency": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "succeeded"
+            ]
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "invoker_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "delegated"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "admitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "UsageEventRefusal": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "id",
+          "status",
+          "error"
+        ]
       },
       "UsageHold": {
         "type": "object",
@@ -30252,159 +30425,6 @@
             "description": "A number as a decimal string."
           }
         }
-      },
-      "UsageItem": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "customer_key": {
-            "type": "string"
-          },
-          "invoker": {
-            "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "succeeded"
-            ]
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "dimensions": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "integer"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "metadata": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "occurred_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "admitted_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "UsageItemRefusal": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
-          },
-          "status": {
-            "type": "integer"
-          },
-          "error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ErrorDetails"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "n",
-          "status",
-          "error"
-        ]
-      },
-      "UsageItemsResult": {
-        "type": "object",
-        "properties": {
-          "through_n": {
-            "type": "integer"
-          },
-          "refused": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UsageItemRefusal"
-            }
-          }
-        },
-        "required": [
-          "through_n",
-          "refused"
-        ]
       },
       "UsageRow": {
         "type": "object",
@@ -32055,7 +32075,7 @@
     "usage_expired": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed."
+      "meaning": "The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed."
     },
     "usage_meter_invalid": {
       "status": 400,
@@ -32072,15 +32092,15 @@
       "type": "invalid_request_error",
       "meaning": "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."
     },
-    "usage_out_of_order": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "A usage item skips a number its stream has not settled; send the items in order."
-    },
     "usage_stream_not_found": {
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."
+    },
+    "usage_value_missing": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."
     },
     "webhook_account_mismatch": {
       "status": 400,

@@ -77,11 +77,11 @@ func TestFileOutboxReplaysWhatWasNotAcked(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
-	items := []billing.OutboxItem{{StreamID: stream, Usage: billing.UsageItem{N: 1, SourceID: "a"}}, {StreamID: stream, Usage: billing.UsageItem{N: 2, SourceID: "b"}}}
+	items := []billing.OutboxItem{{StreamID: stream, Event: billing.UsageEvent{ID: "a"}}, {StreamID: stream, Event: billing.UsageEvent{ID: "b"}}}
 	if err := o.Put(ctx, items); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Ack(ctx, []billing.UsageItemRef{{StreamID: stream, N: 1}}); err != nil {
+	if err := o.Ack(ctx, []billing.UsageEventRef{items[0].Ref()}); err != nil {
 		t.Fatal(err)
 	}
 	o.close()
@@ -91,7 +91,7 @@ func TestFileOutboxReplaysWhatWasNotAcked(t *testing.T) {
 	}
 	defer reopened.close()
 	pending, _ := reopened.Pending(ctx)
-	if len(pending) != 1 || pending[0].Usage.SourceID != "b" {
+	if len(pending) != 1 || pending[0].Event.ID != "b" {
 		t.Fatalf("pending after restart: %+v", pending)
 	}
 }
