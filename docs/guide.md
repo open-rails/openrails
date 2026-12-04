@@ -263,7 +263,7 @@ OpenRails tells customers about their billing. Each notice is a notification [ev
 
 - **An endpoint** the merchant document names (`notifications`, below), for the customer's issuer or by default: User Intelligence in the merchant's own application, posted signed batches. It decides how the customer hears: an inbox entry, an email or an SMS.
 - **Your publisher**, embedded: `Deps.Notifications` publishes to your own User Intelligence in process ([embedded](embedded.md#customer-notices)) for the customers it addresses.
-- **Direct**, for every other customer: OpenRails' built-in notifier emails it through `Deps.Email`, a `helpers/message` `Sender` (the server builds one from `email_smtp`), from the profile's `from_email`, to the address your directory holds (`Deps.Contacts`, AuthKit's `Client.Contacts()`), else the one an import or the customer's verified sign-in gave it. It is the only part of OpenRails that reads a customer's contact to tell them something, and the only one that keeps any: a customer a publishing destination tells has none in OpenRails.
+- **Direct**, for every other customer: OpenRails' built-in notifier emails it through `Deps.Email`, a `helpers/message` `Sender` (the server builds one from `email_smtp`), from the profile's `from_email`, to the address your directory holds (`Deps.Contacts`; with AuthKit, its client's `Contacts()`), else the one an import or the customer's verified sign-in gave it. It is the only part of OpenRails that reads a customer's contact to tell them something, and the only one that keeps any: a customer a publishing destination tells has none in OpenRails.
 
 OpenRails keeps no record of what it told.
 
