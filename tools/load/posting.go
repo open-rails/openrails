@@ -353,7 +353,7 @@ func (e *env) checkPostedOnce(ctx context.Context, r *PostingResult, schema stri
 		}
 	}
 	rows.Close()
-	crows, err := e.ch.Query(ctx, "SELECT toString(customer_id), toInt64(sum(arraySum(charges.quantity))) * "+strconv.FormatInt(e.plan.UnitPrice, 10)+
+	crows, err := e.ch.Query(ctx, "SELECT toString(customer_id), "+wholeUnits+" * "+strconv.FormatInt(e.plan.UnitPrice, 10)+
 		" FROM `"+schema+"`.usage_events FINAL WHERE merchant_id = "+uuidLit(merchant.UUID())+" GROUP BY customer_id")
 	if err != nil {
 		r.fail("final totals: %v", err)
