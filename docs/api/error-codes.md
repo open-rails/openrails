@@ -6,8 +6,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 
 | Code | Status | Type | Meaning |
 |---|---|---|---|
-| `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the limit's meter. |
-| `allowance_reset_mismatch` | 409 | `invalid_request_error` | Metered entitlements on one meter must share a reset: declare them alike, or on separate meters. |
+| `allowance_not_found` | 404 | `invalid_request_error` | The catalog declares no allowance under this key. |
+| `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the allowance's meter. |
+| `allowance_usage_period_mismatch` | 409 | `invalid_request_error` | Metered entitlements on one meter must share a usage period: declare them alike, or on separate meters. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |
 | `as_of_required` | 400 | `invalid_request_error` | The import needs as_of, its RFC 3339 evidence horizon. |
@@ -86,7 +87,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid or void. |
 | `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |
-| `limit_not_found` | 404 | `invalid_request_error` | The catalog declares no limit under this key. |
 | `line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
 | `merchant_config_read_only` | 409 | `invalid_request_error` | The merchant's configuration is read from a file; change the file. |
 | `merchant_mismatch` | 412 | `invalid_request_error` | The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed. |
