@@ -30,7 +30,7 @@ func (h *ManualRebillHandler) Resolve(ctx context.Context, in gen.BillingProvide
 		return h.finalizeNotExecuted(ctx, in, p, "operator released unsubmitted rebill"), nil
 	}
 	reference := resolution.ProviderReference
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, reference)
+	receipt, found, err := h.readReceipt(ctx, in, p, reference)
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("rebill receipt did not qualify: %v", err)
 	}

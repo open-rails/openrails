@@ -27,7 +27,7 @@ import (
 const usagePage = 200
 
 // UsageInvoiceWorker is the usage pass across merchants: it bills the usage
-// accounts that are due (money_accounts.usage_due_at), then queues the usage
+// accounts that are due (receivables.usage_due_at), then queues the usage
 // invoices whose next charge is due (invoices.next_collection_attempt_at) as
 // invoice_collection operations, which their own jobs charge. Both reads are
 // indexed on the due instant, so an idle pass reads no row. A merchant's
@@ -116,6 +116,12 @@ func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now t
 			}
 			return err
 		})
+		// An account whose usage is past what OpenRails counts stays due,
+		// reported by its incident; the pass goes on.
+		if errors.Is(err, db.ErrUsageTotalOverflow) {
+			logger.WarnContext(ctx, "usage billing waits: usage total overflow", "merchant", row.MerchantID, "customer", row.CustomerID, "currency", row.Currency, "error", err)
+			err = nil
+		}
 		failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)
 		if ctx.Err() != nil {
 			return nil, errors.Join(failed.Err(), ctx.Err())

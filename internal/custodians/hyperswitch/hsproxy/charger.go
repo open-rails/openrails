@@ -12,7 +12,6 @@ import (
 	provider "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 )
 
 type Charger struct {
@@ -111,10 +110,10 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 		if !errors.As(err, &refusal) {
 			return charge.Result{}, nil, err
 		}
-		if !nmidirect.IsHardDecline(refusal.ResponseCode) {
+		if !nmi.IsHardDecline(refusal.ResponseCode) {
 			return charge.Result{}, nil, provider.ErrUnknown
 		}
-		code := nmidirect.FailureCode(refusal)
+		code := nmi.FailureCode(refusal)
 		message := "The payment provider refused the charge"
 		return charge.Result{TokenType: charge.TokenTypePANViaProxy, Declined: true, FailureCode: &code, FailureMessage: &message}, refusal, nil
 	}
@@ -134,7 +133,7 @@ func saleForm(ctx context.Context, req charge.Request, key provider.Secret, acco
 	if !recurringCustomerContext(req.Context) && !recurringMerchantContext(req.Context) && (req.Context.Agreement.Sequence() != charge.AgreementUnscheduled || !exactCitation(req.Context)) {
 		return nil, errors.New("HyperSwitch charge requires an established unscheduled initiation")
 	}
-	sc, err := nmidirect.StoredCredentialFor(req.Context)
+	sc, err := nmi.StoredCredentialFor(req.Context)
 	if err != nil {
 		return nil, err
 	}

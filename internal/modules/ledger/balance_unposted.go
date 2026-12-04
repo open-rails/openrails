@@ -92,6 +92,22 @@ func RunningChargeTotal(ratePerHour int64, startedAt, at time.Time) (int64, erro
 	return int64(total), nil
 }
 
+// WalletReader reads what a customer's wallet may spend now outside the
+// gates: the money service, bound to a transaction as its db.UsageLedger.
+type WalletReader interface {
+	WalletAvailable(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, now time.Time) (int64, error)
+}
+
+// Available is what a customer's wallet in currency may spend now outside
+// the gates (WalletReader), through the usage ledger bound to q.
+func Available(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, now time.Time) (int64, error) {
+	reader, ok := db.UsageLedgerOf(q).(WalletReader)
+	if !ok {
+		return 0, fmt.Errorf("balance: no usage ledger is bound to read what the wallet may spend")
+	}
+	return reader.WalletAvailable(ctx, q, merchant, customer, currency, now)
+}
+
 // Ledger is the usage ledger bound to q's transaction, nil outside one.
 func Ledger(q *gen.Queries) PendingReader {
 	if l := db.UsageLedgerOf(q); l != nil {

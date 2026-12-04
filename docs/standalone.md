@@ -708,6 +708,12 @@ With `database.skip_migrations` the start applies nothing: it checks every ledge
 
 Before v1 the schema is one baseline migration that a release may change. A database that applied a migration whose file differs from the binary's by even a byte is refused, and nothing is applied: a database an earlier release built is rebuilt (dropped, migrated fresh, its data imported again). From v1.0.0 the baseline never changes and the schema grows by numbered migrations, each an addition, so the previous build runs on a schema the next one migrated and rolling upgrades are safe. Migrations are never reversed.
 
+**Merchant documents with written amounts (0.290).** From 0.290 a merchant document writes each amount with its currency (`net_paid_amount: 5 USD`, [merchant configuration](merchant-configuration.md#billing-policies-and-trust-tiers)), and the server refuses a Vault document an earlier build stored with native amounts (`"5000000"` beside its `currency`): the merchant keeps serving its previous revision, and a replica that never loaded one serves no settings. Before deploying 0.290, run `openrails merchants rewrite-config` to print what would change, then `openrails merchants rewrite-config --apply`, which writes each such document once with check-and-set and changes nothing when run again. It also rewrites an earlier build's named `billing_policies` and their `billing_policy_bindings`, which 0.290 refuses, as one `billing_policy`: the default binding's policy gives its terms and each tier's binding a level that states every term the default sets at the value the tier had, its own else the merchant's, so no customer's terms change. A collection threshold the tier left unset is written `0`, which still defers to the usage terms; a credit limit, grace or floor copied from the merchant is printed as needing the operator, since the level now holds it fixed and no longer follows edits to the merchant's terms. A bound policy whose amounts named no currency is listed with the fix and its document left as it was. A policy bound to no tier, only ever assigned to customers, is dropped and printed as needing the operator: customers assigned it lose it; grant them an entitlement level instead.
+
+Before rewriting, check the database for customers assigned a policy (`SELECT merchant_id, id, billing_policy FROM billing.customers WHERE billing_policy IS NOT NULL`, before 0.290 drops the column): a customer assigned a policy also bound to a tier is under its tier's level once rewritten, and the Vault tool cannot see that. Give each such customer a tier or an entitlement level that keeps its terms. An amount whose currency the document never named (an earlier build's spend window, then in the request's currency) is listed instead, for the operator to name. A configuration file is rewritten by hand.
+
+**Usage in micro-units (0.290): rebuild before upgrading.** From 0.290 every usage quantity is counted in micro-units, millionths of its meter's unit ([sending usage events](usage-events.md#values)). PostgreSQL's `billing` schema and the event store's usage tables an earlier build wrote hold whole units, which 0.290 reads a million times too small, and the migration does not refuse them: their only schema change is in comments. Rebuild both together before you start 0.290: drop and migrate the `billing` schema fresh and import its data again, and drop the ClickHouse database (`usage_events`, `usage_periods`, `usage_history`, `limit_usage`) so the start migrates it and records its identity.
+
 From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 ([compatibility](../compatibility/README.md)).
 
@@ -885,8 +891,9 @@ refresh.
 
 An unresolved NMI refund raises `life.refund.unresolved`. It accepts
 `--not-executed` when NMI's transaction report shows no refund of the original
-sale since the refund was requested that OpenRails has not recorded, with
-`--actor` and `--reason` attesting release. A refund NMI refused outright is
+sale since the refund was requested that OpenRails has not recorded, and at
+least 2 hours have passed since the refund was sent, with `--actor` and
+`--reason` attesting release. A refund NMI refused outright is
 released automatically.
 
 A card removal OpenRails cannot confirm answers 503 `service_unavailable` with `metadata.removal`: `status` and `reference`, the operation's `pin_` id. `pending` means a retry runs the same removal. On NMI, `needs_support` means a retry cannot confirm it: NMI no longer holds the card (deleted there, or an imported vault that is gone), or the PSP's key changed while the removal awaited verification. Support resolves it with `--intent <reference> --receipt <the card's vault id>`, `--actor` and `--reason` attesting that the current key is the card's NMI account; the current key must read the vault as no longer holding the card, and nothing is sent to NMI.
@@ -1059,7 +1066,7 @@ the merchant the token is bound to.
 | `openrails holds list`, `openrails holds resolve` | open holds; resetting a breaker trip or an erasure hold |
 | `openrails admin-lockouts unlock '<issuer>\|<subject>'` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
-| `openrails balance-audit [--merchant NAME] [--format json]` | check that each wallet grant's remaining units and each customer's balance and owed equal their wallet transactions; non-zero on any drift. Nothing schedules it |
+| `openrails balance-audit [--merchant NAME] [--format json]` | check each wallet grant's remaining amount and each wallet against their transactions, each receivable against its usage invoices and each usage line against its postings; non-zero on any drift. Nothing schedules it |
 
 ## Kubernetes and Helm
 

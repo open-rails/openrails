@@ -133,7 +133,7 @@ func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing
 
 // refuseUnits refuses (merchant_unit_unsupported) settings that name one of
 // the merchant's units where they take money: usage billing and its arrears,
-// billing policies, spend limits, PSP routing and low-balance lines.
+// billing policies, spend limits, PSP routing and amount-due lines.
 func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 	var fields []string
 	var codes []catalog.Currency
@@ -145,10 +145,15 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 			add(fmt.Sprintf("usage_billing.currencies[%d].currency", i), c.Currency)
 		}
 	}
-	for i, p := range in.BillingPolicies {
-		add(fmt.Sprintf("billing_policies[%d].policy_currency", i), p.PolicyCurrency)
-		for j, w := range p.BadSpendWindows {
-			add(fmt.Sprintf("billing_policies[%d].bad_spend_windows[%d].currency", i, j), w.Currency)
+	if p := in.BillingPolicy; p != nil {
+		add("billing_policy.policy_currency", p.PolicyCurrency)
+		for j, w := range windowsOf(p.BadSpendWindows) {
+			add(fmt.Sprintf("billing_policy.bad_spend_windows[%d].currency", j), w.Currency)
+		}
+		for i, level := range p.Levels {
+			for j, w := range windowsOf(level.BadSpendWindows) {
+				add(fmt.Sprintf("billing_policy.levels[%d].bad_spend_windows[%d].currency", i, j), w.Currency)
+			}
 		}
 	}
 	for i, w := range in.DelegatedInvokerWastedSpendLimits {
@@ -160,8 +165,10 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 		}
 	}
 	if in.BalanceNotices != nil {
-		for i, line := range in.BalanceNotices.LowAmounts {
-			add(fmt.Sprintf("balance_notices.low_amounts[%d].currency", i), line.Currency)
+		// Low-balance lines are a wallet's, so in a unit; amount-due lines
+		// take money.
+		for i, line := range in.BalanceNotices.DueAmounts {
+			add(fmt.Sprintf("balance_notices.due_amounts[%d].currency", i), line.Currency)
 		}
 	}
 	for i, tier := range in.TrustTiers {
@@ -185,4 +192,11 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 func UnitRefusal(param string, err error) error {
 	return apperr.New(http.StatusBadRequest, billing.CodeMerchantUnitUnsupported,
 		fmt.Sprintf("%s: %v; it takes a currency from OpenRails' registry", param, err)).WithParam(param)
+}
+
+func windowsOf(ws *[]billing.BudgetWindow) []billing.BudgetWindow {
+	if ws == nil {
+		return nil
+	}
+	return *ws
 }

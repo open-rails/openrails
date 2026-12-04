@@ -28,7 +28,7 @@ func TestWalletGrantCounters(t *testing.T) {
 	t.Run("OR-J22-S11/refunded-credit-pack-raises-no-refunded-grant-incident", refundedPackRaisesNoGrantIncident)
 	t.Run("OR-J22-S13/lapsed-grants-expire-only-what-they-hold", lapsedGrantsExpireWhatTheyHold)
 	t.Run("OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery", expiredGrantReversalView)
-	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-grant", usageInvoiceChangeIsBought)
+	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-leaves-its-rounding-with-the-charge-and-grants-nothing", usageInvoiceRoundingStays)
 }
 
 // grantMatchesTransactions reads a grant and checks its remaining units against
@@ -39,12 +39,12 @@ func grantMatchesTransactions(t *testing.T, w *world, id billing.WalletGrantID) 
 	require.NoError(t, err)
 	var units, remaining, logged int64
 	var emptied bool
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.units, g.units_remaining, g.emptied_at IS NOT NULL, COALESCE(sum(x.amount), 0)::bigint"+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.amount, g.remaining, g.emptied_at IS NOT NULL, COALESCE(sum(x.amount), 0)::bigint"+
 		" FROM "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
 		" x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id WHERE g.merchant_id = $1 AND g.id = $2"+
-		" GROUP BY g.units, g.units_remaining, g.emptied_at", w.alpha.MerchantID().UUID(), id.UUID()).
+		" GROUP BY g.amount, g.remaining, g.emptied_at", w.alpha.MerchantID().UUID(), id.UUID()).
 		Scan(&units, &remaining, &emptied, &logged))
-	require.Equal(t, logged, remaining, "units_remaining is the grant's transactions")
+	require.Equal(t, logged, remaining, "remaining is the grant's transactions")
 	require.Equal(t, remaining == 0, emptied, "a grant is emptied exactly when nothing is left")
 	require.Equal(t, units, grant.Amount)
 	require.Equal(t, remaining, grant.RemainingAmount)
@@ -58,25 +58,24 @@ func grantViewEqualsTransactions(t *testing.T) {
 	a := m.a
 	w := a.world
 	payment := m.buy(t, "grant-counters")
-	purchased, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: "USD"})
+	purchased, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: walletUnit})
 	require.NoError(t, err)
 	require.Len(t, purchased.Items, 1)
 	pack := purchased.Items[0]
 	require.Equal(t, billing.WalletFundingPurchase, pack.FundingSource)
-	require.NotNil(t, pack.PaidAmount)
-	require.EqualValues(t, 10_000_000, *pack.PaidAmount, "the pack's line paid $10")
+	require.EqualValues(t, 10_000_000, pack.PaidAmount, "the pack's line paid $10")
 	require.Equal(t, catalog.Currency("USD"), *pack.PaidCurrency)
 	require.Equal(t, payment.String(), *pack.SourceID, "a bought grant names its payment")
 
-	expiring, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 3_000_000,
+	expiring, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 3_000_000,
 		Source: "critical", SourceID: "expiring", ExpiresAt: ptr(a.clock.Now().Add(2 * time.Minute))}})
 	require.NoError(t, err)
-	otherGrant, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 4_000_000,
+	otherGrant, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 4_000_000,
 		Source: "critical", SourceID: "otherGrant", FundingSource: billing.WalletGrantFundingPromotion}})
 	require.NoError(t, err)
 	require.Equal(t, billing.WalletFundingPromotion, otherGrant[0].FundingSource)
-	require.Nil(t, otherGrant[0].PaidAmount, "a gift records no payment")
-	balance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
+	require.Zero(t, otherGrant[0].PaidAmount, "a gift records no payment")
+	walletBalance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
 	for _, id := range []billing.WalletGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID} {
 		grant := grantMatchesTransactions(t, w, id)
 		require.Equal(t, billing.WalletGrantActive, grant.State)
@@ -88,15 +87,15 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "compute", billing.SetMeterParams{
 		EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: walletUnit},
 	)
 	require.NoError(t, err)
 	spend(t, a.alpha, m.customer, "spend", 2_000_000)
 	// A deposit posts nothing: the usage stays pending.
 	a.clock.Advance(time.Second)
-	topUp, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
+	topUp, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
 	require.NoError(t, err)
-	balance(t, a.alpha, m.customer, 31_000_000, 2_000_000, 33_000_000)
+	walletBalance(t, a.alpha, m.customer, 31_000_000, 2_000_000, 33_000_000)
 	grant := grantMatchesTransactions(t, w, expiring[0].ID)
 	require.Zero(t, grant.SpentAmount)
 	require.EqualValues(t, 3_000_000, grant.RemainingAmount)
@@ -110,7 +109,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.EqualValues(t, 1_000_000, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
 	require.Equal(t, billing.WalletGrantExpired, grant.State)
-	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
+	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
 	// Refund: a chargeback of the invoice withdraws the pack, which reads
 	// refunded while the unrelated gift stays spendable.
@@ -122,7 +121,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.Zero(t, grant.SpentAmount)
 	require.Equal(t, billing.WalletGrantRefunded, grant.State)
 	require.EqualValues(t, 4_000_000, grantMatchesTransactions(t, w, otherGrant[0].ID).RemainingAmount)
-	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
+	walletBalance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	// Recovery leaves the adjusted grant and the other available credit as they stood.
 	dispute["status"] = "won"
@@ -132,16 +131,16 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.Zero(t, grant.RemainingAmount)
 	require.Equal(t, billing.WalletGrantRefunded, grant.State)
 	require.EqualValues(t, 4_000_000, grantMatchesTransactions(t, w, otherGrant[0].ID).RemainingAmount)
-	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
+	walletBalance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	for _, id := range []billing.WalletGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID, topUp[0].ID} {
 		grantMatchesTransactions(t, w, id)
 	}
 	booksAudited(t, w)
 
-	// The audit names a grant whose remaining units fell past its
-	// transactions (its guard lets them fall).
-	_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" SET units_remaining = units_remaining - 1 WHERE merchant_id = $1 AND id = $2",
+	// The audit names a grant whose remaining amount fell past its
+	// transactions (its guard lets it fall).
+	_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" SET remaining = remaining - 1 WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), otherGrant[0].ID.UUID())
 	require.NoError(t, err)
 	output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+a.alpha.MerchantID().String())
@@ -160,12 +159,12 @@ func refundedPackRaisesNoGrantIncident(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: "USD"})
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: walletUnit})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
 	require.Equal(t, billing.WalletGrantRefunded, grantMatchesTransactions(t, a.world, grants.Items[0].ID).State)
@@ -188,7 +187,7 @@ func lapsedGrantsExpireWhatTheyHold(t *testing.T) {
 	meterForCapture(t, w)
 	customer := billing.CustomerID(uuid.New())
 	grant := func(id string, amount int64, expires *time.Time) billing.WalletGrantID {
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id, ExpiresAt: expires}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: id, ExpiresAt: expires}})
 		require.NoError(t, err)
 		return grants[0].ID
 	}
@@ -196,7 +195,7 @@ func lapsedGrantsExpireWhatTheyHold(t *testing.T) {
 	second := grant("second", 1000, ptr(w.clock.Now().Add(2*time.Hour)))
 	lasting := grant("lasting", 5000, nil)
 	spend(t, w.alpha, customer, "used", 1500)
-	balance(t, w.alpha, customer, 5500, 1500, 7000)
+	walletBalance(t, w.alpha, customer, 5500, 1500, 7000)
 
 	// Both lapse with the usage unposted; the pass's look expires them.
 	w.clock.Advance(3 * time.Hour)
@@ -211,13 +210,14 @@ func lapsedGrantsExpireWhatTheyHold(t *testing.T) {
 	rest := grantMatchesTransactions(t, w, lasting)
 	require.Zero(t, rest.SpentAmount)
 	require.EqualValues(t, 5000, rest.RemainingAmount)
-	balance(t, w.alpha, customer, 5000, 0, 5000)
+	walletBalance(t, w.alpha, customer, 5000, 0, 5000)
 	booksAudited(t, w)
 }
 
 // A usage invoice whose total is not a whole cent is charged the next cent up.
-// The invoice is paid, and the change is a grant bought at face.
-func usageInvoiceChangeIsBought(t *testing.T) {
+// The invoice is paid; the rounding, below anything a rail refunds, stays
+// with the charge, and nothing is granted: cash is never credit.
+func usageInvoiceRoundingStays(t *testing.T) {
 	a, p, customer := usageBillingWorld(t, false)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
 	require.NoError(t, err)
@@ -240,27 +240,19 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	require.EqualValues(t, 3_703_701, invoice.Total)
 	require.Zero(t, invoice.Usage.AmountDue)
 	p.money(t, 1, 371)
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
-	require.NoError(t, err)
-	require.Len(t, grants.Items, 1)
-	change := grants.Items[0]
-	require.Equal(t, billing.WalletFundingPurchase, change.FundingSource)
-	require.EqualValues(t, 6_299, change.Amount, "$3.71 less the invoice's $3.703701")
-	require.NotNil(t, change.PaidAmount)
-	require.EqualValues(t, 6_299, *change.PaidAmount, "bought at face")
-	grantMatchesTransactions(t, a.world, change.ID)
-	balance(t, a.alpha, customer, 6_299, 0, 6_299)
-	// The invoice's share of the $3.71 pays its owed, naming the payment.
-	var paid int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT x.owed FROM "+booksTable(a.world, "wallet_transactions")+" x JOIN "+booksTable(a.world, "payments")+" p"+
-		" ON p.merchant_id = x.merchant_id AND p.id = x.payment_id WHERE x.merchant_id = $1 AND p.invoice_id = $2 AND x.type = 'owed_payment'",
-		a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&paid))
-	require.EqualValues(t, -3_703_701, paid)
+	noGrants(t, a.alpha, customer)
+	// The $3.71 settled the invoice's $3.703701; its $0.006299 rounding is
+	// no refund either.
+	var paid, settled int64
+	var payment uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, amount, -receivable_change FROM "+booksTable(a.world, "payments")+
+		" WHERE merchant_id = $1 AND invoice_id = $2 AND reversal_kind IS NULL", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&payment, &paid, &settled))
+	require.Equal(t, [2]int64{3_710_000, 3_703_701}, [2]int64{paid, settled})
+	require.Empty(t, overpaymentRefunds(t, a.world, customer))
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
 	require.Equal(t, map[string]int64{"usage_revenue": 3_703_701}, revenueIn(t, a.alpha, window(a.world), "USD"))
-	// The change is credit bought at face: sold, and held whole.
-	require.EqualValues(t, 6_299, creditsSoldIn(t, a.alpha, window(a.world), "USD"))
-	require.EqualValues(t, 6_299, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.Zero(t, creditsSoldIn(t, a.alpha, window(a.world), "USD"), "no credit is sold")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	booksAudited(t, a.world)
 }
 
@@ -270,7 +262,7 @@ func expiredGrantReversalView(t *testing.T) {
 	payment, grant := s.buy(t, s.pack(t, "expiring-pack", 55_000_000, 50_000_000, 1), 50_000_000, "expiring-pack")
 	w.clock.Advance(26 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), walletUnit)
 		return err
 	}))
 	read := grantMatchesTransactions(t, w, grant)

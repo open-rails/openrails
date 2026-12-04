@@ -30,16 +30,16 @@ func ViewCards(pinned []byte) ([]billing.ViewMeteredPrice, []billing.PriceBound,
 	return cards, bounds, nil
 }
 
-// priceBounds is a card's highest marginal price per cell: per_unit its
-// unit amount per divide_by, a graduated tier's highest unit amount, a
-// package's whole amount for one unit.
+// priceBounds is a card's highest marginal price per cell, per micro-unit:
+// per_unit its unit amount per divide_by units, a graduated tier's highest
+// unit amount per unit, a package's whole amount per started package.
 func priceBounds(c ratingCard) []billing.PriceBound {
 	p := c.Price
 	switch {
 	case p.PerUnit != nil:
-		divide := max(p.PerUnit.DivideBy, 1)
+		divide := max(p.PerUnit.DivideBy, 1) * catalog.Unit
 		if p.PerUnit.Matrix == nil {
-			return []billing.PriceBound{{Meter: c.MeterKey, UnitAmount: p.PerUnit.UnitAmount, DivideBy: divide}}
+			return []billing.PriceBound{{Meter: c.MeterKey, UnitAmount: p.PerUnit.UnitAmount, DivideBy: divide, PackageSize: 1}}
 		}
 		cells := make([]string, 0, len(p.PerUnit.Matrix.Cells))
 		for cell := range p.PerUnit.Matrix.Cells {
@@ -49,7 +49,7 @@ func priceBounds(c ratingCard) []billing.PriceBound {
 		out := make([]billing.PriceBound, 0, len(cells))
 		for _, cell := range cells {
 			name := cell
-			out = append(out, billing.PriceBound{Meter: c.MeterKey, Cell: &name, UnitAmount: p.PerUnit.Matrix.Cells[cell].UnitAmount, DivideBy: divide})
+			out = append(out, billing.PriceBound{Meter: c.MeterKey, Cell: &name, UnitAmount: p.PerUnit.Matrix.Cells[cell].UnitAmount, DivideBy: divide, PackageSize: 1})
 		}
 		return out
 	case p.Tiered != nil:
@@ -57,9 +57,10 @@ func priceBounds(c ratingCard) []billing.PriceBound {
 		for _, t := range p.Tiered.Tiers {
 			top = max(top, t.UnitAmount)
 		}
-		return []billing.PriceBound{{Meter: c.MeterKey, UnitAmount: top, DivideBy: 1}}
+		return []billing.PriceBound{{Meter: c.MeterKey, UnitAmount: top, DivideBy: catalog.Unit, PackageSize: 1}}
 	case p.Package != nil:
-		return []billing.PriceBound{{Meter: c.MeterKey, UnitAmount: p.Package.Amount, DivideBy: 1}}
+		size := max(p.Package.PackageSize, 1)
+		return []billing.PriceBound{{Meter: c.MeterKey, UnitAmount: p.Package.Amount, DivideBy: size, PackageSize: size}}
 	case p.Model == catalog.ModelDynamic:
 		return nil
 	}

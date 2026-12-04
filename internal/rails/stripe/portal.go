@@ -60,7 +60,7 @@ func (r *Rail) CreateBillingPortalSession(ctx context.Context, customerID, retur
 		return "", fmt.Errorf("read stripe portal response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		msg := parseStripeAPIError(body)
+		msg := ParseStripeAPIError(body)
 		if msg == "" {
 			msg = fmt.Sprintf("stripe portal failed (%d)", resp.StatusCode)
 		}
@@ -76,16 +76,4 @@ func (r *Rail) CreateBillingPortalSession(ctx context.Context, customerID, retur
 		return "", errors.New("stripe portal returned empty URL")
 	}
 	return out.URL, nil
-}
-
-func parseStripeAPIError(body []byte) string {
-	var out struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out.Error.Message)
 }

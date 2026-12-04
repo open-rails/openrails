@@ -510,7 +510,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		return &view, nil
 	}
 	if actor != nil && actor.Present && view.Payment.Status == billing.PaymentIntentRequiresAction {
-		action, err := s.rt.CollectionService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.StripeEngines())
+		action, err := s.rt.CollectionService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.Rails)
 		if err != nil {
 			return nil, err
 		}

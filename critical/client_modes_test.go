@@ -123,21 +123,21 @@ products:
     display_name: Plan
     entitlements: [modes]
     prices:
-      monthly: {kind: fixed, currency: USD, fixed: {unit_amount: '10000000', billing_interval_months: 1}}
-      yearly: {kind: fixed, currency: USD, fixed: {unit_amount: '100000000', billing_interval_months: 12}}
-      legacy-embedded: {kind: fixed, currency: USD, fixed: {unit_amount: '9000000', billing_interval_months: 1}}
-      legacy-remote: {kind: fixed, currency: USD, fixed: {unit_amount: '9000000', billing_interval_months: 1}}
+      monthly: {kind: fixed, currency: USD, fixed: {amount: 10 USD, billing_interval_months: 1}}
+      yearly: {kind: fixed, currency: USD, fixed: {amount: 100 USD, billing_interval_months: 12}}
+      legacy-embedded: {kind: fixed, currency: USD, fixed: {amount: 9 USD, billing_interval_months: 1}}
+      legacy-remote: {kind: fixed, currency: USD, fixed: {amount: 9 USD, billing_interval_months: 1}}
   modes-extra:
     display_name: Extra
     entitlements: [extra]
     prices:
-      monthly-extra: {kind: fixed, currency: USD, fixed: {unit_amount: '10000000', billing_interval_months: 1}}
+      monthly-extra: {kind: fixed, currency: USD, fixed: {amount: 10 USD, billing_interval_months: 1}}
   modes-pack:
     display_name: Pack
     ownership: consumable
-    credit_grant: {currency: USD, amount: '5000000', expires_after_days: 30}
+    credit_grant: {amount: 5 CREDITS, expires_after_days: 30}
     prices:
-      once: {kind: fixed, currency: USD, fixed: {unit_amount: '5000000'}}
+      once: {kind: fixed, currency: USD, fixed: {amount: 5 USD}}
 `
 
 type modesWorld struct {
@@ -149,7 +149,12 @@ type modesWorld struct {
 
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
-	s := newCreditShop(t)
+	// Credits are the merchant's own unit.
+	s := newCreditShop(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = append(m.Currencies, billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: 2})
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
 	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)
@@ -264,7 +269,7 @@ func TestClientModes(t *testing.T) {
 			return md.c.Customers().Update(ctx, customer, billing.UpdateCustomerParams{})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "modes-" + md.name}})
+			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "modes-" + md.name}})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			fresh := billing.CustomerID(uuid.New())
@@ -316,7 +321,7 @@ func TestClientModes(t *testing.T) {
 
 		// Charges.
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Charges().Get(ctx, "rent-embedded") })
 		alike(t, a, false, func(md clientMode) (any, error) {
@@ -586,9 +591,9 @@ func TestClientModes(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
+		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
 		require.NoError(t, err)
-		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
 		host := withTx(t, w.alpha, tx)
@@ -637,7 +642,7 @@ func TestClientModes(t *testing.T) {
 	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
 		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
@@ -652,7 +657,7 @@ func TestClientModes(t *testing.T) {
 			held = append(held, conn)
 		}
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err)
 		_, err = host.Charges().Stop(ctx, "one-connection", billing.StopRunningChargeParams{})
 		require.NoError(t, err)

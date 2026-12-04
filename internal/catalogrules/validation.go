@@ -146,8 +146,8 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 		if price.PerUnit.Matrix == nil && price.PerUnit.UnitAmount < 0 {
 			return fmt.Errorf("%s: per_unit unit_amount must be >= 0", where)
 		}
-		if price.PerUnit.DivideBy < 0 {
-			return fmt.Errorf("%s: divide_by must be >= 0", where)
+		if price.PerUnit.DivideBy < 0 || price.PerUnit.DivideBy > maxDivideBy {
+			return fmt.Errorf("%s: divide_by must be from 0 to %d", where, maxDivideBy)
 		}
 		if price.PerUnit.Matrix != nil {
 			if err := validateMatrix(where, price.PerUnit.Matrix); err != nil {
@@ -279,6 +279,10 @@ func ValidateDimensions(
 	return nil
 }
 
+// maxDivideBy is the most units a per-unit price divides by: its micro-units
+// fit an int64.
+const maxDivideBy = int64(^uint64(0)>>1) / catalog.Unit
+
 func validateTiers(where string, tiers []catalog.RateTier) error {
 	if len(tiers) == 0 {
 		return fmt.Errorf("%s: tiered price requires tiers", where)
@@ -298,10 +302,10 @@ func validateTiers(where string, tiers []catalog.RateTier) error {
 		case tier.UpTo != nil:
 			if *tier.UpTo <= previous {
 				return fmt.Errorf(
-					"%s: tier up_to values must strictly ascend (got %d after %d)",
+					"%s: tier up_to values must strictly ascend (got %s after %s)",
 					where,
-					*tier.UpTo,
-					previous,
+					catalog.FormatQuantity(*tier.UpTo),
+					catalog.FormatQuantity(previous),
 				)
 			}
 			previous = *tier.UpTo

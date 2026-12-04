@@ -39,12 +39,12 @@ func TestLedgerMaintenance(t *testing.T) {
 					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
 					if what == "grant" {
 						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+
-							" (merchant_id,customer_id,unit,unit_scale,units,units_remaining,funding_source,source,invoker,starts_at) VALUES ($1,$2,'USD',6,5,5,'grant','critical','critical',now())", merchant, customer)
+							" (merchant_id,customer_id,currency,unit_scale,amount,remaining,priority,funding_source,paid_amount,source,invoker,effective_at) VALUES ($1,$2,'USD',6,5,5,1,'grant',0,'critical','critical',now())", merchant, customer)
 						require.NoError(t, err)
 						return
 					}
-					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
-						" (merchant_id,customer_id,currency,balance,owed,balance_opened_at) VALUES ($1,$2,'USD',1,0,now())", merchant, customer)
+					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
+						" (merchant_id,customer_id,currency,balance,opened_at) VALUES ($1,$2,'USD',1,now())", merchant, customer)
 					require.NoError(t, err)
 				}
 				if mode == "balance" || mode == "grant" {
@@ -80,7 +80,7 @@ func TestLedgerMaintenance(t *testing.T) {
 	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
-		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
+		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
 		var results [2][]billing.WalletGrant
 		var errs [2]error
 		var group sync.WaitGroup
@@ -99,37 +99,37 @@ func TestLedgerMaintenance(t *testing.T) {
 		}
 		require.Equal(t, results[0][0].ID, results[1][0].ID)
 		require.NotEqual(t, results[0][0].Replayed, results[1][0].Replayed)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 1)
 		meterForCapture(t, w)
 		stream := newStream()
-		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
 			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1000)), Source: "critical", ID: "deplete"}}
 		settleUsage(t, w.alpha, stream, deplete...)
-		balance(t, w.alpha, customer, 0, 1000, 1000)
+		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		resendUsage(t, w.alpha, stream, deplete...)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.Zero(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining, "pending usage is off the balance as if posted")
-		balance(t, w.alpha, customer, 0, 1000, 1000)
+		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err = invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		walletBalance(t, w.alpha, customer, 0, 0, 0)
+		ledger, err = invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")
 		booksAudited(t, w)
 
 		// Privileged corruption is fixture injection, not a supported money API.
 		// The operator diagnostic must still detect it without a periodic worker.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
 			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
 		output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
 		require.Contains(t, output, "FAIL(1)")
-		require.Contains(t, output, "customer "+customer.UUID().String()+" USD: balance 1/owed 0, transactions 0/0")
+		require.Contains(t, output, "customer "+customer.UUID().String()+" USD: wallet 1, transactions 0, ending balance 0")
 	})
 }

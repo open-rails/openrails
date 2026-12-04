@@ -85,13 +85,13 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 	}
 	// Steps that compare need the settings before; unreadable, they are skipped.
 	var before *merchantconfig.Settings
-	var lines map[string]int64
+	var lines, dues map[string]int64
 	if args.Before != nil {
 		b, err := settingsOf(args.Before)
 		if err != nil {
 			return nil
 		}
-		before, lines = &b, b.Config.BalanceNotices.LowAmounts
+		before, lines, dues = &b, b.Config.BalanceNotices.LowAmounts, b.Config.BalanceNotices.DueAmounts
 		if err := delinquency.MerchantPolicyChange(ctx, w.DB, b, after, args.ChangedAt); err != nil {
 			return fmt.Errorf("settings follow: delinquency: %w", err)
 		}
@@ -102,7 +102,10 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 	if w.Ledger == nil {
 		return nil
 	}
-	return w.Ledger.FollowDefaultLowLines(ctx, lines, after.Config.BalanceNotices.LowAmounts, args.RecordedAt)
+	if err := w.Ledger.FollowDefaultLowLines(ctx, lines, after.Config.BalanceNotices.LowAmounts, args.RecordedAt); err != nil {
+		return err
+	}
+	return w.Ledger.FollowDefaultDueLines(ctx, dues, after.Config.BalanceNotices.DueAmounts, args.RecordedAt)
 }
 
 // replanDunning moves open dunning cases onto the merchant's current policy

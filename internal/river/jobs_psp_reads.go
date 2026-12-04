@@ -12,10 +12,11 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/psphold"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -26,8 +27,8 @@ import (
 type PSPReadsWorker struct {
 	WorkerDefaults[jobargs.PSPReadsArgs]
 	Verifier *reconcile.Verifier
-	// NMIResolver tells a held NMI PSP.
-	NMIResolver railresolve.NMIClientResolver
+	// Rails tells a held NMI PSP.
+	Rails *rails.Registry
 }
 
 func (PSPReadsWorker) Kind() string { return jobargs.KindPSPReads }
@@ -52,10 +53,10 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 		}
 		return river.JobSnooze(wait)
 	}
-	if w.NMIResolver != nil {
+	if checker, ok := rails.As[rails.WriteReadinessChecker](w.Rails, models.RailNMI); ok {
 		var held *psphold.Held
 		if err := w.Verifier.DB.RunInMerchantScope(ctx, mid, "psp reads", func(ctx context.Context) error {
-			_, _, err := w.NMIResolver.ResolveNMIClient(ctx, mid.UUID(), &psp)
+			_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: models.RailNMI})
 			held, _ = psphold.As(err)
 			return nil
 		}); err != nil {

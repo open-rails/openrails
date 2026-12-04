@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -28,10 +29,12 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // Usage is taken in, not priced: intake stamps each item with its meter
@@ -145,7 +148,7 @@ type UsageResult struct {
 // UsageIntake is a prepared batch of usage, ready to commit.
 type UsageIntake struct {
 	settled *UsageSettlement
-	tiers   map[uuid.UUID]map[string]string
+	tiers   map[uuid.UUID]map[string][]string
 	// tierOrder is the merchant's declared trust tiers, lowest first.
 	tierOrder []string
 	merchant  uuid.UUID
@@ -254,7 +257,7 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 		if meters, err = allowances.Meters(ctx, q, merchantID); err != nil {
 			return nil, err
 		}
-		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.effectiveTier, s.merchantSettings); err != nil {
+		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.merchantSettings); err != nil {
 			return nil, err
 		}
 	}
@@ -318,9 +321,12 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at time.Time) allowances.Customer {
 	currencyTiers := b.tiers[customer]
 	if currencyTiers == nil {
-		currencyTiers = map[string]string{}
+		currencyTiers = map[string][]string{}
 	}
-	tiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
+	tiers := []string{merchantconfig.DefaultTrustLevel}
+	for _, set := range currencyTiers {
+		tiers = append(tiers, set...)
+	}
 	var entitled *allowances.Entitled
 	if e, ok := b.grants[customer]; ok {
 		entitled = &e
@@ -336,12 +342,13 @@ func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at 
 }
 
 // readAllowanceTiers reads the batch's customers' trust tiers in every
-// currency once, when an allowance has levels: a tier level reads the
-// highest, an entitlement level what each tier's list grants.
+// currency once, when an allowance has levels: a tier level reads the tiers
+// it qualifies on (Settings.QualifyingTiers), an entitlement level what each tier's
+// list grants. A customer whose first tier is pending counts in the default
+// tier, as admission refused it until then.
 func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, defs []allowances.Definition, customers []uuid.UUID,
-	effective func(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error),
 	settings func(ctx context.Context) (merchantconfig.Settings, error)) error {
-	b.tiers = map[uuid.UUID]map[string]string{}
+	b.tiers = map[uuid.UUID]map[string][]string{}
 	if len(customers) == 0 || !allowances.Leveled(defs) {
 		return nil
 	}
@@ -356,20 +363,14 @@ func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, de
 		return err
 	}
 	for _, row := range rows {
-		tier, _, err := effective(ctx, row.AssignedTier, row.EarnedTier, row.TierWaiting)
-		if errors.Is(err, merchantconfig.ErrTierPending) {
-			// Admission refuses a customer whose first tier is pending, so
-			// what it reports was admitted under the default tier: it
-			// counts there, and the rest of the batch settles.
-			continue
-		}
+		tiers, err := read.QualifyingTiers(row.AssignedTier, row.EarnedTier, row.TierWaiting)
 		if err != nil {
 			return err
 		}
 		if b.tiers[row.CustomerID] == nil {
-			b.tiers[row.CustomerID] = map[string]string{}
+			b.tiers[row.CustomerID] = map[string][]string{}
 		}
-		b.tiers[row.CustomerID][row.Currency] = tier
+		b.tiers[row.CustomerID][row.Currency] = tiers
 	}
 	return nil
 }
@@ -850,12 +851,12 @@ func (s *Service) periodAnchors(ctx context.Context, q *gen.Queries, merchantID 
 			return nil, err
 		}
 		if cur != nil {
-			rows, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: merchantID, CustomerIds: customers,
+			rows, err := q.ListCustomersReceivables(ctx, gen.ListCustomersReceivablesParams{MerchantID: merchantID, CustomerIds: customers,
 				RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
 			if err != nil {
 				return nil, err
 			}
-			have := map[uuid.UUID]gen.BillingMoneyAccount{}
+			have := map[uuid.UUID]gen.BillingReceivable{}
 			for _, r := range rows {
 				if r.Currency == currency {
 					have[r.CustomerID] = r
@@ -1007,7 +1008,11 @@ func (s *Service) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled
 		if err != nil {
 			return err
 		}
-		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, k.customer, k.invoker, k.currency, key, sums[k], true); err != nil {
+		_, owed, _, err := s.spendBalanceThenOwedTx(ctx, q, k.customer, k.invoker, k.currency, key, sums[k])
+		if err != nil {
+			return err
+		}
+		if err := s.billFailedCharge(ctx, q, k.customer.UUID(), k.currency, k.eventType, owed); err != nil {
 			return err
 		}
 		if c := (UsageAccount{Customer: k.customer.UUID(), Currency: k.currency}); !slices.Contains(settled.changed, c) {
@@ -1015,6 +1020,55 @@ func (s *Service) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled
 		}
 	}
 	return nil
+}
+
+// failedUsageSource is the usage invoice line of what failed usage of an
+// event type left owed.
+func failedUsageSource(eventType string) string { return "failed_usage:" + eventType }
+
+// billFailedCharge bills what a failed usage charge left owed beyond the
+// wallet on the customer's draft usage invoice, opening one for the period
+// now falls in: the customer is never held to debt no invoice lets it pay.
+// It reads nothing from the event store. A sync's charges commit with its
+// stream's progress, so its key is never met again.
+func (s *Service) billFailedCharge(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency, eventType string, owed int64) error {
+	if owed <= 0 {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	a, err := s.lockUsageDraft(ctx, q, mid.UUID(), customer, currency)
+	if err != nil {
+		return err
+	}
+	if a.draft == nil {
+		// Usage of an ended period still pending (due its grace after the
+		// period's end) posts on that period's draft: the failure joins it,
+		// never a later period's.
+		at := a.now
+		if due, err := q.GetPendingUsagePosting(ctx, gen.GetPendingUsagePostingParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
+			at = earlier(at, due.Add(-UsageInvoiceGrace-time.Microsecond))
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		start, end, _, err := s.draftPeriod(ctx, q, a, pendingUsage{}, at)
+		if err != nil {
+			return err
+		}
+		if err := s.openDraftFor(ctx, q, a, start, end); err != nil {
+			return err
+		}
+	}
+	if err := q.AddUsageFailedLine(ctx, gen.AddUsageFailedLineParams{MerchantID: mid.UUID(), ID: uuidutil.NewV7(), InvoiceID: a.draft.ID, CustomerID: customer,
+		Source: failedUsageSource(eventType), Amount: owed, Now: a.now}); err != nil {
+		return err
+	}
+	if _, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), mid.UUID(), a.draft.ID, owed, owed, a.now); err != nil {
+		return err
+	}
+	return s.queueUsageBilling(ctx, q, customer, currency)
 }
 
 // StoredUsage settles an intake's events an earlier copy already stored, as

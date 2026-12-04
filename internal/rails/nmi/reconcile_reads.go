@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -420,7 +419,7 @@ type vaultCard struct {
 func vaultCardsOf(c nmiint.V5Customer) []vaultCard {
 	out := make([]vaultCard, 0, len(c.Billing))
 	for _, b := range c.Billing {
-		card, err := intents.NMIVaultCard(c, b.ID)
+		card, err := NMIVaultCard(c, b.ID)
 		out = append(out, vaultCard{BillingID: strings.TrimSpace(b.ID), Priority: b.Priority, Card: card, Complete: err == nil})
 	}
 	return out

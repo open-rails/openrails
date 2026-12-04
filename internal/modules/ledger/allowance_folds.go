@@ -72,9 +72,9 @@ func (s *Service) FoldAllowances(ctx context.Context, since time.Time) error {
 // is read first, from the grants as they stood then, so no lock is held
 // across it; under their locks, taken at once, the grants are read again
 // (they only move forward, so what was read covers them) with the
-// customers' grants and tiers, once for all of them. A merchant with an
-// allowance with overage charge reads its usage history under the locks:
-// what it includes is decided through at before the grants move.
+// customers' grants and tiers, once for all of them. The usage history the
+// decision of what allowances with overage charge include walks is read
+// before the locks too: their marks only move forward, so it covers them.
 func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, customers []uuid.UUID, store *eventstore.Store, at time.Time) error {
 	q := s.db.Gen(ctx)
 	defs, err := allowances.Definitions(ctx, q, merchantID)
@@ -93,6 +93,10 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 	if err != nil {
 		return err
 	}
+	history, err := s.includedHistory(ctx, q, merchantID, customers, s.now())
+	if err != nil {
+		return err
+	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		s := s.WithDatabase(s.db.NewWithPgxTx(tx))
 		q := gen.New(tx)
@@ -100,11 +104,12 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			return err
 		}
 		// What allowances with overage charge include is decided through the
-		// fold first, from the grants as they stood.
-		if err := s.DecideIncluded(ctx, q, merchantID, customers, s.now(), at); err != nil {
+		// fold first, from the grants as they stood, over the usage history
+		// read before the locks.
+		if err := s.decideIncluded(ctx, q, merchantID, customers, s.now(), at, history); err != nil {
 			return err
 		}
-		levels, err := s.CustomersTrustLevels(ctx, customers)
+		currencyTiers, err := s.CustomersQualifyingTiers(ctx, customers)
 		if err != nil {
 			return err
 		}
@@ -113,14 +118,14 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			return err
 		}
 		tiers := make(map[uuid.UUID][]string, len(customers))
-		currencyTiers := make(map[uuid.UUID]map[string]string, len(customers))
 		for _, c := range customers {
-			tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string]string{}
-			for _, l := range levels[c] {
-				if !slices.Contains(tiers[c], l.TrustLevel) {
-					tiers[c] = append(tiers[c], l.TrustLevel)
+			tiers[c] = []string{merchantconfig.DefaultTrustLevel}
+			for _, set := range currencyTiers[c] {
+				for _, tier := range set {
+					if !slices.Contains(tiers[c], tier) {
+						tiers[c] = append(tiers[c], tier)
+					}
 				}
-				currencyTiers[c][string(l.Currency)] = l.TrustLevel
 			}
 		}
 		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, tiers)

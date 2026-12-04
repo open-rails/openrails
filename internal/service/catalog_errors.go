@@ -85,10 +85,23 @@ func priceLookup(err error) error {
 }
 
 func catalogWrite(err error) error {
+	if conflict := listPriceConflict(err); conflict != nil {
+		return conflict
+	}
 	if db.IsUniqueViolation(err) {
 		return ErrCatalogConflict
 	}
 	return err
+}
+
+// listPriceConflict is the refusal of a write that would give a unit a
+// second live pay-any-amount product in one currency (created, changed or
+// unarchived); nil for any other error.
+func listPriceConflict(err error) error {
+	if constraint, ok := db.UniqueViolation(err); ok && constraint == "products_unit_list_price_key" {
+		return apperr.Invalidf("credit_grant: another live product is already this unit's list price in this currency; a unit has one pay-any-amount product per currency").WithParam("credit_grant.unit_price")
+	}
+	return nil
 }
 
 // priceConflict is ErrCatalogConflict naming the price (param: its document

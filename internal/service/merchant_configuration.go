@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/google/uuid"
 	"net/http"
 	"slices"
 	"strings"
@@ -111,7 +112,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		defer unlock()
 	}
-	if params.MerchantSettings != nil && (params.MerchantSettings.UsageBilling != nil || params.MerchantSettings.BillingPolicies != nil || params.MerchantSettings.BillingPolicyBindings != nil || params.MerchantSettings.TrustTiers != nil) {
+	if params.MerchantSettings != nil && (params.MerchantSettings.UsageBilling != nil || params.MerchantSettings.BillingPolicy != nil || params.MerchantSettings.TrustTiers != nil) {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
 			return nil, err
@@ -153,7 +154,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
-		if err := s.refuseAssignedPolicyRemoval(ctx, mid, settings); err != nil {
+		if err := s.refuseLevelTierRemoval(ctx, mid, settings); err != nil {
 			return nil, err
 		}
 		if usage := settings.Config.UsageBilling; usage != nil {
@@ -173,10 +174,18 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 						return err
 					}
 					now := s.now()
+					customers := make([]uuid.UUID, 0, len(keys))
+					for _, k := range keys {
+						customers = append(customers, k.CustomerID)
+					}
+					held, err := settings.HeldEntitlements(ctx, q, mid.UUID(), customers, now)
+					if err != nil {
+						return err
+					}
 					for _, a := range accounts {
 						in := payments[merchantconfig.TierAccount{CustomerID: a.CustomerID, Currency: a.Currency}]
-						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.AssignedTier, in.NetPaidAmount, in.FirstPaidAt, now)
-						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, bound, a.CreditLimitAmount, cur.CreditLimit)
+						policy := settings.AccountPolicy(a.Currency, a.AssignedTier, in.NetPaidAmount, in.FirstPaidAt, now, merchantconfig.Holds(held, a.CustomerID))
+						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, a.CreditLimit, cur.CreditLimit)
 						minimum := cur.MinimumInvoiceAmount
 						if a.UsageMinimumInvoiceAmount != nil {
 							minimum = *a.UsageMinimumInvoiceAmount
@@ -218,22 +227,15 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	}
 }
 
-// refuseAssignedPolicyRemoval refuses settings that no longer declare a
-// billing policy customers are assigned.
-func (s *Service) refuseAssignedPolicyRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
-	names := make([]string, 0, len(settings.Policies))
-	for name := range settings.Policies {
-		names = append(names, name)
-	}
+// refuseLevelTierRemoval refuses settings that no longer declare a trust
+// tier an allowance's level names.
+func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
 	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		missing, err := s.rt.DB.Gen(ctx).FindAssignedBillingPolicyOutside(ctx, gen.FindAssignedBillingPolicyOutsideParams{MerchantID: mid.UUID(), Names: names})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), settings.TierOrder)
+		if err != nil || why == "" {
 			return err
 		}
-		return apperr.Invalidf("billing policy %q is assigned to customers; reassign them first", missing).WithParam("settings.billing_policies")
+		return apperr.Invalidf("%s", why).WithParam("settings.trust_tiers")
 	})
 }
 
@@ -330,11 +332,8 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices
 	}
-	if patch.BillingPolicies != nil {
-		current.BillingPolicies = patch.BillingPolicies
-	}
-	if patch.BillingPolicyBindings != nil {
-		current.BillingPolicyBindings = patch.BillingPolicyBindings
+	if patch.BillingPolicy != nil {
+		current.BillingPolicy = patch.BillingPolicy
 	}
 	if patch.TrustTiers != nil {
 		current.TrustTiers = patch.TrustTiers

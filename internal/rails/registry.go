@@ -96,6 +96,24 @@ func As[T any](r *Registry, rail models.Rail) (T, bool) {
 	return capVal, ok
 }
 
+// BrowserCSP merges the Content-Security-Policy origins of every registered
+// rail in declaration order.
+func (r *Registry) BrowserCSP() CSPSources {
+	if r == nil {
+		return CSPSources{}
+	}
+	var out CSPSources
+	for _, rail := range r.order {
+		csp := rail.Descriptor().BrowserCSP
+		out.ScriptSrc = append(out.ScriptSrc, csp.ScriptSrc...)
+		out.FrameSrc = append(out.FrameSrc, csp.FrameSrc...)
+		out.ConnectSrc = append(out.ConnectSrc, csp.ConnectSrc...)
+		out.StyleSrc = append(out.StyleSrc, csp.StyleSrc...)
+		out.FontSrc = append(out.FontSrc, csp.FontSrc...)
+	}
+	return out
+}
+
 // WithCapability returns every registered Rail in r that implements T, in
 // declaration order.
 func WithCapability[T any](r *Registry) []T {

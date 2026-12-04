@@ -194,7 +194,77 @@ func TestUsageCounting(t *testing.T) {
 		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's transaction")
 		let()
 		require.NoError(t, <-done)
-		require.Equal(t, billedUsage{Requests: 3, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
+		require.Equal(t, billedUsage{Requests: 3, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
+	})
+
+	t.Run("OR-J24-S178/a-failed-items-charge-does-not-wait-on-another-sync-of-its-account", func(t *testing.T) {
+		w := newWorld(t, meteredPolicy)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		settleUsage(t, w.alpha, newStream(), unitItems(customer, 1, 1)...)
+		held := newStream()
+		// A sync of the customer's usage is held inside its transaction,
+		// holding its queued account by key share.
+		entered, release := make(chan struct{}), make(chan struct{})
+		var hold, released sync.Once
+		let := func() { released.Do(func() { close(release) }) }
+		t.Cleanup(let)
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == held.UUID() {
+				hold.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+			return nil
+		}))
+		done := make(chan error, 1)
+		go func() {
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: unitItems(customer, 2, 1)})
+			done <- err
+		}()
+		<-entered
+		// Another sync's failed item beyond the empty wallet is billed on the
+		// draft at once, without waiting for the held sync.
+		failed := usageInput(customer, "s178-failed", 0)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+		started := time.Now()
+		settleUsage(t, w.alpha, newStream(), failed)
+		require.Less(t, time.Since(started), time.Second, "the failed charge waited on the held sync")
+		let()
+		require.NoError(t, <-done)
+		var due int64
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT amount_due FROM "+pgx.Identifier{w.schema, "receivables"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&due))
+		require.EqualValues(t, 300, due, "the failure beyond its grace is owed on the draft")
+	})
+
+	t.Run("OR-J24-S188/a-failed-charge-just-after-a-period-ends-leaves-that-periods-invoice-due-and-issued", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd, meteredPolicy)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		now := w.clock.Now().UTC()
+		monthEnd := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "s188-before", 7))
+		// Ten minutes into the next month, before the month's posting is due,
+		// a failed item is billed: on the ended month's draft, its posting
+		// still due.
+		w.clock.advanceTo(monthEnd.Add(10 * time.Minute))
+		failed := usageInput(customer, "s188-failed", 0)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+		settleUsage(t, w.alpha, newStream(), failed)
+		var due time.Time
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT post_due_at FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&due))
+		require.True(t, due.Before(monthEnd.Add(24*time.Hour)), "the ended month's posting stays due: %s", due)
+		w.clock.advanceTo(monthEnd.Add(3 * time.Hour))
+		require.False(t, runPass(t, quietFleet(t, w)))
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.NotEmpty(t, invoices)
+		ended := invoices[0]
+		require.True(t, ended.Usage.PeriodEndsAt.Equal(monthEnd), "the ended month's invoice: %s", ended.Usage.PeriodEndsAt)
+		require.NotEqual(t, billing.InvoiceDraft, ended.Status, "issued at its posting")
+		require.EqualValues(t, 7+300, ended.Total, "its usage and the failure beyond its grace")
 	})
 
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
@@ -206,7 +276,7 @@ func TestUsageCounting(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		accounts := func(customer billing.CustomerID) (n int) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
 				" WHERE merchant_id = $1 AND customer_id = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&n))
 			return n
 		}
@@ -243,14 +313,14 @@ func TestUsageCounting(t *testing.T) {
 
 	t.Run("OR-J24-S151/a-returning-customers-syncs-after-a-posting-do-not-wait-on-each-other", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "last-month", 1))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "last-month", 1))
 		// The period ends and its posting takes the account off the queue.
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 900, 0, 900)
+		walletBalance(t, w.alpha, customer, 900, 0, 900)
 
 		// One sync of the customer's next usage is held inside its
 		// transaction, once the store took its usage.
@@ -270,18 +340,18 @@ func TestUsageCounting(t *testing.T) {
 		}))
 		done := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: []billing.UsageEvent{usageInput(customer, "held", 1)}})
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: []billing.UsageEvent{walletInput(customer, "held", 1)}})
 			done <- err
 		}()
 		<-entered
 		// The account queues again in a short transaction of its own: the
 		// other stream's sync holds it only by key share.
 		started := time.Now()
-		settleUsage(t, w.alpha, other, usageInput(customer, "other", 1))
+		settleUsage(t, w.alpha, other, walletInput(customer, "other", 1))
 		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's queueing")
 		let()
 		require.NoError(t, <-done)
-		balance(t, w.alpha, customer, 700, 200, 900)
+		walletBalance(t, w.alpha, customer, 700, 200, 900)
 	})
 
 	t.Run("OR-J24-S105/a-warm-syncs-statements-do-not-grow-with-its-items-or-customers-carry-none-of-its-usage-and-lock-no-customer", func(t *testing.T) {
@@ -365,16 +435,16 @@ func TestUsageCounting(t *testing.T) {
 
 	t.Run("OR-J25-S302/a-balance-alert-is-recorded-within-ten-seconds-of-the-usage-that-crossed", func(t *testing.T) {
 		w := newWorld(t, lowAt600)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundForBalance(t, w, 1000, nil)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "above-the-line", 3))
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "above-the-line", 3))
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		require.Zero(t, lowNotices(t, w, customer))
 		// The store's total takes the available balance to the line.
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "crossing", 1))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "crossing", 1))
 		eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
 		checkLowActions(t, w, customer, 1)
-		balance(t, w.alpha, customer, 600, 400, 1000)
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 	})
 
 	t.Run("OR-J26-S84/a-collection-threshold-crossing-is-recorded-within-ten-seconds-of-the-usage-that-crossed", func(t *testing.T) {
@@ -395,17 +465,17 @@ func TestUsageCounting(t *testing.T) {
 
 	t.Run("OR-J24-S106/usage-dated-in-a-period-that-arrives-in-its-grace-hour-is-on-its-invoice", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "on-time", 2))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "on-time", 2))
 		fleet := startFleet(t, w)
 		_, end := monthOf(day)
 		// Half an hour after the period's end its invoice is still a draft.
 		w.clock.advanceTo(end.Add(30 * time.Minute))
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "the period waits out its grace")
-		late := usageInput(customer, "in-the-grace", 1)
+		late := walletInput(customer, "in-the-grace", 1)
 		late.Timestamp = end.Add(-time.Minute)
 		settleUsage(t, w.alpha, newStream(), late)
 		// An hour after it the period posts, the late usage on its invoice.
@@ -416,8 +486,8 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, -300, deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's own invoice: %s", invoice.Usage.PeriodEndsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, day, invoice))
-		balance(t, w.alpha, customer, 700, 0, 700)
+		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 300}}, periodless(t, day, invoice))
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 	})
 
 	t.Run("OR-J24-S107/an-anchor-moved-mid-period-bills-the-periods-usage-once", func(t *testing.T) {
@@ -456,13 +526,13 @@ func TestUsageCounting(t *testing.T) {
 
 	t.Run("OR-J24-S111/posted-positions-outlive-their-periods-read-window-by-a-margin-and-nothing-bills-it-again", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "posted", 3))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "posted", 3))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		positions := func() (n int, start time.Time) {
 			t.Helper()
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), coalesce(min(period_starts_at), 'epoch') FROM "+pgx.Identifier{w.schema, "usage_totals"}.Sanitize()+
@@ -479,32 +549,32 @@ func TestUsageCounting(t *testing.T) {
 		n, _ = positions()
 		require.Equal(t, 1, n, "kept through the margin")
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		w.clock.advanceTo(start.Add(retention.UsageTotals + time.Hour))
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		n, _ = positions()
 		require.Zero(t, n, "deleted past the margin")
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "the period posted once")
 	})
 
 	t.Run("OR-J24-S112/usage-under-two-price-versions-in-one-bucket-is-priced-each-at-its-own", func(t *testing.T) {
 		w := newWorld(t, earlyInMonth, calendarMonths)
-		_, params := usageMeter(t, w.alpha, 100)
+		_, params := walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		old := usageInput(customer, "old-card", 2)
+		old := walletInput(customer, "old-card", 2)
 		old.Invoker = "old"
 		settleUsage(t, w.alpha, stream, old)
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
-		next := usageInput(customer, "new-card", 1)
+		next := walletInput(customer, "new-card", 1)
 		next.Invoker = "new"
 		settleUsage(t, w.alpha, stream, next)
 		now := w.clock.Now()
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker,
 			From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 		require.NoError(t, err)
 		amounts := map[string]int64{}
@@ -518,7 +588,7 @@ func TestUsageCounting(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		oneUsage(t, a.alpha, usageInput(customer, "opens-the-period", 1))
 		var start time.Time
-		require.NoError(t, a.world.pool.QueryRow(t.Context(), "SELECT usage_period_starts_at FROM "+pgx.Identifier{a.world.schema, "money_accounts"}.Sanitize()+
+		require.NoError(t, a.world.pool.QueryRow(t.Context(), "SELECT usage_period_starts_at FROM "+pgx.Identifier{a.world.schema, "receivables"}.Sanitize()+
 			" WHERE customer_id = $1 AND currency = 'USD'", customer.UUID()).Scan(&start))
 		limit := start.Add(62 * 24 * time.Hour)
 		for i := range 3 {

@@ -2,16 +2,9 @@ package checkout
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,9 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -47,7 +39,6 @@ type TierChangePreviewResponse = billing.SubscriptionChangePreview
 
 // PurchaseService handles unified purchase for subscriptions and one-time purchases
 type PurchaseService struct {
-	StripeClients            *stripeapi.Factory
 	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
@@ -58,9 +49,6 @@ type PurchaseService struct {
 	RailPaymentMethodService *payments.RailPaymentMethodService
 	MerchantSecrets          merchants.MerchantSecretReader
 	ProviderSecrets          *merchants.Service
-	// StripeService resolves or creates the Stripe customer and runs the
-	// webhook-independent duplicate guard.
-	StripeService *subscriptions.StripeService
 	// Intents executes durable write-ahead provider intents; a new
 	// membership's charge goes through it.
 	Intents   *intents.Runner
@@ -70,12 +58,9 @@ type PurchaseService struct {
 	// Posture gates provider writes per merchant; nil parks them.
 	Posture intents.ModeView
 	Rails   railresolve.Source
-	// NMIClients is the runtime's single PSP-scoped NMI factory; nil builds
-	// one from Config.
-	NMIClients *railresolve.NMIFactory
-	// StripeEngines reads a Stripe engine payment's issuer challenge for the
-	// customer's next action.
-	StripeEngines intents.StripeEngineServiceResolver
+	// RailsRegistry dispatches rail-specific checkout, vault, hosted checkout,
+	// and subscription change capabilities.
+	RailsRegistry *rails.Registry
 	// Custodians is the runtime's unified custodian capability registry.
 	Custodians *custodians.Registry
 	Log        *slog.Logger
@@ -112,16 +97,12 @@ func NewPurchaseService(logger *slog.Logger,
 		PaymentService:           paymentService,
 		EntitlementService:       entitlementService,
 		RailPaymentMethodService: railPMService,
-		StripeService:            &subscriptions.StripeService{Rails: railSet},
 		clock:                    clock,
 		Config:                   cfg,
 		Rails:                    railSet,
 		Log:                      logger,
 	}
 	service.NMISaleService = NewNMISaleService(clock, railPMService)
-	// The scoped resolver is the only NMI client source; armed once
-	// SetMerchantSecretStore wires the merchant secret store.
-	service.NMISaleService.ResolveNMIClient = service.resolveNMIClient
 	service.CustodianSaleService = &CustodianSaleService{
 		clock: clock,
 		Rails: railSet,
@@ -142,9 +123,9 @@ func (s *PurchaseService) processCCBillUpgrade(
 	newPrice *models.Price,
 	existingSub *models.Subscription,
 ) (*PurchaseResponse, error) {
-	ccbillClient, err := s.resolveCCBillClient(ctx)
-	if err != nil {
-		return nil, err
+	hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.RailsRegistry, models.RailCCBill)
+	if !ok {
+		return nil, errors.New("CCBill hosted checkout adapter is not configured")
 	}
 
 	if existingSub.Rail != models.RailCCBill {
@@ -169,16 +150,20 @@ func (s *PurchaseService) processCCBillUpgrade(
 		return nil, errors.New("username required for CCBill payments")
 	}
 
-	upgradeParams := &ccbill.GenerateUpgradeFlexFormURLParams{
-		Username:               user.Username,
-		Email:                  *user.Email,
-		FlexID:                 flexID,
-		Currency:               newPrice.Currency,
-		OriginalSubscriptionID: existingSub.RailSubscriptionID,
+	mid, _ := merchant.Require(ctx)
+	target := rails.PSPTarget{
+		MerchantID: mid,
+		ID:         existingSub.PspID,
+		Rail:       models.RailCCBill,
 	}
-
-	response, err := ccbillClient.GenerateUpgradeFlexFormURL(upgradeParams)
-	if errors.Is(err, ccbill.ErrReadOnly) {
+	redirectURL, err := hosted.CreateHostedUpgrade(ctx, target, rails.HostedUpgradeRequest{
+		Username:                user.Username,
+		Email:                   *user.Email,
+		FlexID:                  flexID,
+		Currency:                newPrice.Currency,
+		ExistingSubscriptionRef: existingSub.RailSubscriptionID,
+	})
+	if errors.Is(err, rails.ErrProviderReadOnly) {
 		return nil, ErrProviderWritesDisabled
 	}
 	if err != nil {
@@ -191,33 +176,32 @@ func (s *PurchaseService) processCCBillUpgrade(
 		Status:         "redirect_required",
 		Action:         "upgrade",
 		Message:        "Redirect to CCBill upgrade form",
-		RedirectURL:    response.RedirectURL,
+		RedirectURL:    redirectURL,
 		SubscriptionID: &existingSub.ID,
 	}, nil
 }
 
-// resolveStripeCustomerWith returns the user's Stripe customer id on the
-// account client is bound to, in priority order: that account's local
-// mapping, Stripe Customer Search on metadata[app_user_id], then a fresh
-// idempotent customer. A resolved customer is upserted into that account's
-// mapping so the link survives a missed webhook. A customer id is valid only
-// on the account that minted it, so another account's mapping is never read.
+// resolveStripeCustomerWith returns the user's Stripe customer id on target, in
+// priority order: that account's local mapping, Stripe Customer Search on
+// metadata[app_user_id], then a fresh idempotent customer. A resolved customer
+// is upserted into that account's mapping so the link survives a missed
+// webhook. A customer id is valid only on the account that minted it, so
+// another account's mapping is never read.
 // "" (no error) only when the dependencies are unavailable; the caller then
 // falls back to customer_email.
-func resolveStripeCustomerWith(ctx context.Context, database *db.DB, client *subscriptions.StripeService, user *CustomerIdentity) (string, error) {
+func resolveStripeCustomerWith(ctx context.Context, database *db.DB, vault rails.CardVaultAdapter, target rails.PSPTarget, user *CustomerIdentity) (string, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return "", nil
 	}
-	if database == nil || client == nil {
+	if database == nil || vault == nil {
 		// Without these wired we cannot manage a durable customer; fall back to
 		// the email-only path rather than failing the purchase.
 		return "", nil
 	}
-	_, psp := client.AccountIdentity()
-	if psp == uuid.Nil {
+	if target.ID == uuid.Nil {
 		return "", errors.New("Stripe customer resolution needs an account-bound client")
 	}
-	ctx = db.WithPSPID(ctx, psp)
+	ctx = db.WithPSPID(ctx, target.ID)
 	customer, err := db.ResolveCustomerID(user.ID)
 	if err != nil {
 		return "", err
@@ -230,22 +214,13 @@ func resolveStripeCustomerWith(ctx context.Context, database *db.DB, client *sub
 	}
 	customerID = strings.TrimSpace(customerID)
 
-	// 2. Stripe Customer Search by metadata.
+	// 2. Remote search / idempotent create via the rail adapter.
 	if customerID == "" {
-		found, err := client.FindCustomerIDByAppUserID(ctx, user.ID)
+		resolved, err := vault.EnsureRemoteCustomer(ctx, target, userEmail(user), "", user.ID)
 		if err != nil {
-			return "", fmt.Errorf("search stripe customer: %w", err)
+			return "", fmt.Errorf("resolve stripe customer: %w", err)
 		}
-		customerID = strings.TrimSpace(found)
-	}
-
-	// 3. Create a new (idempotent) customer.
-	if customerID == "" {
-		created, err := client.CreateCustomer(ctx, userEmail(user), user.ID)
-		if err != nil {
-			return "", fmt.Errorf("create stripe customer: %w", err)
-		}
-		customerID = strings.TrimSpace(created)
+		customerID = strings.TrimSpace(resolved)
 	}
 
 	if customerID == "" {
@@ -306,93 +281,35 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	if err := moneyutil.RequireFiatCurrency(params.InlinePrice.Currency); err != nil {
 		return stripeCheckoutSession{}, err
 	}
-	stripeProc, _, err := subscriptions.RequireStripeSecretKey(ctx, s.Rails)
-	if err != nil {
-		return stripeCheckoutSession{}, err
-	}
-	values := url.Values{}
-	values.Set("mode", "payment")
-	values.Set("success_url", params.SuccessURL)
-	values.Set("cancel_url", params.CancelURL)
-	values.Set("client_reference_id", params.UserID)
-	// Stripe Checkout: `customer` and `customer_email` are mutually exclusive.
-	// Prefer the resolved customer so one user maps to one Stripe customer;
-	// customer_email only when unresolved.
-	if customerID := strings.TrimSpace(params.CustomerID); customerID != "" {
-		values.Set("customer", customerID)
-	} else if email := strings.TrimSpace(params.CustomerEmail); email != "" {
-		values.Set("customer_email", email)
-	}
 	if params.InlinePrice.AmountMinor < 0 || strings.TrimSpace(params.InlinePrice.Name) == "" || params.InvoiceID == "" {
 		return stripeCheckoutSession{}, errors.New("invalid invoice purchase price")
 	}
-	values.Set("line_items[0][price_data][currency]", strings.ToLower(params.InlinePrice.Currency))
-	values.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(int64(params.InlinePrice.AmountMinor), 10))
-	values.Set("line_items[0][price_data][product_data][name]", params.InlinePrice.Name)
-	values.Set("line_items[0][quantity]", "1")
-	// Stripe takes exactly the invoice's currency and amount: Adaptive
-	// Pricing would let the customer pay in another, and the ledger takes no
-	// FX. Off whatever the account's dashboard says.
-	values.Set("adaptive_pricing[enabled]", "false")
-	values.Set("metadata[user_id]", params.UserID)
-	if strings.TrimSpace(params.OperationID) != "" {
-		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.OperationID))
+	hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.RailsRegistry, models.RailStripe)
+	if !ok {
+		return stripeCheckoutSession{}, errors.New("stripe checkout adapter is not configured")
 	}
-	if params.InvoiceID != "" {
-		values.Set("metadata[order_id]", params.InvoiceID)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(values.Encode()))
+	mid, _ := merchant.Require(ctx)
+	target := rails.PSPTarget{MerchantID: mid, ID: db.PSPIDFromContext(ctx), Rail: models.RailStripe}
+	opID, _ := uuid.Parse(strings.TrimSpace(params.OperationID))
+	res, err := hosted.CreateHostedCheckout(ctx, target, rails.HostedCheckoutRequest{
+		OperationID:    opID,
+		MerchantID:     mid.UUID(),
+		UserID:         params.UserID,
+		OrderID:        params.InvoiceID,
+		CustomerRef:    params.CustomerID,
+		CustomerEmail:  params.CustomerEmail,
+		Mode:           "payment",
+		Currency:       params.InlinePrice.Currency,
+		AmountMinor:    params.InlinePrice.AmountMinor,
+		Lines:          []rails.HostedCheckoutLine{{Name: params.InlinePrice.Name, UnitAmount: params.InlinePrice.AmountMinor, Currency: params.InlinePrice.Currency, Quantity: 1}},
+		SuccessURL:     params.SuccessURL,
+		CancelURL:      params.CancelURL,
+		IdempotencyKey: params.IdempotencyKey,
+	})
 	if err != nil {
 		return stripeCheckoutSession{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(stripeProc.Stripe.SecretKey))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	stripeapi.SetIdempotencyKey(req, stripeCheckoutIdempotencyKey(params.IdempotencyKey))
-
-	client := s.StripeClients.Client(0)
-	resp, err := client.Do(req)
-	if err != nil {
-		return stripeCheckoutSession{}, fmt.Errorf("stripe checkout failed: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		msg := parseStripeError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("stripe checkout failed (%d)", resp.StatusCode)
-		}
-		return stripeCheckoutSession{}, errors.New(msg)
-	}
-	var out stripeCheckoutSession
-	if err := json.Unmarshal(body, &out); err != nil {
-		return stripeCheckoutSession{}, fmt.Errorf("stripe checkout parse failed: %w", err)
-	}
-	if strings.TrimSpace(out.URL) == "" || strings.TrimSpace(out.ID) == "" {
-		return stripeCheckoutSession{}, errors.New("stripe checkout returned no session")
-	}
-	return out, nil
-}
-
-func stripeCheckoutIdempotencyKey(key string) string {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(key))
-	return "openrails-stripe-checkout-" + hex.EncodeToString(sum[:])
-}
-
-func parseStripeError(body []byte) string {
-	var out struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out.Error.Message)
+	return stripeCheckoutSession{ID: res.SessionID, URL: res.URL}, nil
 }
 
 func utcPtr(t *time.Time) *time.Time {
@@ -513,8 +430,17 @@ func (s *PurchaseService) processTierChangeStripe(
 	// The Stripe object is read once before anything is frozen: the item the
 	// change targets, and proof that Stripe bills the price the local
 	// subscription says it does. Nothing is written here.
-	stripeService := &subscriptions.StripeService{StripeClients: s.StripeClients, Rails: s.Rails}
-	state, found, err := stripeService.GetSubscriptionState(ctx, existingSub.RailSubscriptionID)
+	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.RailsRegistry, models.RailStripe)
+	if !ok {
+		return nil, &TierChangeError{Code: billing.CodeServiceUnavailable, Message: "stripe subscription change adapter is not configured"}
+	}
+	mid, _ := merchant.Require(ctx)
+	target := rails.PSPTarget{MerchantID: mid, ID: existingSub.PspID, Rail: models.RailStripe}
+	state, err := changer.GetSubscriptionState(ctx, target, existingSub.RailSubscriptionID)
+	found := true
+	if errors.Is(err, rails.ErrNotFound) {
+		found, err = false, nil
+	}
 	if err != nil {
 		return nil, &TierChangeError{Code: billing.CodeServiceUnavailable, Message: err.Error()}
 	}

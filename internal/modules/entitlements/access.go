@@ -42,7 +42,10 @@ type GrantInput struct {
 	Payment  *uuid.UUID
 	StartsAt time.Time // zero: a start no source states is when it is recorded
 	EndsAt   *time.Time
-	Note     *string
+	// RequestedEndsAt is the end a free grant's request named, kept as asked
+	// when the window later moves; nil for any other window.
+	RequestedEndsAt *time.Time
+	Note            *string
 	// Actor and GrantReason attribute a free grant.
 	Actor       string
 	GrantReason models.GrantReason
@@ -99,7 +102,7 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 	row, err = a.q.InsertProductAccess(ctx, gen.InsertProductAccessParams{
 		MerchantID: a.merchant, CustomerID: in.Customer, ProductID: in.Product,
 		SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
-		StartsAt: starts, EndsAt: in.EndsAt, Quantity: quantity,
+		StartsAt: starts, EndsAt: in.EndsAt, RequestedEndsAt: in.RequestedEndsAt, Quantity: quantity,
 		Actor: actor, GrantReason: reason, Note: in.Note, DeletedAt: removed, Provisional: in.Provisional,
 	})
 	if err == nil {
@@ -138,7 +141,7 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 func (a *Access) GrantProduct(ctx context.Context, customer, product uuid.UUID, idempotencyKey string, start time.Time, end *time.Time, actor string, reason models.GrantReason, note *string) (gen.BillingProductAccess, bool, error) {
 	return a.Grant(ctx, GrantInput{
 		Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: idempotencyKey,
-		StartsAt: start.UTC(), EndsAt: end, Note: note, Actor: actor, GrantReason: reason,
+		StartsAt: start.UTC(), EndsAt: end, RequestedEndsAt: end, Note: note, Actor: actor, GrantReason: reason,
 	})
 }
 

@@ -681,7 +681,8 @@ export const customerEntitlementSchema: z.ZodType<wire.CustomerEntitlement> =
 export type CustomerEntitlement = wire.CustomerEntitlement
 
 /**
- * Where the customer stands on one allowance in its current window, in `unit`.
+ * Where the customer stands on one allowance in its current window, in `unit`:
+ * micro-units (millionths) of a named meter's unit, native units of a currency.
  * For a metered entitlement `capacity` is the most a refill leaves it and
  * `remaining` its balance less `held` by open holds; for a rate or spend
  * allowance `used` is what usage took. `remaining` may be negative. A window
@@ -706,28 +707,38 @@ export type CustomerAllowance = wire.CustomerAllowance
 export type Attribution = Partial<wire.Attribution>
 
 /**
- * A customer's money in one currency, as of `as_of`. `pending_amount` is usage
- * and `accrued_amount` what its running charges have charged that the ledger
- * has not taken yet, both already taken off `available_amount`; until
- * `depletes_at` (null with no running charge) show `available_amount -
- * accrual_rate_per_hour x hours since as_of`.
+ * What a customer owes in a currency (`amount_due`, never negative) and how
+ * its spend is paid (`billing_mode`); null in a merchant's own unit.
  */
-export const balanceSchema = z.object({
-  currency: z.string(),
+export const receivableSchema = z.object({
   billing_mode: z.string(),
-  balance_amount: amount,
+  amount_due: amount,
+})
+export type Receivable = z.infer<typeof receivableSchema>
+
+/**
+ * A customer's wallet in one currency or unit, as of `as_of`: `balance` is
+ * what its grants hold. `pending_amount` is usage and `accrued_amount` what
+ * its running charges have charged that the wallet has not taken yet, both
+ * already taken off `available_amount`; until `depletes_at` (null with no
+ * running charge) show `available_amount - accrual_rate_per_hour x hours since
+ * as_of`.
+ */
+export const walletSchema = z.object({
+  currency: z.string(),
+  balance: amount,
   pending_amount: amount,
   accrued_amount: amount,
   available_amount: amount,
-  owed_amount: amount,
   accrual_rate_per_hour: amount,
   as_of: z.string(),
   depletes_at: z.string().nullable(),
+  receivable: receivableSchema.nullable(),
 })
-export type Balance = z.infer<typeof balanceSchema>
+export type Wallet = z.infer<typeof walletSchema>
 
 /**
- * The low-balance line a balance is judged at: the customer is told once what
+ * The low-balance line a wallet is judged at: the customer is told once what
  * it may spend is at or under `amount` ("0" is none). `source` is `customer`,
  * `merchant` or `none`.
  */
@@ -739,12 +750,12 @@ export const lowBalanceLineSchema = z.object({
 export type LowBalanceLine = z.infer<typeof lowBalanceLineSchema>
 
 /**
- * The signed-in customer's summary (`GET /me`): money per currency, the
- * default card, and the low-balance line of each balance.
+ * The signed-in customer's summary (`GET /me`): its wallet per currency, the
+ * default card, and the low-balance line of each wallet.
  */
 export const accountSchema = z.object({
   id: z.string(),
-  balances: z.array(balanceSchema),
+  wallets: z.array(walletSchema),
   default_payment_method_id: z.string().nullable(),
   low_balance_lines: z.array(lowBalanceLineSchema),
 })
@@ -753,14 +764,15 @@ export type Account = z.infer<typeof accountSchema>
 /**
  * One group of a usage report: its usage items and their total `amount`.
  * Grouped by meter, `key` is the meter, `cell` its matrix cell and
- * `quantity` what it priced.
+ * `quantity` what it priced, in micro-units (millionths) of the meter's unit:
+ * `"250000"` is 0.25.
  */
 export const usageRowSchema = z.object({
   key: z.string(),
   cell: z.string().nullish(),
   event_count: z.number(),
   amount,
-  quantity: z.number().nullish(),
+  quantity: amount.nullish(),
 })
 export type UsageRow = z.infer<typeof usageRowSchema>
 

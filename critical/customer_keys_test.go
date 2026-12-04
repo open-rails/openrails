@@ -79,14 +79,14 @@ func TestCustomerKeys(t *testing.T) {
 
 	t.Run("OR-J07-S34/a-cleared-key-no-longer-resolves", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-cleared"))
 		require.NoError(t, err)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, byKey(usageInput(customer, "while-held", 1), "acct-cleared"))
-		balance(t, w.alpha, customer, 900, 100, 1000)
-		report := billing.GetUsageParams{Currency: "USD"}
+		settleUsage(t, w.alpha, stream, byKey(walletInput(customer, "while-held", 1), "acct-cleared"))
+		walletBalance(t, w.alpha, customer, 900, 100, 1000)
+		report := billing.GetUsageParams{Currency: walletUnit}
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-cleared", report)
 		require.NoError(t, err)
 
@@ -99,12 +99,12 @@ func TestCustomerKeys(t *testing.T) {
 
 		// Usage naming it is refused and charges nothing; a read by it finds
 		// no one.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{byKey(usageInput(customer, "after-clearing", 1), "acct-cleared")}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{byKey(walletInput(customer, "after-clearing", 1), "acct-cleared")}})
 		refused := refusedItem(t, out, 0)
 		require.Equal(t, http.StatusNotFound, refused.Status)
 		require.Equal(t, billing.CodeCustomerNotFound, refused.Error.Code)
 		require.Equal(t, "events[0].customer_key", *refused.Error.Param)
-		balance(t, w.alpha, customer, 900, 100, 1000)
+		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-cleared", report)
 		requireCode(t, err, billing.CodeCustomerNotFound)
 
@@ -127,49 +127,52 @@ func TestUsageByCustomerKey(t *testing.T) {
 	t.Run("OR-J24-S132/a-usage-item-naming-its-customer-by-key-bills-that-customer", func(t *testing.T) {
 		w := newWorld(t, calendarMonths, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "grace", BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "grace"}}
+			m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		customer, _ := fundedCustomer(t, w)
+		// Dollars, which the grace window counts in: owed, as no wallet
+		// holds them.
+		customer := billing.CustomerID(uuid.New())
 		usageMeter(t, w.alpha, 100)
 		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-billed"))
 		require.NoError(t, err)
 
-		// Usage by key is the customer's: pending on its balance and stored
+		// Usage by key is the customer's: pending on its account and stored
 		// under its id.
 		settleUsage(t, w.alpha, newStream(), byKey(usageInput(customer, "by-key", 2), "acct-billed"))
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		balance(t, w.alpha, customer, -200, 200, 0)
 		require.Equal(t, [][]string{{customer.String(), "succeeded"}},
 			storeRows(t, w, "SELECT toString(customer_id), toString(outcome) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 
 		// A failed item by key is charged within the customer's own grace:
-		// 100 forgiven, the 300 left posted at once.
+		// 100 forgiven, the 300 left owed at once.
 		failed := byKey(usageInput(customer, "failed-by-key", 0), "acct-billed")
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
 		settleUsage(t, w.alpha, newStream(), failed)
-		balance(t, w.alpha, customer, 500, 200, 700)
+		dollars(t, w.alpha, customer, 200, 300)
+		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 
 		// The period's end posts its usage to the customer.
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 500, 0, 500)
+		dollars(t, w.alpha, customer, 0, 500)
+		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 	})
 
 	t.Run("OR-J24-S133/an-item-naming-an-unknown-key-is-refused-alone-and-the-rest-of-the-sync-settles", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-known"))
 		require.NoError(t, err)
-		both := byKey(usageInput(customer, "both", 4), "acct-known")
+		both := byKey(walletInput(customer, "both", 4), "acct-known")
 		both.CustomerID = customer
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{byKey(usageInput(customer, "known", 2), "acct-known"),
-			byKey(usageInput(customer, "unknown", 3), "acct-unknown"),
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{byKey(walletInput(customer, "known", 2), "acct-known"),
+			byKey(walletInput(customer, "unknown", 3), "acct-unknown"),
 			both,
-			byKey(usageInput(customer, "uuid-shaped", 5), uuid.NewString()),
-			usageInput(customer, "by-id", 1)}})
+			byKey(walletInput(customer, "uuid-shaped", 5), uuid.NewString()),
+			walletInput(customer, "by-id", 1)}})
 		require.Len(t, out.Refused, 3)
 		for _, want := range []struct {
 			index  int
@@ -181,7 +184,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 			require.Equal(t, want.code, refused.Error.Code, "event %d", want.index)
 			require.Equal(t, fmt.Sprintf("events[%d].customer_key", want.index), *refused.Error.Param)
 		}
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		require.Equal(t, [][]string{{"both", "invalid_param"}, {"unknown", "customer_not_found"}, {"uuid-shaped", "invalid_param"}},
 			storeRows(t, w, "SELECT id, toString(refusal) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' ORDER BY id"))
 	})
@@ -189,15 +192,15 @@ func TestUsageByCustomerKey(t *testing.T) {
 	t.Run("OR-J24-S134/a-usage-read-by-key-answers-what-the-read-by-id-answers", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		// Any printable text is a key: its path segment is escaped.
 		const key = "org/acct 7?ü"
 		_, err := setKey(t, w.alpha, customer, catalog.Value(key))
 		require.NoError(t, err)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "read-1", 2), byKey(usageInput(customer, "read-2", 3), key))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "read-1", 2), byKey(walletInput(customer, "read-2", 3), key))
 
 		now := w.clock.Now()
-		report := billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
+		report := billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
 		byID, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, report)
 		require.NoError(t, err)
 		require.Len(t, byID.Rows, 1)
@@ -207,7 +210,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 		require.NoError(t, err)
 		same(t, *byID, *read)
 
-		series := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
+		series := billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
 		seriesByID, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, series)
 		require.NoError(t, err)
 		seriesByKey, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", key, series)

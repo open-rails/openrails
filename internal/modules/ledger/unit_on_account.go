@@ -1,0 +1,358 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+)
+
+// onAccount is what a customer may buy of a merchant's unit on account: its
+// billing policy's currency, one unit's list price there (native units of
+// that currency per whole unit), the unit's scale, and the units (native)
+// what is left of its credit line there buys.
+type onAccount struct {
+	currency string
+	price    int64
+	scale    int
+	units    int64
+}
+
+// unitOnAccount is what the customer may buy of unit on account: in its
+// billing policy's currency, at the unit's list price there, up to what its
+// credit line there has left once its unposted usage there and its other
+// units' shortfalls take their part. Without a policy currency, a list price
+// in it or a line left, it buys nothing: what the wallet cannot pay is
+// forgiven.
+func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, reads *lineReads, merchantID, customer uuid.UUID, unit string) (onAccount, error) {
+	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+	if err != nil {
+		return onAccount{}, err
+	}
+	tier, err := trustTier(ctx, q, settings, merchantID, customer, unit)
+	if err != nil {
+		return onAccount{}, err
+	}
+	held, err := settings.HeldEntitlements(ctx, q, merchantID, []uuid.UUID{customer}, s.now())
+	if err != nil {
+		return onAccount{}, err
+	}
+	currency := strings.ToUpper(settings.Policy.For(tier, merchantconfig.Holds(held, customer)).PolicyCurrency)
+	if currency == "" || IsMerchantUnit(currency) {
+		return onAccount{}, nil
+	}
+	price, ok := reads.prices.in(unit, currency)
+	if !ok {
+		return onAccount{}, nil
+	}
+	receivable, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
+	if errors.Is(err, pgx.ErrNoRows) {
+		receivable = gen.BillingReceivable{MerchantID: merchantID, CustomerID: customer, Currency: currency}
+	} else if err != nil {
+		return onAccount{}, err
+	}
+	// One line per policy currency: the other units' shortfalls priced in it
+	// hold their part (admissionCapacity, spending unit), and what its own
+	// usage has not posted takes another.
+	capacity, err := s.admissionCapacity(ctx, q, reads, billing.CustomerID(customer), currency,
+		AdmissionCapacity{BillingMode: billingMode(receivable), CreditLimit: ownCreditLimit(receivable), OutstandingOwed: receivable.AmountDue}, unit)
+	if err != nil {
+		return onAccount{}, err
+	}
+	unposted, err := s.unpostedOf(ctx, q, merchantID, currency, []uuid.UUID{customer})
+	if err != nil {
+		return onAccount{}, err
+	}
+	scale, err := UnitScaleOf(ctx, q, merchantID, unit)
+	if err != nil {
+		return onAccount{}, err
+	}
+	out := onAccount{currency: currency, price: price, scale: scale}
+	line := capacity.CreditLine() - unposted[customer]
+	if line <= 0 {
+		return out, nil
+	}
+	units := new(big.Int).Mul(big.NewInt(line), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
+	units.Quo(units, big.NewInt(price))
+	if !units.IsInt64() {
+		return out, fmt.Errorf("ledger: %s on account overflows", unit)
+	}
+	out.units = units.Int64()
+	return out, nil
+}
+
+// cost is what n native units cost at the list price, rounded up to the
+// currency's native unit: never more than the line that bought them.
+func (o onAccount) cost(n int64) int64 {
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(o.scale)), nil)
+	c := new(big.Int).Mul(big.NewInt(n), big.NewInt(o.price))
+	c.Add(c, new(big.Int).Sub(scale, big.NewInt(1)))
+	return c.Quo(c, scale).Int64()
+}
+
+// unitPrices are the merchant's units' list prices: each unit's
+// pay-any-amount product's unit_price, by unit and currency (upper case), in
+// that currency's native units per whole unit.
+type unitPrices map[string]map[string]int64
+
+// readUnitPrices reads the merchant's list prices.
+func readUnitPrices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (unitPrices, error) {
+	rows, err := q.ListUnitListPrices(ctx, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	out := unitPrices{}
+	for _, r := range rows {
+		if r.Price <= 0 || r.PriceCurrency == "" {
+			continue
+		}
+		if out[r.Unit] == nil {
+			out[r.Unit] = map[string]int64{}
+		}
+		out[r.Unit][strings.ToUpper(r.PriceCurrency)] = r.Price
+	}
+	return out, nil
+}
+
+// in is one whole unit's list price in currency.
+func (p unitPrices) in(unit, currency string) (int64, bool) {
+	price, ok := p[unit][strings.ToUpper(currency)]
+	return price, ok
+}
+
+// unitsOnAccountSource is the usage invoice line of units bought on account.
+func unitsOnAccountSource(unit string) string { return "units:" + unit }
+
+// buyOnAccount sells n units of a's unit to its customer on account, for a
+// posting that needs them: their cost, at the list price, is a line on the
+// customer's usage invoice in the policy currency (opened when none is),
+// owed there, and the units a grant paid by that line, which the posting
+// spends.
+func (s *Service) buyOnAccount(ctx context.Context, q *gen.Queries, a *usageAccount, o onAccount, n int64, coord Coord) error {
+	cost := o.cost(n)
+	b, err := s.lockUsageDraft(ctx, q, a.merchant, a.customer, o.currency)
+	if err != nil {
+		return err
+	}
+	if b.draft == nil {
+		start, end, _, err := s.draftPeriod(ctx, q, b, pendingUsage{}, b.now)
+		if err != nil {
+			return err
+		}
+		if err := s.openDraftFor(ctx, q, b, start, end); err != nil {
+			return err
+		}
+	}
+	line := uuidutil.NewV7()
+	description := fmt.Sprintf("%s %s on account", decimal(n, o.scale), a.currency)
+	if err := q.AddUsageUnitsLine(ctx, gen.AddUsageUnitsLineParams{MerchantID: a.merchant, ID: line, InvoiceID: b.draft.ID, CustomerID: a.customer,
+		Description: description, Source: unitsOnAccountSource(a.currency), Amount: cost, Now: a.now}); err != nil {
+		return err
+	}
+	if _, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), a.merchant, b.draft.ID, cost, cost, a.now); err != nil {
+		return err
+	}
+	// Live for the posting that needs it, which draws grants live before its
+	// usage's instant.
+	effective := a.now
+	if live := s.grantsLiveAt(); live != nil && live.Before(effective) {
+		effective = *live
+	}
+	if _, err := NewBook(q, a.merchant, func() time.Time { return a.now }).Issue(ctx, Issue{
+		Customer: a.customer, Currency: a.currency, Amount: n, Funding: Purchase, PaidAmount: cost, PaidCurrency: &o.currency,
+		Source: "on_account", SourceID: coord.SourceID, Invoker: a.customer.String(), InvoiceLine: &line, Description: &description, EffectiveAt: effective,
+	}); err != nil {
+		return err
+	}
+	return s.queueUsageBilling(ctx, q, a.customer, o.currency)
+}
+
+// decimal is n native units at scale, written in whole units.
+func decimal(n int64, scale int) string {
+	return new(big.Rat).SetFrac(big.NewInt(n), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)).FloatString(scale)
+}
+
+// unpostedOf is what the customers' usage and running charges in currency
+// have not posted yet: the event store's pending usage of those queued for
+// posting, in one read, and the charges' accrual.
+func (s *Service) unpostedOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
+	out := make(map[uuid.UUID]int64, len(customers))
+	var read []uuid.UUID
+	for _, c := range customers {
+		if pending, ok := s.known[UsageAccount{Customer: c, Currency: currency}]; ok {
+			out[c] = pending
+		} else {
+			read = append(read, c)
+		}
+	}
+	if len(read) > 0 {
+		queued, err := q.ListQueuedUsageAccounts(ctx, gen.ListQueuedUsageAccountsParams{MerchantID: merchantID, CustomerIds: read, Currency: currency})
+		if err != nil {
+			return nil, err
+		}
+		if len(queued) > 0 {
+			pending, err := s.pendingUsage(ctx, q, merchantID, currency, queued)
+			if err != nil {
+				return nil, err
+			}
+			for c, p := range pending {
+				out[c] = p
+			}
+		}
+	}
+	accrued, err := Accrued(ctx, q, merchantID, currency, customers, s.now())
+	if err != nil {
+		return nil, err
+	}
+	for c, a := range accrued {
+		out[c] = satAdd(out[c], a)
+	}
+	return out, nil
+}
+
+// unitHolds are, by customer and unit, what the customer's unposted usage in
+// the unit would buy on account in one currency beyond its wallet, at the
+// unit's list price there: the part of that currency's credit line the unit
+// holds.
+type unitHolds map[uuid.UUID]map[string]int64
+
+// lineLeft is what is left of a credit line for spending in spend, the
+// line's currency itself ("") or a unit buying on account in it, once every
+// other unit's shortfall takes its part: a unit's own shortfall is what it
+// is buying, never held against it.
+func lineLeft(line int64, holds map[string]int64, spend string) int64 {
+	for unit, held := range holds {
+		if unit != spend {
+			line = satAdd(line, -held)
+		}
+	}
+	return max(line, 0)
+}
+
+// lineReads are a sync's reads of what its customers' units hold of each
+// currency's credit line: the list prices once, and each currency's holds
+// for every customer in one batch, read when first asked.
+type lineReads struct {
+	merchant  uuid.UUID
+	customers []uuid.UUID
+	prices    unitPrices
+	accounts  map[uuid.UUID][]string
+	holds     map[string]unitHolds
+}
+
+// usageAccounts are the currencies each customer has a usage account in,
+// read once.
+func (r *lineReads) usageAccounts(ctx context.Context, q *gen.Queries) (map[uuid.UUID][]string, error) {
+	if r.accounts != nil {
+		return r.accounts, nil
+	}
+	rows, err := q.ListCustomersUsageAccounts(ctx, gen.ListCustomersUsageAccountsParams{MerchantID: r.merchant, CustomerIds: r.customers})
+	if err != nil {
+		return nil, err
+	}
+	r.accounts = map[uuid.UUID][]string{}
+	for _, row := range rows {
+		r.accounts[row.CustomerID] = append(r.accounts[row.CustomerID], row.Currency)
+	}
+	return r.accounts, nil
+}
+
+// newLineReads reads the merchant's list prices for a sync of customers.
+func (s *Service) newLineReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID) (*lineReads, error) {
+	prices, err := readUnitPrices(ctx, q, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	return &lineReads{merchant: merchantID, customers: customers, prices: prices, holds: map[string]unitHolds{}}, nil
+}
+
+// in is what the customers' units hold of currency's line: for each unit
+// listed in currency, the customers with a usage account in it, their
+// unposted usage and their spendable grants, each in one read.
+func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency string) (unitHolds, error) {
+	currency = strings.ToUpper(currency)
+	if holds, ok := r.holds[currency]; ok {
+		return holds, nil
+	}
+	var units []string
+	for unit, byCurrency := range r.prices {
+		if _, ok := byCurrency[currency]; ok && IsMerchantUnit(unit) {
+			units = append(units, unit)
+		}
+	}
+	out := unitHolds{}
+	if len(units) == 0 {
+		r.holds[currency] = out
+		return out, nil
+	}
+	slices.Sort(units)
+	accounts, err := r.usageAccounts(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	using := map[string][]uuid.UUID{}
+	for _, c := range r.customers {
+		for _, unit := range accounts[c] {
+			if slices.Contains(units, unit) {
+				using[unit] = append(using[unit], c)
+			}
+		}
+	}
+	for _, unit := range units {
+		customers := using[unit]
+		if len(customers) == 0 {
+			continue
+		}
+		unposted, err := s.unpostedOf(ctx, q, r.merchant, unit, customers)
+		if err != nil {
+			return nil, err
+		}
+		spendable, err := s.spendableOf(ctx, q, r.merchant, unit, customers)
+		if err != nil {
+			return nil, err
+		}
+		scale, err := UnitScaleOf(ctx, q, r.merchant, unit)
+		if err != nil {
+			return nil, err
+		}
+		price := onAccount{currency: currency, price: r.prices[unit][currency], scale: scale}
+		for _, c := range customers {
+			if short := unposted[c] - spendable[c]; short > 0 {
+				if out[c] == nil {
+					out[c] = map[string]int64{}
+				}
+				out[c][unit] = price.cost(short)
+			}
+		}
+	}
+	r.holds[currency] = out
+	return out, nil
+}
+
+// spendableOf is what the customers' live grants in unit can take now
+// (spendableUnits for many, in one read).
+func (s *Service) spendableOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, unit string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
+	rows, err := q.SumCustomersSpendableGrants(ctx, gen.SumCustomersSpendableGrantsParams{
+		MerchantID: merchantID, CustomerIds: customers, Currency: unit, AsOf: s.now(), LiveAt: s.grantsLiveAt(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]int64, len(rows))
+	for _, r := range rows {
+		out[r.CustomerID] = r.Available
+	}
+	return out, nil
+}

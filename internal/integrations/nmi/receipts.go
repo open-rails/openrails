@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // ErrReceiptMismatch reports that an exact provider object exists but does not
 // identify the expected operation, or does not exist at all.
-var ErrReceiptMismatch = errors.New("nmi receipt does not match the operation")
+var ErrReceiptMismatch = rails.Sentinel("nmi receipt does not match the operation", rails.ErrReceiptMismatch)
 
 func receiptMismatch(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrReceiptMismatch, fmt.Sprintf(format, args...))
@@ -114,19 +115,8 @@ func (c *NMIClient) ConfirmRefund(ctx context.Context, originalTransactionID, re
 // The order search and exact transaction must identify the same successful sale.
 // Of the card it keeps only the brand and last four the order search reports,
 // never its number; no arbitrary provider response is retained.
-type SaleEvidence struct {
-	// VaultBillingID is the sole billing entry from an authenticated vault read.
-	// It is not a field echoed by the transaction response.
-	VaultBillingID  string          `json:"vault_billing_id,omitempty"`
-	TransactionID   string          `json:"transaction_id"`
-	OrderReference  string          `json:"order_reference"`
-	CustomerVaultID string          `json:"customer_vault_id"`
-	Amount          moneyutil.Cents `json:"amount,string"`
-	Currency        string          `json:"currency"`
-	Approved        bool            `json:"approved"`
-	CardBrand       string          `json:"card_brand,omitempty"`
-	CardLast4       string          `json:"card_last4,omitempty"`
-}
+// SaleEvidence aliases rails.SaleEvidence for wire-identical receipt custody.
+type SaleEvidence = rails.SaleEvidence
 
 func (c *NMIClient) ReadSaleEvidence(ctx context.Context, orderReference, reference string) (SaleEvidence, bool, error) {
 	if c.accountSecurityKey != "" {

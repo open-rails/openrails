@@ -141,7 +141,9 @@ type includer struct {
 
 func newIncluder(c Charged, buckets []Bucket, now time.Time) (*includer, error) {
 	d := c.Def
-	in := &includer{c: c, now: now, terms: d.Terms(), w: walk{d: d, t: d.Terms(), anchors: c.Anchors, bal: d.Amount}}
+	// Windows lie where Settle places them: a moving one on its grid.
+	anchors := onGrid(d.UsagePeriod, c.Anchors)
+	in := &includer{c: c, now: now, terms: d.Terms(), w: walk{d: d, t: d.Terms(), anchors: anchors, bal: d.Amount}}
 	switch {
 	case c.Mark != nil:
 		in.w.t, in.w.bal, in.w.win, in.w.used = c.Mark.Terms, c.Mark.Balance, c.Mark.Window, c.Mark.Used
@@ -159,7 +161,7 @@ func newIncluder(c Charged, buckets []Bucket, now time.Time) (*includer, error) 
 		if i := slices.IndexFunc(buckets, func(b Bucket) bool { return !b.At.Before(c.Floor) && b.Units > 0 }); i >= 0 {
 			at = minTime(buckets[i].At, now)
 		}
-		w, err := Locate(d.UsagePeriod, c.Anchors, at)
+		w, err := Locate(d.UsagePeriod, anchors, at)
 		if err != nil {
 			return nil, err
 		}

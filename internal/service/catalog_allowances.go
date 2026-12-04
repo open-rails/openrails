@@ -29,8 +29,9 @@ import (
 )
 
 // declaredAllowance is an allowance declaration whole, its amounts in
-// native units: a meter's count whole, a real currency at its registry
-// scale, a declared unit at the scale the merchant declares (units).
+// native units: a meter's in micro-units (catalog.UnitScale), a real
+// currency at its registry scale, a declared unit at the scale the merchant
+// declares (units).
 // Overage defaults to refuse, overrun to require_estimate.
 func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowanceScope) (allowances.Definition, error) {
 	if !decl.Amount.Set || decl.Amount.Null {
@@ -48,7 +49,7 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowa
 	if err != nil {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q: %s", key, err).WithParam("amount")
 	}
-	scale := 0
+	scale := catalogwire.UnitScale
 	switch spends {
 	case catalogwire.SpendsRatedSpend:
 		u, _ := currency.Lookup(code)
@@ -62,8 +63,8 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowa
 	}
 	native := func(field string, a catalogwire.AllowanceAmount) (int64, error) {
 		v, err := a.Native(scale)
-		if err == nil && v > allowances.MaxUnits {
-			err = fmt.Errorf("amount %q exceeds %d native units", string(a), allowances.MaxUnits)
+		if err == nil && v > billing.MaxUsageValue {
+			err = fmt.Errorf("amount %q is past %s", string(a), catalogwire.FormatAllowanceAmount(billing.MaxUsageValue, code, scale))
 		}
 		if err != nil {
 			return 0, apperr.Invalidf("allowance %q %s: %s", key, field, err).WithParam(field)
@@ -536,9 +537,10 @@ func (s *Service) GetAllowance(ctx context.Context, key string) (*billing.Allowa
 }
 
 // allowanceView is an allowance as the API writes it: amounts in major
-// units, at the scale of its currency (units: the merchant's own).
+// units, at the scale of its currency (units: the merchant's own), a
+// meter's from micro-units.
 func allowanceView(d allowances.Definition, units currency.Registry) billing.Allowance {
-	scale := 0
+	scale := catalogwire.UnitScale
 	if u, ok := units.Lookup(d.Currency); ok && d.Currency != "" {
 		scale = u.Decimals
 	}

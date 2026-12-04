@@ -75,12 +75,12 @@ allowances:
     usage_period: { interval: billing_period }
     amount: '0'
     levels: [{ entitlement: spaces, amount: '648000000' }]
-  spaces-egress-included: # 1 TiB, with Spaces
+  spaces-egress-included: # 8 GiB, with Spaces: an amount is at most 2^53 micro-units
     meter: spaces-egress
     overage: charge
     usage_period: { interval: billing_period }
     amount: '0'
-    levels: [{ entitlement: spaces, amount: '1099511627776' }]
+    levels: [{ entitlement: spaces, amount: '8589934592' }]
 
 products:
   # Droplets — one meter, priced per SKU by matrix. Per-second (divide_by
@@ -103,17 +103,17 @@ products:
                 dimension: size_slug
                 cells:
                   s-1vcpu-512mb-10gb:
-                    unit_amount: '5950'
-                    maximum_amount: '4000000'
+                    unit_amount: 0.00595 USD
+                    maximum_amount: 4 USD
                   s-1vcpu-1gb:
-                    unit_amount: '8930'
-                    maximum_amount: '6000000'
+                    unit_amount: 0.00893 USD
+                    maximum_amount: 6 USD
                   s-1vcpu-2gb:
-                    unit_amount: '17860'
-                    maximum_amount: '12000000'
+                    unit_amount: 0.01786 USD
+                    maximum_amount: 12 USD
                   s-2vcpu-4gb:
-                    unit_amount: '35710'
-                    maximum_amount: '24000000'
+                    unit_amount: 0.03571 USD
+                    maximum_amount: 24 USD
       public-egress:
         kind: metered
         currency: usd
@@ -122,7 +122,7 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '10000'
+              unit_amount: 0.01 USD
               divide_by: 1073741824
               round: up
   volume:
@@ -136,7 +136,7 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '100000'
+              unit_amount: 0.1 USD
               divide_by: 2592000
               round: down
   spaces:
@@ -147,7 +147,7 @@ products:
         kind: fixed
         currency: usd
         fixed:
-          unit_amount: '5000000'
+          amount: 5 USD
           billing_interval_months: 1
       spaces-storage:
         kind: metered
@@ -157,7 +157,7 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '20000'
+              unit_amount: 0.02 USD
               divide_by: 2592000
               round: down
       spaces-egress:
@@ -168,7 +168,7 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '10000'
+              unit_amount: 0.01 USD
               divide_by: 1073741824
               round: up
   snapshot:
@@ -182,7 +182,7 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '60000'
+              unit_amount: 0.06 USD
               divide_by: 2592000
               round: down
   load-balancer:
@@ -202,11 +202,11 @@ products:
                 dimension: lb_type
                 cells:
                   http:
-                    unit_amount: '17860'
-                    maximum_amount: '12000000'
+                    unit_amount: 0.01786 USD
+                    maximum_amount: 12 USD
                   network:
-                    unit_amount: '22320'
-                    maximum_amount: '15000000'
+                    unit_amount: 0.02232 USD
+                    maximum_amount: 15 USD
   managed-database:
     display_name: Managed Database
     prices:
@@ -224,8 +224,8 @@ products:
                 dimension: size_slug
                 cells:
                   db-s-1vcpu-1gb:
-                    unit_amount: '22320'
-                    maximum_amount: '15000000'
+                    unit_amount: 0.02232 USD
+                    maximum_amount: 15 USD
                   db-s-2vcpu-4gb:
-                    unit_amount: '89290'
-                    maximum_amount: '60000000'
+                    unit_amount: 0.08929 USD
+                    maximum_amount: 60 USD

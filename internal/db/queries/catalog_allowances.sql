@@ -142,6 +142,14 @@ SELECT (EXISTS (
     WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.entitlements @> ARRAY[sqlc.arg(key)::text]
 ))::boolean AS granted;
 
+-- The trust tiers allowances' levels name, by allowance: what the
+-- merchant's settings may not stop declaring.
+-- name: ListAllowanceLevelTiers :many
+SELECT DISTINCT l.key AS allowance_key, (lv->>'tier')::text AS tier
+FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND lv ? 'tier'
+ORDER BY 1, 2;
+
 -- The keys some trust tier's grant names: entitlements whose holders depend
 -- on the customer's tier.
 -- name: ListTierGrantedKeys :many

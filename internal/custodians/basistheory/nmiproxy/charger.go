@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -145,7 +144,7 @@ func canFallBackToPAN(err error) bool {
 func (c *Charger) chargeThroughProxy(ctx context.Context, req charge.Request, src Source, cryptogram *basistheory.Cryptogram) (charge.Result, error) {
 	res, refusal, err := c.proxySale(ctx, req, src, cryptogram)
 	if refusal != nil {
-		code := nmidirect.FailureCode(refusal)
+		code := nmi.FailureCode(refusal)
 		message := refusal.Error()
 		return charge.Result{TransactionID: refusal.TransactionID, TokenType: res.TokenType, Declined: true, FailureCode: &code, FailureMessage: &message}, nil
 	}
@@ -187,7 +186,7 @@ func (c *Charger) proxySale(ctx context.Context, req charge.Request, src Source,
 	}
 	if err != nil {
 		var vaultErr *nmi.CustomerVaultError
-		if !nmi.RequiresVerification(err) && errors.As(err, &vaultErr) && nmidirect.IsHardDecline(vaultErr.ResponseCode) {
+		if !nmi.RequiresVerification(err) && errors.As(err, &vaultErr) && nmi.IsHardDecline(vaultErr.ResponseCode) {
 			return charge.Result{TokenType: tokenType}, vaultErr, nil
 		}
 		// Transient gateway condition (420/421/430) or unreadable body

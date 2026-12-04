@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
@@ -30,13 +31,13 @@ const (
 )
 
 // ErrV5NotFound marks any v5 HTTP 404.
-var ErrV5NotFound = errors.New("nmi: resource not found")
+var ErrV5NotFound = rails.Sentinel("nmi: resource not found", rails.ErrNotFound)
 
 // ErrV5Missing marks a 404 whose body is NMI's own answer that the resource
 // is missing (E_NOT_FOUND), not a route or proxy 404. NMI answers it for an
 // id it never held under this key, so it is no evidence of deletion: a
 // deleted schedule answers a tombstone.
-var ErrV5Missing = errors.New("nmi: resource missing")
+var ErrV5Missing = rails.Sentinel("nmi: resource missing", rails.ErrVaultMissing)
 
 // ErrV5Refused marks any other v5 4xx: NMI answered and refused the request.
 var ErrV5Refused = errors.New("nmi v5 refused the request")
@@ -59,6 +60,30 @@ func (e *V5Error) Unwrap() []error {
 		return []error{ErrV5Refused}
 	}
 	return []error{ErrV5Refused, e.cause}
+}
+
+// Is aligns card-refusal v5 responses with Layer-0 rails.ErrCardRefused.
+func (e *V5Error) Is(target error) bool {
+	return e != nil && target == rails.ErrCardRefused && !e.RequestRejected()
+}
+
+// As exposes V5Error as a rail-agnostic *rails.CardRefusal for core callers.
+func (e *V5Error) As(target any) bool {
+	if e == nil {
+		return false
+	}
+	if out, ok := target.(**rails.CardRefusal); ok {
+		*out = &rails.CardRefusal{
+			Rail:        "nmi",
+			StatusCode:  e.Status,
+			Code:        e.Code,
+			Message:     e.Message,
+			VaultAPI:    true,
+			CardRefused: e.CardRefused(),
+		}
+		return true
+	}
+	return false
 }
 
 // RequestRejected reports a refusal of the request itself, not of the card:

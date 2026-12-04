@@ -163,10 +163,10 @@ func TestRevenueReversals(t *testing.T) {
 		// once more, with no contra.
 		_, err = service.Refund(ctx, paid, "usage-chargeback", 29_000_000, payments.ReversalChargeback)
 		require.NoError(t, err)
-		funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 29_000_000, funds.OwedAmount)
-		require.EqualValues(t, 29_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.WalletTransactionOwedReopened])
+		require.EqualValues(t, 29_000_000, owedOf(funds))
+		require.EqualValues(t, 29_000_000, usageLines(chargebackInvoice(t, a, customer))["chargeback"], "the reopened debt is billed")
 		require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -1_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the refund is contra; the chargeback reopens the owed, no contra")
 		require.EqualValues(t, 29_000_000, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
@@ -250,7 +250,7 @@ func TestRevenueReversals(t *testing.T) {
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"cash_kind"}, Range: window(a.world),
 				Filters: map[string][]string{"cash_kind": {"payment", "refund", "chargeback", "dispute_won"}}}), "cash", "cash_kind"), "each dollar once")
 		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionRefund: -25_000_000},
-			balanceMoves(t, a.alpha, m.customer, "USD"))
+			balanceMoves(t, a.alpha, m.customer, walletUnit))
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the credit line's 10.00 was deferred, not revenue; the won chargeback nets to nothing")
 		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
@@ -289,7 +289,7 @@ func TestRevenueReversals(t *testing.T) {
 		provider.lostRefundResponse = true
 		provider.mu.Unlock()
 		_, _ = a.alpha.Payments().Refund(t.Context(), "later", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
-		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1)
@@ -315,7 +315,7 @@ func TestRevenueReversals(t *testing.T) {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 40_000_000
 		}, 20*time.Second, 20*time.Millisecond)
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 		require.Equal(t, map[string]int64{"refunds": -30_000_000}, revenueIn(t, a.alpha, instants(settled.Add(-15*time.Minute), settled.Add(15*time.Minute)), "USD"),
 			"the toolkit's contra is dated when the refund settled")
@@ -364,14 +364,14 @@ func TestRevenueReversals(t *testing.T) {
 
 			dispute["status"] = "won"
 			m.notice(t, "evt_decided_share_won", "charge.dispute.closed", dispute)
-			balance(t, a.alpha, m.customer, 0, 0, 0)
+			walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
-				CustomerID: m.customer, Currency: "USD", Amount: 4_000_000, Source: "critical", SourceID: "compensation",
+				CustomerID: m.customer, Currency: walletUnit, Amount: 4_000_000, Source: "critical", SourceID: "compensation",
 			}})
 			require.NoError(t, err)
 			applyGrantReversal(t, a.world, payment.UUID(), r)
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
-			balance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
+			walletBalance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
 			require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 				"the chargeback took the credit line's deferral; the refund the toolkit")
 			require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the compensation is a gift")
@@ -475,7 +475,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, late.ID))
 		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, early.ID))
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
 		// A won dispute's recovery that names neither commits, and restores
 		// the one that occurred first: its share of the grant's cash, which no
@@ -489,7 +489,7 @@ func TestRevenueReversals(t *testing.T) {
 			TransactionID: "won-unnamed", Amount: 5_000_000, Currency: original.Currency, ReversalKind: &kind,
 			Status: payments.PaymentStatusSucceededValue, OccurredAt: a.clock.Now(), CreatedAt: a.clock.Now(),
 		}))
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the chargebacks took the credit line, never revenue")
 		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 		balancesAudited(t, a.world)
@@ -502,7 +502,7 @@ func TestRevenueReversals(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
 		require.NoError(t, err)
 		pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
+			CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000))}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)

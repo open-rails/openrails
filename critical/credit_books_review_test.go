@@ -26,7 +26,7 @@ import (
 // merchant units.
 func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-gift-restores-their-grants-and-revenue", restoresCreditBooks)
-	t.Run("OR-J40-S15/a-credit-reversal-leaves-repaid-usage-owed-closed", wonDisputeAfterOwedRepaidAgain)
+	t.Run("OR-J40-S15/a-won-reversal-of-spent-credit-leaves-nothing-owed", wonDisputeAfterOwedRepaidAgain)
 	t.Run("OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units", partialRecoveriesEndExact)
 	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-grant-refunds-in-its-paid-currency", piecedAndUnitRefunds)
 	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive", packsMoveByArchive)
@@ -42,14 +42,14 @@ func TestCreditBooksEdges(t *testing.T) {
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
 		require.Empty(t, grantTransactions(t, w, grant, "refund"), "nothing was left to withdraw")
 		require.Zero(t, grantMatchesTransactions(t, w, grant).RefundedAmount)
-		balance(t, a.alpha, s.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, s.customer, 0, 0, 0)
 
 		_, later := s.buy(t, price, 50_000_000, "later-pack")
 		applyGrantReversal(t, w, payment.UUID(), refund.ID.UUID())
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
 		require.Empty(t, grantTransactions(t, w, later, "refund"), "a retry withdraws nothing from a later purchase")
 		require.EqualValues(t, 55_000_000, grantMatchesTransactions(t, w, later).RemainingAmount)
-		balance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
+		walletBalance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 		require.Equal(t, map[string]int64{"usage_revenue": 50_000_000, "refunds": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 			"the spent pack's refund is contra; the later pack is untouched")
 		require.EqualValues(t, 50_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
@@ -103,19 +103,11 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 	}))
 }
 
-// owes gives the customer usage owed beyond its balance.
-func (s *creditShop) owes(t *testing.T, amount int64, request string) {
-	t.Helper()
-	_, err := s.a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
-	require.NoError(t, err)
-	s.usage(t, amount, request)
-}
-
 // grantUnits is what a grant holds.
 func grantUnits(t *testing.T, w *world, grant uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
 		w.alpha.MerchantID().UUID(), grant).Scan(&units))
 	return units
 }
@@ -127,19 +119,19 @@ func restoresCreditBooks(t *testing.T) {
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-archive")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
 	require.NoError(t, err)
-	balance(t, a.alpha, s.customer, 46_000_000, 0, 46_000_000)
+	walletBalance(t, a.alpha, s.customer, 46_000_000, 0, 46_000_000)
 	booksAudited(t, w)
 
 	archive := archiveBytes(t, a.alpha)
 	target, client := archiveTarget(t, w)
 	_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 	require.NoError(t, err, "the restore's commit accepts both grants")
-	balance(t, client, s.customer, 46_000_000, 0, 46_000_000)
+	walletBalance(t, client, s.customer, 46_000_000, 0, 46_000_000)
 	for _, grant := range []billing.WalletGrantID{pack, gift[0].ID} {
 		var restored int64
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(target, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(target, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
 			w.alpha.MerchantID().UUID(), grant.UUID()).Scan(&restored))
 		require.Equal(t, grantUnits(t, w, grant.UUID()), restored, "grant %s keeps its units", grant)
 	}
@@ -156,21 +148,21 @@ func restoresCreditBooks(t *testing.T) {
 func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
-	s.owes(t, 11_000_000, "owed-before-the-pack")
 	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "owed_repayment"))
+	s.spend(t, 11_000_000, "before-the-chargeback")
+	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "spend"), "11 credits spent")
 
 	dispute, reversal := s.chargeback(t, payment, "dp_owed_again", 5_000)
 	require.EqualValues(t, 44_000_000, creditAdjustmentUnits(t, w, reversal))
-	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)), "the repaid usage is not owed again")
-	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)), "nothing is owed")
+	walletBalance(t, a.alpha, s.customer, 0, 0, 0)
 	require.EqualValues(t, -10_000_000, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"], "the consumed credit's money is contra")
 
 	dispute["status"] = "won"
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_dp_owed_again_won", "charge.dispute.closed", dispute)
 	require.Equal(t, []int64{-44_000_000}, grantTransactions(t, w, grant, "refund"), "the won dispute issues no units")
-	balance(t, a.alpha, s.customer, 0, 0, 0)
-	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$11 accrued, repaid by 11 credits worth $10")
+	walletBalance(t, a.alpha, s.customer, 0, 0, 0)
+	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "11 credits spent, worth $10")
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	booksAudited(t, w)
@@ -179,22 +171,13 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 // Each partial recovery records its cash. The wallet grant and the
 // customer's balance still reflect the original adjustment.
 func partialRecoveriesEndExact(t *testing.T) {
-	for _, withOwed := range []bool{false, true} {
-		name := "after-usage"
-		if withOwed {
-			name = "after-repaying-owed"
-		}
+	// Credit never repays what is owed, so the one way 11 credits go is spent.
+	for _, name := range []string{"after-usage"} {
 		t.Run(name, func(t *testing.T) {
 			s := newCreditShop(t)
-			if withOwed {
-				s = newPostingShop(t)
-				s.owes(t, 11_000_000, "owed-before-the-pack")
-			}
 			w := s.a.world
 			payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-			if !withOwed {
-				s.spend(t, 11_000_000, "before-the-chargeback")
-			}
+			s.spend(t, 11_000_000, "before-the-chargeback")
 			_, chargeback := s.chargeback(t, payment, "dp_halves", 5_000)
 			require.EqualValues(t, 44_000_000, creditAdjustmentUnits(t, w, chargeback))
 			require.EqualValues(t, -10_000_000, revenueIn(t, s.a.alpha, window(w), "USD")["chargebacks"], "the 11 consumed credits' money is contra, the 44 withdrawn left deferral")
@@ -227,7 +210,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		}
 		require.Equal(t, []int64{-1, -1, -1}, grantTransactions(t, w, grant, "refund"), "a credit a piece")
-		balance(t, s.a.alpha, s.customer, 0, 0, 0)
+		walletBalance(t, s.a.alpha, s.customer, 0, 0, 0)
 		require.Empty(t, revenueIn(t, s.a.alpha, window(w), "USD"), "an unspent pack refunded in pieces earns nothing")
 		require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 		booksAudited(t, w)
@@ -302,7 +285,7 @@ func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
 		issued, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, ledger.Issue{
-			Customer: s.customer.UUID(), Unit: unit, Units: units, Funding: ledger.Purchase, PaidAmount: ptr(paid), PaidCurrency: ptr("USD"),
+			Customer: s.customer.UUID(), Currency: unit, Amount: units, Funding: ledger.Purchase, PaidAmount: paid, PaidCurrency: ptr("USD"),
 			Source: "payment", SourceID: payment.String(), Invoker: s.customer.String(), Payment: &payment,
 		})
 		grant = issued.ID
@@ -344,7 +327,7 @@ func packsMoveByArchive(t *testing.T) {
 		require.EqualValues(t, 50_000_000, read.Amount)
 		bought = append(bought, payment)
 	}
-	balance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
+	walletBalance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
 
 	target, client := archiveTarget(t, w)
 	_, err := importArchive(t.Context(), client, bytes.NewReader(archiveBytes(t, a.alpha)))
@@ -354,11 +337,11 @@ func packsMoveByArchive(t *testing.T) {
 		_, err := client.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 	}
-	balance(t, client, s.customer, 110_000_000, 0, 110_000_000)
+	walletBalance(t, client, s.customer, 110_000_000, 0, 110_000_000)
 	for _, c := range []*openrails.Client{a.alpha, client} {
 		require.EqualValues(t, 100_000_000, creditsSoldIn(t, c, window(w), "USD"))
 		require.EqualValues(t, 100_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)))
 		require.EqualValues(t, 110_000_000, held(t, c, "customer_units", "USD", window(w)))
-		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, "USD"))
+		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, walletUnit))
 	}
 }

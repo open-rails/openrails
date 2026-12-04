@@ -110,12 +110,31 @@ func mustAllowances(t *testing.T, client *openrails.Client, customer billing.Cus
 	return page.Items
 }
 
+// allowanceKeys are the keys of the declared allowances among lines, in
+// their order. Balance lines are left out: a customer has one for each
+// wallet, real-currency account and unit it uses or can buy on account.
 func allowanceKeys(lines []billing.CustomerAllowance) []string {
 	out := []string{}
 	for _, l := range lines {
-		out = append(out, l.Allowance)
+		if l.Allowance != catalog.BalanceAllowance {
+			out = append(out, l.Allowance)
+		}
 	}
 	return out
+}
+
+// allowanceLine is the customer's one line on the declared allowance key,
+// whatever balance lines it has beside it.
+func allowanceLine(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) billing.CustomerAllowance {
+	t.Helper()
+	var out []billing.CustomerAllowance
+	for _, l := range mustAllowances(t, client, customer) {
+		if l.Allowance == key {
+			out = append(out, l)
+		}
+	}
+	require.Len(t, out, 1, "one line on %s", key)
+	return out[0]
 }
 
 func requireCode(t *testing.T, err error, code billing.ErrorCode) *billing.StatusError {
@@ -313,18 +332,18 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, []string{"five_hour", "weekly"}, allowanceKeys(page.Items), "pro's levels give both keys")
 		weekly := customerAllowance(t, w.alpha, customer, "weekly")
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: "weekly", Meter: "input-tokens", Unit: "input_tokens", Capacity: 5000, Remaining: 5000}, weekly,
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: "weekly", Meter: "input-tokens", Unit: "input_tokens", Capacity: 5000 * catalog.Unit, Remaining: 5000 * catalog.Unit}, weekly,
 			"pro's level, listed after boost's, is the customer's amount: never a sum")
-		require.EqualValues(t, 1000, customerAllowance(t, w.alpha, customer, "five_hour").Capacity)
+		require.EqualValues(t, 1000*catalog.Unit, customerAllowance(t, w.alpha, customer, "five_hour").Capacity)
 		w.clock.Advance(25 * time.Hour)
-		require.EqualValues(t, 5000, customerAllowance(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
+		require.EqualValues(t, 5000*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
 		ended, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, allowanceKeys(ended.Items), "a revoked product gives nothing, and leaves the customer subject to no limit")
 		other := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, other, "boost", 24)
-		require.EqualValues(t, 1500, customerAllowance(t, w.alpha, other, "weekly").Capacity, "capacity is per customer")
+		require.EqualValues(t, 1500*catalog.Unit, customerAllowance(t, w.alpha, other, "weekly").Capacity, "capacity is per customer")
 	})
 
 	t.Run("OR-J23-S09/customer-settings-cannot-replace-the-product-allowance", func(t *testing.T) {
@@ -336,7 +355,7 @@ products:
 		status, raw := a.request(t, http.MethodPatch, path, a.alphaKey.Secret,
 			json.RawMessage(`{"allowances":[{"allowance":"weekly","capacity":"9000"}]}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
-		require.EqualValues(t, 5000, customerAllowance(t, a.alpha, customer, "weekly").Capacity)
+		require.EqualValues(t, 5000*catalog.Unit, customerAllowance(t, a.alpha, customer, "weekly").Capacity)
 	})
 
 	t.Run("OR-J23-S10/staff-cannot-add-capacity-to-the-current-window", func(t *testing.T) {
@@ -349,7 +368,7 @@ products:
 			json.RawMessage(`{"allowance":"weekly","amount":"50","source_id":"extra"}`))
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		weekly := customerAllowance(t, a.alpha, customer, "weekly")
-		require.EqualValues(t, 5000, weekly.Capacity)
+		require.EqualValues(t, 5000*catalog.Unit, weekly.Capacity)
 		require.Nil(t, weekly.WindowStartsAt, "the refused request opens no first-use window")
 	})
 
@@ -366,7 +385,7 @@ products:
 		params := billing.RefillCustomerAllowanceParams{Allowance: "weekly", SourceID: "same-key", Reason: "support ticket"}
 		alpha, err := invoke[*billing.CustomerAllowance](t.Context(), a.alphaRemote, "RefillCustomerAllowance", alice, params)
 		require.NoError(t, err)
-		require.EqualValues(t, 5000, alpha.Capacity)
+		require.EqualValues(t, 5000*catalog.Unit, alpha.Capacity)
 
 		foreign, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.betaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: alice})
 		require.NoError(t, err)
@@ -381,7 +400,7 @@ products:
 		beta, err := invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, params)
 		require.NoError(t, err)
 		require.Equal(t, []string{"spend", "weekly"}, allowanceKeys(mustAllowances(t, a.betaRemote, alice)), "a merchant reads its own limits only")
-		require.EqualValues(t, 7, beta.Capacity)
+		require.EqualValues(t, 7*catalog.Unit, beta.Capacity)
 		same(t, *alpha, customerAllowance(t, a.alphaRemote, alice, "weekly"), "the other merchant refilled its own balance")
 		// Rated spend is a cap, never refilled.
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "spend", SourceID: "spend", Reason: "support ticket"})
@@ -389,7 +408,9 @@ products:
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "five_hour", SourceID: "foreign", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeAllowanceNotFound)
 		for _, line := range mustAllowances(t, a.alphaRemote, bob) {
-			require.Zero(t, line.Capacity, "%s: a customer's capacity is its own", line.Allowance)
+			if line.Allowance != catalog.BalanceAllowance {
+				require.Zero(t, line.Capacity, "%s: a customer's capacity is its own", line.Allowance)
+			}
 		}
 
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
@@ -427,8 +448,8 @@ products:
 		require.NoError(t, json.Unmarshal(raw, &own))
 		same(t, staff.Items, own.Items, "the customer sees what staff see")
 		require.Equal(t, []string{"five_hour", "weekly"}, allowanceKeys(own.Items))
-		require.EqualValues(t, 5000, own.Items[1].Capacity)
-		require.Contains(t, string(raw), `"capacity":"5000"`, "units travel as decimal strings")
+		require.EqualValues(t, 5000*catalog.Unit, own.Items[1].Capacity)
+		require.Contains(t, string(raw), `"capacity":"5000000000"`, "micro-units travel as decimal strings")
 		require.Contains(t, string(raw), `"next_cursor":null`)
 
 		grantAllowanceProduct(t, a.alphaRemote, bob, "boost", 24*30)
@@ -439,7 +460,7 @@ products:
 		require.Equal(t, []string{"weekly"}, allowanceKeys(bobs.Items), "a customer reads the allowances its levels give it")
 		for _, line := range bobs.Items {
 			require.Equal(t, bob, line.CustomerID, "a customer reads only its own limits")
-			require.EqualValues(t, 1500, line.Capacity)
+			require.EqualValues(t, 1500*catalog.Unit, line.Capacity)
 		}
 		status, raw = a.request(t, http.MethodGet, "/v1/me/allowances", "", nil)
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
@@ -476,31 +497,30 @@ allowances:
 		}
 		settleUsage(t, a.alpha, newStream(), report("usage", 55, nil))
 		free := customerAllowance(t, a.alpha, customer, "month")
-		require.EqualValues(t, 55, free.Used)
+		require.EqualValues(t, 55*catalog.Unit, free.Used)
 		same(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
-		// Settling usage opened the USD account, whose balance is also listed.
 		// The month and the week meter their own units: both bind.
-		require.Equal(t, []string{catalog.BalanceAllowance, "month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)))
+		require.Equal(t, []string{"month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)))
 		pro := customerAllowance(t, a.alpha, customer, "week")
-		require.EqualValues(t, 55, pro.Used)
-		require.EqualValues(t, 5, pro.Remaining)
+		require.EqualValues(t, 55*catalog.Unit, pro.Used)
+		require.EqualValues(t, 5*catalog.Unit, pro.Remaining)
 		settleUsage(t, a.alpha, newStream(), report("finish-pro", 5, nil))
 		require.Zero(t, customerAllowance(t, a.alpha, customer, "week").Remaining)
-		require.EqualValues(t, 40, customerAllowance(t, a.alpha, customer, "month").Remaining)
+		require.EqualValues(t, 40*catalog.Unit, customerAllowance(t, a.alpha, customer, "month").Remaining)
 		grantAllowanceProduct(t, a.alphaRemote, customer, "proplus", 24*30)
-		require.Equal(t, []string{catalog.BalanceAllowance, "month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)),
+		require.Equal(t, []string{"month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)),
 			"proplus's level, listed last, raises the week")
 		upgraded := customerAllowance(t, a.alpha, customer, "week")
-		require.EqualValues(t, 100, upgraded.Capacity)
-		require.EqualValues(t, 60, upgraded.Used, "what the week used stays used: the balance moved by the amounts' difference")
+		require.EqualValues(t, 100*catalog.Unit, upgraded.Capacity)
+		require.EqualValues(t, 60*catalog.Unit, upgraded.Used, "what the week used stays used: the balance moved by the amounts' difference")
 		require.Empty(t, storedBalances(t, a.world, customer), "the upgrade is read, never written, and the synced usage is the store's")
-		require.EqualValues(t, 40, upgraded.Remaining)
+		require.EqualValues(t, 40*catalog.Unit, upgraded.Remaining)
 		same(t, ptr(monday), upgraded.WindowStartsAt)
 		same(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)
 
 		admitted := a.clock.Now()
 		heldLease := newStream()
-		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "week", Unit: "work", Amount: 9}}})
+		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "week", Unit: "work", Amount: 9 * catalog.Unit}}})
 		a.clock.Advance(10 * time.Microsecond)
 		path := "/v1/admin/customers/" + customer.String() + "/allowance-refills"
 		params := billing.RefillCustomerAllowanceParams{Allowance: "week", SourceID: "new-allowance", Reason: "outage credit"}
@@ -514,7 +534,7 @@ allowances:
 		// Staff say why: a refill without a reason is refused and fills nothing.
 		_, err := invoke[*billing.CustomerAllowance](t.Context(), a.alphaRemote, "RefillCustomerAllowance", customer, billing.RefillCustomerAllowanceParams{Allowance: "week", SourceID: "no-reason"})
 		require.Equal(t, ptr("reason"), requireCode(t, err, billing.CodeInvalidParam).Param)
-		require.EqualValues(t, 60, customerAllowance(t, a.alpha, customer, "week").Used)
+		require.EqualValues(t, 60*catalog.Unit, customerAllowance(t, a.alpha, customer, "week").Used)
 		// A refill fills the week's balance and keeps the calendar week; its
 		// source_id is the refill's, whichever allowance names it.
 		fresh := reset()
@@ -522,20 +542,20 @@ allowances:
 		same(t, ptr(monday), fresh.WindowStartsAt)
 		same(t, upgraded.ResetsAt, fresh.ResetsAt)
 		require.Zero(t, fresh.Used)
-		require.EqualValues(t, 9, fresh.Held)
-		require.EqualValues(t, 91, fresh.Remaining)
+		require.EqualValues(t, 9*catalog.Unit, fresh.Held)
+		require.EqualValues(t, 91*catalog.Unit, fresh.Remaining)
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.alphaRemote, "RefillCustomerAllowance", customer, billing.RefillCustomerAllowanceParams{Allowance: "month", SourceID: params.SourceID, Reason: params.Reason})
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
 
 		// Usage admitted before the refill and settled after it is taken from
 		// the refilled week: a calendar refill starts no window of its own.
 		settleUsage(t, a.alpha, heldLease, report("capture-old-hold", 9, &admitted))
-		require.EqualValues(t, 9, customerAllowance(t, a.alpha, customer, "week").Used)
+		require.EqualValues(t, 9*catalog.Unit, customerAllowance(t, a.alpha, customer, "week").Used)
 		a.clock.Advance(time.Second)
 		settleUsage(t, a.alpha, newStream(), report("after-refill", 8, nil))
 		replayed := reset()
 		same(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
-		require.EqualValues(t, 17, replayed.Used, "a replayed refill fills nothing again")
+		require.EqualValues(t, 17*catalog.Unit, replayed.Used, "a replayed refill fills nothing again")
 		require.Zero(t, replayed.Held)
 		require.EqualValues(t, 77, readUsage(t, a.world, a.alpha.MerchantID()).Quantity)
 	})

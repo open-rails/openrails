@@ -26,14 +26,6 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 	t.Helper()
 	s := newSales(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.BillingPolicies = []billing.BillingPolicy{
-			{Name: "starter"},
-			{Name: "graduated"},
-		}
-		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}}
-		for _, tier := range tiers {
-			m.BillingPolicyBindings = append(m.BillingPolicyBindings, billing.BillingPolicyBinding{PolicyName: "graduated", Tier: tier.Name})
-		}
 		m.TrustTiers = tiers
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
@@ -43,10 +35,27 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		document.WriteString(fmt.Sprintf("      - {tier: %s, amount: \"50 USD\"}\n", tier.Name))
 	}
 	applyAllowances(t, s.a.alpha, document.String())
-	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
-		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
-	}
+	onCredit(t, s.a.alpha, alice(s), bob(s))
 	return s
+}
+
+// onCredit gives each customer a $1,000 USD credit line of its own, before
+// any tier opens its account: dollars no wallet holds are spent on credit, so
+// a spend cap, not the balance, binds what they ask.
+func onCredit(t *testing.T, client *openrails.Client, customers ...billing.CustomerID) {
+	t.Helper()
+	for _, c := range customers {
+		creditLines(t, client, c, billing.CreditLimit{Currency: "USD", Amount: 1_000_000_000})
+	}
+}
+
+// creditLines sets the customer's own credit lines, making it first: a line
+// opens its account in arrears unless a tier opened it prepaid before.
+func creditLines(t *testing.T, client *openrails.Client, customer billing.CustomerID, lines ...billing.CreditLimit) {
+	t.Helper()
+	require.NoError(t, client.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
+	_, err := client.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: lines})
+	require.NoError(t, err)
 }
 
 // freeTier is the default tier.
@@ -241,12 +250,12 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S50/the-credit-line-and-delinquency-grace-follow-the-computed-tiers-policy", func(t *testing.T) {
-		// The default tier's policy lends $10 with the merchant's grace (none);
-		// a customer who paid $5 is a builder, lent $25 with 30 days' grace.
+		// The policy lends $10 with the merchant's grace (none); a customer
+		// who paid $5 is a builder, whose level lends $25 with 30 days' grace.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "starter", OutstandingCapAmount: 10_000_000}, {Name: "builder", OutstandingCapAmount: 25_000_000, DelinquencyGraceDays: ptr(30)}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}, {PolicyName: "builder", Tier: "builder"}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))},
+				Levels: []billing.BillingPolicyLevel{{Tier: "builder", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(25_000_000)), DelinquencyGraceDays: ptr(30)}}}}
 			m.TrustTiers = []billing.TrustTier{usdTier("builder", 5_000_000, 0)}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
@@ -256,7 +265,7 @@ func TestTrustTiers(t *testing.T) {
 		}
 		set := view()
 		require.Equal(t, freeTier, set.TrustLevel)
-		require.EqualValues(t, 10_000_000, set.CreditLine, "the default tier's cap")
+		require.EqualValues(t, 10_000_000, set.CreditLine, "the policy's cap")
 
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "starter-pack", DisplayName: "Starter pack"})
 		require.NoError(t, err)
@@ -269,7 +278,7 @@ func TestTrustTiers(t *testing.T) {
 		set = view()
 		require.Equal(t, "builder", set.TrustLevel, "money the merchant recorded counts as paid")
 		require.Equal(t, billing.TrustLevelRule, set.TrustLevelSource)
-		require.EqualValues(t, 25_000_000, set.CreditLine, "the graduated tier's cap")
+		require.EqualValues(t, 25_000_000, set.CreditLine, "the builder level's cap")
 
 		usage := func() billing.Invoice {
 			t.Helper()
@@ -298,7 +307,7 @@ func TestTrustTiers(t *testing.T) {
 
 	t.Run("OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch", func(t *testing.T) {
 		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
-		meterForCapture(t, s.a.world)
+		meterForCaptureIn(t, s.a.world, "USD")
 		s.buy(t, "last-1")
 		s.buy(t, "last-2")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)
@@ -349,7 +358,7 @@ func TestTrustTiers(t *testing.T) {
 		// A payment write in flight holds Alice's tier.
 		held, err := s.a.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
+		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "receivables"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
 			s.a.alpha.MerchantID().UUID(), alice(s).UUID())
 		require.NoError(t, err)
 
@@ -395,9 +404,7 @@ func TestTrustTiers(t *testing.T) {
 	t.Run("OR-J23-S49/trust-tiers-that-cannot-be-met-in-order-are-refused", func(t *testing.T) {
 		bound := func(tiers ...billing.TrustTier) billing.MerchantDeclaration {
 			m := billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Tiered", MerchantSettings: billing.MerchantSettings{
-				BillingPolicies:       []billing.BillingPolicy{{Name: "capped", OutstandingCapAmount: 50_000_000}},
-				BillingPolicyBindings: []billing.BillingPolicyBinding{{PolicyName: "capped", Tier: "builder"}, {PolicyName: "capped", Tier: "veteran"}},
-				TrustTiers:            tiers,
+				TrustTiers: tiers,
 			}}}
 			return m
 		}
@@ -407,7 +414,6 @@ func TestTrustTiers(t *testing.T) {
 		}{
 			"twice":    {bound(usdTier("builder", 5_000_000, 0), usdTier("builder", 15_000_000, 0)), `trust_tiers names "builder" twice`},
 			"default":  {bound(usdTier(freeTier, 5_000_000, 0)), `trust_tiers[0].name "free" is the default tier`},
-			"unbound":  {bound(usdTier("ghost", 5_000_000, 0)), `trust tier "ghost" has no billing_policy_bindings entry`},
 			"lower":    {bound(usdTier("builder", 15_000_000, 0), usdTier("veteran", 5_000_000, 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
 			"same":     {bound(usdTier("builder", 15_000_000, 7), usdTier("veteran", 15_000_000, 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
 			"scale":    {bound(usdTier("builder", 50, 0)), `trust_tiers[0].requirements[0].net_paid_amount 50 is not whole minor units of USD`},

@@ -81,7 +81,7 @@ func chargeAllowances(defs []allowances.Definition) []allowances.Definition {
 // the quarter hours since, walked from where each allowance stands. With a
 // nonzero through it also answers what deciding through it adds. Without
 // such an allowance it reads nothing more.
-func (s *Service) readIncluded(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now, through time.Time) (*inclusion, error) {
+func (s *Service) readIncluded(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now, through time.Time, history *meterHistory) (*inclusion, error) {
 	out := &inclusion{lines: make(map[uuid.UUID]*includedLines, len(customers)), charged: map[string]bool{}, adds: map[uuid.UUID]map[string]periodTotals{}}
 	for _, c := range customers {
 		out.lines[c] = &includedLines{all: map[string]periodTotals{}, decided: map[string]periodTotals{}}
@@ -120,14 +120,7 @@ func (s *Service) readIncluded(ctx context.Context, q *gen.Queries, merchantID u
 	if err != nil {
 		return nil, err
 	}
-	meters := slices.Sorted(func(yield func(string) bool) {
-		for m := range out.charged {
-			if !yield(m) {
-				return
-			}
-		}
-	})
-	buckets, err := store.MeterBuckets(merchant.WithID(ctx, billing.MerchantID(merchantID)), floors, meters)
+	buckets, err := history.cover(ctx, store, merchantID, floors, chargedMeters(charged))
 	if err != nil {
 		return nil, err
 	}
@@ -270,8 +263,14 @@ func (s *Service) includedWalks(ctx context.Context, q *gen.Queries, merchantID 
 // through: it adds it to the usage's lines and moves each allowance's mark
 // there. Quarter hours decided before stay as they were.
 func (s *Service) DecideIncluded(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now, through time.Time) error {
+	return s.decideIncluded(ctx, q, merchantID, customers, now, through, nil)
+}
+
+// decideIncluded is DecideIncluded over usage history read before the locks
+// where history covers it.
+func (s *Service) decideIncluded(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now, through time.Time, history *meterHistory) error {
 	through = through.UTC().Truncate(eventstore.HistoryBucket)
-	inc, err := s.readIncluded(ctx, q, merchantID, customers, now, through)
+	inc, err := s.readIncluded(ctx, q, merchantID, customers, now, through, history)
 	if err != nil || len(inc.marks) == 0 {
 		return err
 	}
@@ -345,22 +344,24 @@ func (s *Service) DecideIncluded(ctx context.Context, q *gen.Queries, merchantID
 func (s *Service) allowanceReaders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, defs []allowances.Definition, at time.Time) (map[uuid.UUID]allowances.Customer, error) {
 	svc := s.WithDatabase(s.db.InTx(q))
 	tiers := make(map[uuid.UUID][]string, len(customers))
-	currencyTiers := make(map[uuid.UUID]map[string]string, len(customers))
+	currencyTiers := make(map[uuid.UUID]map[string][]string, len(customers))
 	for _, c := range customers {
-		tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string]string{}
+		tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string][]string{}
 	}
 	var order []string
 	if allowances.Leveled(defs) {
-		levels, err := svc.CustomersTrustLevels(ctx, customers)
+		qualifying, err := svc.CustomersQualifyingTiers(ctx, customers)
 		if err != nil {
 			return nil, err
 		}
 		for _, c := range customers {
-			for _, l := range levels[c] {
-				if !slices.Contains(tiers[c], l.TrustLevel) {
-					tiers[c] = append(tiers[c], l.TrustLevel)
+			currencyTiers[c] = qualifying[c]
+			for _, set := range qualifying[c] {
+				for _, tier := range set {
+					if !slices.Contains(tiers[c], tier) {
+						tiers[c] = append(tiers[c], tier)
+					}
 				}
-				currencyTiers[c][string(l.Currency)] = l.TrustLevel
 			}
 		}
 		if order, err = svc.TierOrder(ctx); err != nil {
@@ -400,4 +401,79 @@ func proRata(amount, part, whole int64) int64 {
 	}
 	n := new(big.Int).Mul(big.NewInt(amount), big.NewInt(part))
 	return n.Quo(n, big.NewInt(whole)).Int64()
+}
+
+// chargedMeters are the meters charged allowances count, sorted.
+func chargedMeters(charged []allowances.Definition) []string {
+	var out []string
+	for _, d := range charged {
+		if !slices.Contains(out, d.Meter) {
+			out = append(out, d.Meter)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// meterHistory is customers' usage history of the charged meters, read from
+// each one's floor before their locks.
+type meterHistory struct {
+	meters []string
+	floors map[billing.CustomerID]time.Time
+	rows   []eventstore.UsageBucket
+}
+
+// includedHistory reads, before the customers' locks, the usage history a
+// decision of what allowances with overage charge include walks: from where
+// each stands now. Marks and grants only move forward, so it covers them
+// under the locks; nil when the merchant has no such allowance.
+func (s *Service) includedHistory(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now time.Time) (*meterHistory, error) {
+	store := s.eventStore(q)
+	if store == nil || len(customers) == 0 {
+		return nil, nil
+	}
+	defs, err := allowances.Definitions(ctx, q, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	charged := chargeAllowances(defs)
+	if len(charged) == 0 {
+		return nil, nil
+	}
+	_, _, floors, err := s.includedWalks(ctx, q, merchantID, customers, charged, now, usageOpenSince(now))
+	if err != nil {
+		return nil, err
+	}
+	h := &meterHistory{meters: chargedMeters(charged), floors: floors}
+	h.rows, err = store.MeterBuckets(merchant.WithID(ctx, billing.MerchantID(merchantID)), floors, h.meters)
+	return h, err
+}
+
+// cover is the history of meters from each customer's floor: what h read,
+// and a read now of the customers it does not cover (a floor earlier than
+// it read from, as when a customer gained an allowance meanwhile).
+func (h *meterHistory) cover(ctx context.Context, store *eventstore.Store, merchantID uuid.UUID, floors map[billing.CustomerID]time.Time, meters []string) ([]eventstore.UsageBucket, error) {
+	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+	if h == nil || !slices.Equal(h.meters, meters) {
+		return store.MeterBuckets(ctx, floors, meters)
+	}
+	missing := map[billing.CustomerID]time.Time{}
+	for c, floor := range floors {
+		if read, ok := h.floors[c]; !ok || floor.Before(read) {
+			missing[c] = floor
+		}
+	}
+	var out []eventstore.UsageBucket
+	for _, r := range h.rows {
+		if _, ok := floors[r.CustomerID]; ok {
+			if _, again := missing[r.CustomerID]; !again {
+				out = append(out, r)
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	rows, err := store.MeterBuckets(ctx, missing, meters)
+	return append(out, rows...), err
 }

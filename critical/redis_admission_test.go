@@ -54,7 +54,7 @@ func replicaClients(t *testing.T, set *replicaSet) []*openrails.Client {
 func TestRedisAdmission(t *testing.T) {
 	t.Run("OR-J23-S76/gates-on-two-replicas-racing-long-jobs-share-their-holds-through-redis-and-overspend-at-most-the-bound", func(t *testing.T) {
 		w := newWorld(t, withRedis(t))
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		const funded = 20_000
 		fund(t, w.alpha, customer, "funded", funded)
@@ -74,7 +74,7 @@ func TestRedisAdmission(t *testing.T) {
 				refusals := 0
 				for n := 0; n < 400 && refusals < 3; n++ {
 					time.Sleep(100 * time.Millisecond)
-					ticket, err := g.Admit(t.Context(), computeWork(customer, fmt.Sprintf("job-%d-%d", i, n), 1))
+					ticket, err := g.Admit(t.Context(), walletWork(customer, fmt.Sprintf("job-%d-%d", i, n), 1))
 					if err != nil {
 						t.Errorf("admit: %v", err)
 						return
@@ -117,7 +117,7 @@ func TestRedisAdmission(t *testing.T) {
 		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "ping-a", "ping", 2))
 		settleUsage(t, clients[1], newStream(), throttledUsage(customer, "ping-b", "ping", 1))
 		for _, client := range clients {
-			require.EqualValues(t, 3, customerAllowance(t, client, customer, "recent").Used)
+			require.EqualValues(t, 3*catalog.Unit, customerAllowance(t, client, customer, "recent").Used)
 		}
 		refused, err := newGate(t, clients[1], openrails.GateDeps{}).Admit(t.Context(), throttled(customer, "ping-past", "ping"))
 		require.NoError(t, err)
@@ -125,11 +125,11 @@ func TestRedisAdmission(t *testing.T) {
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		require.NotNil(t, refused.Refusal().ResetsAt)
 		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "calls", "call", 4))
-		require.EqualValues(t, 4, customerAllowance(t, clients[1], customer, "burst").Used)
+		require.EqualValues(t, 4*catalog.Unit, customerAllowance(t, clients[1], customer, "burst").Used)
 		// The rate limit drains four a minute; the rolling window lets its
 		// buckets go once they pass.
 		w.clock.Advance(15 * time.Second)
-		require.EqualValues(t, 3, customerAllowance(t, clients[1], customer, "burst").Used)
+		require.EqualValues(t, 3*catalog.Unit, customerAllowance(t, clients[1], customer, "burst").Used)
 		w.clock.Advance(2*time.Minute + 5*time.Second)
 		require.Zero(t, customerAllowance(t, clients[0], customer, "recent").Used)
 		require.True(t, gateAdmit(t, newGate(t, clients[0], openrails.GateDeps{}), throttled(customer, "ping-again", "ping")).Allowed())

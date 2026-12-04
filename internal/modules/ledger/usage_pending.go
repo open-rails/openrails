@@ -64,6 +64,8 @@ type customerUsage struct {
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
 	behind []behindLine
+	// overflow are the lines whose store total is past int64.
+	overflow []periodLine
 }
 
 // periodLine is a line of a period.
@@ -124,13 +126,11 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 		return nil, err
 	}
 	for _, r := range rows {
-		u := out[r.CustomerID.UUID()]
-		if u == nil {
-			continue
+		if u := out[r.CustomerID.UUID()]; u != nil {
+			u.addStored(r)
 		}
-		u.total.add(r.PeriodStartsAt, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
 	}
-	inc, err := s.readIncluded(ctx, q, merchantID, customers, now, time.Time{})
+	inc, err := s.readIncluded(ctx, q, merchantID, customers, now, time.Time{}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +140,15 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 		u.settle(all, decided)
 	}
 	return out, nil
+}
+
+// addStored adds a store total; one past int64 is also an overflow line.
+func (u *customerUsage) addStored(r eventstore.PeriodUsage) {
+	line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.Meter, r.Cell, r.PriceID}}
+	u.total.add(line.period, line.key, r.Quantity, r.Stated)
+	if r.Overflow {
+		u.overflow = append(u.overflow, line)
+	}
 }
 
 // settle makes the totals billable: each line's total less what allowances

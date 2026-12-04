@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
@@ -106,6 +107,41 @@ type CustomerVaultError struct {
 	ResponseText string
 	// CustomerVaultID is a vault the refused sale created anyway.
 	CustomerVaultID string
+}
+
+// Is aligns uncertain gateway response codes with rails.ErrRequiresVerification.
+func (e *CustomerVaultError) Is(target error) bool {
+	if e == nil {
+		return false
+	}
+	return target == rails.ErrRequiresVerification && UncertainResponseCode(e.ResponseCode)
+}
+
+// As converts CustomerVaultError into a Layer-0 *rails.CardRefusal so core
+// packages can inspect structured decline facts without importing nmi.
+func (e *CustomerVaultError) As(target any) bool {
+	if e == nil {
+		return false
+	}
+	dst, ok := target.(**rails.CardRefusal)
+	if !ok {
+		return false
+	}
+	*dst = &rails.CardRefusal{
+		Rail:            "nmi",
+		ResponseCode:    e.ResponseCode,
+		Code:            FailureCode(e),
+		Message:         e.Error(),
+		RawResponse:     e.RawResponse,
+		TransactionID:   e.TransactionID,
+		CustomerVaultID: e.CustomerVaultID,
+		AVS:             e.AVSResponse,
+		CVV:             e.CVVResponse,
+		ResponseText:    e.ResponseText,
+		HardDecline:     IsHardDecline(e.ResponseCode),
+		SaleRefusal:     IsSaleRefusalCode(e.ResponseCode),
+	}
+	return true
 }
 
 func (e *CustomerVaultError) Error() string {
@@ -262,11 +298,11 @@ func newSaleError(rawResponse string, output url.Values, sale bool) error {
 // code 300, "Duplicate transaction"): this request was rejected unprocessed.
 // Only a caller holding a unique durable order may treat it as not executed;
 // it is also ambiguous, so others verify.
-var ErrDuplicateTransaction = errors.New("nmi: gateway refused a duplicate transaction without processing it")
+var ErrDuplicateTransaction = rails.Sentinel("nmi: gateway refused a duplicate transaction without processing it", rails.ErrDuplicateTransaction)
 
 // ErrSaleRefused marks a gateway refusal that did not process the sale.
 // Checkout may release its unique order; other callers still verify.
-var ErrSaleRefused = errors.New("nmi: gateway refused the sale without processing it")
+var ErrSaleRefused = rails.Sentinel("nmi: gateway refused the sale without processing it", rails.ErrSaleRefused)
 
 // IsSaleRefusalCode reports a gateway refusal that did not process the sale.
 func IsSaleRefusalCode(code int) bool {

@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/fx"
-	solana "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
@@ -437,7 +436,7 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 
 	// Generate and persist the payment binding before returning a transaction to the wallet.
 	if session.Reference == nil || *session.Reference == "" {
-		reference, err := solana.GenerateReference()
+		reference, err := solanamodule.GenerateReference()
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate reference: %w", err)
 		}
@@ -668,7 +667,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 		return nil, fmt.Errorf("%w: solana collection is already bound to a different payer", ErrCollectionConflict)
 	}
 	if session.Reference == nil || strings.TrimSpace(*session.Reference) == "" {
-		reference, err := solana.GenerateReference()
+		reference, err := solanamodule.GenerateReference()
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate reference: %w", err)
 		}
@@ -708,7 +707,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 		Treasury:         getStringField(session.RailState, "treasury"),
 		Reference:        reference,
 	})
-	if errors.Is(err, solana.ErrCosignerPays) {
+	if errors.Is(err, solanamodule.ErrCosignerPays) {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionValidation, err)
 	}
 	if err != nil {
@@ -758,7 +757,7 @@ func (s *CollectionService) ConfirmSolanaSubscribeSession(ctx context.Context, a
 // reference still credits a transfer, so it never reads expired while it can
 // still be paid.
 func solanaSettleDeadline(quoteExpiresAt time.Time) time.Time {
-	return quoteExpiresAt.Add(solana.LateSettlementWindow)
+	return quoteExpiresAt.Add(solanamodule.LateSettlementWindow)
 }
 
 // solanaQuoteExpiresAt is when the attempt's Solana quote stops being offered.

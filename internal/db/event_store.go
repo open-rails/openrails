@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,6 +49,11 @@ func EventStoreOf(q *gen.Queries) *eventstore.Store {
 	defer tx.river.mu.RUnlock()
 	return tx.river.events
 }
+
+// ErrUsageTotalOverflow matches a posting refused because a usage total is
+// past what OpenRails counts: its usage.total_overflow incident reports it,
+// and only its account waits.
+var ErrUsageTotalOverflow = errors.New("usage total past what OpenRails counts")
 
 // UsageLedger posts the usage the event store took and what running charges
 // accrued. The runtime binds the money service, so code holding only a

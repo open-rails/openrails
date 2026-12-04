@@ -127,7 +127,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		for param, settings := range map[string]billing.MerchantSettings{
 			"usage_billing.currencies[0].currency":    {UsageBilling: &billing.UsageBillingSettings{Currencies: []billing.UsageBillingCurrency{{Currency: "GOLD", CreditLimit: 1000}}}},
 			"psp_routing[0].match.currency":           {PSPRouting: &[]billing.PSPRoutingRule{{Match: billing.PSPRoutingMatch{Currency: "gold"}, Prefer: []string{"stripe"}}}},
-			"balance_notices.low_amounts[0].currency": {BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "GOLD", Amount: 50}}}},
+			"balance_notices.due_amounts[0].currency": {BalanceNotices: &billing.BalanceNoticeSettings{DueAmounts: []billing.BalanceNoticeAmount{{Currency: "GOLD", Amount: 50}}}},
 		} {
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
 			refusal := requireCode(t, err, billing.CodeMerchantUnitUnsupported)
@@ -165,9 +165,9 @@ func TestMerchantCurrencies(t *testing.T) {
 		}, 20*time.Second, 50*time.Millisecond, "the operator is told the unit is still counted")
 		units := customerUnits(t, a, a.aliceToken)
 		require.Contains(t, units, billing.MerchantCurrency{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}, "GOLD keeps the declaration its balances are counted in")
-		gold, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.GetBalanceParams{Currency: "GOLD"})
+		gold, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.GetWalletParams{Currency: "GOLD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 400, gold.BalanceAmount)
+		require.EqualValues(t, 400, gold.Balance)
 	})
 
 	t.Run("OR-J05-S08/a-unit-is-never-owed-never-a-packs-price-and-only-the-merchants-own", func(t *testing.T) {
@@ -176,7 +176,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		_, err := a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GEMS", Amount: 400, Source: "critical", SourceID: "gems"}})
 		refusal := requireCode(t, err, billing.CodeCurrencyUnsupported)
 		require.Equal(t, "items[0].currency", *refusal.Param, "a unit the merchant does not declare is an unknown currency")
-		_, err = invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", alice, billing.GetBalanceParams{Currency: "GEMS"})
+		_, err = invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GEMS"})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
 		_, err = a.alphaRemote.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "GOLD", Amount: 100}}})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
@@ -202,11 +202,14 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, prices.Items, "a pack is bought with money, never with a unit")
 
-		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gold: {kind: fixed, fixed: {amount: 50 GOLD}}}}\n"))
-		require.ErrorContains(t, err, "GOLD is a merchant's unit", "a unit's scale is its merchant's: the amount shorthand cannot read it")
+		// A unit's amount is written as money's, to six places: a document
+		// holds millionths, rescaled to the unit's own scale as it applies.
+		sword, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gold: {kind: fixed, fixed: {amount: 50 GOLD}}}}\n"))
+		require.NoError(t, err)
+		require.Equal(t, catalog.Value(int64(50_000_000)), sword.Products["sword"].Prices["gold"].UnitAmount)
 		for param, document := range map[string]string{
-			"products.sword.prices.gems.currency":    "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {kind: fixed, currency: GEMS, fixed: {unit_amount: \"50\"}}}}\n",
-			"products.pack.credit_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {currency: GEMS, amount: \"400\"}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
+			"products.sword.prices.gems.currency":    "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {kind: fixed, currency: GEMS, fixed: {amount: 50 GEMS}}}}\n",
+			"products.pack.credit_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {amount: 400 GEMS}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
 			"products.metered.prices.calls.currency": "schema_version: 1\nmeters:\n  calls: {event_type: calls, value_property: n, aggregation: sum}\nproducts:\n  metered: {display_name: Metered, prices: {calls: {kind: metered, currency: GEMS, metered: {meter: calls, pricing: {model: dynamic}}}}}\n",
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))
@@ -237,13 +240,13 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.NoError(t, err)
 		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 7, Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
-		betaGold, err := invoke[*billing.Balance](t.Context(), a.betaRemote, "GetBalance", alice, billing.GetBalanceParams{Currency: "GOLD"})
+		betaGold, err := invoke[*billing.Wallet](t.Context(), a.betaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 150, betaGold.BalanceAmount, "1.50 of beta's gold")
+		require.EqualValues(t, 150, betaGold.Balance, "1.50 of beta's gold")
 		require.Equal(t, &billing.MerchantCurrency{Code: "GOLD", Name: "Beta gold", Symbol: "GOLD", Scale: 2}, betaGold.Unit)
-		alphaGold, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", alice, billing.GetBalanceParams{Currency: "GOLD"})
+		alphaGold, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 7, alphaGold.BalanceAmount, "alpha's gold is its own balance")
+		require.EqualValues(t, 7, alphaGold.Balance, "alpha's gold is its own balance")
 		require.Equal(t, 0, alphaGold.Unit.Scale)
 		state, err := a.betaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
@@ -278,9 +281,9 @@ func TestMerchantCurrencies(t *testing.T) {
 			}
 			return false
 		}, 20*time.Second, 50*time.Millisecond, "the operator is told GOLD keeps its scale")
-		gold, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", alice, billing.GetBalanceParams{Currency: "GOLD"})
+		gold, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 400, gold.BalanceAmount)
+		require.EqualValues(t, 400, gold.Balance)
 		require.Equal(t, &billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0}, gold.Unit, "400 whole coins, never 4.00")
 		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0})
 	})
@@ -292,7 +295,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: potion.ID, Key: "gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
 		require.NoError(t, err)
 		var grants int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = 'GOLD'",
 			a.alpha.MerchantID().UUID()).Scan(&grants))
 		require.Zero(t, grants, "a price records no scale: only a grant does")
 
@@ -333,7 +336,7 @@ func TestMerchantCurrencies(t *testing.T) {
 func countedScale(t *testing.T, w *world, merchant billing.MerchantID, unit string) int {
 	t.Helper()
 	var scale int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND unit = $2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = $2",
 		merchant.UUID(), unit).Scan(&scale))
 	return scale
 }

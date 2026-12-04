@@ -207,7 +207,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	postures := controls.View{DB: database}
 	stripeClients := stripeapi.NewFactory(stripeTransport, postures)
 	// The ONE PSP-scoped NMI client factory every consumer shares.
-	nmiClients := &railresolve.NMIFactory{Gateway: endpoints.NMIGatewayURL, Postures: postures, Log: logger}
+	nmiClients := &nmirail.NMIFactory{Gateway: endpoints.NMIGatewayURL, Postures: postures, Log: logger}
 	nmiClients.Transport = opts.NMITransport
 	// The ONE store-armed per-merchant credential builder
 	// (invoice collection adapters, manual-rebill + cancel NMI clients).
@@ -219,11 +219,9 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	}
 	collectionResolver := &checkout.MerchantCollectionAdapterBuilder{
 		CustodianTransports: custodianTransports,
-		StripeClients:       stripeClients,
 		Config:              cfg,
 		DB:                  database,
 		MerchantsFn:         merchantsFn,
-		NMIClients:          nmiClients,
 		Log:                 logger,
 	}
 	// Per-merchant Solana RPC (poller, crank, intent verify legs,
@@ -316,7 +314,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		CardFailureLedger: cardFailureLedger,
 		MoneyCharger:      moneyCharger,
 	}
-	if err := runtime.initServices(collectionResolver, solanaRPCResolver, customers); err != nil {
+	if err := runtime.initServices(solanaRPCResolver, customers); err != nil {
 		return nil, err
 	}
 	database.SetUsageLedger(runtime.LedgerService)
@@ -360,15 +358,12 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.ProductAccessService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
 	runtimeRef = runtime
 	runtime.CollectionResolver = collectionResolver
-	runtime.MoneyService.SetUsageRecoveryResolver(collectionResolver)
 	moneyCharger.SetAdapterResolver(collectionResolver)
 	// A loopback NMI gateway (Deps.ProviderEndpoints) reaches every NMI
 	// client through the shared factory.
 	runtime.NMIClients = nmiClients
 	if runtime.PurchaseService != nil {
-		runtime.PurchaseService.NMIClients = nmiClients
 		if held := runtime.PurchaseService.CustodianSaleService; held != nil {
-			held.NMIClients = nmiClients
 			held.CustodianTransports = custodianTransports
 		}
 	}
@@ -376,7 +371,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		runtime.CollectionService.SetPSPPosture(runtime.PSPPostureDisarmed)
 	}
 	if runtime.RailPaymentMethodService != nil {
-		runtime.RailPaymentMethodService.NMIClients = nmiClients
 		runtime.RailPaymentMethodService.CustodianTransports = custodianTransports
 	}
 	runtime.SolanaRPCResolver = solanaRPCResolver
@@ -392,16 +386,27 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	}
 	runtime.CustodianTransports = custodianTransports
 	runtime.WireRails()
+	collectionResolver.Rails = runtime.Rails
 	collectionResolver.Custodians = runtime.Custodians
 	if runtime.MoneyService != nil {
+		runtime.MoneyService.SetRails(runtime.Rails)
 		runtime.MoneyService.SetCustodians(runtime.Custodians)
 	}
+	if runtime.RailPaymentMethodService != nil {
+		runtime.RailPaymentMethodService.Rails = runtime.Rails
+	}
+	if runtime.PriceMigrationService != nil {
+		runtime.PriceMigrationService.SetRails(runtime.Rails)
+	}
 	if runtime.PurchaseService != nil {
+		runtime.PurchaseService.RailsRegistry = runtime.Rails
 		runtime.PurchaseService.Custodians = runtime.Custodians
 		if runtime.PurchaseService.NMISaleService != nil {
+			runtime.PurchaseService.NMISaleService.RailsRegistry = runtime.Rails
 			runtime.PurchaseService.NMISaleService.Custodians = runtime.Custodians
 		}
 		if runtime.PurchaseService.CustodianSaleService != nil {
+			runtime.PurchaseService.CustodianSaleService.RailsRegistry = runtime.Rails
 			runtime.PurchaseService.CustodianSaleService.Custodians = runtime.Custodians
 		}
 	}
@@ -467,9 +472,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 			runtime.PurchaseService.NMISaleService.Intents = intentRunner
 			runtime.PurchaseService.NMISaleService.Config = runtime.Config
 			runtime.PurchaseService.NMISaleService.Posture = runtime.Posture()
-			runtime.PurchaseService.NMISaleService.StripeEngines = runtime.CollectionResolver
 		}
-		runtime.PurchaseService.StripeEngines = runtime.CollectionResolver
 	}
 	if runtime.CollectionService != nil {
 		runtime.CollectionService.SetInvoices(runtime.Invoices)
@@ -514,9 +517,9 @@ func nilRedis(c redis.UniversalClient) bool {
 // initServices builds the runtime's domain services over the fields
 // buildRuntime set: its database, lease pool, config, clock, rails, Stripe
 // clients, FX rates and Solana price provider.
-func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionAdapterBuilder, solanaRPCResolver *solanamodule.MerchantRPCBuilder, usernameResolver *identity.Customers) error {
+func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuilder, usernameResolver *identity.Customers) error {
 	database, leaseDB, cfg, clock := rt.DB, rt.leaseDB, rt.Config, rt.Clock
-	railConfigs, stripeClients := rt.RailConfigs, rt.StripeClients
+	railConfigs := rt.RailConfigs
 	productService := catalog.NewProductService(database)
 	priceService := catalog.NewPriceService(database)
 	paymentService := payments.NewPaymentService(database, clock)
@@ -548,9 +551,8 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 	subscriptionRepo := subscriptions.NewSubscriptionRepo(database, clock)
 
 	// Price migrations push to Stripe and to NMI gateway schedules through
-	// the per-merchant client resolver.
-	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database),
-		&subscriptions.StripeService{StripeClients: stripeClients, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
+	// the rail registry (bound by WireRails).
+	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database), nil, clock)
 
 	railPMService := payments.NewRailPaymentMethodService(database, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, checkout.IdempotencyTTL, checkout.IdempotencyLease)
@@ -569,7 +571,6 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 		priceService,
 		paymentService,
 		entitlementService,
-		collectionResolver,
 		postures,
 		clock,
 	)
@@ -583,7 +584,6 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 		postures,
 		clock,
 	)
-	adminSubscriptionService.StripeService = &subscriptions.StripeService{StripeClients: stripeClients, Rails: railConfigs}
 
 	// Deliveries are claimed in Postgres; webhook_events is the applied fact.
 	deduplicationService, err := webhooks.NewDeduplicationService(database.Log, webhookClaims, database)
@@ -601,7 +601,6 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 		ProfileRepo:                  usernameResolver,
 		DeduplicationService:         deduplicationService,
 		RailConfigs:                  railConfigs,
-		NMIResolver:                  collectionResolver,
 		MoneyService:                 moneyService,
 		Log:                          database.Log,
 	}
@@ -618,8 +617,6 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 		railConfigs,
 		clock,
 	)
-	purchaseService.StripeClients = stripeClients
-	purchaseService.StripeService.StripeClients = stripeClients
 	purchaseService.SetSubscriptionLifecycleService(subscriptionLifecycleService)
 	collectionService := checkout.NewCollectionService(
 		database,

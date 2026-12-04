@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/cadence"
@@ -77,9 +76,9 @@ type DunningWorker struct {
 	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
-	// NMIResolver arms store-scoped NMI clients per merchant. Consulted at the
+	// Rails checks store-scoped rail readiness per merchant. Consulted at the
 	// charge gate; the rebill handler re-resolves at charge time.
-	NMIResolver railresolve.NMIClientResolver
+	Rails *rails.Registry
 	// EngineCollections admits stored engine obligations; the existing
 	// provider-intent fleet performs the accepted charge and receipt recovery.
 	EngineCollections *checkout.MoneyService
@@ -98,11 +97,12 @@ type DunningWorker struct {
 // declared-but-unarmable account must reach the ledger and park with its loud
 // fail-closed reason, not vanish in a silent skip.
 func (w *DunningWorker) storeArmsNMI(ctx context.Context, sub *models.Subscription) bool {
-	if w.NMIResolver == nil {
+	checker, ok := rails.As[rails.WriteReadinessChecker](w.Rails, models.RailNMI)
+	if !ok {
 		return false
 	}
-	_, ok, err := w.NMIResolver.ResolveNMIClient(ctx, sub.MerchantID, &sub.PspID)
-	return ok || err != nil
+	armed, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: billing.MerchantID(sub.MerchantID), ID: sub.PspID, Rail: models.RailNMI})
+	return armed || err != nil
 }
 
 // now returns the current time from the worker's clock
@@ -122,8 +122,8 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	// visible in `openrails intents`. Nothing on this path cancels without a
 	// charge. Readonly (an exported or restored merchant, a copied book) only
 	// observes.
-	if w.NMIResolver == nil && w.EngineCollections == nil {
-		w.Log.WarnContext(ctx, "NMI client resolver not configured; skipping dunning run")
+	if w.Rails == nil && w.EngineCollections == nil {
+		w.Log.WarnContext(ctx, "NMI rail readiness checker not configured; skipping dunning run")
 		return nil
 	}
 
@@ -171,7 +171,7 @@ func (w *DunningWorker) due(ctx context.Context) error {
 // or what a released control held (its rebills, writes or destructive
 // arming), which does not wait for the hour.
 func (w *DunningWorker) DueMerchant(ctx context.Context, mid uuid.UUID) error {
-	if w.NMIResolver == nil && w.EngineCollections == nil {
+	if w.Rails == nil && w.EngineCollections == nil {
 		return nil
 	}
 	run := w.newDueRun(w.now())

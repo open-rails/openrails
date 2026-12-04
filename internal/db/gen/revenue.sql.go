@@ -78,7 +78,7 @@ func (q *Queries) EndSubscriptionLines(ctx context.Context, arg EndSubscriptionL
 }
 
 const getPurchaseAccessByPayment = `-- name: GetPurchaseAccessByPayment :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
   AND product_id = $3::uuid AND source_type = 'purchase' AND deleted_at IS NULL
 ORDER BY starts_at, id
@@ -106,6 +106,7 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 		&i.StartsAt,
 		&i.EndsAt,
 		&i.GrantedEndsAt,
+		&i.RequestedEndsAt,
 		&i.RevokedAt,
 		&i.RevokeReason,
 		&i.DeletedAt,
@@ -121,7 +122,7 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 }
 
 const listInvoiceReceipts = `-- name: ListInvoiceReceipts :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id, p.receivable_change, p.receivable_change_at, p.recovery_held FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
   AND p.amount > 0 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
@@ -170,6 +171,9 @@ func (q *Queries) ListInvoiceReceipts(ctx context.Context, arg ListInvoiceReceip
 			&i.CheckoutSessionID,
 			&i.RefundReason,
 			&i.PaymentMethodID,
+			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
 		); err != nil {
 			return nil, err
 		}

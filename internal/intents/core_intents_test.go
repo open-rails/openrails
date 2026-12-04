@@ -168,10 +168,22 @@ func (*stubMethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (
 	return p.PaymentMethodID, p.CustomerID, nil
 }
 
+type stubResolvableMethodDeleteAdapter struct {
+	stubMethodDeleteAdapter
+}
+
+func (*stubResolvableMethodDeleteAdapter) Resolve(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+	return Succeeded(nil), nil
+}
+func (*stubResolvableMethodDeleteAdapter) ResolveUnsent(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+	return Succeeded(nil), nil
+}
+
 func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
+	nmiStub := &stubResolvableMethodDeleteAdapter{stubMethodDeleteAdapter{rails: []string{string(models.RailNMI)}}}
 	platStub := &stubMethodDeleteAdapter{rails: []string{models.CustodianPlatform, models.CustodianBasisTheory}}
 	hsStub := &stubMethodDeleteAdapter{rails: []string{models.CustodianHyperSwitch}}
-	h := NewMethodDeleteHandler(nil, nil, clockwork.NewFakeClock(), hsStub, platStub)
+	h := NewMethodDeleteHandler(nmiStub, hsStub, platStub)
 	if h.Type() != TypeMethodDelete || TypeMethodDelete != custodians.DeleteMethod {
 		t.Fatalf("Type() = %q, want %q", h.Type(), custodians.DeleteMethod)
 	}
@@ -190,7 +202,7 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 		}
 	}
 
-	reason := nmiDeleteOriginalVaultMissing
+	reason := NMIDeleteOriginalVaultMissing
 	if !RemovalNeedsSupport(gen.BillingProviderIntent{IntentType: TypeMethodDelete, Rail: string(models.RailNMI), Status: StatusFailedRetryable, LastFailureReason: &reason}) {
 		t.Fatal("expected NMI method_delete with missing-vault reason to need support")
 	}

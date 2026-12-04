@@ -49,7 +49,7 @@ products:
   usage:
     display_name: Usage
     prices:
-      ` + feeMeter + `: {kind: metered, currency: USD, metered: {meter: ` + feeMeter + `, pricing: {model: per_unit, per_unit: {unit_amount: "` + unitAmount + `", divide_by: 10000}}}}
+      ` + feeMeter + `: {kind: metered, currency: USD, metered: {meter: ` + feeMeter + `, pricing: {model: per_unit, per_unit: {unit_amount: "` + writtenUSD(unitAmount) + `", divide_by: 10000}}}}
 `))
 	require.NoError(t, err)
 	return doc
@@ -99,7 +99,7 @@ func TestUsageReprice(t *testing.T) {
 			customer := billing.CustomerID(uuid.New())
 			paid := w.clock.Now()
 			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, paid))
-			b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.EqualValues(t, 170_000, b.PendingAmount, "the volume is priced at the new version")
 

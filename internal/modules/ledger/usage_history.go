@@ -131,7 +131,7 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 	if err != nil {
 		return err
 	}
-	included, err := s.readIncluded(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now(), time.Time{})
+	included, err := s.readIncluded(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now(), time.Time{}, nil)
 	if err != nil {
 		return err
 	}

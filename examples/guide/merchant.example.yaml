@@ -36,19 +36,17 @@ psps:
     treasury: 9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu # where every payment lands
 # guide:end
 # guide:trust-tiers
-billing_policies:
-  - name: starter
+billing_policy:
+  outstanding_cap_amount: 0 USD # a new customer owes nothing
+  levels: # in list order, a later level winning field by field
+    - {tier: tier-1, outstanding_cap_amount: 50 USD, collection_threshold_amount: 20 USD}
+    - {tier: tier-2, outstanding_cap_amount: 500 USD, collection_threshold_amount: 100 USD}
+    - {entitlement: enterprise, outstanding_cap_amount: 100000 USD, delinquency_grace_days: 30}
+trust_tiers: # lowest first
   - name: tier-1
+    requirements: [{net_paid_amount: 5 USD}] # $5 paid
   - name: tier-2
-billing_policy_bindings:
-  - {policy: starter} # every customer below tier-1
-  - {policy: tier-1, tier: tier-1}
-  - {policy: tier-2, tier: tier-2}
-trust_tiers: # lowest first; amounts in native units (USD micros)
-  - name: tier-1
-    requirements: [{currency: USD, net_paid_amount: "5000000"}] # $5 paid
-  - name: tier-2
-    requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
+    requirements: [{net_paid_amount: 50 USD, days_since_first_payment: 7}] # $50 and a week
 # guide:end
 # guide:messages
 messages:

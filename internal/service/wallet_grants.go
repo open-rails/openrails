@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	currencyunit "github.com/open-rails/openrails/internal/currency"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -62,6 +64,12 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
 		}
+		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > ledger.MaxPriority) {
+			return nil, apperr.Invalidf("priority must be 0 to %d", ledger.MaxPriority).WithParam(param("priority"))
+		}
+		if code := strings.ToUpper(strings.TrimSpace(string(item.Currency))); !currencyunit.IsUnitCode(code) {
+			return nil, apperr.Invalidf("currency %s is a real currency, which no wallet holds: declare a unit in settings.currencies (for example CREDITS) and grant that", code).WithParam(param("currency"))
+		}
 		currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
 		if err != nil {
 			return nil, err
@@ -91,7 +99,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		deposits[i] = ledger.DepositParams{
 			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
-			Funding: funding, RepayOwed: true,
+			Funding: funding, Priority: item.Priority,
 		}
 	}
 	trxs, err := s.ledgerService().DepositBatch(ctx, deposits)

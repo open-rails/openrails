@@ -5,16 +5,13 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // engineCustodianID is the vault an engine collection is addressed to: a
@@ -49,12 +46,7 @@ func engineCollectionBinding(ctx context.Context, reg *custodians.Registry, q *g
 	return binding, nil
 }
 
-type recurringNMICharger interface {
-	ChargeInitialRecurring(context.Context, charge.Request) (charge.Result, *nmi.CustomerVaultError, error)
-	ChargeRecurringMIT(context.Context, charge.Request) (charge.Result, *nmi.CustomerVaultError, error)
-}
-
-func prepareEngineNMICharge(ctx context.Context, resolver *MerchantCollectionAdapterBuilder, method gen.BillingPaymentMethod, psp uuid.UUID, binding custodians.FrozenBinding) (recurringNMICharger, error) {
+func prepareEngineNMICharge(ctx context.Context, resolver *MerchantCollectionAdapterBuilder, method gen.BillingPaymentMethod, psp uuid.UUID, binding custodians.FrozenBinding) (rails.RecurringCharger, error) {
 	if resolver == nil {
 		return nil, errors.New("engine NMI collection is unavailable")
 	}
@@ -71,34 +63,14 @@ func prepareEngineNMICharge(ctx context.Context, resolver *MerchantCollectionAda
 	if method.Custodian != models.CustodianNMI {
 		return nil, errors.New("engine NMI custody unsupported")
 	}
-	client, armed, err := resolver.ResolveNMIClient(ctx, method.MerchantID, &psp)
-	if err != nil {
-		return nil, err
-	}
-	if !armed || client == nil {
+	engine, ok := rails.As[rails.RecurringEngineAdapter](resolver.Rails, models.RailNMI)
+	if !ok {
 		return nil, errors.New("engine NMI account unavailable")
 	}
-	if err := client.PrepareRecurringSale(ctx, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef)); err != nil {
-		return nil, err
+	target := rails.PSPTarget{
+		MerchantID: billing.MerchantID(method.MerchantID),
+		ID:         psp,
+		Rail:       models.RailNMI,
 	}
-	return nmidirect.New(client), nil
-}
-
-func (b *MerchantCollectionAdapterBuilder) ResolveStripeEngineService(ctx context.Context, mid uuid.UUID, psp *uuid.UUID) (*subscriptions.StripeService, bool, error) {
-	if b == nil || b.DB == nil || b.merchants() == nil || psp == nil {
-		return nil, false, nil
-	}
-	scoped, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	if scoped.UUID() != mid {
-		return nil, false, errors.New("engine account merchant mismatch")
-	}
-	scope, ok, err := b.resolveScope(ctx, b.merchants(), scoped, "stripe", psp)
-	if err != nil || !ok {
-		return nil, ok, err
-	}
-	service, err := b.stripeService(ctx, b.merchants(), scoped, scope)
-	return service, err == nil, err
+	return engine.PrepareRecurringCharge(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef))
 }

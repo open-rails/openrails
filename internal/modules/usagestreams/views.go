@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -65,17 +66,17 @@ type viewing struct {
 	ledger *ledger.Service
 	usage  *storeUsage
 	defs   []allowances.Definition
-	// leveled: an allowance has levels, which read the customers' trust
-	// tiers in every currency (levels) and the merchant's order of them.
-	leveled   bool
-	tierOrder []string
-	levels    map[uuid.UUID][]billing.EffectiveTrustLevel
-	meters    map[string]allowances.Meter
-	builds    map[viewKey]*viewBuild
-	order     []viewKey
-	rates     map[viewKey]int64
-	tiers     map[viewKey]billing.EffectiveTrustLevel
-	spends    map[uuid.UUID]allowances.SpendFunc
+	// leveled: an allowance has levels, which read the tiers customers
+	// qualify on in every currency (qualifying) and the merchant's order.
+	leveled    bool
+	tierOrder  []string
+	qualifying map[uuid.UUID]map[string][]string
+	meters     map[string]allowances.Meter
+	builds     map[viewKey]*viewBuild
+	order      []viewKey
+	rates      map[viewKey]int64
+	tiers      map[viewKey]billing.EffectiveTrustLevel
+	spends     map[uuid.UUID]allowances.SpendFunc
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -166,7 +167,7 @@ func (v *viewing) answer() error {
 				customers = append(customers, k.customer)
 			}
 		}
-		if v.levels, err = v.ledger.CustomersTrustLevels(ctx, customers); err != nil {
+		if v.qualifying, err = v.ledger.CustomersQualifyingTiers(ctx, customers); err != nil {
 			return err
 		}
 	}
@@ -330,19 +331,21 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceAllowance] = true
-	// A tier level reads the customer's tiers in every currency; a
-	// rated-spend allowance's its tier in the allowance's own.
-	currencyTiers := map[string]string{k.currency: tier.TrustLevel}
-	tiers := []string{merchantconfig.DefaultTrustLevel}
-	if !slices.Contains(tiers, tier.TrustLevel) {
-		tiers = append(tiers, tier.TrustLevel)
+	// A tier level reads the tiers the customer qualifies on in every
+	// currency; a rated-spend allowance's those in the allowance's own.
+	currencyTiers := maps.Clone(v.qualifying[k.customer])
+	if currencyTiers == nil {
+		currencyTiers = map[string][]string{}
 	}
-	for _, level := range v.levels[k.customer] {
-		if _, ok := currencyTiers[string(level.Currency)]; !ok {
-			currencyTiers[string(level.Currency)] = level.TrustLevel
-		}
-		if !slices.Contains(tiers, level.TrustLevel) {
-			tiers = append(tiers, level.TrustLevel)
+	if _, ok := currencyTiers[k.currency]; !ok {
+		currencyTiers[k.currency] = []string{tier.TrustLevel}
+	}
+	tiers := []string{merchantconfig.DefaultTrustLevel}
+	for _, set := range currencyTiers {
+		for _, t := range set {
+			if !slices.Contains(tiers, t) {
+				tiers = append(tiers, t)
+			}
 		}
 	}
 	var eligible []allowances.Definition
@@ -356,7 +359,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 				if err != nil {
 					return nil, err
 				}
-				currencyTiers[def.Currency] = selected.TrustLevel
+				currencyTiers[def.Currency] = []string{selected.TrustLevel}
 			}
 		}
 		eligible = append(eligible, def)

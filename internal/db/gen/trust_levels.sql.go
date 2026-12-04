@@ -12,11 +12,10 @@ import (
 )
 
 const listAccountPolicyInputs = `-- name: ListAccountPolicyInputs :many
-SELECT s.customer_id, s.currency, c.billing_policy, s.assigned_tier, s.earned_tier,
+SELECT s.customer_id, s.currency, s.assigned_tier, s.earned_tier,
     (s.earned_tier IS NULL AND s.tier_next_at IS NOT NULL)::boolean AS tier_waiting,
-    s.credit_limit_amount, s.usage_minimum_invoice_amount
-FROM billing.money_accounts s
-JOIN billing.customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
+    s.credit_limit, s.usage_minimum_invoice_amount
+FROM billing.receivables s
 WHERE s.merchant_id = $1::uuid AND s.currency = ANY($2::text[])
   AND s.billing_mode IS NOT NULL
   AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
@@ -32,17 +31,15 @@ type ListAccountPolicyInputsParams struct {
 type ListAccountPolicyInputsRow struct {
 	CustomerID                uuid.UUID
 	Currency                  string
-	BillingPolicy             *string
 	AssignedTier              *string
 	EarnedTier                *string
 	TierWaiting               bool
-	CreditLimitAmount         *int64
+	CreditLimit               *int64
 	UsageMinimumInvoiceAmount *int64
 }
 
-// What binds the billing policy of the merchant's accounts with settings in
-// the currencies (or one customer's): its assignment, tiers and credit
-// settings.
+// What sets the billing policy of the merchant's accounts with settings in
+// the currencies (or one customer's): their tiers and credit settings.
 func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPolicyInputsParams) ([]ListAccountPolicyInputsRow, error) {
 	rows, err := q.db.Query(ctx, listAccountPolicyInputs, arg.MerchantID, arg.Currencies, arg.CustomerID)
 	if err != nil {
@@ -55,11 +52,10 @@ func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPo
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Currency,
-			&i.BillingPolicy,
 			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,
-			&i.CreditLimitAmount,
+			&i.CreditLimit,
 			&i.UsageMinimumInvoiceAmount,
 		); err != nil {
 			return nil, err
@@ -75,7 +71,7 @@ func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPo
 const listCustomersTrust = `-- name: ListCustomersTrust :many
 SELECT a.customer_id, a.currency, a.assigned_tier, a.earned_tier,
     (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
-FROM billing.money_accounts a
+FROM billing.receivables a
 WHERE a.merchant_id = $1::uuid AND a.customer_id = ANY($2::uuid[])
   AND (a.assigned_tier IS NOT NULL OR a.tier_rules_generation IS NOT NULL OR a.tier_next_at IS NOT NULL)
 ORDER BY a.customer_id, a.currency
@@ -128,7 +124,7 @@ const listCustomersTrustIn = `-- name: ListCustomersTrustIn :many
 SELECT c.customer_id::uuid AS customer_id, a.assigned_tier, a.earned_tier,
     (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[]) AS c(customer_id)
-LEFT JOIN billing.money_accounts a
+LEFT JOIN billing.receivables a
   ON a.merchant_id = $2::uuid AND a.customer_id = c.customer_id AND a.currency = $3::text
 `
 

@@ -8,9 +8,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
+
+// CSPSources declares Content-Security-Policy directive origins contributed by
+// a rail's browser fields.
+type CSPSources struct {
+	ScriptSrc  []string
+	FrameSrc   []string
+	ConnectSrc []string
+	StyleSrc   []string
+	FontSrc    []string
+}
+
+// Empty reports whether no CSP origins are declared.
+func (c CSPSources) Empty() bool {
+	return len(c.ScriptSrc) == 0 && len(c.FrameSrc) == 0 && len(c.ConnectSrc) == 0 && len(c.StyleSrc) == 0 && len(c.FontSrc) == 0
+}
+
+var nmiCSPOrigins = []string{"https://secure.networkmerchants.com", "https://secure.nmi.com"}
 
 // Browser purchase flows — how a frontend drives a rail.
 const (
@@ -203,6 +221,50 @@ type Descriptor struct {
 
 	// BrowserProfile is the rail's browser-facing purchase contract.
 	BrowserProfile *BrowserProfile
+
+	// SellVia is the catalog sell_via channel that must be enabled for
+	// non-provider-owned prices to sell on this rail ("" when not checked).
+	SellVia catalog.SellVia
+
+	// RequiresFiatCurrency reports whether prices sold on this rail must be
+	// denominated in a fiat currency.
+	RequiresFiatCurrency bool
+
+	// SupportsCustomerAmount reports whether customer-selected deposit amounts
+	// can be charged on this rail.
+	SupportsCustomerAmount bool
+
+	// SupportsCalendarMonths reports whether OpenRails-owned prices billed on
+	// calendar-month cadences can be sold on this rail.
+	SupportsCalendarMonths bool
+
+	// ProviderOwnedOnly reports whether only provider-owned prices (never
+	// OpenRails-owned prices) sell on this rail (CCBill).
+	ProviderOwnedOnly bool
+
+	// SupportsRecurringCreditGrant reports whether recurring prices carrying a
+	// credit_grant can sell on this rail.
+	SupportsRecurringCreditGrant bool
+
+	// HostedOneOff reports whether one-off invoices/checkouts may open a
+	// provider-hosted checkout page on this rail (Stripe Checkout).
+	HostedOneOff bool
+
+	// HostedSubscription reports whether subscriptions may open a
+	// provider-hosted signup page on this rail (CCBill FlexForm).
+	HostedSubscription bool
+
+	// TierChangeProrationEstimate reports whether a provider-billed tier change
+	// preview queries the provider for an estimated proration amount (Stripe).
+	TierChangeProrationEstimate bool
+
+	// SupportsCatalogSync reports whether provider prices on this rail can be
+	// read back and checked for drift against the provider catalog.
+	SupportsCatalogSync bool
+
+	// BrowserCSP declares the Content-Security-Policy origins this rail's
+	// browser fields load from.
+	BrowserCSP CSPSources
 }
 
 // NewSubscription classifies new-subscription enrollment on a rail.
@@ -344,6 +406,23 @@ var descriptors = []Descriptor{
 				{Setting: "tokenization_url", Field: "tokenization_url", Default: DefaultNMICollectJSURL, Allowed: NMICollectJSURLAllowed},
 			},
 		},
+		catalog.SellViaCard, // SellVia
+		true,                // RequiresFiatCurrency
+		true,                // SupportsCustomerAmount
+		true,                // SupportsCalendarMonths
+		false,               // ProviderOwnedOnly
+		true,                // SupportsRecurringCreditGrant
+		false,               // HostedOneOff
+		false,               // HostedSubscription
+		false,               // TierChangeProrationEstimate
+		true,                // SupportsCatalogSync
+		CSPSources{
+			ScriptSrc:  nmiCSPOrigins,
+			FrameSrc:   nmiCSPOrigins,
+			ConnectSrc: nmiCSPOrigins,
+			StyleSrc:   nmiCSPOrigins,
+			FontSrc:    nmiCSPOrigins,
+		},
 	},
 	{
 		models.RailCCBill,
@@ -379,6 +458,17 @@ var descriptors = []Descriptor{
 		ccbillNormalizeRef,       // NormalizeRef
 		ccbillValidateCredential, // ValidateCredential
 		&BrowserProfile{Flow: BrowserFlowRedirect, DisplayName: "CCBill"},
+		"",           // SellVia (provider-owned only)
+		true,         // RequiresFiatCurrency
+		false,        // SupportsCustomerAmount
+		false,        // SupportsCalendarMonths
+		true,         // ProviderOwnedOnly
+		false,        // SupportsRecurringCreditGrant
+		false,        // HostedOneOff
+		true,         // HostedSubscription
+		false,        // TierChangeProrationEstimate
+		false,        // SupportsCatalogSync
+		CSPSources{}, // BrowserCSP
 	},
 	{
 		models.RailStripe,
@@ -421,6 +511,21 @@ var descriptors = []Descriptor{
 			EmbeddedSetting: "publishable_key",
 			Settings:        []BrowserPublicSetting{{Setting: "publishable_key", Field: "publishable_key"}},
 		},
+		catalog.SellViaCard, // SellVia
+		true,                // RequiresFiatCurrency
+		true,                // SupportsCustomerAmount
+		true,                // SupportsCalendarMonths
+		false,               // ProviderOwnedOnly
+		true,                // SupportsRecurringCreditGrant
+		true,                // HostedOneOff
+		false,               // HostedSubscription
+		true,                // TierChangeProrationEstimate
+		true,                // SupportsCatalogSync
+		CSPSources{
+			ScriptSrc:  []string{"https://js.stripe.com", "https://*.js.stripe.com"},
+			FrameSrc:   []string{"https://js.stripe.com", "https://*.js.stripe.com", "https://hooks.stripe.com"},
+			ConnectSrc: []string{"https://api.stripe.com"},
+		},
 	},
 	{
 		models.RailSolana,
@@ -458,6 +563,17 @@ var descriptors = []Descriptor{
 		// Its browser config (network, chain, mints) is served, fully derived,
 		// by GET /solana/config; nothing on the PSP is public.
 		&BrowserProfile{Flow: BrowserFlowWallet},
+		catalog.SellViaSolana, // SellVia
+		false,                 // RequiresFiatCurrency
+		false,                 // SupportsCustomerAmount
+		false,                 // SupportsCalendarMonths
+		false,                 // ProviderOwnedOnly
+		false,                 // SupportsRecurringCreditGrant
+		false,                 // HostedOneOff
+		false,                 // HostedSubscription
+		false,                 // TierChangeProrationEstimate
+		false,                 // SupportsCatalogSync
+		CSPSources{},          // BrowserCSP
 	},
 }
 

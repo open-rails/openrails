@@ -423,7 +423,7 @@ products:
 		full := billing.CreateProductParams{
 			Key: " retry-full ", DisplayName: " Retry full ", Description: " Description ",
 			Entitlements: []string{"z:read", "a:read"}, RequiredEntitlements: []string{"z:owned", "a:owned"},
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "usd", Amount: ptr(int64(1_000_000))},
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "credits", Amount: ptr(int64(1_000_000))},
 			TierGroup:   ptr(""), TierRank: 2, Ownership: catalog.OwnershipConsumable, Archived: true,
 		}
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
@@ -432,7 +432,7 @@ products:
 		require.NoError(t, json.Unmarshal(raw, &stored))
 		full.Key, full.DisplayName, full.Description = "retry-full", "Retry full", "Description"
 		full.Entitlements, full.RequiredEntitlements = []string{"a:read", "z:read"}, []string{"a:owned", "z:owned"}
-		full.CreditGrant = &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
+		full.CreditGrant = &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
 		full.TierGroup = nil
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -540,7 +540,7 @@ products:
 		declared, err := catalog.ParseApplicationJSON([]byte(`
 			{"schema_version":1,"meters":{"Mixed Case":{"event_type":"edited","aggregation":"count"}},
 			 "products":{"metered":{"display_name":"Metered","prices":{"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case",
-				 "pricing":{"model":"per_unit","per_unit":{"unit_amount":"3","divide_by":1}}}}}}}}
+				 "pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000003 USD","divide_by":1}}}}}}}}
 		`))
 		require.NoError(t, err)
 		updated, err := declare(t, a.alphaRemote, declared)
@@ -566,7 +566,7 @@ products:
 				"mixed":{"meter":"Mixed Case","amount":"100"},
 				"jobs":{"meter":"Jobs","amount":"100"}
 			},
-			"products":{"document-metered":{"display_name":"Document metered","entitlements":["document-metered"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
+			"products":{"document-metered":{"display_name":"Document metered","entitlements":["document-metered"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"amount":"1 USD"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000001 USD","divide_by":1}}}}}}}
 		}`))
 		require.NoError(t, err)
 		receipt, err = declare(t, a.alphaRemote, references)

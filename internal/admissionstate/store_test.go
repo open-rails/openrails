@@ -73,32 +73,75 @@ func takeCase(t *testing.T, s *Store) {
 	ctx := t.Context()
 	m, c := uuid.New(), uuid.New()
 	daily := Throttle{Meter: "votes", Fixed: true, WindowSeconds: 86400}
-	take := func(at time.Time, units int64) int {
+	take := func(at time.Time, id string, units int64) int {
 		t.Helper()
-		return must(s.Take(ctx, m, c, at, []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: units}}))
+		return must(s.Take(ctx, m, c, at, id, []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: units}}))
 	}
-	if got := take(t0, 2); got != -1 {
+	used := func(at time.Time) int64 {
+		t.Helper()
+		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{daily}, Capacities: []int64{3}}}))[0].Levels[0].Used
+	}
+	if got := take(t0, "a", 2); got != -1 {
 		t.Fatalf("a take that fits refused at %d", got)
 	}
-	if got := take(t0, 2); got != 0 {
+	if got := take(t0, "a", 2); got != -1 || used(t0) != 2 {
+		t.Fatalf("a retried take = %d, used %d: it answers as first and takes nothing again", got, used(t0))
+	}
+	if got := take(t0, "b", 2); got != 0 {
 		t.Fatalf("a take past the capacity = %d", got)
 	}
 	// Another stream's live hold leaves no room for the last unit.
 	if err := s.ReplaceHolds(ctx, m, uuid.New(), t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := take(t0, 1); got != 0 {
+	if got := take(t0, "c", 1); got != 0 {
 		t.Fatalf("a take over a live hold = %d", got)
 	}
-	if got := take(t0.Add(Lease), 1); got != -1 {
+	if got := take(t0.Add(Lease), "d", 1); got != -1 {
 		t.Fatalf("a take once the hold lapsed refused at %d", got)
 	}
-	// A release gives a rolled-back take back.
-	if err := s.Release(ctx, m, c, t0.Add(Lease), []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: 1}}); err != nil {
-		t.Fatal(err)
+	// A release gives a take back once; a refused take gives nothing.
+	for i := range 2 {
+		if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "d", true)); (len(gave) == 1) != (i == 0) {
+			t.Fatalf("release %d gave back to %v", i, gave)
+		}
 	}
-	if got := must(s.Read(ctx, t0.Add(Lease), []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{daily}, Capacities: []int64{3}}}))[0].Levels[0].Used; got != 2 {
-		t.Fatalf("after a release = %d", got)
+	if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "c", true)); len(gave) != 0 {
+		t.Fatal("a refused take gave units back")
+	}
+	if got := used(t0.Add(Lease)); got != 2 {
+		t.Fatalf("after releases = %d", got)
+	}
+	// A fixed window that has turned gives nothing back.
+	if got := take(t0.Add(Lease), "f", 1); got != -1 {
+		t.Fatalf("take f refused at %d", got)
+	}
+	if gave := must(s.Releasable(ctx, m, c, t0.Add(24*time.Hour), "f", true)); len(gave) != 0 {
+		t.Fatalf("a turned window would give back to %v", gave)
+	}
+	// A reversal gives a rate counter nothing back: it drains by itself.
+	pace := Throttle{Meter: "pace", Rate: true, WindowSeconds: 60}
+	if got := must(s.Take(ctx, m, c, t0, "g", []Take{{Throttle: pace, Allowance: "pace", Capacity: 10, Units: 10}})); got != -1 {
+		t.Fatalf("take g refused at %d", got)
+	}
+	if gave := must(s.Release(ctx, m, c, t0.Add(time.Second), "g", true)); len(gave) != 0 {
+		t.Fatalf("a reversal gave a rate counter back: %v", gave)
+	}
+	steady := Throttle{Meter: "steady", Rate: true, WindowSeconds: 60}
+	if got := must(s.Take(ctx, m, c, t0, "h", []Take{{Throttle: steady, Allowance: "steady", Capacity: 10, Units: 10}})); got != -1 {
+		t.Fatalf("take h refused at %d", got)
+	}
+	if gave := must(s.Release(ctx, m, c, t0, "h", false)); len(gave) != 1 {
+		t.Fatalf("a rollback gave a rate counter back to %v", gave)
+	}
+	// Two allowances on one counter: each checked, counted once.
+	minute := Throttle{Meter: "calls", Fixed: true, WindowSeconds: 60}
+	both := []Take{{Throttle: minute, Allowance: "small", Capacity: 5, Units: 1}, {Throttle: minute, Allowance: "large", Capacity: 50, Units: 1}}
+	if got := must(s.Take(ctx, m, c, t0, "e", both)); got != -1 {
+		t.Fatalf("a shared counter refused at %d", got)
+	}
+	if got := must(s.Read(ctx, t0, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{minute}, Capacities: []int64{5}}}))[0].Levels[0].Used; got != 1 {
+		t.Fatalf("a shared counter counted %d", got)
 	}
 	// A rate counter keeps its used units when its capacity changes.
 	rate := Throttle{Meter: "calls", Rate: true, WindowSeconds: 10}

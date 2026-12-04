@@ -41,6 +41,7 @@ import { Switch } from "#orck/admin/components/ui/switch"
 import type { Meter, Price, Product } from "#orck/client/generated/wire"
 import { DIALOG_WIDE } from "#orck/admin/lib/dialog-width"
 
+import { useDeclaredUnits } from "#orck/admin/pages/dashboard/units"
 import {
   buildMeteredPriceRequest,
   type MeteredPriceDraft,
@@ -91,13 +92,14 @@ export function MeteredPriceEditor({
       (!price || price.product_id === product.id)
   )
   const existing = price
+  const units = useDeclaredUnits()
   const savePending = saveDefault.isPending
   const form = useForm({
-    defaultValues: meteredPriceFormValues(existing),
+    defaultValues: meteredPriceFormValues(existing, units),
     onSubmit: async ({ value }) => {
       setSubmitError(null)
       try {
-        const meteredPrice = buildMeteredPriceRequest(value)
+        const meteredPrice = buildMeteredPriceRequest(value, units)
         if (
           existing &&
           !(await confirm({
@@ -278,7 +280,7 @@ export function MeteredPriceEditor({
                         <p className="text-xs text-muted-foreground">
                           <AdminMessage
                             id={
-                              "Leave blank to use the event currency. Enter amounts in native units when the scale is unspecified."
+                              "A dynamic price may leave it blank to charge each event in its own currency. Enter amounts in major units."
                             }
                           />
                         </p>
@@ -740,7 +742,7 @@ function TieredFields({ form }: { form: MeteringForm }) {
                   onChange={(value) =>
                     form.setFieldValue(`tiers[${index}].upTo`, value)
                   }
-                  inputMode="numeric"
+                  inputMode="decimal"
                   placeholder={
                     index === field.state.value.length - 1
                       ? "No limit"
@@ -804,7 +806,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
             label={adminText("Units per package")}
             value={field.state.value}
             onChange={field.handleChange}
-            inputMode="numeric"
+            inputMode="decimal"
             placeholder="1000"
           />
         )}
@@ -816,7 +818,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
             label={adminText("Free units")}
             value={field.state.value}
             onChange={field.handleChange}
-            inputMode="numeric"
+            inputMode="decimal"
             placeholder="0"
           />
         )}
@@ -929,13 +931,17 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
 }
 
 function RateSummary({ values }: { values: EditorValues }) {
+  const units = useDeclaredUnits()
   let summary = "Complete the required fields to preview this rate."
   try {
-    const request = buildMeteredPriceRequest(values)
-    summary = summarizeMeteredPrice({
-      currency: request.currency,
-      metered: { meter: "", ...request.terms },
-    })
+    const request = buildMeteredPriceRequest(values, units)
+    summary = summarizeMeteredPrice(
+      {
+        currency: request.currency,
+        metered: { meter: "", ...request.terms },
+      },
+      units
+    )
   } catch {
     // Incomplete form state is expected while editing.
   }

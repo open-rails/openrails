@@ -763,10 +763,16 @@ products:
 		require.True(t, refundPending, "the pending refund and frozen line survive the rollback")
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
-		a, _ := newPSPWorld(t, meteredPolicy)
+		a, _ := newPSPWorld(t)
+		// Vault holds the merchant's configuration: its policy is set there.
+		windows := []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}
+		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
+			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}},
+		}})
+		require.NoError(t, err)
+		// Dollars, which the window counts in.
 		usageMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
-		fund(t, a.alpha, customer, "purged-funds", 1000)
 		// A failed item counts in its grace window: limit usage to delete.
 		failed := usageInput(customer, "purged-failure", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
@@ -822,14 +828,14 @@ products:
 	})
 	t.Run("OR-J32-S25/a-purge-posts-an-arrears-customers-usage-on-her-credit-line-and-raises-no-balance-alert", func(t *testing.T) {
 		a, alice := vaultUsageBillingAccount(t, behindWall(time.Second, "the host CLI's purge posts usage through its own wall clock"))
-		balance := func() *billing.Balance {
+		balance := func() *billing.Wallet {
 			t.Helper()
-			b, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", alice, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b
 		}
 		settleUsage(t, a.alpha, newStream(), usageInput(alice, "purge-arrears", 1))
-		require.Equal(t, billing.BillingModeArrears, balance().BillingMode, "her default card collects her usage on a credit line")
+		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode, "her default card collects her usage on a credit line")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"))
 
 		enableLifecycleMaintenance(t, a)
@@ -851,7 +857,7 @@ products:
 		require.Error(t, err, "%s", raw)
 		require.Contains(t, string(raw), "Take a fresh purge inventory")
 		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
-		require.Equal(t, billing.BillingModeArrears, balance().BillingMode)
+		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode)
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))
 	})

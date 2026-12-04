@@ -74,15 +74,10 @@ func NormalizeAccountingTimezone(zone string) (string, error) {
 }
 
 // Settings is a merchant's settings, validated: the configuration readers
-// use, its named billing policies, which tier each binds and the default.
+// use and its billing policy.
 type Settings struct {
-	Config   models.MerchantConfiguration
-	Policies map[string]models.BillingPolicy
-	// Tiers maps a tier to the name of its policy.
-	Tiers map[string]string
-	// Default names the policy of a customer no tier or assignment binds;
-	// "" none.
-	Default string
+	Config models.MerchantConfiguration
+	Policy Policy
 	// TrustRules are each currency's trust tier rules, highest tier first.
 	TrustRules map[string][]TrustRule
 	// TierOrder is the declared trust tiers, lowest first.
@@ -95,7 +90,7 @@ type Settings struct {
 // Normalize validates a merchant's settings document as every writer and
 // reader sees it. displayName is the merchant document's own name.
 func Normalize(displayName string, in billing.MerchantSettings) (Settings, error) {
-	out := Settings{Policies: map[string]models.BillingPolicy{}, Tiers: map[string]string{}}
+	out := Settings{}
 	cfg := &out.Config
 	units, err := NormalizeCurrencies(in.Currencies)
 	if err != nil {
@@ -219,55 +214,13 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			cfg.DelegatedInvokerWastedSpendWindows = append(cfg.DelegatedInvokerWastedSpendWindows, w)
 		}
 	}
-	for _, policy := range in.BillingPolicies {
-		name, body, err := NormalizeDeclaredBillingPolicy(policy)
-		if err != nil {
-			return Settings{}, err
-		}
-		if _, exists := out.Policies[name]; exists {
-			return Settings{}, fmt.Errorf("duplicate billing policy %q", name)
-		}
-		out.Policies[name] = body
+	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers); err != nil {
+		return Settings{}, err
 	}
-	bound := map[string]bool{}
-	for _, binding := range in.BillingPolicyBindings {
-		tier, name := strings.TrimSpace(binding.Tier), strings.TrimSpace(binding.PolicyName)
-		if _, exists := out.Policies[name]; !exists {
-			return Settings{}, fmt.Errorf("binding names undeclared policy %q", name)
-		}
-		if bound[tier] {
-			return Settings{}, fmt.Errorf("duplicate binding for tier %q", tier)
-		}
-		bound[tier] = true
-		if tier == "" {
-			out.Default = name
-		} else {
-			out.Tiers[tier] = name
-		}
-	}
-	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers, out.Tiers); err != nil {
+	if out.Policy, err = NormalizeBillingPolicy(in.BillingPolicy); err != nil {
 		return Settings{}, err
 	}
 	return out, nil
-}
-
-// NormalizeDeclaredBillingPolicy validates one declared billing policy and
-// returns its canonical name and body.
-func NormalizeDeclaredBillingPolicy(in billing.BillingPolicy) (string, models.BillingPolicy, error) {
-	name, err := NormalizeBillingPolicyName(in.Name)
-	if err != nil {
-		return "", models.BillingPolicy{}, err
-	}
-	body, err := NormalizeBillingPolicy(name, models.BillingPolicy{
-		OutstandingCapAmount:      in.OutstandingCapAmount,
-		BadSpendWindows:           budgetWindows(in.BadSpendWindows),
-		CollectionThresholdAmount: in.CollectionThresholdAmount,
-		CollectionCycleBoundary:   in.CollectionCycleBoundary,
-		DelinquencyGraceDays:      in.DelinquencyGraceDays,
-		DelinquencyAmountFloor:    in.DelinquencyAmountFloor,
-		PolicyCurrency:            string(in.PolicyCurrency),
-	})
-	return name, body, err
 }
 
 func budgetWindows(ws []billing.BudgetWindow) []models.BudgetWindowPolicy {
@@ -283,42 +236,45 @@ func httpURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// Policy resolves a customer's billing policy: its own assignment while the
-// settings still declare it, else its tier's, else the default. dangling
-// reports an assignment the settings no longer declare.
-func (s Settings) Policy(assigned, tier string) (name string, body models.BillingPolicy, ok, dangling bool) {
-	if assigned != "" {
-		if body, ok := s.Policies[assigned]; ok {
-			return assigned, body, true, false
-		}
-		dangling = true
-	}
-	for _, candidate := range []string{s.Tiers[strings.TrimSpace(tier)], s.Default} {
-		if body, ok := s.Policies[candidate]; ok && candidate != "" {
-			return candidate, body, true, dangling
-		}
-	}
-	return "", models.BillingPolicy{}, false, dangling
-}
-
-// NormalizeBalanceNotices validates a merchant's default low-balance lines.
+// NormalizeBalanceNotices validates a merchant's default low-balance lines,
+// each in a merchant's unit (only units are held), and its amount-due lines,
+// each in a registry currency (only those are owed).
 func NormalizeBalanceNotices(in billing.BalanceNoticeSettings) (models.BalanceNoticeConfiguration, error) {
 	var out models.BalanceNoticeConfiguration
-	for i, line := range in.LowAmounts {
+	var err error
+	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, validateUnitCode); err != nil {
+		return out, err
+	}
+	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, moneyutil.ValidateCurrency)
+	return out, err
+}
+
+// validateUnitCode errors on a code no merchant's unit can be.
+func validateUnitCode(code string) error {
+	if !currency.IsUnitCode(code) {
+		return fmt.Errorf("money: %q is no merchant unit: a low-balance line is in a unit a wallet holds", code)
+	}
+	return nil
+}
+
+// noticeAmounts validates one list of alert lines, at most one a currency.
+func noticeAmounts(field string, lines []billing.BalanceNoticeAmount, validate func(string) error) (map[string]int64, error) {
+	var out map[string]int64
+	for i, line := range lines {
 		currency := moneyutil.NormalizeCurrency(string(line.Currency))
-		if err := moneyutil.ValidateCurrency(currency); err != nil {
-			return out, fmt.Errorf("balance_notices.low_amounts[%d].currency: %w", i, err)
+		if err := validate(currency); err != nil {
+			return nil, fmt.Errorf("balance_notices.%s[%d].currency: %w", field, i, err)
 		}
-		if _, dup := out.LowAmounts[currency]; dup {
-			return out, fmt.Errorf("balance_notices.low_amounts names %s twice", currency)
+		if _, dup := out[currency]; dup {
+			return nil, fmt.Errorf("balance_notices.%s names %s twice", field, currency)
 		}
 		if line.Amount < 0 {
-			return out, fmt.Errorf("balance_notices.low_amounts[%d].amount must be >= 0", i)
+			return nil, fmt.Errorf("balance_notices.%s[%d].amount must be >= 0", field, i)
 		}
-		if out.LowAmounts == nil {
-			out.LowAmounts = map[string]int64{}
+		if out == nil {
+			out = map[string]int64{}
 		}
-		out.LowAmounts[currency] = line.Amount
+		out[currency] = line.Amount
 	}
 	return out, nil
 }

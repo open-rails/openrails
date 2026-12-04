@@ -13,17 +13,16 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // NMIVaultDiscardHandler removes a declined card's vault. Gone already is
 // success; an uncertain delete is read back.
 type NMIVaultDiscardHandler struct {
-	Resolver railresolve.NMIClientResolver
+	Resolver NMIClientResolver
 	Policy   intents.BackoffPolicy
 }
 
-func NewNMIVaultDiscardHandler(resolver railresolve.NMIClientResolver) *NMIVaultDiscardHandler {
+func NewNMIVaultDiscardHandler(resolver NMIClientResolver) *NMIVaultDiscardHandler {
 	return &NMIVaultDiscardHandler{Resolver: resolver, Policy: intents.DefaultBackoff}
 }
 

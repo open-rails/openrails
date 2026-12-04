@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -29,8 +28,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -98,7 +97,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.CustodianBinding)
 	if err != nil {
-		if errors.Is(err, nmi.ErrV5Missing) {
+		if errors.Is(err, rails.ErrVaultMissing) {
 			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
 			action := fmt.Sprintf("NMI answers the saved card %s of subscription %s missing under this PSP's current key, so its renewal cannot be charged and keeps retrying; check the PSP credentials, then ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
 			if _, err := incidents.Raise(ctx, h.DB.Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.CardMissing, PSP: &p.Instrument.PSPID,
@@ -130,18 +129,25 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 // hold visible unresolved work. Reads cannot serialize independent senders. A
 // read that fails (paced out, unanswered) sent nothing: it is retried, never a
 // submitted charge.
+func (h *SubscriptionCollectionHandler) railRegistry() *rails.Registry {
+	if h == nil || h.Resolver == nil {
+		return nil
+	}
+	return h.Resolver.Rails
+}
+
 func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
 	if in.Rail == "stripe" {
 		return intents.Outcome{}, false
 	}
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, "")
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), "")
 	if err != nil {
 		return intents.Retryable("the obligation's order cannot be read before a new attempt: " + err.Error()), true
 	}
 	if found {
 		return h.completePaid(ctx, in, p, receipt), true
 	}
-	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.Resolver)
+	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.railRegistry())
 	if err != nil {
 		return intents.Retryable("the obligation's attempts cannot be qualified before submission: " + err.Error()), true
 	}
@@ -187,7 +193,7 @@ func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in g
 
 // dispatchNMI sends the accepted charge under its order reference. Only the
 // writer of the original submission fence calls it.
-func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, charger recurringNMICharger, proof intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, charger rails.RecurringCharger, proof intents.CollectionNonexecutionProof) intents.Outcome {
 	chargeContext := p.Instrument.Cites(p.Initiator, charge.AgreementRecurring)
 	execute := charger.ChargeRecurringMIT
 	if p.Initiator == charge.InitiatorCustomer {
@@ -209,14 +215,14 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 	if errors.Is(err, charge.ErrNotDispatched) {
 		return h.completeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)
 	}
-	if errors.Is(err, nmi.ErrDuplicateTransaction) {
+	if errors.Is(err, rails.ErrDuplicateTransaction) {
 		if err := intents.NewStore(h.DB).RecordDuplicateRefusal(ctx, in, h.now()); err != nil {
 			return intents.Ambiguous("record duplicate refusal: " + err.Error())
 		}
 		return intents.Ambiguous("NMI refused the renewal as a duplicate of a recent charge; verifying whether that charge paid this period")
 	}
-	var rejected *nmi.CustomerVaultError
-	if errors.Is(err, nmi.ErrSaleRefused) && errors.As(err, &rejected) {
+	var rejected *rails.CardRefusal
+	if errors.Is(err, rails.ErrSaleRefused) && errors.As(err, &rejected) {
 		declined := intents.RecurringDecline{ResponseCode: rejected.ResponseCode, Text: rejected.ResponseText, Reference: rejected.TransactionID, At: h.now()}
 		if err := intents.NewStore(h.DB).RetainRecurringDecline(ctx, in, declined); err != nil {
 			return intents.Ambiguous("retain engine refusal: " + err.Error())
@@ -233,7 +239,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 		}
 		// Direct Post names no issuer code: NMI's 200 can hide one after which
 		// the card is never charged again.
-		declined := intents.RecurringDecline{ResponseCode: refusal.ResponseCode, Text: refusal.ResponseText, Reference: reference, At: h.now(), Issuer: intents.ReadNMIIssuerAnswer(ctx, h.Log, in, h.Resolver, reference, p.Initiator == charge.InitiatorCustomer)}
+		declined := intents.RecurringDecline{ResponseCode: refusal.ResponseCode, Text: refusal.ResponseText, Reference: reference, At: h.now(), Issuer: intents.ReadNMIIssuerAnswer(ctx, h.Log, in, h.railRegistry(), reference, p.Initiator == charge.InitiatorCustomer)}
 		if err := intents.NewStore(h.DB).RetainRecurringDecline(ctx, in, declined); err != nil {
 			return intents.Ambiguous("retain engine refusal: " + err.Error())
 		}
@@ -325,7 +331,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 			if *payments.MandateLineage(agreement) != *p.Instrument.Mandate {
 				return payments.ErrInstrumentChanged
 			}
-			if err := nmidirect.ValidateRecurringAccount(agreement.PspID, p.Instrument.PSPID); err != nil {
+			if err := charge.ValidateRecurringAccount(agreement.PspID, p.Instrument.PSPID); err != nil {
 				return err
 			}
 		} else if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
@@ -373,7 +379,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 	}
 	if in.Rail == "stripe" {
 		if unsubmitted && reference == "" {
-			service, err := h.stripeEngineService(ctx, in)
+			engine, target, err := h.stripeEngineAdapter(in)
 			if err != nil {
 				return intents.Ambiguous(err.Error())
 			}
@@ -381,7 +387,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 			if err != nil {
 				return intents.Ambiguous(err.Error())
 			}
-			found, exists, err := service.ReadEngineRenewal(ctx, params)
+			found, exists, err := engine.ReadEngineRenewal(ctx, target, params)
 			if found.PaymentIntentID != "" {
 				if retainErr := intents.NewStore(h.DB).RetainCollectionCandidate(ctx, in, intents.CollectionCandidate{TransactionID: found.PaymentIntentID}); retainErr != nil {
 					return intents.Ambiguous("retain existing Stripe renewal: " + retainErr.Error())
@@ -397,7 +403,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 		}
 		return h.verifyStripeEngine(ctx, in, p, reference)
 	}
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, reference)
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), reference)
 	if err != nil && unsubmitted && reference == "" {
 		return intents.Retryable("unsubmitted renewal's order cannot be read: " + err.Error())
 	}
@@ -413,7 +419,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 	if p.Instrument.Proxied() {
 		return h.unresolved(ctx, in, p, "custodian-held engine charge has no exact receipt")
 	}
-	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.Resolver)
+	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.railRegistry())
 	if err != nil {
 		return h.unresolved(ctx, in, p, "invoice read is inconclusive: "+err.Error())
 	}
@@ -445,7 +451,7 @@ func (h *SubscriptionCollectionHandler) Resolve(ctx context.Context, in gen.Bill
 		return intents.Outcome{}, err
 	}
 	if !resolution.NotExecuted {
-		receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, resolution.ProviderReference)
+		receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
 		if err != nil || !found {
 			return intents.Outcome{}, intents.RejectResolution("exact renewal receipt is unavailable or contradicts accepted terms")
 		}
@@ -462,12 +468,12 @@ func (h *SubscriptionCollectionHandler) Resolve(ctx context.Context, in gen.Bill
 	} else if retained {
 		return intents.Outcome{}, intents.RejectResolution("renewal has a retained collection candidate; use --receipt")
 	}
-	if _, paid, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, ""); err != nil {
+	if _, paid, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), ""); err != nil {
 		return intents.Outcome{}, intents.RejectResolution("NMI renewal receipt search is inconclusive: %v", err)
 	} else if paid {
 		return intents.Outcome{}, intents.RejectResolution("NMI shows a collected renewal; use --receipt")
 	}
-	order, err := intents.ReadNMIOrderAttempts(ctx, in, h.Resolver)
+	order, err := intents.ReadNMIOrderAttempts(ctx, in, h.railRegistry())
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("NMI order search is unavailable: %v", err)
 	}

@@ -50,7 +50,8 @@ type MerchantConfiguration struct {
 	// first match wins. Empty ⇒ the built-in default order.
 	PSPRouting []PSPRoutingRule `json:"psp_routing,omitempty"`
 
-	// BalanceNotices are the customers' default low-balance lines.
+	// BalanceNotices are the customers' default low-balance and amount-due
+	// lines.
 	BalanceNotices BalanceNoticeConfiguration `json:"balance_notices,omitempty"`
 
 	// AccountingTimezone is the IANA zone the merchant's books are dated in;
@@ -66,10 +67,11 @@ type MerchantConfiguration struct {
 	BillingFields billing.BillingFieldSettings `json:"billing_fields"`
 }
 
-// BalanceNoticeConfiguration is a merchant's validated default low-balance
-// lines: a currency absent from LowAmounts has none.
+// BalanceNoticeConfiguration is a merchant's validated default alert lines:
+// a currency absent from LowAmounts or DueAmounts has none.
 type BalanceNoticeConfiguration struct {
 	LowAmounts map[string]int64 `json:"low_amounts,omitempty"`
+	DueAmounts map[string]int64 `json:"due_amounts,omitempty"`
 }
 
 type PSPRoutingRule = billing.PSPRoutingRule

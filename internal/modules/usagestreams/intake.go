@@ -256,7 +256,8 @@ func (r *intake) eventID(i int) uuid.UUID {
 // With lookup, each event's earlier copy stored since then is found by its
 // id, under whichever customer: a refused copy answers its refusal, a stored
 // one is answered stored (its failed charge and posting taken as the copy
-// says) and not taken again. Without it nothing is read from the store.
+// says) and not taken again: allowances read its stamp in the store once.
+// Without it nothing is read from the store.
 func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 	ids := make([]uuid.UUID, len(r.b.events))
 	first := map[uuid.UUID]int{}

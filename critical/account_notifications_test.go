@@ -167,6 +167,15 @@ func customerNoticeJobs(t *testing.T, w *world, states ...rivertype.JobState) []
 	return jobs.Jobs
 }
 
+// snoozed reports whether job has been held: River gives a snooze back its
+// attempt and counts it in the job's metadata.
+func snoozed(job *rivertype.JobRow) bool {
+	var meta struct {
+		Snoozes int `json:"snoozes"`
+	}
+	return job.State == rivertype.JobStateScheduled && json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes > 0
+}
+
 // noticesDelivered waits until every notice job queued so far has completed,
 // so a scenario reads the inbox as its committed facts left it. A cancelled
 // or discarded job is a failure, not a delivery.
@@ -437,7 +446,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 }
 
 func TestInvoiceNotificationRecovery(t *testing.T) {
-	for _, disposition := range []string{"partial-then-paid", "waived", "uncollectible", "funded-credit"} {
+	for _, disposition := range []string{"partial-then-paid", "waived", "uncollectible"} {
 		t.Run(disposition, func(t *testing.T) {
 			var inbox *notifypg.Store
 			a, p, customer := usageBillingWorld(t, false, accountInbox(t, &inbox))
@@ -464,8 +473,6 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			case "uncollectible":
 				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
-			case "funded-credit":
-				_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 30_000_000, Source: "notification-test", SourceID: "repay-usage"}})
 			}
 			require.NoError(t, err)
 			noticesDelivered(t, a.world)

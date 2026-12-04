@@ -360,6 +360,10 @@ func (s *DeduplicationService) run(ctx context.Context, claim *idempotency.Claim
 	}
 	if processingErr != nil {
 		s.Log.With(fields...).WarnContext(ctx, "Webhook failed with non-retryable error; marked complete to avoid futile retries", logx.Err(processingErr))
+		// A refusal is done too, and answered with its code.
+		if WebhookRefusalCode(processingErr) != "" {
+			return processingErr
+		}
 		return nil
 	}
 	s.Log.With(fields...).DebugContext(ctx, "Webhook processed successfully")

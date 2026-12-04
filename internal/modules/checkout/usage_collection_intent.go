@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 
 	"github.com/google/uuid"
@@ -24,14 +25,13 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -227,7 +227,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 // refusal is terminal, a receipt settles, every error is a possible
 // submission.
 func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, res ChargeResult, err error) intents.Outcome {
-	if errors.Is(err, subscriptions.ErrStripeReceiptMismatch) {
+	if errors.Is(err, rails.ErrReceiptMismatch) {
 		return contradicted(err)
 	}
 	if err != nil {
@@ -242,7 +242,7 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 		if rail == string(models.RailNMI) && answer.IssuerCode == "" && h.Verifier != nil {
 			// Direct Post names no issuer code: NMI's 200 can hide a try-again
 			// or a never-retry. Renewals read it the same way.
-			issuer := intents.ReadNMIIssuerAnswer(ctx, h.Log, intent, h.Verifier, res.TransactionID, p.Initiator == charge.InitiatorCustomer)
+			issuer := intents.ReadNMIIssuerAnswer(ctx, h.Log, intent, h.Verifier.Rails, res.TransactionID, p.Initiator == charge.InitiatorCustomer)
 			answer.IssuerCode, answer.IssuerText, answer.CardBIN = issuer.IssuerCode, issuer.IssuerText, issuer.CardBIN
 		}
 		return h.finalizeRefusal(ctx, intent, p, answer, res.TransactionID)
@@ -548,28 +548,18 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			ID: p.PaymentID, MerchantID: intent.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID,
 			Channel: string(models.ChannelRail), Rail: &rail, PspID: &p.Instrument.PSPID, TransactionID: transactionID,
 			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: normalize.OptionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
+			Settled: p.Amount,
 		}); err != nil {
 			return fmt.Errorf("record invoice payment: %w", err)
 		}
 		if err := payments.LogInserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
 			return err
 		}
-		invoiceID, paymentID := p.InvoiceID, p.PaymentID
-		coord := ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
-		if _, err := ledger.NewBook(q, intent.MerchantID, func() time.Time { return now }).Pay(ctx, p.CustomerID, currency, p.Amount, coord, &invoiceID, &paymentID); err != nil {
-			return err
-		}
-		if excess := chargedAmount - p.Amount; excess > 0 {
-			customer := billing.CustomerID(p.CustomerID)
-			key := "invoice-rounding:" + intent.ID.String()
-			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
-			// Change the card paid beyond the invoice is credit bought at face.
-			if _, err := ledger.NewService(h.DB, NewMoneyService(h.DB, h.Clock).CanCollectUsage, h.Clock).DepositTx(ctx, h.DB.NewWithPgxTx(tx), ledger.DepositParams{
-				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
-				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: ledger.Purchase,
-			}); err != nil {
-				return fmt.Errorf("credit collection rounding surplus: %w", err)
-			}
+		// The card paid what the invoice had due when the collection began
+		// (p.Amount, frozen by the collection's claim); what it charged beyond
+		// is the payer's: refunded, but for the rail's rounding.
+		if err := refundOverpaid(ctx, h.DB.NewWithPgxTx(tx), p.PaymentID, chargedAmount-p.Amount, h.Clock); err != nil {
+			return fmt.Errorf("refund collection surplus: %w", err)
 		}
 		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 			return err
@@ -599,6 +589,11 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			}
 		}
 		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, nil, now); err != nil {
+			return err
+		}
+		// A chargeback's reopened debt whose dispute was won while this
+		// collection was in flight: the customer paid it twice.
+		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
 			return err
 		}
 		return complete()
@@ -668,6 +663,9 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		if err := usage.DeclineCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal(), action.Case, now); err != nil {
 			return err
 		}
+		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
+			return err
+		}
 		// The collection names its outcome: a replay records it once.
 		if err := queueCollectionOutcome(ctx, h.DB.NewWithPgxTx(tx), uuidutil.ChildV7(intent.ID, "collection_outcome"), row, action, failureCode, now); err != nil {
 			return err
@@ -725,6 +723,9 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 			return complete()
 		}
 		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
+			return err
+		}
+		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
 			return err
 		}
 		return complete()
@@ -790,7 +791,7 @@ func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.
 		return intents.Ambiguous("no collection receipt reader wired")
 	}
 	receipt, found, err := h.Verifier.ReadCollectionReceipt(ctx, in, reference)
-	if errors.Is(err, nmi.ErrReceiptMismatch) || errors.Is(err, subscriptions.ErrStripeReceiptMismatch) {
+	if errors.Is(err, rails.ErrReceiptMismatch) {
 		return contradicted(err)
 	}
 	if err != nil {

@@ -72,7 +72,8 @@ type SyncUsageParams struct {
 type UsageHold struct {
 	CustomerID CustomerID `json:"customer_id"`
 	// Allowance is "balance", a declared allowance or a spend window's key;
-	// Unit is its unit (the balance's currency).
+	// Unit is its unit (the balance's currency), which Amount counts in:
+	// micro-units of a named meter's unit, native units of a currency.
 	Allowance string `json:"allowance"`
 	Unit      string `json:"unit"`
 	Amount    int64  `json:"amount,string"`
@@ -141,8 +142,9 @@ type View struct {
 // usage took (for balance, what is spent for sure: pending usage, running
 // charges' accrual and, prepaid, what is owed); Held is what other live
 // streams' usage holds claim; Remaining is Capacity − Used − Held (for
-// balance, what the customer may spend before any credit line). A
-// first-use window not yet open has none. A null UsagePeriod never resets.
+// balance, what the customer may spend before any credit line). Each counts
+// in Unit: micro-units of a named meter's unit, native units of a currency.
+// A first-use window not yet open has none. A null UsagePeriod never resets.
 // Overage charge includes its meter's usage while every charge allowance on
 // the meter has room, and refuses nothing: what is beyond costs the meter's
 // metered price, and spends balance.
@@ -216,7 +218,7 @@ type ViewCount struct {
 }
 
 // ViewMeteredPrice is a meter as the catalog declares it and the money rate
-// card that prices it.
+// card that prices it; Included counts micro-units, as Price's quantities do.
 type ViewMeteredPrice struct {
 	Currency      catalog.Currency    `json:"currency,omitempty"`
 	PriceID       PriceID             `json:"price_id,omitzero"`
@@ -230,10 +232,13 @@ type ViewMeteredPrice struct {
 }
 
 // PriceBound is the highest marginal price of one meter cell: UnitAmount
-// native units per DivideBy units. Cell is null without a matrix.
+// native units per DivideBy micro-units of a quantity, the quantity first
+// rounded up to whole PackageSize micro-units (1 but for a package price,
+// whose next package costs its whole amount). Cell is null without a matrix.
 type PriceBound struct {
-	Meter      string  `json:"meter"`
-	Cell       *string `json:"cell"`
-	UnitAmount int64   `json:"unit_amount,string"`
-	DivideBy   int64   `json:"divide_by,string"`
+	Meter       string  `json:"meter"`
+	Cell        *string `json:"cell"`
+	UnitAmount  int64   `json:"unit_amount,string"`
+	DivideBy    int64   `json:"divide_by,string"`
+	PackageSize int64   `json:"package_size,string"`
 }

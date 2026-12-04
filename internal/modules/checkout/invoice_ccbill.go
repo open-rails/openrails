@@ -18,10 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -120,30 +120,34 @@ func (s *CollectionService) payCCBill(ctx context.Context, in InvoicePayInput, t
 	if purchase == nil {
 		return errors.New("CCBill invoice payment is unavailable")
 	}
-	client, err := purchase.resolveCCBillClient(db.WithPSPID(ctx, option.PSPID))
+	hosted, ok := rails.As[rails.HostedCheckoutAdapter](purchase.RailsRegistry, models.RailCCBill)
+	if !ok {
+		return errors.New("CCBill invoice payment is unavailable")
+	}
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	username := strings.TrimSpace(in.User.Username)
-	link, err := client.GenerateFlexFormURL(&ccbill.GenerateFlexFormURLParams{
-		Username: username, Email: strings.TrimSpace(*in.User.Email), FlexID: flex,
-		ReservationID: billing.ProviderIntentID(attemptID).String(), Currency: target.currency,
+	link, err := hosted.CreateHostedCheckout(ctx, rails.PSPTarget{MerchantID: mid, ID: option.PSPID, Rail: models.RailCCBill}, rails.HostedCheckoutRequest{
+		OperationID:      attemptID,
+		MerchantID:       mid.UUID(),
+		CustomerEmail:    strings.TrimSpace(*in.User.Email),
+		CustomerUsername: username,
+		FlexID:           flex,
+		Currency:         target.currency,
 	})
-	if errors.Is(err, ccbill.ErrReadOnly) {
+	if errors.Is(err, rails.ErrProviderReadOnly) {
 		return ErrProviderWritesDisabled
 	}
 	if err != nil {
 		return err
 	}
 	state, err := json.Marshal(map[string]any{
-		"return_url": returnURL, "checkout_url": link.RedirectURL, "flex_id": flex,
+		"return_url": returnURL, "checkout_url": link.URL, "flex_id": flex,
 		"recurring_billing_option_id": rbo, "username": username, "interval_hours": strconv.Itoa(int(*hours)),
 		"price_id": linked.ID.String(),
 	})
-	if err != nil {
-		return err
-	}
-	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
@@ -380,7 +384,7 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 			}
 			charge := invoices.Charge{PaymentID: paymentID, OperationID: attemptID, PSPID: pspOf(attempt),
 				Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: models.DerefInt64(checkoutRow.Total), Currency: models.DerefStr(checkoutRow.Currency), PurchasedAt: start, Card: sale.Card,
-				Metadata: saleMetadata(sale), Enrolled: &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}}
+				Metadata: s.saleMetadata(sale), Enrolled: &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}}
 			_, err = s.settleCollection(ctx, d, attempt, charge)
 			return err
 		}
@@ -395,7 +399,7 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 		ours := invoice.OperationID != nil && *invoice.OperationID == attemptID
 		charge := invoices.Charge{PaymentID: paymentID, OperationID: attemptID, PSPID: pspOf(attempt),
 			Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: invoice.Total, Currency: invoice.Currency, PurchasedAt: start, Card: sale.Card,
-			Metadata: saleMetadata(sale)}
+			Metadata: s.saleMetadata(sale)}
 		switch {
 		case invoice.Status == string(billing.InvoicePaid):
 			if ours && current.TransactionID != nil && *current.TransactionID == sale.TransactionID {
@@ -432,8 +436,16 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 
 // saleMetadata names the CCBill subscription a sale opened on its payment,
 // which a refund of the sale targets.
-func saleMetadata(sale payments.CCBillSale) map[string]any {
-	return map[string]any{ccbill.SaleSubscriptionKey: sale.SubscriptionID}
+func (s *CollectionService) saleMetadata(sale payments.CCBillSale) map[string]any {
+	key := "ccbill_subscription_id"
+	if s != nil && s.purchaseService != nil {
+		if hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.purchaseService.RailsRegistry, models.RailCCBill); ok {
+			if k := hosted.SaleSubscriptionMetadataKey(); k != "" {
+				key = k
+			}
+		}
+	}
+	return map[string]any{key: sale.SubscriptionID}
 }
 
 // ccbillSaleContradicts is why a sale is not the one its collection offered:

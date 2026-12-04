@@ -1,12 +1,16 @@
 package merchantconfig
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -31,10 +35,9 @@ const (
 	maxTrustTierBytes = 64
 )
 
-// NormalizeTrustTiers validates the merchant's trust tiers against its
-// bindings (tier to policy) and returns each currency's rules, highest tier
-// first, and the tiers, lowest first.
-func NormalizeTrustTiers(in []billing.TrustTier, bound map[string]string) (map[string][]TrustRule, []string, error) {
+// NormalizeTrustTiers validates the merchant's trust tiers and returns each
+// currency's rules, highest tier first, and the tiers, lowest first.
+func NormalizeTrustTiers(in []billing.TrustTier) (map[string][]TrustRule, []string, error) {
 	if len(in) > maxTrustTiers {
 		return nil, nil, fmt.Errorf("trust_tiers declares %d tiers; at most %d", len(in), maxTrustTiers)
 	}
@@ -53,8 +56,6 @@ func NormalizeTrustTiers(in []billing.TrustTier, bound map[string]string) (map[s
 			return nil, nil, fmt.Errorf("%s.name %q is the default tier: a customer is at it until it meets a tier's requirement", field, name)
 		case named[name]:
 			return nil, nil, fmt.Errorf("trust_tiers names %q twice", name)
-		case bound[name] == "":
-			return nil, nil, fmt.Errorf("trust tier %q has no billing_policy_bindings entry: bind it a policy, or reaching it changes nothing", name)
 		case len(tier.Requirements) == 0:
 			return nil, nil, fmt.Errorf("%s (%s) has no requirements", field, name)
 		}
@@ -118,11 +119,11 @@ func (s Settings) TrustTier(currency string, assigned *string, netPaid int64, fi
 	return tier
 }
 
-// AccountPolicy is the billing policy bound to a usage account from what its
-// customer is: policy assignment, assigned tier and paid totals in the
-// currency.
-func (s Settings) AccountPolicy(currency string, policy, assignedTier *string, netPaid int64, firstPaidAt *time.Time, now time.Time) (models.BillingPolicy, bool) {
-	return s.BoundAccountPolicy(policy, s.TrustTier(currency, assignedTier, netPaid, firstPaidAt, now))
+// AccountPolicy is the billing policy of a usage account from what its
+// customer is: its assigned tier and paid totals in the currency, and the
+// entitlements holds reports.
+func (s Settings) AccountPolicy(currency string, assignedTier *string, netPaid int64, firstPaidAt *time.Time, now time.Time, holds func(string) bool) models.BillingPolicy {
+	return s.Policy.For(s.TrustTier(currency, assignedTier, netPaid, firstPaidAt, now), holds)
 }
 
 // tierRank orders tiers: DefaultTrustLevel lowest, then the declared trust
@@ -142,36 +143,41 @@ func TierRank(order []string, tier string) int {
 	return len(order) + 1
 }
 
-// BoundAccountPolicy resolves a persisted tier and any named account policy.
-func (s Settings) BoundAccountPolicy(assigned *string, tier string) (models.BillingPolicy, bool) {
-	name := ""
-	if assigned != nil {
-		name = *assigned
-	}
-	_, p, ok, _ := s.Policy(name, tier)
-	return p, ok
-}
-
 // UsageCreditLimit is a usage account's credit line in currency: its own when
-// it has one, else its bound policy's cap in its currency, else terms.
-func UsageCreditLimit(currency string, p models.BillingPolicy, bound bool, own *int64, terms int64) int64 {
+// it has one, else its policy's cap in its currency, else terms.
+func UsageCreditLimit(currency string, p models.BillingPolicy, own *int64, terms int64) int64 {
 	switch {
 	case own != nil:
 		return *own
-	case bound && (p.PolicyCurrency == "" || p.PolicyCurrency == currency) && p.OutstandingCapAmount != 0:
-		return p.OutstandingCapAmount
+	case p.OutstandingCapAmount != nil && strings.EqualFold(p.PolicyCurrency, currency):
+		return *p.OutstandingCapAmount
 	}
 	return terms
 }
 
 // UsageCollectionThreshold is when a usage account's arrears are invoiced:
-// its bound policy's threshold in its currency, else terms; nil for none.
-func UsageCollectionThreshold(currency string, p models.BillingPolicy, bound bool, terms *int64) *int64 {
-	if bound && (p.PolicyCurrency == "" || p.PolicyCurrency == currency) && p.CollectionThresholdAmount != nil && *p.CollectionThresholdAmount > 0 {
+// its policy's threshold in its currency, else terms; nil for none.
+func UsageCollectionThreshold(currency string, p models.BillingPolicy, terms *int64) *int64 {
+	if p.CollectionThresholdAmount != nil && *p.CollectionThresholdAmount > 0 && strings.EqualFold(p.PolicyCurrency, currency) {
 		return p.CollectionThresholdAmount
 	}
 	if terms != nil && *terms > 0 {
 		return terms
 	}
 	return nil
+}
+
+// LevelTierRemoved names a trust tier an allowance's level names that order
+// (the tiers settings declare) no longer has, or "" when none.
+func LevelTierRemoved(ctx context.Context, q *gen.Queries, merchant uuid.UUID, order []string) (string, error) {
+	rows, err := q.ListAllowanceLevelTiers(ctx, merchant)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if !slices.Contains(order, r.Tier) {
+			return fmt.Sprintf("trust tier %q is named by a level of allowance %q: change the level first", r.Tier, r.AllowanceKey), nil
+		}
+	}
+	return "", nil
 }

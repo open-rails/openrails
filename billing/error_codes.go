@@ -252,7 +252,6 @@ const (
 	CodeCustomerNotFound               ErrorCode = "customer_not_found"
 	CodeCustomerKeyTaken               ErrorCode = "customer_key_taken"
 	CodeInvalidCustomerID              ErrorCode = "invalid_customer_id"
-	CodeBillingPolicyNotFound          ErrorCode = "billing_policy_not_found"
 	CodeHostEventNotFound              ErrorCode = "host_event_not_found"
 )
 
@@ -433,7 +432,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},
-	{CodePaymentExceedsDue, 409, invalid, "A recorded payment must equal the invoice's total; a usage payment must not exceed the amount due."},
+	{CodePaymentExceedsDue, 409, invalid, "A recorded payment must equal the invoice's total."},
 
 	// Subscriptions and tier changes.
 	{CodeCatalogBenefitOverlap, 409, invalid, "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group."},
@@ -482,7 +481,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCustomerNotFound, 404, invalid, "The customer does not exist."},
 	{CodeCustomerKeyTaken, 409, invalid, "Another customer of the merchant holds the key."},
 	{CodeInvalidCustomerID, 400, invalid, "The customer id is missing or malformed."},
-	{CodeBillingPolicyNotFound, 404, invalid, "The billing policy does not exist."},
 	{CodeHostEventNotFound, 404, invalid, "The host event does not exist."},
 
 	// Catalog and metering.

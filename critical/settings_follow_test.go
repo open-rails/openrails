@@ -71,7 +71,7 @@ func graduatedMeter(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
-	one := int64(1)
+	one := catalog.Unit
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
 			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &one, UnitAmount: 10_000_000}, {UnitAmount: 1_000_000}}}}}}}
@@ -106,13 +106,13 @@ func TestSettingsFollow(t *testing.T) {
 		setLines := func(amount int64) {
 			t.Helper()
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: amount}}}}})
+				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: amount}}}}})
 			require.NoError(t, err)
 		}
 		setLines(600)
 		inherits, _ := fundForBalance(t, a.world, 1000, nil)
 		own, _ := fundForBalance(t, a.world, 1000, nil)
-		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
+		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(500))}}})
 		require.NoError(t, err)
 		spend(t, a.alpha, inherits, "above-600", 300)
 		spend(t, a.alpha, own, "above-500", 300)
@@ -238,7 +238,7 @@ func TestSettingsFollow(t *testing.T) {
 		// period it belongs to: its third unit.
 		available := func() int64 {
 			t.Helper()
-			b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b.AvailableAmount
 		}
@@ -285,7 +285,7 @@ func TestSettingsFollow(t *testing.T) {
 		a.clock.Advance(61 * time.Minute)
 		use("second")
 		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, 2, line.Used, "the same session")
+		require.EqualValues(t, 2*catalog.Unit, line.Used, "the same session")
 		same(t, opened, line.WindowStartsAt)
 
 		// Shortened past now: the open session has ended, and the next use
@@ -295,7 +295,7 @@ func TestSettingsFollow(t *testing.T) {
 		require.Nil(t, sessionLine(t, a.alpha, customer).WindowStartsAt, "shortened past now, the open session ended")
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, 1, line.Used)
+		require.EqualValues(t, catalog.Unit, line.Used)
 		sameInstant(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
 		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})

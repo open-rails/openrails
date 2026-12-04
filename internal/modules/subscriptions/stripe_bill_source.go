@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
+
+const stripeAPIBase = "https://api.stripe.com"
 
 // StripeBill is one finalized provider invoice, separate from the monetary
 // receipts that settle it. Amounts are Stripe minor units, never catalog money.
@@ -354,14 +355,14 @@ func (p *HTTPStripeLivenessProber) billGet(ctx context.Context, path string, que
 	if len(query) != 0 {
 		path += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeAPIBase+path, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.SecretKey)
 	client := p.HTTPClient
 	if client == nil {
-		client = stripeapi.ReadOnlyClient(30 * time.Second)
+		client = &http.Client{Timeout: 30 * time.Second}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

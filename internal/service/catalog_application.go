@@ -80,6 +80,10 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	if err != nil {
 		return nil, err
 	}
+	scales, err := s.documentUnits(ctx, &params, true)
+	if err != nil {
+		return nil, err
+	}
 	id := fmt.Sprintf("sha256:%x", digest)
 	applier := *s
 	applier.catalog.applying = true
@@ -92,7 +96,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			if err := s.publishSolanaPlans(ctx, prepared); err != nil {
 				return nil, err
 			}
-			return s.commitCatalogApplication(ctx, id, params, prepared)
+			return s.commitCatalogApplication(ctx, id, params, prepared, scales)
 		})
 		if errors.Is(err, errCatalogSnapshotMoved) {
 			if attempt == maxCatalogSnapshotAttempts {
@@ -115,7 +119,7 @@ const maxCatalogSnapshotAttempts = 3
 
 // commitCatalogApplication applies the declarations approved from the same
 // locked snapshot, each object in a savepoint of its own.
-func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
+func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation, scales map[string]int) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
@@ -136,6 +140,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		plan := prepared.plan
 		// A settings edit that removes a unit also takes this lock.
 		if err := scoped.checkCatalogUnits(ctx, document); err != nil {
+			return nil, err
+		}
+		if err := scoped.sameUnitScales(ctx, scales); err != nil {
 			return nil, err
 		}
 		if err := q.SetCatalogBatchMerchant(ctx, mid.String()); err != nil {
@@ -271,8 +278,14 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 		cursor = page.Next
 	}
+	// A product giving up a unit's list price is written before the one
+	// taking it: the database holds one live list price at a time.
+	keys := slices.Sorted(maps.Keys(params.Products))
+	slices.SortStableFunc(keys, func(a, b string) int {
+		return releasesListPrice(existing[b], params.Products[b]) - releasesListPrice(existing[a], params.Products[a])
+	})
 	written := map[string]*billing.Product{}
-	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
+	for _, key := range keys {
 		decl := params.Products[key]
 		p := existing[key]
 		if plan.fields[key] {
@@ -314,6 +327,28 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 	}
 	return nil
+}
+
+// releasesListPrice is 1 when writing decl gives up the live list price p
+// holds (it archives p or declares other credit), else 0.
+func releasesListPrice(p *billing.Product, decl catalogwire.ApplyProduct) int {
+	if p == nil || p.Archived {
+		return 0
+	}
+	held, ok := listPriceKey(p.CreditGrant)
+	switch {
+	case !ok:
+		return 0
+	case decl.Archived.Value, decl.CreditGrant.Set && decl.CreditGrant.Null:
+		return 1
+	case !decl.CreditGrant.Set:
+		return 0
+	}
+	next, err := normalizeCreditGrant(&decl.CreditGrant.Value)
+	if k, ok := listPriceKey(next); err == nil && ok && k == held {
+		return 0
+	}
+	return 1
 }
 
 // archiveUndeclared archives the live products and price keys the document

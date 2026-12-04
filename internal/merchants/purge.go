@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -43,8 +44,8 @@ var merchantOwnedTables = []string{
 	"provider_intents",
 	"product_access", "allowance_log", "allowance_balances", "included_usage_marks", "disputes", "payments", "subscriptions",
 	"checkout_session_lines", "checkout_sessions",
-	// money_accounts: its settings and earned tier; the balance stays.
-	"money_accounts", "payment_methods", "psp_customers",
+	// receivables: their settings and earned tier; what is owed stays.
+	"receivables", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
 	// destinations' circuits, the customers' billing contacts and keys, the
 	// invoices' billing contacts, and imported roster contact facts.
@@ -102,8 +103,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsRailCustomers(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
-	case "money_accounts":
-		return q.CountMerchantRowsMoneyAccounts(ctx, id)
+	case "receivables":
+		return q.CountMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
 		return q.CountMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
@@ -174,8 +175,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
-	case "money_accounts":
-		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
+	case "receivables":
+		return q.PurgeMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
 		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
@@ -211,7 +212,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. wallet_transactions, money_accounts' balances, wallet_grants, " +
+		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, receivables' amounts due, " +
 			"subscription_changes, the MRR log (mrr_log) and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -643,7 +644,9 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 
 // postUsage posts the merchant's usage and running charges the balances have
 // not taken, whose money the purge keeps, issues each customer's draft usage
-// invoice, and answers the event store its usage is deleted from.
+// invoice, and answers the event store its usage is deleted from. Usage that
+// cannot post refuses the purge, which would delete it unbilled: a total past
+// what OpenRails counts names every such account (usage.total_overflow).
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -658,10 +661,20 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 			return errors.New("no usage ledger is bound: its pending usage and running charges cannot post")
 		}
 		now := time.Now().UTC()
+		var overflowed []string
 		for _, r := range rows {
-			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true); err != nil {
+			_, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true)
+			switch {
+			case errors.Is(err, db.ErrUsageTotalOverflow):
+				overflowed = append(overflowed, fmt.Sprintf("%s (%s)", r.CustomerID, r.Currency))
+			case err != nil:
 				return fmt.Errorf("post usage of customer %s: %w", r.CustomerID, err)
 			}
+		}
+		if len(overflowed) > 0 {
+			return fmt.Errorf("usage past what OpenRails counts cannot post, and a purge would delete it from the event store unbilled: customers %s "+
+				"(a usage.total_overflow incident names each period); bill those periods another way, then purge once each is %d days past its start "+
+				"(retention.UsageReadWindow), when postings no longer read it", strings.Join(overflowed, ", "), int64(retention.UsageReadWindow/retention.Day))
 		}
 		return nil
 	})

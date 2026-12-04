@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,15 @@ func catalogFrom(t *testing.T, host *openrails.Client, source billing.CatalogSou
 	controls, err := host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(source), Reason: "critical: the catalog comes from the " + string(source)})
 	require.NoError(t, err)
 	require.Equal(t, source, controls.CatalogSource)
+}
+
+// writtenUSD writes USD micros as a document does: "0.000001 USD".
+func writtenUSD(micros string) string {
+	n, err := strconv.ParseInt(micros, 10, 64)
+	if err != nil {
+		panic(err)
+	}
+	return catalog.Amount{Value: n, Currency: "USD"}.String()
 }
 
 func catalogFile(t *testing.T, yaml string) *catalog.Application {
@@ -494,7 +504,7 @@ products:
 			return catalogFile(t, "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\nproducts:\n  api:\n    display_name: API\n    prices:\n"+prices)
 		}
 		metered := func(key, amount string, archived bool) string {
-			return "      " + key + ": {kind: metered, currency: USD, archived: " + fmt.Sprint(archived) + ", metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '" + amount + "'}}}}\n"
+			return "      " + key + ": {kind: metered, currency: USD, archived: " + fmt.Sprint(archived) + ", metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '" + writtenUSD(amount) + "'}}}}\n"
 		}
 		active := func() string {
 			t.Helper()

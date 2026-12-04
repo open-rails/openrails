@@ -114,7 +114,7 @@ func TestAllowanceFolds(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), usageInput(customers[0], "while-locked", 1))
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))
-		require.EqualValues(t, 7, customerAllowance(t, w.alpha, customers[0], "compute-weekly").Used, "two items of each sync since the grant, and the one while locked")
+		require.EqualValues(t, 7*catalog.Unit, customerAllowance(t, w.alpha, customers[0], "compute-weekly").Used, "two items of each sync since the grant, and the one while locked")
 		require.Empty(t, storedBalances(t, w, customers[0]))
 	})
 
@@ -129,9 +129,9 @@ func TestAllowanceFolds(t *testing.T) {
 		// A gate's view and the customer's line read the store's usage; the
 		// sync stored nothing.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer), workView(idle)}})
-		require.EqualValues(t, 70, lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
-		require.EqualValues(t, 100, lineOf(t, viewOf(t, out, idle), "weekly").Remaining)
-		require.EqualValues(t, 30, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, 70*catalog.Unit, lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
+		require.EqualValues(t, 100*catalog.Unit, lineOf(t, viewOf(t, out, idle), "weekly").Remaining)
+		require.EqualValues(t, 30*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Empty(t, storedBalances(t, w, customer), "unfolded")
 
 		// The week closes: the fold job burns it into the grant, which the
@@ -142,13 +142,13 @@ func TestAllowanceFolds(t *testing.T) {
 		fleet := startFleet(t, w)
 		for range 2 {
 			runRegistered(t, fleet, "openrails.allowance_folds", 1)
-			same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100, WindowStartsAt: monday}}, storedBalances(t, w, customer))
+			same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))
 			require.Equal(t, 1, folds(t, w, customer), "folded once")
 		}
 		require.Empty(t, storedBalances(t, w, idle), "an idle customer writes nothing")
 		require.Zero(t, folds(t, w, idle))
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "next-week", 5))
-		require.EqualValues(t, 5, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, 5*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 	})
 
 	t.Run("OR-J24-S182/a-fold-with-rollover-counts-the-usage-before-it-once", func(t *testing.T) {
@@ -159,15 +159,15 @@ func TestAllowanceFolds(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		remaining := func() int64 { t.Helper(); return customerAllowance(t, w.alpha, customer, "weekly").Remaining }
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "week-zero", 30))
-		require.EqualValues(t, 70, remaining())
+		require.EqualValues(t, 70*catalog.Unit, remaining())
 
 		// Monday: the seventy left roll over and a hundred is added, read
 		// before any fold.
 		monday := mondayAfter(start)
 		w.clock.advanceTo(monday.Add(time.Hour))
-		require.EqualValues(t, 170, remaining())
+		require.EqualValues(t, 170*catalog.Unit, remaining())
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "week-one", 20))
-		require.EqualValues(t, 150, remaining())
+		require.EqualValues(t, 150*catalog.Unit, remaining())
 
 		// The fold stores the week's start, 170, and still reads this week's
 		// twenty from the store: the week before counts once, however often
@@ -175,16 +175,16 @@ func TestAllowanceFolds(t *testing.T) {
 		fleet := startFleet(t, w)
 		for range 2 {
 			runRegistered(t, fleet, "openrails.allowance_folds", 1)
-			same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 170, WindowStartsAt: monday}}, storedBalances(t, w, customer))
-			require.EqualValues(t, 150, remaining())
+			same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 170 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))
+			require.EqualValues(t, 150*catalog.Unit, remaining())
 		}
 
 		// A week on: 150 rolls over up to 200, plus 100.
 		w.clock.advanceTo(monday.AddDate(0, 0, 7).Add(time.Hour))
-		require.EqualValues(t, 250, remaining())
+		require.EqualValues(t, 250*catalog.Unit, remaining())
 		runRegistered(t, fleet, "openrails.allowance_folds", 1)
-		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 250, WindowStartsAt: monday.AddDate(0, 0, 7)}}, storedBalances(t, w, customer))
-		require.EqualValues(t, 250, remaining())
+		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 250 * catalog.Unit, WindowStartsAt: monday.AddDate(0, 0, 7)}}, storedBalances(t, w, customer))
+		require.EqualValues(t, 250*catalog.Unit, remaining())
 		require.Equal(t, 2, folds(t, w, customer), "one fold a closed week")
 	})
 
@@ -209,12 +209,26 @@ allowances:
 		gateFlush(t, g)
 		held := gateAdmit(t, g, voteRequest("held"))
 		holdsReported()
-		require.EqualValues(t, 8, voteLine(t, a.alpha, customer).Used, "the synced votes are read from the store")
+		require.EqualValues(t, 8*catalog.Unit, voteLine(t, a.alpha, customer).Used, "the synced votes are read from the store")
 
-		// One vote is left: of two consumptions racing for it, one takes it.
+		// One vote is left: two consumptions race for it while the gate
+		// captures its held vote and syncs it. The hold, or the stored vote
+		// it becomes, counts throughout (both for the instant between the
+		// store taking the vote and the sync replacing the hold, which only
+		// refuses), so at most one consumption takes the last vote.
 		var mu sync.Mutex
 		taken, refused := 0, 0
 		var wg sync.WaitGroup
+		synced := make(chan error, 1)
+		wg.Go(func() {
+			if err := held.Capture(t.Context(), new(billing.CaptureUsage{})); err != nil {
+				synced <- err
+				return
+			}
+			flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			synced <- g.Flush(flush)
+		})
 		for i := range 2 {
 			client := a.alpha
 			if i == 1 {
@@ -237,18 +251,26 @@ allowances:
 			})
 		}
 		wg.Wait()
-		require.Equal(t, [2]int{1, 1}, [2]int{taken, refused}, "the store's eight and the gate's hold leave one")
-		require.NoError(t, held.Capture(t.Context(), new(billing.CaptureUsage{})))
-		gateFlush(t, g)
+		require.NoError(t, <-synced)
+		require.LessOrEqual(t, taken, 1, "the store's eight and the gate's ninth leave one")
+		require.Equal(t, 2, taken+refused)
 		line := voteLine(t, a.alpha, customer)
-		require.EqualValues(t, 10, line.Used, "never past the allowance")
-		require.Zero(t, line.Remaining)
+		require.EqualValues(t, int64(9+taken)*catalog.Unit, line.Used, "never past the allowance")
+		if taken == 0 {
+			require.Nil(t, vote(t, a.alpha, customer, "last").Refusal, "the vote both refused for is there")
+		}
 		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, customer, "after").Refusal.DenyCode)
+		require.Zero(t, voteLine(t, a.alpha, customer).Remaining)
 	})
 
 	t.Run("OR-J24-S190/a-weekly-and-a-monthly-allowance-on-one-meter-each-refuse-at-their-own-bound", func(t *testing.T) {
 		w := newWorld(t)
-		w.clock.advanceTo(nextWeekday(w, time.Monday))
+		// The first Monday of next month: the next one is in the same month.
+		monday := monthAfter(w)
+		for monday.Weekday() != time.Monday {
+			monday = monday.AddDate(0, 0, 1)
+		}
+		w.clock.advanceTo(monday.Add(12 * time.Hour))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
@@ -262,18 +284,16 @@ allowances:
 		refused, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "fourth", strict(customer, "fourth", "ai-request"))
 		require.NoError(t, err)
 		require.Equal(t, ptr("ai-weekly"), refused.Refusal.Allowance, "the week binds first")
-		require.EqualValues(t, 2, customerAllowance(t, w.alpha, customer, "ai-monthly").Remaining, "the month counted the same three")
+		require.EqualValues(t, 2*catalog.Unit, customerAllowance(t, w.alpha, customer, "ai-monthly").Remaining, "the month counted the same three")
 
 		// A week on the weekly has room again, and the month binds after two
-		// more, unless the month turned meanwhile.
+		// more.
 		w.clock.advanceTo(mondayAfter(w.clock.Now()))
-		if w.clock.Now().Day() > 7 {
-			aiSpend(t, w.alpha, customer, "week-two", 2)
-			refused, err = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "sixth", strict(customer, "sixth", "ai-request"))
-			require.NoError(t, err)
-			require.Equal(t, ptr("ai-monthly"), refused.Refusal.Allowance, "the month binds at its own bound")
-			require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "ai-weekly").Remaining)
-		}
+		aiSpend(t, w.alpha, customer, "week-two", 2)
+		refused, err = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "sixth", strict(customer, "sixth", "ai-request"))
+		require.NoError(t, err)
+		require.Equal(t, ptr("ai-monthly"), refused.Refusal.Allowance, "the month binds at its own bound")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "ai-weekly").Remaining)
 		// Each keeps its own grant.
 		require.ElementsMatch(t, []string{"ai-monthly", "ai-weekly"}, func() []string {
 			var keys []string
@@ -286,6 +306,8 @@ allowances:
 
 	t.Run("OR-J24-S191/a-first-use-and-a-weekly-allowance-on-one-meter-both-read-synced-usage-from-the-store", func(t *testing.T) {
 		w := newWorld(t)
+		// Wednesday noon: five hours on are in the same calendar week.
+		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -301,14 +323,14 @@ products:
 		customer := billing.CustomerID(uuid.New())
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "first", 80))
 		five := customerAllowance(t, w.alpha, customer, "five-hour")
-		require.EqualValues(t, 80, five.Used)
+		require.EqualValues(t, 80*catalog.Unit, five.Used)
 		require.NotNil(t, five.WindowStartsAt, "the first use opened the window")
-		require.EqualValues(t, 80, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, 80*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 
 		// The view refuses past the five-hour bound while the week has room.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
-		require.EqualValues(t, 20, lineOf(t, viewOf(t, out, customer), "five-hour").Remaining)
-		require.EqualValues(t, 220, lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
+		require.EqualValues(t, 20*catalog.Unit, lineOf(t, viewOf(t, out, customer), "five-hour").Remaining)
+		require.EqualValues(t, 220*catalog.Unit, lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
 		past := usageAdmission(customer, "past-five", "work", billing.UsageProperties{"units": 30})
 		past.Usage.Amount = ptr(int64(0))
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, past), "five-hour")
@@ -317,11 +339,8 @@ products:
 		// the week keeps counting both.
 		w.clock.Advance(5*time.Hour + time.Minute)
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "second", 90))
-		require.EqualValues(t, 90, customerAllowance(t, w.alpha, customer, "five-hour").Used)
-		weekly := customerAllowance(t, w.alpha, customer, "weekly")
-		if weekly.WindowStartsAt != nil && !weekly.WindowStartsAt.After(*five.WindowStartsAt) {
-			require.EqualValues(t, 170, weekly.Used)
-		}
+		require.EqualValues(t, 90*catalog.Unit, customerAllowance(t, w.alpha, customer, "five-hour").Used)
+		require.EqualValues(t, 170*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Empty(t, storedBalances(t, w, customer), "synced usage stores nothing")
 	})
 
@@ -338,14 +357,14 @@ products:
 `)
 		customer := billing.CustomerID(uuid.New())
 		aiSpend(t, w.alpha, customer, "week-zero", 3)
-		require.EqualValues(t, 7, aiLine(t, w.alpha, customer).Remaining)
+		require.EqualValues(t, 7*catalog.Unit, aiLine(t, w.alpha, customer).Remaining)
 		// Four weeks on the customer gains pro's rollover: the weeks between
 		// reset under the terms it had, so it holds this week's ten.
 		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 21).Add(time.Hour))
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		line := aiLine(t, w.alpha, customer)
-		require.EqualValues(t, 30, line.Capacity, "pro's level")
-		require.EqualValues(t, 10, line.Remaining, "no rollover before it had the level")
+		require.EqualValues(t, 30*catalog.Unit, line.Capacity, "pro's level")
+		require.EqualValues(t, 10*catalog.Unit, line.Remaining, "no rollover before it had the level")
 	})
 
 	t.Run("OR-J24-S193/a-level-bought-by-an-old-customer-pays-out-no-weeks-before-it", func(t *testing.T) {
@@ -363,7 +382,7 @@ products:
 		fund(t, w.alpha, customer, "record", 100)
 		w.clock.Advance(20 * 7 * 24 * time.Hour)
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
-		require.EqualValues(t, 20, customerAllowance(t, w.alpha, customer, "ai").Remaining, "this week's twenty, not twenty weeks rolled over")
+		require.EqualValues(t, 20*catalog.Unit, customerAllowance(t, w.alpha, customer, "ai").Remaining, "this week's twenty, not twenty weeks rolled over")
 	})
 
 	t.Run("OR-J24-S194/a-downgrade-under-preserved-overage-drains-past-weeks-at-their-own-amount", func(t *testing.T) {
@@ -385,7 +404,7 @@ products:
 		customer := billing.CustomerID(uuid.New())
 		premium := grantAllowanceProduct(t, w.alpha, customer, "premium", 24*60)
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "overspent", 130))
-		require.EqualValues(t, -100, customerAllowance(t, w.alpha, customer, "tokens").Remaining)
+		require.EqualValues(t, -100*catalog.Unit, customerAllowance(t, w.alpha, customer, "tokens").Remaining)
 
 		// The week closes and folds under premium: the overage carries, less
 		// premium's thirty.
@@ -393,13 +412,13 @@ products:
 		w.clock.advanceTo(week1.Add(ledger.AllowanceFoldDelay + time.Minute))
 		fleet := startFleet(t, w)
 		runRegistered(t, fleet, "openrails.allowance_folds", 1)
-		same(t, map[string]storedBalance{"work": {Key: "tokens", Remaining: -70, WindowStartsAt: week1}}, storedBalances(t, w, customer))
+		same(t, map[string]storedBalance{"work": {Key: "tokens", Remaining: -70 * catalog.Unit, WindowStartsAt: week1}}, storedBalances(t, w, customer))
 
 		// Premium ends: the weeks since the fold drain at premium's thirty,
 		// and only the current one takes the base's ten.
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "downgrade"}))
 		w.clock.advanceTo(week1.AddDate(0, 0, 14).Add(time.Hour))
-		require.EqualValues(t, -30, customerAllowance(t, w.alpha, customer, "tokens").Remaining, "-70, -40, -10, then this week's ten less premium's thirty")
+		require.EqualValues(t, -30*catalog.Unit, customerAllowance(t, w.alpha, customer, "tokens").Remaining, "-70, -40, -10, then this week's ten less premium's thirty")
 	})
 
 	t.Run("OR-J24-S195/the-fold-job-reads-the-windows-that-ended-by-their-end-not-every-window-the-merchant-keeps", func(t *testing.T) {
@@ -437,7 +456,7 @@ allowances:
 		from := storeNow(t, w)
 		runRegistered(t, fleet, "openrails.allowance_folds", 1)
 		to := storeNow(t, w)
-		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100, WindowStartsAt: monday}}, storedBalances(t, w, customer))
+		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))
 
 		// The read of the windows that ended goes through the rows sorted by
 		// their end, and reads fewer rows than the merchant keeps.
@@ -483,7 +502,7 @@ allowances:
 		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "work", Amount: "120",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 		require.NoError(t, err)
-		require.EqualValues(t, 90, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
+		require.EqualValues(t, 90*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
 
 		// An allowance nothing used changes its window freely.
 		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "unused", unused)

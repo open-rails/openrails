@@ -53,8 +53,7 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 		return nil
 	}
 	mid, _ := merchant.Require(ctx)
-	expired := s.Clock.Now().Sub(del.RecordedAt) >= MaxWait
-	if expired {
+	if del.Age >= MaxWait {
 		s.Log.WarnContext(ctx, "customer messages: too old to send", "merchant_id", mid, "event_id", del.EventID, "event_type", p.Kind)
 		return nil
 	}
@@ -89,7 +88,7 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 		return nil
 	}
 	s.Abuse.Count(ctx, key, -1, RateWindow)
-	if message.IsRefused(err) || errors.Is(err, message.ErrNoAddress) || s.Clock.Now().Sub(del.RecordedAt) >= MaxWait {
+	if message.IsRefused(err) || errors.Is(err, message.ErrNoAddress) || del.Age >= MaxWait {
 		// The sender's error can quote the address: it is not logged.
 		s.Log.WarnContext(ctx, "customer messages: not sent", "merchant_id", mid, "event_id", del.EventID,
 			"event_type", p.Kind, "refused", message.IsRefused(err))

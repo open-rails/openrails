@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -28,7 +27,7 @@ import (
 type refundAdapter struct {
 	intents.RefundReservations
 	Rails  railresolve.Source
-	Stripe *subscriptions.StripeRefundService
+	Stripe *StripeRefundService
 }
 
 // NewRefundAdapter constructs the Stripe RefundAdapter.
@@ -36,7 +35,7 @@ func NewRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock,
 	return &refundAdapter{
 		RefundReservations: intents.RefundReservations{DB: d, Clock: clock},
 		Rails:              rails,
-		Stripe:             &subscriptions.StripeRefundService{StripeClients: clients, Rails: rails},
+		Stripe:             &StripeRefundService{StripeClients: clients, Rails: rails},
 	}
 }
 
@@ -57,7 +56,7 @@ func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingProvi
 		out := a.Verify(ctx, intent, p)
 		return nil, &out
 	}
-	_, secretKey, err := subscriptions.RequireStripeSecretKey(ctx, a.Rails)
+	_, secretKey, err := RequireStripeSecretKey(ctx, a.Rails)
 	if err != nil {
 		out := intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
 		return nil, &out
@@ -81,7 +80,7 @@ func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingProviderInte
 	if !fence.First && !(intents.SubmissionHistory{First: fence.At}).StripeReplaySafe(a.Clock.Now()) {
 		return a.Verify(ctx, intent, p)
 	}
-	result, err := a.Stripe.CreateRefund(ctx, subscriptions.RefundParams{
+	result, err := a.Stripe.CreateRefund(ctx, RefundParams{
 		ChargeID:       p.ProviderTarget,
 		Amount:         p.AmountCents,
 		Reason:         refundReasonForStripe(p),
@@ -102,7 +101,7 @@ func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingProviderInte
 		if errors.Is(err, providerposture.ErrDisarmed) {
 			return gated(intents.UnprovenBeforeEffect(intent, "stripe refund held by sandbox posture gate: "+err.Error()))
 		}
-		var apiErr *subscriptions.StripeAPICallError
+		var apiErr *StripeAPICallError
 		if errors.As(err, &apiErr) {
 			switch {
 			case apiErr.KeyConflict():
@@ -214,7 +213,7 @@ func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderI
 		lookup = db.WithPSPID(ctx, *original.PspID)
 	}
 	for _, re := range refunds {
-		if re.Metadata[subscriptions.StripeRefundMetadataKey] == intent.IdempotencyKey {
+		if re.Metadata[StripeRefundMetadataKey] == intent.IdempotencyKey {
 			return intents.Outcome{}, intents.RejectResolution("Stripe shows this operation's refund %s; resolve with --receipt %s", re.ID, re.ID)
 		}
 		if strings.EqualFold(re.Status, "failed") || strings.EqualFold(re.Status, "canceled") {
@@ -231,7 +230,7 @@ func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderI
 
 // unclaimedRefund refuses a receipt OpenRails already recorded, or one
 // another operation created (its idempotency key in the refund's metadata).
-func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, re *subscriptions.RefundResult) error {
+func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, re *RefundResult) error {
 	original, err := a.Payments().GetByID(ctx, p.OriginalPaymentID)
 	if err != nil {
 		return intents.RejectResolution("load original payment: %v", err)
@@ -247,7 +246,7 @@ func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingP
 	case !db.IsNotFound(err):
 		return intents.RejectResolution("look up Stripe refund %s: %v", re.ID, err)
 	}
-	if key := re.Metadata[subscriptions.StripeRefundMetadataKey]; key != "" && key != intent.IdempotencyKey {
+	if key := re.Metadata[StripeRefundMetadataKey]; key != "" && key != intent.IdempotencyKey {
 		return intents.RejectResolution("Stripe refund %s is another OpenRails refund's (%s), not this operation's", re.ID, key)
 	}
 	return nil
@@ -255,7 +254,7 @@ func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingP
 
 // confirmStripeRefund checks that re is a succeeded refund of the payload's
 // charge for its amount and currency.
-func confirmStripeRefund(re *subscriptions.RefundResult, p intents.RefundPayload) error {
+func confirmStripeRefund(re *RefundResult, p intents.RefundPayload) error {
 	target := strings.TrimSpace(p.ProviderTarget)
 	of := re.ChargeID
 	if strings.HasPrefix(target, "pi_") {

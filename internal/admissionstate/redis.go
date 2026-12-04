@@ -3,6 +3,8 @@ package admissionstate
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,12 +108,18 @@ end
 return 1`)
 
 // takeScript is Take: every take fits its capacity less its counter's level
-// and the live holds of its allowance, or nothing is taken. KEYS: the holds,
-// then each take's throttle. ARGV: now (ms), then each take's kind, window
-// (s), bucket (s), capacity, allowance, units and admit-while-positive (1).
-// It answers the first take that does not fit (from 0), or -1.
+// and the live holds of its allowance, or nothing is taken; a counter two
+// takes share counts once. KEYS: the holds, the take's record, then each
+// take's throttle. ARGV: now (ms), the record's lifetime (ms), then each
+// take's kind, window (s), bucket (s), capacity, allowance, units,
+// admit-while-positive (1) and meter. It answers the first take that does
+// not fit (from 0), or -1, and records, in a hash, the answer (r), now (a)
+// and each counter it counted (k:<key>: kind|window|bucket|capacity|units|
+// meter); a recorded take answers as first recorded.
 var takeScript = redis.NewScript(luaCommon + `
-local now = tonumber(ARGV[1])
+local now, keep = tonumber(ARGV[1]), tonumber(ARGV[2])
+local rec = redis.call('HGET', KEYS[2], 'r')
+if rec then return tonumber(rec) end
 local f = redis.call('HGETALL', KEYS[1])
 local h = {}
 for i = 1, #f, 2 do h[f[i]] = f[i + 1] end
@@ -125,19 +133,46 @@ for k, v in pairs(h) do
     end
   end
 end
-for i = 2, #KEYS do
-  local a = 1 + (i - 2) * 7
+local refused = -1
+for i = 3, #KEYS do
+  local a = 2 + (i - 3) * 8
   local kind, w, b, cap = ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
   local units, awp = tonumber(ARGV[a + 6]), ARGV[a + 7] == '1'
   local used = level(KEYS[i], kind, w, b, cap, now)
   local left = cap - used - (held[ARGV[a + 5]] or 0)
-  if awp and left <= 0 or not awp and left < units then return i - 2 end
+  if awp and left <= 0 or not awp and left < units then
+    refused = i - 3
+    break
+  end
 end
+redis.call('HSET', KEYS[2], 'r', int(refused), 'a', int(now))
+if refused < 0 then
+  for i = 3, #KEYS do
+    if redis.call('HEXISTS', KEYS[2], 'k:' .. KEYS[i]) == 0 then
+      local a = 2 + (i - 3) * 8
+      count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), now, tonumber(ARGV[a + 6]), now)
+      redis.call('HSET', KEYS[2], 'k:' .. KEYS[i], ARGV[a + 1] .. '|' .. ARGV[a + 2] .. '|' .. ARGV[a + 3] .. '|' .. ARGV[a + 4] .. '|' .. ARGV[a + 6] .. '|' .. ARGV[a + 8])
+    end
+  end
+end
+redis.call('PEXPIRE', KEYS[2], int(keep))
+return refused`)
+
+// releaseScript is Release once its record is read: while the record still
+// holds a take that took, it drops the record and gives back what it took
+// of the counters named. KEYS: the record, then each counter to give back.
+// ARGV: now (ms), then each counter's kind, window (s), bucket (s),
+// capacity and units. It answers 1 when it gave back.
+var releaseScript = redis.NewScript(luaCommon + `
+local now = tonumber(ARGV[1])
+local result, at = redis.call('HGET', KEYS[1], 'r'), redis.call('HGET', KEYS[1], 'a')
+redis.call('DEL', KEYS[1])
+if not result or tonumber(result) ~= -1 then return 0 end
 for i = 2, #KEYS do
-  local a = 1 + (i - 2) * 7
-  count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), now, tonumber(ARGV[a + 6]), now)
+  local a = 1 + (i - 2) * 5
+  count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), tonumber(at), -tonumber(ARGV[a + 5]), now)
 end
-return -1`)
+return 1`)
 
 // readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
 // now (ms), then each throttle's kind, window (s), bucket (s) and capacity.
@@ -213,15 +248,15 @@ func (s *Store) redisCount(ctx context.Context, merchant, customer uuid.UUID, no
 	return err
 }
 
-func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) (int, error) {
-	c := call{keys: []string{holdsKey(merchant, customer)}, args: []any{now.UnixMilli()}}
+func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (int, error) {
+	c := call{keys: []string{holdsKey(merchant, customer), takeKey(merchant, customer, id)}, args: []any{now.UnixMilli(), keepTake(takes).Milliseconds()}}
 	for _, t := range takes {
 		awp := "0"
 		if t.AdmitWhilePositive {
 			awp = "1"
 		}
 		c.keys = append(c.keys, throttleKey(merchant, customer, t.Throttle))
-		c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(t.Capacity), t.Allowance, clamp(t.Units), awp)
+		c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(t.Capacity), t.Allowance, clamp(t.Units), awp, t.Meter)
 	}
 	cmds, err := s.eval(ctx, takeScript, []call{c})
 	if err != nil {
@@ -232,6 +267,49 @@ func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now
 		return 0, fmt.Errorf("admissionstate: take: %w", err)
 	}
 	return refused, nil
+}
+
+// redisRelease reads the take's record, then gives back (apply) what it
+// recorded that givesBack admits.
+func (s *Store) redisRelease(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, fixedOnly, apply bool) ([]string, error) {
+	record := takeKey(merchant, customer, id)
+	fields, err := s.rdb.HGetAll(ctx, record).Result()
+	if err != nil {
+		return nil, fmt.Errorf("admissionstate: release: %w", err)
+	}
+	took := fields["r"] == "-1"
+	atMS, _ := strconv.ParseInt(fields["a"], 10, 64)
+	at := time.UnixMilli(atMS)
+	c := call{keys: []string{record}, args: []any{now.UnixMilli()}}
+	var gave []string
+	for field, spec := range fields {
+		key, ok := strings.CutPrefix(field, "k:")
+		parts := strings.Split(spec, "|")
+		if !ok || len(parts) != 6 || !took {
+			continue
+		}
+		w, _ := strconv.Atoi(parts[1])
+		t := Throttle{Meter: parts[5], Rate: parts[0] == "1", Fixed: parts[0] == "2", WindowSeconds: w}
+		if !givesBack(t, at, now, fixedOnly) {
+			continue
+		}
+		c.keys = append(c.keys, key)
+		c.args = append(c.args, parts[0], parts[1], parts[2], parts[3], parts[4])
+		if !slices.Contains(gave, t.Meter) {
+			gave = append(gave, t.Meter)
+		}
+	}
+	if !apply || len(fields) == 0 {
+		return gave, nil
+	}
+	cmds, err := s.eval(ctx, releaseScript, []call{c})
+	if err != nil {
+		return nil, err
+	}
+	if applied, err := cmds[0].Int(); err != nil || applied != 1 {
+		return nil, err
+	}
+	return gave, nil
 }
 
 func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {

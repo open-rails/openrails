@@ -13,13 +13,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
-	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // acuAdvice maps NMI's Account Updater notices that carry no card.
@@ -174,7 +172,7 @@ func (s *NMIWebhookService) scheduleCard(ctx context.Context, merchantID, psp uu
 type NMICardUpdater struct {
 	DB        *db.DB
 	Clock     clockwork.Clock
-	NMI       railresolve.NMIClientResolver
+	NMI       NMIClientResolver
 	Lifecycle *subscriptions.SubscriptionLifecycleService
 	Log       *slog.Logger
 }
@@ -206,7 +204,7 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args webhooks.NMICardUpdateA
 	return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := u.DB.NewWithPgxTx(tx)
 		for _, m := range methods {
-			card, err := intents.NMIVaultCard(customer, models.DerefStr(m.RailMethodRef))
+			card, err := NMIVaultCard(customer, models.DerefStr(m.RailMethodRef))
 			if err != nil {
 				logger.WarnContext(ctx, "NMI account updater: the vault no longer holds this card as stored", logx.Err(err), "payment_method_id", m.ID)
 				continue

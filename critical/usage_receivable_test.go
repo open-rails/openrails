@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -21,16 +22,17 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
-// TestUsageReceivable is usage owed: what a customer owes beyond its balance,
-// moved by its owed wallet transactions and read as the usage_receivable
-// balance; usage revenue as it accrued, and a usage payment's reversals.
+// TestUsageReceivable is usage owed: what a customer owes beyond its wallet,
+// its usage invoices' due, stored as its receivable and read as the
+// usage_receivable balance; usage revenue as it accrued, and a usage
+// payment's reversals.
 func TestUsageReceivable(t *testing.T) {
 	t.Run("OR-J40-S20/usage-beyond-the-balance-is-receivable-collected-by-card-and-by-remittance", func(t *testing.T) {
 		t.Run("card", func(t *testing.T) {
 			a, customer, _, _ := cardCollectedUsage(t)
 			w := a.world
-			require.Equal(t, []int64{30_000_000}, owedTransactions(t, w, "owed_accrual"), "owed as it posted")
-			require.Equal(t, []int64{-30_000_000}, owedTransactions(t, w, "owed_payment"), "collected by the card")
+			require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total, "billed as it posted")
+			require.Equal(t, []int64{30_000_000}, usageSettlements(t, w), "collected by the card")
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
@@ -45,7 +47,7 @@ func TestUsageReceivable(t *testing.T) {
 			remit(t, a, invoice, 20_000_000, "bank-rest")
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
-			require.Equal(t, []int64{-10_000_000, -20_000_000}, owedTransactions(t, w, "owed_payment"))
+			require.Equal(t, []int64{10_000_000, 20_000_000}, usageSettlements(t, w))
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			booksAudited(t, w)
@@ -58,7 +60,7 @@ func TestUsageReceivable(t *testing.T) {
 			_, err := invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
-			require.Equal(t, []int64{-30_000_000}, owedTransactions(t, w, "owed_writeoff"), "the waiver writes the owed off")
+			require.Equal(t, []int64{30_000_000}, writtenOff(t, w), "the waiver writes what was due off")
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "revenue_adjustments": -30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			booksAudited(t, w)
@@ -113,20 +115,21 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 14_321_000)
 			remit(t, a, invoice.ID, 4_321_000, "every-path-part")
 			owedIsReceivable(t, a, customer, 10_000_000)
-			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
+			// Credit in a unit repays none of it.
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
 			require.NoError(t, err)
-			owedIsReceivable(t, a, customer, 5_000_000)
+			owedIsReceivable(t, a, customer, 10_000_000)
 			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
 			require.NoError(t, err)
-			owedIsReceivable(t, a, customer, 5_000_000)
+			owedIsReceivable(t, a, customer, 10_000_000)
 			remit(t, a, invoice.ID, 2_000_000, "every-path-late")
-			owedIsReceivable(t, a, customer, 3_000_000)
+			owedIsReceivable(t, a, customer, 8_000_000)
 			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "revenue_adjustments": -8_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
-				"the gift repaid $5 at face with no money, and $3 was waived")
-			require.EqualValues(t, 6_321_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$14.321 accrued; the gift's $5 and the $3 waived are none of it")
+				"$8 was waived")
+			require.EqualValues(t, 6_321_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$14.321 accrued, $8 of it waived")
 			booksAudited(t, w)
 		})
 		t.Run("charged-back", func(t *testing.T) {
@@ -174,17 +177,17 @@ func TestUsageReceivable(t *testing.T) {
 			require.False(t, billed, "nothing is left to bill")
 		})
 	})
-	t.Run("OR-J40-S28/a-chargeback-of-a-usage-payment-reopens-owed-and-its-won-dispute-credits-what-the-customer-paid-again", func(t *testing.T) {
+	t.Run("OR-J40-S28/a-chargeback-of-a-usage-payment-reopens-owed-and-its-won-dispute-refunds-what-the-customer-paid-again", func(t *testing.T) {
 		a, customer, payment, fleet := surplusCollectedUsage(t)
 		w := a.world
 
 		// The network takes the whole $14.33 back: the owed is reopened, the
-		// change the grant holds is a loss, and nothing leaves unapplied cash.
+		// rounding the charge kept is a loss, and nothing leaves unapplied cash.
 		ctx, service := paymentService(t, w)
 		chargeback, err := service.Refund(ctx, payment.UUID(), "surplus-chargeback", 14_330_000, payments.ReversalChargeback)
 		require.NoError(t, err)
 		owedIsReceivable(t, a, customer, 14_321_000)
-		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"))
+		require.Equal(t, []int64{14_321_000}, reopenedDebt(t, w))
 		require.EqualValues(t, -9_000, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"], "the change is the chargeback's loss")
 		// The invoice stays as it was paid; the reopened debt is billed at
 		// once, on an invoice of its own.
@@ -212,17 +215,14 @@ func TestUsageReceivable(t *testing.T) {
 		owedIsReceivable(t, a, customer, 0)
 
 		// Then the dispute is won: the chargeback's $0.009 loss comes back
-		// first (the change grant is still the customer's), and the customer,
-		// having paid twice, is credited the other $14.321 at face.
-		recovery := win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
+		// first, and the customer, having paid twice, is refunded the other
+		// $14.321 on the first charge: $14.32, the rounding staying with it.
+		win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
-		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"), "nothing is owed again")
-		balance(t, a.alpha, customer, 14_339_000, 0, 14_339_000)
-		var credited int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
-			w.alpha.MerchantID().UUID(), recovery.String()).Scan(&credited))
-		require.EqualValues(t, 14_321_000, credited)
-		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the change's loss given back; paying twice is credit, not revenue")
+		require.Equal(t, []int64{14_321_000}, reopenedDebt(t, w), "nothing is owed again")
+		require.Equal(t, []int64{14_320_000}, overpaymentRefunds(t, w, customer), "refunded through the rail")
+		noGrants(t, a.alpha, customer)
+		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the loss given back; paying twice is refunded, not revenue")
 		require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 		booksAudited(t, w)
 	})
@@ -239,7 +239,7 @@ func TestUsageReceivable(t *testing.T) {
 			_, err = service.RecordObservedRefund(ctx, payment.UUID(), "usage-observed-refund", 5_000_000, payments.ReversalRefund, w.clock.Now(), nil)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
-			require.Empty(t, owedTransactions(t, w, "owed_reopened"))
+			require.Empty(t, reopenedDebt(t, w))
 			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -15_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
@@ -257,7 +257,7 @@ func TestUsageReceivable(t *testing.T) {
 			_, err = service.Refund(ctx, payment.UUID(), "after-refund-chargeback", 9_330_000, payments.ReversalChargeback)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 9_321_000)
-			require.Equal(t, []int64{9_321_000}, owedTransactions(t, w, "owed_reopened"))
+			require.Equal(t, []int64{9_321_000}, reopenedDebt(t, w))
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000, "chargebacks": -9_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			require.EqualValues(t, 9_321_000, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 			booksAudited(t, w)
@@ -265,7 +265,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("refund-chargeback-then-won", func(t *testing.T) {
 			// The dispute after the refund is won: it settles the reopened
 			// $9.321 again and gives back the $0.009 loss; nothing is left to
-			// credit.
+			// refund.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
 			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
@@ -276,7 +276,8 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 9_321_000)
 			win(t, w, service, payment, chargeback.ID, 9_330_000, "won-recovery")
 			owedIsReceivable(t, a, customer, 0)
-			balance(t, a.alpha, customer, 9_000, 0, 9_000)
+			require.Empty(t, overpaymentRefunds(t, w, customer))
+			noGrants(t, a.alpha, customer)
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
 		})
@@ -415,7 +416,14 @@ func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.Cus
 // and collected by her saved card.
 func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
-	a, _, customer := usageBillingWorld(t, false)
+	a, _, customer, payment, fleet := cardCollectedUsageAt(t)
+	return a, customer, payment, fleet
+}
+
+// cardCollectedUsageAt is cardCollectedUsage with its NMI gateway.
+func cardCollectedUsageAt(t *testing.T) (*authorityWorld, *nmiJournal, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
+	t.Helper()
+	a, p, customer := usageBillingWorld(t, false)
 	oneUsage(t, a.alpha, usageInput(customer, "card-collected", 3))
 	a.clock.Advance(time.Second)
 	fleet := quietFleet(t, a.world)
@@ -426,12 +434,12 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.NotNil(t, invoice.Payment.PaymentID)
-	return a, customer, *invoice.Payment.PaymentID, fleet
+	return a, p, customer, *invoice.Payment.PaymentID, fleet
 }
 
 // surplusCollectedUsage is alice's $10.00 of usage and a running charge's
 // 12 h 10 s at $0.36 an hour, $14.321, billed at the bill date, which her
-// card pays as $14.33: the change is a wallet grant of $0.009.
+// card pays as $14.33: the $0.009 rounding stays with the charge.
 func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
 	a, p, customer := usageBillingWorldAt(t, false, 11*time.Hour)
@@ -450,7 +458,7 @@ func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, b
 	require.EqualValues(t, 14_321_000, invoice.Total)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	p.money(t, 1, 1433)
-	balance(t, a.alpha, customer, 9_000, 0, 9_000)
+	noGrants(t, a.alpha, customer)
 	return a, customer, *invoice.Payment.PaymentID, fleet
 }
 
@@ -479,18 +487,74 @@ func remit(t *testing.T, a *authorityWorld, invoice billing.InvoiceID, amount in
 // usage_receivable balance reads as much.
 func owedIsReceivable(t *testing.T, a *authorityWorld, customer billing.CustomerID, amount int64) {
 	t.Helper()
-	funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
-	require.Equal(t, amount, funds.OwedAmount, "owed")
+	require.Equal(t, amount, owedOf(funds), "owed")
 	require.Equal(t, amount, held(t, a.alpha, "usage_receivable", "USD", window(a.world)), "usage receivable")
 }
 
-// owedTransactions is the owed amounts of alpha's wallet transactions of one
-// type, in the order they were made.
-func owedTransactions(t *testing.T, w *world, typ string) []int64 {
+// owedOf is what a wallet's customer owes in its currency: its receivable's
+// amount due, none in a merchant's unit.
+func owedOf(w any) int64 {
+	switch v := w.(type) {
+	case billing.Wallet:
+		return owedOf(&v)
+	case *billing.Wallet:
+		if v == nil || v.Receivable == nil {
+			return 0
+		}
+		return v.Receivable.AmountDue
+	}
+	panic("owedOf: not a wallet")
+}
+
+// usageSettlements are what each of alpha's usage invoice payments settled
+// of what was due, in the order made.
+func usageSettlements(t *testing.T, w *world) []int64 {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT owed FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id=$1 AND type=$2 ORDER BY created_at, id",
-		w.alpha.MerchantID().UUID(), typ)
+	return int64s(t, w, "SELECT -p.receivable_change FROM "+booksTable(w, "payments")+" p JOIN "+booksTable(w, "invoices")+
+		" i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'"+
+		" WHERE p.merchant_id = $1 AND p.reversal_kind IS NULL ORDER BY p.created_at, p.id")
+}
+
+// overpaymentRefunds are the overpayment refunds of the customer's payments
+// at alpha, in the order reserved, whatever their status.
+func overpaymentRefunds(t *testing.T, w *world, customer billing.CustomerID) []int64 {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT -amount FROM "+booksTable(w, "payments")+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND refund_reason = 'overpayment' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), customer.UUID())
+	require.NoError(t, err)
+	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
+	return out
+}
+
+// noGrants checks the customer holds no wallet grant: nothing paid is ever
+// credit.
+func noGrants(t *testing.T, client *openrails.Client, customer billing.CustomerID) {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+}
+
+// writtenOff is what alpha's voided usage invoices still had due.
+func writtenOff(t *testing.T, w *world) []int64 {
+	t.Helper()
+	return int64s(t, w, "SELECT total - amount_paid FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1 AND origin = 'usage' AND status = 'void' ORDER BY voided_at, id")
+}
+
+// reopenedDebt is what each chargeback of alpha's usage payments reopened.
+func reopenedDebt(t *testing.T, w *world) []int64 {
+	t.Helper()
+	return int64s(t, w, "SELECT receivable_change FROM "+booksTable(w, "payments")+
+		" WHERE merchant_id = $1 AND reversal_kind = 'chargeback' AND receivable_change > 0 ORDER BY created_at, id")
+}
+
+// int64s runs query with alpha's merchant id and collects its one column.
+func int64s(t *testing.T, w *world, query string) []int64 {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), query, w.alpha.MerchantID().UUID())
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)

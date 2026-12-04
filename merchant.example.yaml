@@ -160,16 +160,14 @@ usage_billing:
   billing_day: 0
   # Currencies are the currencies usage is billed in, each with its credit.
   currencies:
-      # Currency is the currency these amounts are in.
-    - currency: ""
       # CreditLimit is the unpaid usage a customer may run up, in the currency's units.
-      credit_limit: "0"
+    - credit_limit: 0 USD
       # MinimumInvoiceAmount is the smallest usage invoice invoiced.
-      minimum_invoice_amount: "0"
+      minimum_invoice_amount: 0 USD
       # CollectionThreshold invoices arrears in the currency once they reach it, before the credit limit: nil is the credit limit.
-      collection_threshold: "0"
+      collection_threshold: 0 USD
       # DelinquencyFloor is the smallest overdue balance in the currency that can make a customer delinquent: nil is one unit of the currency, 0 delinquent once anything is overdue.
-      delinquency_floor: "0"
+      delinquency_floor: 0 USD
 # Profile is what customers see of the merchant: its links, mailbox, logo and statement name.
 profile:
   # LogoURL is the merchant's logo, an https URL.
@@ -244,60 +242,68 @@ checkout:
     postal_code: ""
 # BalanceNotices are the default low-balance lines of the merchant's customers; a patch replaces it whole.
 balance_notices:
-  # LowAmounts are amount lines per currency; none for a currency not listed.
+  # LowAmounts are low-balance lines per currency; none for a currency not listed.
   low_amounts:
-      # Currency is the balance's currency.
-    - currency: ""
       # Amount is the line, in the currency's units; 0 turns it off.
-      amount: "0"
+    - amount: 0 USD
+  # DueAmounts are amount-due lines per registry currency; none for a currency not listed.
+  due_amounts:
+      # Amount is the line, in the currency's units; 0 turns it off.
+    - amount: 0 USD
 # Accounting is how the merchant's books are dated; a patch replaces it whole.
 accounting:
   # Timezone is the IANA zone (Europe/Berlin) whose days and months the metrics, MRR reports and usage history group in, and where usage posts at the end of each day; empty is UTC.
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# BillingPolicies set arrears, collection and failed-usage terms.
-billing_policies:
-    # Name is the policy's, which bindings name.
-  - name: ""
-    # OutstandingCapAmount (micros) is the credit line on unpaid arrears of a bound customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
-    outstanding_cap_amount: "0"
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
-    collection_threshold_amount: "0"
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
-    delinquency_grace_days: 0
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
-    delinquency_amount_floor: "0"
-    # CollectionCycleBoundary is declarable and REFUSED: statement periods must tile a customer's lifetime, and rebinding is a live lever, so the boundary stays merchant-wide.
-    collection_cycle_boundary: ""
-    # BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
-    bad_spend_windows:
-        # Key names the window.
-      - key: ""
-        # WindowSeconds is the rolling window, at most 31 days.
-        window_seconds: 0
-        # Limit is the spend allowed per window, in Currency's units.
-        limit: "0"
-        # Currency is the window's; empty is the request's.
-        currency: ""
-    # PolicyCurrency is the currency of the policy's amounts and of a failed-usage window that names none; absent, the request's.
-    policy_currency: ""
-# BillingPolicyBindings choose the merchant default policy and each trust tier's.
-billing_policy_bindings:
-    # PolicyName is the billing policy bound.
-  - policy: ""
-    # Tier is the trust tier it applies to; empty makes it the merchant default.
-    tier: ""
+# BillingPolicy sets arrears, collection and failed-usage terms, for every customer and by level; a patch replaces it whole.
+billing_policy:
+  # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
+  outstanding_cap_amount: 0 USD
+  # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
+  collection_threshold_amount: 0 USD
+  # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
+  delinquency_grace_days: 0
+  # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
+  delinquency_amount_floor: 0 USD
+  # BadSpendWindows are the per-customer direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
+  bad_spend_windows:
+      # Key names the window.
+    - key: ""
+      # WindowSeconds is the rolling window, at most 31 days.
+      window_seconds: 0
+      # Limit is the spend allowed per window, in Currency's units.
+      limit: 0 USD
+  # Levels are the terms of customers in a trust tier or holding an entitlement, applied in list order.
+  levels:
+      # Tier is the trust tier the level matches, in the request's currency.
+    - tier: ""
+      # Entitlement is the entitlement a matched customer holds.
+      entitlement: ""
+      # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
+      outstanding_cap_amount: 0 USD
+      # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
+      collection_threshold_amount: 0 USD
+      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
+      delinquency_grace_days: 0
+      # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
+      delinquency_amount_floor: 0 USD
+      # BadSpendWindows are the per-customer direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
+      bad_spend_windows:
+          # Key names the window.
+        - key: ""
+          # WindowSeconds is the rolling window, at most 31 days.
+          window_seconds: 0
+          # Limit is the spend allowed per window, in Currency's units.
+          limit: 0 USD
 # TrustTiers are the tiers customers graduate to by what they paid, lowest first.
 trust_tiers:
-    # Name is the tier, as bindings and trust levels name it.
+    # Name is the tier, as billing policy levels and trust levels name it.
   - name: ""
     # Requirements are what the tier asks, at most one per currency; a currency they do not name never reaches the tier.
     requirements:
-        # Currency is the requirement's.
-      - currency: ""
         # NetPaidAmount is the least the customer has paid in it, settled payments less refunds and chargebacks, in whole minor units of its native units.
-        net_paid_amount: "0"
+      - net_paid_amount: 0 USD
         # DaysSinceFirstPayment is the least time since its first settled payment in it, in 24-hour days.
         days_since_first_payment: 0
 # DelegatedInvokerWastedSpendLimits bound the wasted spend a delegated invoker is forgiven per window.
@@ -307,9 +313,7 @@ delegated_invoker_wasted_spend_limits:
     # WindowSeconds is the rolling window, at most 31 days.
     window_seconds: 0
     # Limit is the spend allowed per window, in Currency's units.
-    limit: "0"
-    # Currency is the window's; empty is the request's.
-    currency: ""
+    limit: 0 USD
 # Currencies are the merchant's own units (MerchantCurrency), at most 32.
 currencies:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

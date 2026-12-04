@@ -116,8 +116,8 @@ func planRates(t *testing.T) {
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 5, amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5 * catalog.Unit, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 5 * catalog.Unit, amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
 }
 
 // Alice buys Basic, uses 2 units, upgrades to Pro an hour later and uses 3
@@ -149,8 +149,8 @@ func planUpgradeSplit(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	nextDay(a.world)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3, amount: 180},
-		{meter: "compute", price: basicRate, period: month, quantity: 3, amount: 300}}, computeLines(t, a.alpha, alice),
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3 * catalog.Unit, amount: 180},
+		{meter: "compute", price: basicRate, period: month, quantity: 3 * catalog.Unit, amount: 300}}, computeLines(t, a.alpha, alice),
 		"the usage before the upgrade at Basic's rate, after it at Pro's")
 }
 
@@ -177,9 +177,9 @@ func planDefault(t *testing.T) {
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4 * catalog.Unit, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
 	for name, customer := range map[string]billing.CustomerID{"a plan without a compute price": onFree, "no plan": nobody} {
-		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: 4, amount: 600}}, computeLines(t, w.alpha, customer), name)
+		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: 4 * catalog.Unit, amount: 600}}, computeLines(t, w.alpha, customer), name)
 	}
 }
 
@@ -216,7 +216,7 @@ products:
   team:
     display_name: team
     prices:
-      compute: {kind: metered, currency: USD, metered: {meter: compute, pricing: {model: per_unit, per_unit: {unit_amount: '70'}}}}
+      compute: {kind: metered, currency: USD, metered: {meter: compute, pricing: {model: per_unit, per_unit: {unit_amount: '0.00007 USD'}}}}
 `)
 	_, err = declare(t, w.alpha, doc)
 	refusal := requireCode(t, err, billing.CodeMeteredPriceOverlap)
@@ -243,7 +243,7 @@ func planChangeOwnTerms(t *testing.T) {
 		Entitlements: []string{"pro"}})
 	require.NoError(t, err)
 	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(int64(500)), UnitAmount: 60}, {UnitAmount: 40}}}}})
+		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(500 * catalog.Unit), UnitAmount: 60}, {UnitAmount: 40}}}}})
 	require.NoError(t, err)
 	_, err = meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
 	require.NoError(t, err)
@@ -258,7 +258,7 @@ func planChangeOwnTerms(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, usageInput(customer, "on-basic", 150))
-	require.EqualValues(t, -50, customerAllowance(t, w.alpha, customer, "included-compute").Remaining, "Basic's hundred, 50 past it")
+	require.EqualValues(t, -50*catalog.Unit, customerAllowance(t, w.alpha, customer, "included-compute").Remaining, "Basic's hundred, 50 past it")
 
 	w.clock.Advance(time.Hour)
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[0].ID, billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
@@ -270,7 +270,7 @@ func planChangeOwnTerms(t *testing.T) {
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 850, amount: 44_000}}, computeLines(t, w.alpha, customer),
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 850 * catalog.Unit, amount: 44_000}}, computeLines(t, w.alpha, customer),
 		"each plan's tiers count its own usage; the allowance includes the period's first thousand at Pro's level")
 }
 
@@ -329,7 +329,7 @@ func planGroupRenamed(t *testing.T) {
 				key, key, group, rank, amount)
 		}
 		return catalogFile(t, "schema_version: 1\nmeters:\n  compute: {event_type: compute, value_property: units, aggregation: sum}\nproducts:\n"+
-			plan("basic", basicRank, "100")+plan("pro", proRank, "60"))
+			plan("basic", basicRank, "0.0001 USD")+plan("pro", proRank, "0.00006 USD"))
 	}
 	receipt, err := declare(t, w.alpha, file("plans", 1, 2))
 	require.NoError(t, err)

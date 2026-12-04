@@ -196,7 +196,10 @@ type ApplyProduct struct {
 }
 
 // ApplyPrice declares the price its map key names: OpenRails vaults the card
-// and bills it, on no provider's catalog. Its money terms are its identity: a declaration with other terms under the same key is a new
+// and bills it, on no provider's catalog. A document writes each amount in
+// major units with its currency ("9.99 USD"); the declaration holds native
+// units of Currency, a merchant's unit's millionths (UnitScale) rather than
+// its declared scale. Its money terms are its identity: a declaration with other terms under the same key is a new
 // version of the price, and the previous one is archived. ID pins the
 // declaration to one existing price. Currency is fiat or SOL, never a
 // stablecoin.
@@ -285,6 +288,11 @@ func (a Application) Validate() error {
 		if len(p.DisplayName.Value) > 1024 || len(p.Description.Value) > 16384 {
 			return fmt.Errorf("product %q: text exceeds catalog limit", key)
 		}
+		if grant := p.CreditGrant; grant.Set && !grant.Null {
+			if err := grant.Value.validate(); err != nil {
+				return fmt.Errorf("product %q: %w", key, err)
+			}
+		}
 		count += len(p.Prices) + len(p.ProviderPrices)
 		for _, priceKey := range slices.Sorted(maps.Keys(p.ProviderPrices)) {
 			if err := syntax.ValidateApplicationKey(priceKey, "provider price"); err != nil {
@@ -319,6 +327,9 @@ func (a Application) Validate() error {
 				if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
 					return fmt.Errorf("price %q: %w", priceKey, err)
 				}
+				if price.Metered.Pricing.Model != ModelDynamic && (!price.Currency.Set || price.Currency.Null || price.Currency.Value == "") {
+					return fmt.Errorf("product %q: price %q: a metered price with amounts names its currency: declare the price's currency and write its amounts in it, as in \"0.001 USD\"", key, priceKey)
+				}
 				continue
 			case PriceFixed:
 				if price.Metered != nil {
@@ -328,7 +339,7 @@ func (a Application) Validate() error {
 				return fmt.Errorf("price %q: kind must be fixed or metered", priceKey)
 			}
 			if price.ApplyFixedPrice == nil || !price.Currency.Set || !price.UnitAmount.Set {
-				return fmt.Errorf("price %q: a fixed price declares its currency and amount", priceKey)
+				return fmt.Errorf("price %q: a fixed price declares its amount, as in \"9.99 USD\"", priceKey)
 			}
 			if err := validateApplicationFields(*price.ApplyFixedPrice); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)

@@ -9,8 +9,8 @@ import (
 
 // Money domain types. Amount precision is implied by Currency.
 
-// MoneyBalance is a customer's balance in a currency: its money account's, less
-// what the balance has not taken yet.
+// MoneyBalance is a customer's wallet balance in a currency, less what the
+// wallet has not taken yet.
 type MoneyBalance struct {
 	ID         uuid.UUID `json:"id"`
 	MerchantID uuid.UUID `json:"merchant_id"`
@@ -80,20 +80,19 @@ type MoneyTransaction struct {
 	Replayed bool `json:"replayed,omitempty"`
 }
 
-// MoneyAccount is a customer's per-currency spend policy and money-in
-// configuration.
-type MoneyAccount struct {
+// ReceivableTerms are a customer's per-currency terms of what it may owe.
+type ReceivableTerms struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	CustomerID uuid.UUID `json:"customer_id"`
 	Currency   string    `json:"currency"`
 
 	BillingMode string `json:"billing_mode"`
 
-	// CreditLimitAmount is the admin-set arrears credit line: under
-	// billing_mode=arrears the balance may go negative up to it, and a hold
-	// past it is denied insufficient_credit. 0 = off. Not self-serve: only
-	// SetMoneyAccountCreditLimit writes it, never UpsertAccountSettings.
-	CreditLimitAmount int64 `json:"credit_limit_amount"`
+	// CreditLimit is the admin-set arrears credit line: under
+	// billing_mode=arrears the customer may owe up to it, and a hold past it
+	// is denied insufficient_credit. 0 = off. Not self-serve: only
+	// SetReceivableCreditLimit writes it.
+	CreditLimit int64 `json:"credit_limit"`
 
 	TrustLevel *string `json:"trust_level,omitempty"`
 

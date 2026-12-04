@@ -22,7 +22,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `billing_archive_unavailable` | 500 | `api_error` | The billing archive operation failed. |
 | `billing_archive_unsupported_state` | 409 | `invalid_request_error` | The merchant has state that cannot safely be moved. |
 | `billing_details_required` | 400 | `invalid_request_error` | A billing detail the merchant's checkout.billing_fields require of a new card is missing; param names it. |
-| `billing_policy_not_found` | 404 | `invalid_request_error` | The billing policy does not exist. |
 | `cancel_unsupported_on_rail` | 400 | `invalid_request_error` | This rail has no cancel operation. |
 | `captcha_invalid` | 403 | `invalid_request_error` | The captcha token was rejected. |
 | `captcha_required` | 403 | `invalid_request_error` | The caller must solve a captcha and resend with its token. |
@@ -100,7 +99,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `pay_url_not_found` | 404 | `invalid_request_error` | The pay URL is unknown or no longer valid. |
 | `pay_url_unavailable` | 400 | `invalid_request_error` | This deployment serves no checkout origin, or the invoice cannot take a pay URL. |
 | `payment_duplicate_refused` | 409 | `invalid_request_error` | The provider refused an identical charge it had just made; retry after its duplicate window. |
-| `payment_exceeds_due` | 409 | `invalid_request_error` | A recorded payment must equal the invoice's total; a usage payment must not exceed the amount due. |
+| `payment_exceeds_due` | 409 | `invalid_request_error` | A recorded payment must equal the invoice's total. |
 | `payment_failed` | 402 | `card_error` | The payment was not made. |
 | `payment_idempotency_conflict` | 409 | `invalid_request_error` | The idempotency key belongs to another payment request. |
 | `payment_in_progress` | 409 | `invalid_request_error` | A payment is already unresolved; read the resource before retrying. |

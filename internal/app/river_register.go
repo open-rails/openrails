@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
-	"github.com/open-rails/openrails/internal/railresolve"
 	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	striperail "github.com/open-rails/openrails/internal/rails/stripe"
@@ -95,10 +94,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Vaults an NMI Account Updater summary named, each read for its cards'
 	// new details.
-	var nmiClients railresolve.NMIClientResolver
-	if r.CollectionResolver != nil {
-		nmiClients = r.CollectionResolver
-	}
+	nmiClients := r.NMIArmer()
 	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &nmirail.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
 		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
@@ -165,7 +161,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		Config:                       r.Config,
 		Rails:                        r.RailConfigs,
 		Clock:                        clock,
-		NMIResolver:                  r.CollectionResolver,
 		PriceService:                 r.PriceService,
 		ProductService:               r.ProductService,
 		SubscriptionRepo:             r.SubscriptionRepo,
@@ -187,15 +182,15 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("add psp import worker: %w", err)
 	}
 	// One PSP's new transactions, read forward once a day.
-	if err := addWorker(workers, &riverjobs.PSPTransactionsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+	if err := addWorker(workers, &riverjobs.PSPTransactionsWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp transactions worker: %w", err)
 	}
 	// One PSP's transaction history, read back once after its subscriptions.
-	if err := addWorker(workers, &riverjobs.PSPHistoryWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+	if err := addWorker(workers, &riverjobs.PSPHistoryWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp history worker: %w", err)
 	}
 	// One PSP's queued subscription reads, in its rail's batches.
-	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp reads worker: %w", err)
 	}
 	// A CCBill PSP's DataLink history, read back for what its imported
@@ -340,17 +335,31 @@ func (w jobLogged[T]) Work(ctx context.Context, job *river.Job[T]) error {
 	return w.Worker.Work(logx.With(ctx, "job_kind", job.Kind, "job_id", job.ID, "attempt", job.Attempt), job)
 }
 
+// NMIArmer returns the store-armed NMI client resolver backed by this runtime.
+func (r *Runtime) NMIArmer() *nmirail.NMIArmer {
+	if r == nil {
+		return nil
+	}
+	return &nmirail.NMIArmer{
+		DB:          r.DB,
+		MerchantsFn: func() *merchants.Service { return r.Merchants },
+		Factory:     r.NMIClients,
+		Log:         r.Log,
+	}
+}
+
 // buildIntentRegistry registers the handler of every provider intent type.
 func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// Every provider intent arms per merchant at drain time: NMI through
-	// CollectionResolver, CCBill and Stripe through RailConfigs.
+	// NMIArmer, CCBill and Stripe through RailConfigs.
+	nmiClients := r.NMIArmer()
 	cancels := intents.NewProviderCancelHandler(
-		nmirail.NewNMICancelAdapter(r.DB, r.CollectionResolver, clock),
+		nmirail.NewNMICancelAdapter(r.DB, nmiClients, clock),
 		striperail.NewStripeCancelAdapter(r.DB, r.RailConfigs, r.StripeClients, clock),
 		ccbillrail.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL), // an unarmed rail parks
 	)
 	refunds := intents.NewRefundHandler(r.DB, clock,
-		nmirail.NewRefundAdapter(r.DB, r.CollectionResolver, clock),
+		nmirail.NewRefundAdapter(r.DB, nmiClients, clock),
 		striperail.NewRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
 		ccbillrail.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
 	)
@@ -359,13 +368,13 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		checkout.NewStripeTierChangeAdapter(r.PurchaseService),
 		r.SolanaPlanChanges(clock),
 	)
-	rebill := nmirail.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
+	rebill := nmirail.NewManualRebillHandler(r.DB, r.Config, nmiClients, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
-		nmirail.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
+		nmirail.NewNMIRecurringConfirmationHandler(r.DB, nmiClients, clock),
 		cancels,
-		nmirail.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
-		nmirail.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
+		nmirail.NewNMIPaymentSourceUpdateHandler(r.DB, nmiClients, clock), // payment-method swap
+		nmirail.NewNMISchedulePauseHandler(r.DB, nmiClients, clock),
 		refunds,
 		striperail.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		striperail.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
@@ -378,19 +387,20 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
 		// operation of an unregistered kind would never run.
 		checkout.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
-		checkout.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.CollectionResolver),
+		checkout.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.Rails),
 		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules.
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
 		// Durable user-initiated vault writes; a handler with no rail client
 		// parks rather than fails.
-		intents.NewMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock,
+		intents.NewMethodDeleteHandler(
+			nmirail.NewMethodDeleteAdapter(r.DB, nmiClients, clock),
 			hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock),
 			btcust.NewMethodDeleteAdapter(r.DB, r.RailPaymentMethodService, clock),
 		),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
-		nmirail.NewNMIVaultDiscardHandler(r.CollectionResolver),
-		nmirail.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
+		nmirail.NewNMIVaultDiscardHandler(nmiClients),
+		nmirail.NewNMICardVaultHandler(r.DB, nmiClients, intents.NewStore(r.DB), r.Posture(), clock),
 	)
 	// An account-updater request is billed and may mint a vault token.
 	if r.CollectionResolver != nil {
@@ -429,15 +439,6 @@ func (r *Runtime) intentRunner(registry *intents.Registry, clock clockwork.Clock
 	return runner
 }
 
-// StripeEngines is the collection resolver as the Stripe engine reads it; nil
-// when the runtime has none.
-func (r *Runtime) StripeEngines() intents.StripeEngineServiceResolver {
-	if r.CollectionResolver == nil {
-		return nil
-	}
-	return r.CollectionResolver
-}
-
 // Posture reads merchants' provider write postures.
 func (r *Runtime) Posture() controls.View {
 	return controls.View{DB: r.DB}
@@ -445,7 +446,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, Rails: r.Rails, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder
@@ -528,7 +529,7 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 			if err != nil {
 				return err
 			}
-			receipt, err := checkout.ReadObservedNMIUsageReceipt(ctx, r.CollectionResolver, mid.UUID(), psp, transaction)
+			receipt, err := checkout.ReadObservedNMIUsageReceipt(ctx, r.Rails, mid.UUID(), psp, transaction)
 			if err != nil {
 				return err
 			}

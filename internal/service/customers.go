@@ -61,12 +61,12 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	out := make([]billing.Customer, len(rows))
 	for i, row := range rows {
 		m := money[row.ID]
-		if err := s.withUnits(ctx, m.Balances); err != nil {
+		if err := s.withUnits(ctx, m.Wallets); err != nil {
 			return nil, err
 		}
 		out[i] = billing.Customer{
 			ID: billing.CustomerID(row.ID), Key: row.Key, CreatedAt: row.CreatedAt,
-			Settings: settings[row.ID], Balances: m.Balances, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
+			Settings: settings[row.ID], Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
 		}
 		if contact, ok := found[row.ID]; ok {
 			out[i].Contact = contact.Customer()
@@ -265,11 +265,11 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 		return nil, err
 	}
 	m := money[customer.UUID()]
-	if err := s.withUnits(ctx, m.Balances); err != nil {
+	if err := s.withUnits(ctx, m.Wallets); err != nil {
 		return nil, err
 	}
-	currencies := make([]string, 0, len(m.Balances))
-	for _, b := range m.Balances {
+	currencies := make([]string, 0, len(m.Wallets))
+	for _, b := range m.Wallets {
 		currencies = append(currencies, string(b.Currency))
 	}
 	lines, err := s.ledgerService().LowBalanceLines(ctx, customer, currencies)
@@ -280,7 +280,7 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Balances: m.Balances, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
+	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
 }
 
 // EnsureCustomers makes the customers ids names that OpenRails has not

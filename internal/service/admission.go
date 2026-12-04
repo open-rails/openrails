@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // BillingPolicy declares one named billing policy. Window entries
@@ -55,9 +56,9 @@ func (s *Service) invokerWastedSpendPolicy(ctx context.Context) ([]abuse.WastedW
 	return out, nil
 }
 
-// customerWastedWindows resolves the customer's wasted-spend budget windows from the
-// bound billing policy's bad_spend windows at the customer's current tier;
-// a window that names no currency is in the policy's policy_currency.
+// customerWastedWindows resolves the customer's wasted-spend budget windows
+// from its billing policy's bad_spend_windows at its current tier; a window
+// that names no currency is in the policy's policy_currency.
 func (s *Service) customerWastedWindows(ctx context.Context, customer billing.CustomerID, currency string) ([]abuse.WastedWindow, error) {
 	level, err := s.ledgerService().TrustLevel(ctx, customer, currency)
 	if errors.Is(err, merchantconfig.ErrTierPending) {
@@ -67,7 +68,7 @@ func (s *Service) customerWastedWindows(ctx context.Context, customer billing.Cu
 	if err != nil {
 		return nil, err
 	}
-	pol, err := admission.ResolveBillingPolicy(ctx, s.rt.DB, customer, level.TrustLevel)
+	pol, err := admission.ResolveBillingPolicy(ctx, s.rt.DB, customer, level.TrustLevel, timeutil.FirstClock(s.rt.Clock).Now())
 	if err != nil {
 		return nil, err
 	}

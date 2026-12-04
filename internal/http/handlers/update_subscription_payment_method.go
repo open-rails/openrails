@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -199,14 +200,20 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 
 	// Pre-flight: resolve the rail read-only so misconfiguration surfaces as
 	// 503 immediately (the intent handler re-resolves at execution time).
-	_, providerKey, ok, err := subscriptions.NMIClientForExistingSubscription(ctx, r.State.CollectionResolver, subscription)
+	checker, hasChecker := rails.As[rails.WriteReadinessChecker](r.State.Rails, subscription.Rail)
+	if !hasChecker {
+		r.Log.ErrorContext(ctx, "NMI rail readiness checker not wired", "rail", subscription.Rail)
+		r.ErrorCode(billing.CodeInternalError, "Failed to resolve payment rail")
+		return
+	}
+	ok, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: billing.MerchantID(subscription.MerchantID), ID: subscription.PspID, Rail: subscription.Rail})
 	if err != nil {
 		r.Log.ErrorContext(ctx, "failed to resolve NMI PSP for subscription", logx.Err(err), "subscription_id", subscription.ID)
 		r.ErrorCode(billing.CodeInternalError, "Failed to resolve payment rail")
 		return
 	}
 	if !ok {
-		r.Log.ErrorContext(ctx, "NMI client not found for subscription PSP", "rail", subscription.Rail, "psp", providerKey)
+		r.Log.ErrorContext(ctx, "NMI client not found for subscription PSP", "rail", subscription.Rail, "psp", strings.ToLower(string(subscription.Rail)))
 		r.ErrorCode(billing.CodeServiceUnavailable, "Payment rail not available")
 		return
 	}

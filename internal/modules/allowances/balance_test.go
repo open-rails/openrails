@@ -264,10 +264,10 @@ func TestResolveLevels(t *testing.T) {
 
 	// Rated spend reads the tier in its own currency.
 	spend := Definition{Key: "cap", Meter: catalog.RatedSpendMeter, Currency: "USD", Amount: 5, Levels: []Level{{Tier: "trusted", Amount: 50}}}
-	c := Customer{Tiers: []string{"free", "trusted"}, CurrencyTiers: map[string]string{"EUR": "trusted"}, TierOrder: order}
+	c := Customer{Tiers: []string{"free", "trusted"}, CurrencyTiers: map[string][]string{"EUR": {"trusted"}}, TierOrder: order}
 	require.EqualValues(t, 5, c.resolve(spend, Entitled{}).Amount, "a tier earned in EUR lifts no USD cap")
-	c.CurrencyTiers["USD"] = "partner"
-	require.EqualValues(t, 50, c.resolve(spend, Entitled{}).Amount)
+	c.CurrencyTiers["USD"] = []string{"vip", "partner"}
+	require.EqualValues(t, 50, c.resolve(spend, Entitled{}).Amount, "an undeclared assigned tier leaves the earned one qualifying")
 }
 
 // Calendar windows tile from the epoch, a Monday or January; subscription
@@ -306,4 +306,67 @@ func TestMeterUnit(t *testing.T) {
 	require.Equal(t, "api_calls", MeterUnit("api-calls"))
 	require.Equal(t, "mixed_case_jobs", MeterUnit("Mixed Case.Jobs"))
 	require.Equal(t, "m9lives", MeterUnit("9lives"))
+}
+
+// A use counts in the window its instant falls in under the anchors in
+// force when it is read: a subscription starting or ending after the grant
+// was stored moves the windows, never the uses.
+func TestSettleMovingAnchors(t *testing.T) {
+	monthly := Definition{Key: "votes", Meter: "votes", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: "1 month", Anchor: catalog.AnchorSubscription, Kind: catalog.PeriodFixed}}
+	require.Equal(t, 8*time.Hour, grid(monthly.UsagePeriod))
+	jan, feb, mar := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	subscribed := jan.AddDate(0, 0, 19).Add(13*time.Hour + 47*time.Minute)
+	floored := jan.AddDate(0, 0, 19).Add(8 * time.Hour)
+	stamp := func(anchors Anchors, at time.Time, units int64) Use {
+		t.Helper()
+		w, err := Stamp(monthly, anchors, at)
+		require.NoError(t, err)
+		require.True(t, !w.StartsAt.After(at) && w.EndsAt.After(at))
+		return Use{Start: w.StartsAt, Units: units}
+	}
+	settle := func(prior Stored, anchors Anchors, now time.Time, uses ...Use) Settled {
+		t.Helper()
+		s, err := Settle(monthly, &prior, anchors, now, uses)
+		require.NoError(t, err)
+		return s
+	}
+	sub := Anchors{Subscription: &subscribed}
+
+	// Stored in January's calendar month; subscribed on the 20th; fifty
+	// votes in February count in the window from February 1st, January's
+	// end, to the subscription's renewal on its grid.
+	january := Stored{Key: "votes", Terms: monthly.Terms(), Balance: 99, Window: Window{StartsAt: jan, EndsAt: &feb, Open: true}}
+	s := settle(january, sub, feb.AddDate(0, 0, 4), stamp(sub, feb.AddDate(0, 0, 2).Add(5*time.Hour), 50))
+	require.EqualValues(t, 50, s.Balance)
+	require.True(t, s.Window.StartsAt.Equal(feb))
+	require.True(t, s.Window.EndsAt.Equal(floored.AddDate(0, 1, 0)))
+
+	// Stored under the subscription, which ends on February 10th: thirty
+	// votes on the 15th count in the stored window, forty on the 25th in
+	// the calendar month's rest.
+	subscribedWindow := Stored{Key: "votes", Terms: monthly.Terms(), Balance: 99, Window: Window{StartsAt: floored, EndsAt: ptr(floored.AddDate(0, 1, 0)), Open: true}}
+	thirty := stamp(Anchors{}, feb.AddDate(0, 0, 14), 30)
+	require.EqualValues(t, 69, settle(subscribedWindow, Anchors{}, feb.AddDate(0, 0, 15), thirty).Balance)
+	s = settle(subscribedWindow, Anchors{}, feb.AddDate(0, 0, 25), thirty, stamp(Anchors{}, feb.AddDate(0, 0, 24), 40))
+	require.EqualValues(t, 60, s.Balance)
+	require.True(t, s.Window.StartsAt.Equal(floored.AddDate(0, 1, 0)), "the calendar month from the stored window's end")
+	require.True(t, s.Window.EndsAt.Equal(mar))
+
+	// Pricing periods move the same way: a period floored to the grid holds
+	// the instants of its buckets.
+	period := Definition{Key: "period", Meter: "votes", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval, Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
+	billing := Anchors{Period: func(at time.Time) (time.Time, time.Time, error) {
+		start := subscribed
+		for !at.Before(start.AddDate(0, 1, 0)) {
+			start = start.AddDate(0, 1, 0)
+		}
+		for at.Before(start) {
+			start = start.AddDate(0, -1, 0)
+		}
+		return start, start.AddDate(0, 1, 0), nil
+	}}
+	w, err := Locate(period.UsagePeriod, onGrid(period.UsagePeriod, billing), floored.AddDate(0, 1, 0).Add(time.Hour))
+	require.NoError(t, err)
+	require.True(t, w.StartsAt.Equal(floored.AddDate(0, 1, 0)), "the bucket from 08:00 holds the renewal at 13:47")
+	require.True(t, w.EndsAt.Equal(floored.AddDate(0, 2, 0)))
 }

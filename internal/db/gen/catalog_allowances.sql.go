@@ -206,6 +206,40 @@ func (q *Queries) ListAllowanceKeysAmong(ctx context.Context, arg ListAllowanceK
 	return items, nil
 }
 
+const listAllowanceLevelTiers = `-- name: ListAllowanceLevelTiers :many
+SELECT DISTINCT l.key AS allowance_key, (lv->>'tier')::text AS tier
+FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
+WHERE l.merchant_id = $1::uuid AND lv ? 'tier'
+ORDER BY 1, 2
+`
+
+type ListAllowanceLevelTiersRow struct {
+	AllowanceKey string
+	Tier         string
+}
+
+// The trust tiers allowances' levels name, by allowance: what the
+// merchant's settings may not stop declaring.
+func (q *Queries) ListAllowanceLevelTiers(ctx context.Context, merchantID uuid.UUID) ([]ListAllowanceLevelTiersRow, error) {
+	rows, err := q.db.Query(ctx, listAllowanceLevelTiers, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllowanceLevelTiersRow
+	for rows.Next() {
+		var i ListAllowanceLevelTiersRow
+		if err := rows.Scan(&i.AllowanceKey, &i.Tier); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAllowanceSubscriptionAnchors = `-- name: ListAllowanceSubscriptionAnchors :many
 SELECT s.customer_id, p.entitlements::text[] AS entitlements, COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s

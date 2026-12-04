@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // stripeTierChangeReplayWindow bounds idempotent replay to well inside
@@ -97,13 +98,13 @@ func (p StripeTierChangePayload) validate() error {
 // stripeTierChangeStep is one provider request: its write-ahead fence, then
 // exactly one of a matched receipt or a definitive refusal.
 type stripeTierChangeStep struct {
-	SubmittedAt   time.Time                              `json:"submitted_at"`
-	Subscription  *subscriptions.StripeSubscriptionState `json:"subscription,omitempty"`
-	Schedule      *subscriptions.StripeScheduleState     `json:"schedule,omitempty"`
-	Refusal       string                                 `json:"refusal,omitempty"`
-	RefusalCode   string                                 `json:"refusal_code,omitempty"`
-	RefusalStatus int                                    `json:"refusal_status,omitempty"`
-	Resolution    map[string]any                         `json:"resolution,omitempty"`
+	SubmittedAt   time.Time                      `json:"submitted_at"`
+	Subscription  *rails.StripeSubscriptionState `json:"subscription,omitempty"`
+	Schedule      *rails.StripeScheduleState     `json:"schedule,omitempty"`
+	Refusal       string                         `json:"refusal,omitempty"`
+	RefusalCode   string                         `json:"refusal_code,omitempty"`
+	RefusalStatus int                            `json:"refusal_status,omitempty"`
+	Resolution    map[string]any                 `json:"resolution,omitempty"`
 }
 
 func (s *stripeTierChangeStep) settled() bool {
@@ -201,8 +202,23 @@ func (h *StripeTierChangeAdapter) Verify(ctx context.Context, in gen.BillingProv
 	return h.advance(ctx, in, false)
 }
 
-func (h *StripeTierChangeAdapter) stripe() *subscriptions.StripeService {
-	return &subscriptions.StripeService{StripeClients: h.Purchases.StripeClients, Rails: h.Purchases.Rails}
+func (h *StripeTierChangeAdapter) changer(in gen.BillingProviderIntent) (rails.SubscriptionChangeAdapter, rails.PSPTarget, error) {
+	if h.Purchases == nil {
+		return nil, rails.PSPTarget{}, errors.New("tier change service unavailable")
+	}
+	ch, ok := rails.As[rails.SubscriptionChangeAdapter](h.Purchases.RailsRegistry, models.RailStripe)
+	if !ok {
+		return nil, rails.PSPTarget{}, errors.New("stripe subscription change adapter is not configured")
+	}
+	var pspID uuid.UUID
+	if in.PspID != nil {
+		pspID = *in.PspID
+	}
+	return ch, rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         pspID,
+		Rail:       models.RailStripe,
+	}, nil
 }
 
 func (h *StripeTierChangeAdapter) replayable(step *stripeTierChangeStep) bool {
@@ -212,8 +228,8 @@ func (h *StripeTierChangeAdapter) replayable(step *stripeTierChangeStep) bool {
 // stripeRefusalIsDefinitive: a parsed 4xx is Stripe rejecting the request
 // without executing it, except the idempotency-key-in-use and rate-limit
 // answers, which say nothing about the original request.
-func stripeRefusalIsDefinitive(err error) (*subscriptions.StripeAPIError, bool) {
-	var apiErr *subscriptions.StripeAPIError
+func stripeRefusalIsDefinitive(err error) (*rails.CardRefusal, bool) {
+	var apiErr *rails.CardRefusal
 	if !errors.As(err, &apiErr) || apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
 		return nil, false
 	}
@@ -226,8 +242,31 @@ type stripeStepRun struct {
 	p        StripeTierChangePayload
 	progress *stripeTierChangeProgress
 	store    *intents.Store
-	stripe   *subscriptions.StripeService
+	changer  rails.SubscriptionChangeAdapter
+	target   rails.PSPTarget
 	send     bool
+}
+
+func (r *stripeStepRun) getSubscriptionState(id string) (rails.StripeSubscriptionState, bool, error) {
+	state, err := r.changer.GetSubscriptionState(r.ctx, r.target, id)
+	if errors.Is(err, rails.ErrNotFound) {
+		return rails.StripeSubscriptionState{}, false, nil
+	}
+	if err != nil {
+		return rails.StripeSubscriptionState{}, false, err
+	}
+	return state, true, nil
+}
+
+func (r *stripeStepRun) getScheduleState(id string) (rails.StripeScheduleState, bool, error) {
+	state, err := r.changer.GetScheduleState(r.ctx, r.target, id)
+	if errors.Is(err, rails.ErrNotFound) {
+		return rails.StripeScheduleState{}, false, nil
+	}
+	if err != nil {
+		return rails.StripeScheduleState{}, false, err
+	}
+	return state, true, nil
 }
 
 func (r *stripeStepRun) save(name string, step *stripeTierChangeStep) error {
@@ -256,7 +295,11 @@ func (h *StripeTierChangeAdapter) advance(ctx context.Context, in gen.BillingPro
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	run := &stripeStepRun{ctx: ctx, in: in, p: p, progress: &progress, store: store, stripe: h.stripe(), send: send}
+	changer, target, err := h.changer(in)
+	if err != nil {
+		return intents.Parked(err.Error())
+	}
+	run := &stripeStepRun{ctx: ctx, in: in, p: p, progress: &progress, store: store, changer: changer, target: target, send: send}
 	if step := progress.refused(); step != nil {
 		return h.refusedOutcome(ctx, in, progress, step)
 	}
@@ -296,7 +339,7 @@ func (h *StripeTierChangeAdapter) fence(r *stripeStepRun, name string) (*stripeT
 // a matched object is the receipt, anything else is a possible submission.
 func (h *StripeTierChangeAdapter) classify(r *stripeStepRun, name string, step *stripeTierChangeStep, err error, match func() error) (intents.Outcome, bool) {
 	if apiErr, definitive := stripeRefusalIsDefinitive(err); definitive {
-		step.Refusal, step.RefusalCode, step.RefusalStatus = apiErr.Message, apiErr.FailureCode(), apiErr.StatusCode
+		step.Refusal, step.RefusalCode, step.RefusalStatus = apiErr.Message, apiErr.Code, apiErr.StatusCode
 		if serr := r.save(name, step); serr != nil {
 			return intents.Ambiguous("persist " + name + " refusal: " + serr.Error()), false
 		}
@@ -317,7 +360,7 @@ func (h *StripeTierChangeAdapter) classify(r *stripeStepRun, name string, step *
 }
 
 func (h *StripeTierChangeAdapter) submitUpdate(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
-	state, err := r.stripe.ChangeSubscriptionPrice(r.ctx, subscriptions.StripePriceChangeParams{
+	state, err := r.changer.ChangeSubscriptionPrice(r.ctx, r.target, rails.StripePriceChangeParams{
 		SubscriptionID: r.p.StripeSubscriptionID, ItemID: r.p.StripeItemID, StripePriceID: r.p.StripePriceID,
 		InternalPriceID: r.p.PriceID.String(), Key: r.in.ID.String(),
 		ProrationBehavior: r.p.ProrationBehavior, BillingCycleAnchor: r.p.BillingCycleAnchor, PaymentBehavior: r.p.PaymentBehavior,
@@ -374,7 +417,7 @@ func (h *StripeTierChangeAdapter) advanceUpgrade(r *stripeStepRun) intents.Outco
 	}
 	if step.Subscription == nil {
 		outcome, ok := h.reconcile(r, stripeStepUpdate, step, func() (bool, error) {
-			state, found, err := r.stripe.GetSubscriptionState(r.ctx, r.p.StripeSubscriptionID)
+			state, found, err := r.getSubscriptionState(r.p.StripeSubscriptionID)
 			if err != nil || !found || state.MatchesPriceChange(r.p.StripeSubscriptionID, r.in.ID.String(), r.p.StripePriceID, r.p.PriceID.String()) != nil {
 				return false, err
 			}
@@ -393,7 +436,7 @@ func (h *StripeTierChangeAdapter) advanceUpgrade(r *stripeStepRun) intents.Outco
 }
 
 func (h *StripeTierChangeAdapter) submitSchedule(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
-	state, err := r.stripe.CreateScheduleFromSubscription(r.ctx, r.p.StripeSubscriptionID, r.in.ID.String())
+	state, err := r.changer.CreateScheduleFromSubscription(r.ctx, r.target, r.p.StripeSubscriptionID, r.in.ID.String())
 	return h.classify(r, stripeStepSchedule, step, err, func() error {
 		if err := state.MatchesCreation(r.p.StripeSubscriptionID, r.p.OldStripePriceID); err != nil {
 			return err
@@ -405,8 +448,8 @@ func (h *StripeTierChangeAdapter) submitSchedule(r *stripeStepRun, step *stripeT
 
 // currentPhase is the phase Stripe copied from the subscription at schedule
 // creation, completed from the frozen period where the receipt omits it.
-func currentPhase(created *subscriptions.StripeScheduleState, p StripeTierChangePayload) subscriptions.StripeSchedulePhase {
-	phase := subscriptions.StripeSchedulePhase{PriceID: p.OldStripePriceID, StartDate: p.PeriodStart.Unix(), EndDate: p.PeriodEnd.Unix(), Quantity: 1}
+func currentPhase(created *rails.StripeScheduleState, p StripeTierChangePayload) rails.StripeSchedulePhase {
+	phase := rails.StripeSchedulePhase{PriceID: p.OldStripePriceID, StartDate: p.PeriodStart.Unix(), EndDate: p.PeriodEnd.Unix(), Quantity: 1}
 	if created != nil && len(created.Phases) > 0 {
 		first := created.Phases[0]
 		if first.StartDate > 0 {
@@ -425,7 +468,7 @@ func currentPhase(created *subscriptions.StripeScheduleState, p StripeTierChange
 func (h *StripeTierChangeAdapter) submitPhases(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
 	created := r.progress.Schedule.Schedule
 	phase := currentPhase(created, r.p)
-	state, err := r.stripe.SetSchedulePhases(r.ctx, subscriptions.StripeSchedulePhasesParams{
+	state, err := r.changer.SetSchedulePhases(r.ctx, r.target, rails.StripeSchedulePhasesParams{
 		ScheduleID: created.ID, Key: r.in.ID.String(), Current: phase, NewPriceID: r.p.StripePriceID,
 		BillingCycleDays: r.p.BillingCycleDays, BillingIntervalMonths: r.p.BillingIntervalMonths,
 	})
@@ -481,7 +524,7 @@ func (h *StripeTierChangeAdapter) advanceDowngrade(r *stripeStepRun) intents.Out
 	}
 	if phases.Schedule == nil {
 		outcome, ok := h.reconcile(r, stripeStepPhases, phases, func() (bool, error) {
-			state, found, err := r.stripe.GetScheduleState(r.ctx, step.Schedule.ID)
+			state, found, err := r.getScheduleState(step.Schedule.ID)
 			if err != nil || !found || state.MatchesPhases(r.p.StripeSubscriptionID, r.in.ID.String(), r.p.OldStripePriceID, r.p.StripePriceID, currentPhase(step.Schedule, r.p).EndDate) != nil {
 				return false, err
 			}
@@ -521,7 +564,7 @@ func (h *StripeTierChangeAdapter) requireFrozenSubscription(ctx context.Context,
 // have mirrored the same Stripe subscription first: a subscription already on
 // the target price is complete, and only a period older than the receipt's
 // is brought up to it.
-func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, receipt subscriptions.StripeSubscriptionState, outcome intents.Outcome) error {
+func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, receipt rails.StripeSubscriptionState, outcome intents.Outcome) error {
 	start, end, ok := receipt.Period()
 	if !ok {
 		return fmt.Errorf("price change receipt for %s carries no billing period", receipt.ID)
@@ -662,11 +705,34 @@ func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingPro
 	if step.settled() {
 		return intents.Outcome{}, intents.RejectResolution("%s step already has an outcome", name)
 	}
-	stripe := h.stripe()
+	changer, target, err := h.changer(in)
+	if err != nil {
+		return intents.Outcome{}, err
+	}
+	getSub := func(id string) (rails.StripeSubscriptionState, bool, error) {
+		state, err := changer.GetSubscriptionState(ctx, target, id)
+		if errors.Is(err, rails.ErrNotFound) {
+			return rails.StripeSubscriptionState{}, false, nil
+		}
+		if err != nil {
+			return rails.StripeSubscriptionState{}, false, err
+		}
+		return state, true, nil
+	}
+	getSched := func(id string) (rails.StripeScheduleState, bool, error) {
+		state, err := changer.GetScheduleState(ctx, target, id)
+		if errors.Is(err, rails.ErrNotFound) {
+			return rails.StripeScheduleState{}, false, nil
+		}
+		if err != nil {
+			return rails.StripeScheduleState{}, false, err
+		}
+		return state, true, nil
+	}
 	ref := resolution.ProviderReference
 	switch {
 	case name == stripeStepUpdate && resolution.NotExecuted:
-		state, found, err := stripe.GetSubscriptionState(ctx, p.StripeSubscriptionID)
+		state, found, err := getSub(p.StripeSubscriptionID)
 		if err != nil {
 			return intents.Outcome{}, fmt.Errorf("read stripe subscription: %w", err)
 		}
@@ -678,7 +744,7 @@ func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingPro
 		if ref != p.StripeSubscriptionID {
 			return intents.Outcome{}, intents.RejectResolution("receipt %s is not the frozen subscription %s", ref, p.StripeSubscriptionID)
 		}
-		state, found, err := stripe.GetSubscriptionState(ctx, ref)
+		state, found, err := getSub(ref)
 		if err != nil {
 			return intents.Outcome{}, fmt.Errorf("read stripe subscription: %w", err)
 		}
@@ -690,7 +756,7 @@ func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingPro
 		}
 		step.Subscription = &state
 	case name == stripeStepSchedule && resolution.NotExecuted:
-		state, found, err := stripe.GetSubscriptionState(ctx, p.StripeSubscriptionID)
+		state, found, err := getSub(p.StripeSubscriptionID)
 		if err != nil {
 			return intents.Outcome{}, fmt.Errorf("read stripe subscription: %w", err)
 		}
@@ -699,7 +765,7 @@ func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingPro
 		}
 		step.Refusal = "provider confirmed the schedule was not created"
 	case name == stripeStepSchedule:
-		state, found, err := stripe.GetScheduleState(ctx, ref)
+		state, found, err := getSched(ref)
 		if err != nil {
 			return intents.Outcome{}, fmt.Errorf("read stripe schedule: %w", err)
 		}
@@ -712,7 +778,7 @@ func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingPro
 		step.Schedule = &state
 	default:
 		created := progress.Schedule.Schedule
-		state, found, err := stripe.GetScheduleState(ctx, created.ID)
+		state, found, err := getSched(created.ID)
 		if err != nil {
 			return intents.Outcome{}, fmt.Errorf("read stripe schedule: %w", err)
 		}

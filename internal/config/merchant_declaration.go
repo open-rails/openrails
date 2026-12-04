@@ -169,7 +169,7 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	if tree != nil {
-		w := configdocument.Walker{Tag: "yaml", Retired: documentRetired, Flat: DocumentKeys, Guarded: GuardedTypes}
+		w := configdocument.Walker{Tag: "yaml", Retired: documentRetired, Removed: RemovedMerchantKeys, Flat: DocumentKeys, Guarded: GuardedTypes}
 		fields := w.Strip(tree, reflect.TypeFor[billing.MerchantDocument]())
 		if err := configdocument.Refusal(fields); err != nil {
 			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
@@ -177,13 +177,14 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 		for _, field := range fields {
 			ignored = append(ignored, field.Path+": "+field.Reason())
 		}
-		if len(fields) > 0 {
-			clean, err := yaml.Marshal(tree)
-			if err != nil {
-				return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
-			}
-			raw = clean
+		if err := ReadMerchantAmounts(tree); err != nil {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 		}
+		clean, err := yaml.Marshal(tree)
+		if err != nil {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+		}
+		raw = clean
 	}
 	var m billing.MerchantDocument
 	if err := yaml.UnmarshalWithOptions(raw, &m, yaml.DisallowUnknownField()); err != nil {
