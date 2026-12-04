@@ -97,6 +97,19 @@ WITH line AS (
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
 SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
 
+-- name: AddUsageUnitsLine :exec
+-- A merchant's units a posting bought on account, at their list price: a
+-- line of their own on the customer's draft in the policy currency.
+WITH line AS (
+  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+  VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+      sqlc.arg(description)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz)
+  RETURNING l.id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
+
 -- name: AddUsageFailedLine :exec
 -- What a failed usage charge left owed beyond the wallet, added to the
 -- draft's line of its event type's failed usage.

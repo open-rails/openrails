@@ -557,8 +557,25 @@ func (s *Service) GetAdmissionBillingMode(ctx context.Context, customer billing.
 // under the merchant's usage_billing terms, its billing mode: arrears while
 // the customer can be collected from, else prepaid. Without terms the
 // customer's own mode stands, and a prepaid customer's line is unread. A
-// customer that revoked collection is prepaid in every currency.
+// customer that revoked collection is prepaid in every currency. In a
+// merchant's unit, nothing is owed: the line is the units the customer may
+// buy on account (unitOnAccount), and none leaves it prepaid.
 func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
+	if IsMerchantUnit(currency) {
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return capacity, err
+		}
+		account, err := s.unitOnAccount(ctx, q, mid.UUID(), customer.UUID(), currency)
+		if err != nil {
+			return capacity, err
+		}
+		capacity.BillingMode, capacity.CreditLimit, capacity.OutstandingOwed = BillingModePrepaid, 0, 0
+		if account.units > 0 {
+			capacity.BillingMode, capacity.CreditLimit = BillingModeArrears, account.units
+		}
+		return capacity, nil
+	}
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
 		return capacity, err

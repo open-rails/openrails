@@ -273,6 +273,45 @@ func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLi
 	return err
 }
 
+const addUsageUnitsLine = `-- name: AddUsageUnitsLine :exec
+WITH line AS (
+  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+  VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
+      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
+      $7::text, $2::bigint, $2::bigint, $8::text, $3::timestamptz)
+  RETURNING l.id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
+`
+
+type AddUsageUnitsLineParams struct {
+	MerchantID  uuid.UUID
+	Amount      int64
+	Now         time.Time
+	ID          uuid.UUID
+	InvoiceID   uuid.UUID
+	CustomerID  uuid.UUID
+	Description string
+	Source      string
+}
+
+// A merchant's units a posting bought on account, at their list price: a
+// line of their own on the customer's draft in the policy currency.
+func (q *Queries) AddUsageUnitsLine(ctx context.Context, arg AddUsageUnitsLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageUnitsLine,
+		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Description,
+		arg.Source,
+	)
+	return err
+}
+
 const completeUsageInvoice = `-- name: CompleteUsageInvoice :execrows
 UPDATE billing.invoices
 SET status = 'paid', payment_status = 'succeeded', number = $1::bigint,

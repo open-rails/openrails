@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -26,6 +27,7 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J05-S42/a-real-currency-credit-grant-is-refused-over-http-and-by-the-go-client-on-create-and-update", realCurrencyProductRefusedEverywhere)
 	t.Run("OR-J22-S307/a-staff-grant-in-a-real-currency-is-refused-over-http-and-by-the-go-client", realCurrencyStaffGrantRefused)
 	t.Run("OR-J22-S308/a-top-up-declared-over-http-takes-its-unit-price-and-grants-what-was-paid-divided-by-it", topUpDeclaredOverHTTP)
+	t.Run("OR-J48-S24/a-unit-shortfall-is-bought-on-account-at-the-list-price-up-to-the-policy-line-and-the-rest-forgiven", shortfallOnAccount)
 }
 
 // $10 of USD credit is no unit: the catalog refuses it, as the API does,
@@ -196,4 +198,79 @@ func applyFailure(t *testing.T, receipt *billing.CatalogApplicationReceipt, key 
 	}
 	require.NotEmpty(t, out, "no failure of %s in %+v", key, receipt.Failed)
 	return strings.Join(out, "; ")
+}
+
+// Alice's policy bills USD with a $10 line, and CREDITS list at $0.50. She
+// holds 5 CREDITS and uses 30: her wallet pays 5, 20 more ($10) are bought on
+// account, owed on her USD usage invoice, and the last 5 are forgiven. Her
+// line spent, admission refuses more CREDITS usage.
+func shortfallOnAccount(t *testing.T) {
+	a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		m.BillingPolicies = []billing.BillingPolicy{{Name: "on-account", PolicyCurrency: "USD", OutstandingCapAmount: 10_000_000}}
+		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "on-account"}}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	w := a.world
+	_, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: "0.50 USD"}})
+	require.NoError(t, err)
+	priceMeter(t, a.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "s24-gift"}})
+	require.NoError(t, err)
+	require.EqualValues(t, 2500, creditsLine(t, a, customer).Capacity, "5 held and 20 on account")
+	use := usageInput(customer, "s24-usage", 30)
+	use.Currency = "CREDITS"
+	settleUsage(t, a.alpha, newStream(), use)
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	require.False(t, runPass(t, fleet))
+	owedIsReceivable(t, a, customer, 10_000_000)
+	var bought int64
+	for _, row := range usageInvoices(t, a.alpha, customer) {
+		if row.Currency == "USD" {
+			invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
+			require.NoError(t, err)
+			bought += usageLines(invoice)["units:CREDITS"]
+		}
+	}
+	require.EqualValues(t, 10_000_000, bought, "20 CREDITS at $0.50 on the USD invoice")
+	held := grants(t, a.alpha, customer, "CREDITS")
+	require.Len(t, held, 2)
+	for _, g := range held {
+		require.Zero(t, g.RemainingAmount, "spent")
+		if g.FundingSource == billing.WalletFundingPurchase {
+			require.EqualValues(t, 2000, g.Amount)
+			require.EqualValues(t, 10_000_000, g.PaidAmount)
+		}
+	}
+	var forgiven []lineForgiveness
+	for _, invoice := range periodUsageInvoices(t, a.alpha, customer) {
+		if invoice.Currency == "CREDITS" {
+			for _, l := range meteredLines(t, invoice) {
+				forgiven = append(forgiven, lineForgiveness{l.meter, l.amount, l.forgiven})
+			}
+		}
+	}
+	require.Equal(t, []lineForgiveness{{"compute", 3000, 500}}, forgiven, "the last 5 forgiven")
+	require.Zero(t, creditsLine(t, a, customer).Capacity, "the line is spent")
+	refused := reservation(customer, "s24-more", 100)
+	refused.Currency = "CREDITS"
+	requireDenied(t, admitOne(t, a.alpha, refused), billing.DenyInsufficientBalance)
+	booksAudited(t, w)
+}
+
+// creditsLine is the customer's CREDITS balance line.
+func creditsLine(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.CustomerLimit {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
+	require.NoError(t, err)
+	for _, line := range page.Items {
+		if line.Limit == catalog.BalanceLimit && line.Unit == "CREDITS" {
+			return line
+		}
+	}
+	t.Fatalf("no CREDITS balance line")
+	return billing.CustomerLimit{}
 }

@@ -785,8 +785,9 @@ func (r *posting) shareForgiven(p periodNet, amount int64) {
 // posting's instant, never before the end of the customer's last issued
 // usage invoice; a net fall takes back what the draft has owed, the rest
 // credited as a grant. In a merchant's unit, never owed, a period whose price
-// fell takes back what it forgave before, and what the grants cannot take is
-// forgiven.
+// fell takes back what it forgave before, what the grants cannot take is
+// bought on account up to the customer's line in its policy currency
+// (buyOnAccount), and the rest forgiven.
 func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *posting) error {
 	if err := s.openDraftFor(ctx, q, a, r.start, r.end); err != nil {
 		return err
@@ -803,18 +804,27 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	unit := IsMerchantUnit(a.currency)
 	var spendable int64
 	var forgave map[time.Time]int64
+	var account onAccount
 	if unit {
 		var err error
 		if spendable, err = book.spendableUnits(ctx, q, a.merchant, a.customer, a.currency); err != nil {
 			return err
 		}
-		if _, falls := r.spent(); falls > 0 {
+		need, falls := r.spent()
+		if falls > 0 {
 			if forgave, err = periodForgiveness(ctx, q, a, r); err != nil {
 				return err
 			}
 		}
+		// What the wallet cannot pay is bought on account where the
+		// customer's policy has a line and a list price for the unit.
+		if need > spendable {
+			if account, err = s.unitOnAccount(ctx, q, a.merchant, a.customer, a.currency); err != nil {
+				return err
+			}
+		}
 	}
-	spend, credit := r.settle(unit, spendable, forgave)
+	spend, credit := r.settle(unit, addSat(spendable, account.units), forgave)
 	for _, l := range r.lines {
 		var cell *string
 		if l.key.cell != "" {
@@ -835,6 +845,11 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	}
 	coord := Coord{Operation: OpUsagePosting, Source: usageInvoiceSourcePrefix + invoice.String(), SourceID: uuidutil.NewV7().String()}
 	net := spend - credit
+	if unit && net > spendable {
+		if err := book.buyOnAccount(ctx, q, a, account, net-spendable, coord); err != nil {
+			return err
+		}
+	}
 	var due int64
 	switch {
 	case net > 0:
