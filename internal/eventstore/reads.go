@@ -168,13 +168,27 @@ func (s *Store) LimitUnits(ctx context.Context, customer billing.CustomerID, key
 
 // saturate is n clamped to int64.
 func saturate(n *big.Int) int64 {
+	v, _ := clamped(n)
+	return v
+}
+
+// clamped is n clamped to int64, and whether it was past it.
+func clamped(n *big.Int) (int64, bool) {
 	switch {
 	case n.IsInt64():
-		return n.Int64()
+		return n.Int64(), false
 	case n.Sign() > 0:
-		return math.MaxInt64
+		return math.MaxInt64, true
 	}
-	return math.MinInt64
+	return math.MinInt64, true
+}
+
+// periodSums are a period total's quantity and stated amount, clamped, and
+// whether either was past int64.
+func periodSums(quantity, stated *big.Int) (int64, int64, bool) {
+	q, qOver := clamped(quantity)
+	s, sOver := clamped(stated)
+	return q, s, qOver || sOver
 }
 
 func (s *Store) limitRows(ctx context.Context, who, filter string) ([]LimitRow, error) {
@@ -397,7 +411,9 @@ func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql s
 
 // PeriodUsage is a customer's usage of one meter cell under one price
 // version in a pricing period, named by its start: a running total of
-// usage_periods, or what of it occurred before an instant.
+// usage_periods, or what of it occurred before an instant. Overflow is a
+// total past int64 (9.2 trillion units of micro-units): Quantity and Stated
+// are then clamped and price nothing true.
 type PeriodUsage struct {
 	CustomerID       billing.CustomerID
 	Currency         string
@@ -405,6 +421,7 @@ type PeriodUsage struct {
 	Meter, Cell      string
 	PriceID          uuid.UUID
 	Quantity, Stated int64
+	Overflow         bool
 }
 
 // UsagePeriods are the customers' running totals in a currency of the
@@ -453,7 +470,7 @@ func (s *Store) periodTotals(ctx context.Context, what string, r rollup, who str
 	})
 	out := make([]PeriodUsage, 0, len(order))
 	for _, k := range order {
-		k.Quantity, k.Stated = saturate(&totals[k].quantity), saturate(&totals[k].stated)
+		k.Quantity, k.Stated, k.Overflow = periodSums(&totals[k].quantity, &totals[k].stated)
 		out = append(out, k)
 	}
 	return out, err
@@ -553,7 +570,7 @@ func (s *Store) periodRows(ctx context.Context, what, sql string) ([]PeriodUsage
 			return err
 		}
 		r.CustomerID, r.PeriodStartsAt = billing.CustomerID(customer), r.PeriodStartsAt.UTC()
-		r.Quantity, r.Stated = saturate(&quantity), saturate(&stated)
+		r.Quantity, r.Stated, r.Overflow = periodSums(&quantity, &stated)
 		out = append(out, r)
 		return nil
 	})

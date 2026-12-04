@@ -367,6 +367,10 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 		return false, err
 	}
 	u := p.usage
+	// A total past int64 prices nothing true: the account's postings fail.
+	if err := overflowed(a, u); err != nil {
+		return false, err
+	}
 	// Before a cut a posting takes what occurred before it: history's quarter
 	// hours and the raw events of the last.
 	var occurred periodTotals
@@ -1073,7 +1077,7 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 		}
 		return svc.reschedule(ctx, q, a)
 	})
-	return posted, err
+	return posted, s.reportOverflow(ctx, err)
 }
 
 // How a draft is issued: at its period's end (carried into the next period
@@ -1101,7 +1105,7 @@ func (s *Service) BillUsageNow(ctx context.Context, customer uuid.UUID, currency
 		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, gen.New(tx), mid.UUID(), customer, currency, instant(now), billForced, nil)
 		return err
 	})
-	return out, err
+	return out, s.reportOverflow(ctx, err)
 }
 
 // billUsageTx posts everything a customer's usage in a currency cost and its

@@ -112,6 +112,11 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
+	// UsageTotalOverflow: a customer's period total of a meter cell is past
+	// what an int64 counts in micro-units (9.2 trillion units), so the
+	// account's postings fail until a person bills the period another way.
+	// Subject: <customer>:<currency>:<period>.
+	UsageTotalOverflow = "usage.total_overflow"
 	// UsageBatchExpired: a usage stream that had not settled for longer than
 	// the event store keeps raw events sent its unsettled items; an earlier
 	// attempt of them may have been stored and dropped since, so they were
@@ -225,6 +230,8 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
+	{Name: UsageTotalOverflow, Label: "Usage total past what OpenRails counts", Severity: High, Resolver: ByPerson,
+		Fix: operator + "bill the period's usage another way (its total is past 9.2 trillion units of the meter), and meter it in a larger unit from now on; the account's postings fail while the period is read (retention.UsageReadWindow)."},
 	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,
 		Fix: operator + "find why the host's gate did not settle its usage for that long (an outage, a stopped process kept with its outbox); the refused items are kept in the event store with their code."},
 
