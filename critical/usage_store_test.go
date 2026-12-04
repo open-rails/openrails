@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -299,7 +297,7 @@ func meteredPolicy(w *world) {
 // storeCounts are what counts alpha's usage: its raw copies as stored (with
 // merges held, holdMerges, a second copy of an event shows), its raw events
 // FINAL (one row an event), history's requests as billing reads them, and
-// what syncs took of the compute quota (computeQuota) in PostgreSQL.
+// what syncs took of the compute quota (computeQuota), each event once.
 // Refused items count in none.
 func storeCounts(t *testing.T, w *world) [4]uint64 {
 	t.Helper()
@@ -766,14 +764,11 @@ products:
 		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
 			require.EqualValues(t, 10, customerAllowance(t, w.alpha, customer, key).Used, key)
 		}
-		// The metered entitlements took it from balances in PostgreSQL; the
-		// rate allowances counted it in Redis, and the store keeps no units of it.
-		stored := storedBalances(t, w, customer)
-		require.ElementsMatch(t, []string{"work-fixed", "work-session", "work-period", "work-ever"}, slices.Collect(maps.Keys(stored)))
-		for meter, b := range stored {
-			require.EqualValues(t, 90, b.Balance, meter)
-		}
-		require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).Units)
+		// The metered entitlements read it from the store's windows, one line
+		// each, and PostgreSQL stores nothing of it; the rate allowances
+		// counted it in Redis.
+		require.Empty(t, storedBalances(t, w, customer))
+		require.EqualValues(t, 40, readUsage(t, w, w.alpha.MerchantID()).Units)
 		// The rate allowance drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "rate").Used)
@@ -1002,7 +997,7 @@ products:
 		// window the job passes over.
 		mid := source.alpha.MerchantID()
 		billed := readUsage(t, source, mid)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3}, billed, "the quota's usage left no limit units in the store")
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3, Units: 3}, billed, "the quota's usage is its limit units in the store")
 		quota := customerAllowance(t, source.alpha, customer, "compute-quota")
 		require.EqualValues(t, 3, quota.Used)
 		same(t, quota, customerAllowance(t, client, customer, "compute-quota"), "the quota's balance moved with the book")

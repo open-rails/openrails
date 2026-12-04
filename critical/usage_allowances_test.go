@@ -506,8 +506,7 @@ allowances:
 			"the larger weekly grant replaces the smaller")
 		upgraded := customerAllowance(t, a.alpha, customer, "proplus_week")
 		require.EqualValues(t, 60, upgraded.Used, "what the week used stays used: the balance moved by the capacities' difference")
-		same(t, storedBalance{Key: "pro_week", Balance: 0, RefilledAt: monday}, storedBalances(t, a.world, customer)["work"],
-			"the upgrade is read, never written: the stored balance is pro's")
+		require.Empty(t, storedBalances(t, a.world, customer), "the upgrade is read, never written, and the synced usage is the store's")
 		require.EqualValues(t, 40, upgraded.Remaining)
 		same(t, ptr(monday), upgraded.WindowStartsAt)
 		same(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)

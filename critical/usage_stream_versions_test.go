@@ -183,12 +183,13 @@ func nextWeekday(w *world, day time.Weekday) time.Time {
 	return today.AddDate(0, 0, ahead).Add(12 * time.Hour)
 }
 
-// storedBalance is an allowance balance as stored: the allowance that last
-// refilled it, what it held then less what was taken, and its window's start.
+// storedBalance is an allowance grant as stored: the allowance that issued
+// its window, what it held then less exact consumptions, and the window's
+// start; the event store's usage of the window is not in it.
 type storedBalance struct {
-	Key        string
-	Balance    int64
-	RefilledAt time.Time
+	Key            string
+	Remaining      int64
+	WindowStartsAt time.Time
 }
 
 // storedBalances are alpha's customer's stored allowance balances by meter.
@@ -201,7 +202,7 @@ func storedBalances(t *testing.T, w *world, customer billing.CustomerID) map[str
 // meter.
 func storedBalancesOf(t *testing.T, w *world, merchant billing.MerchantID, customer billing.CustomerID) map[string]storedBalance {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, allowance_key, balance, refilled_at FROM "+booksTable(w, "allowance_balances")+
+	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, allowance_key, remaining, window_starts_at FROM "+booksTable(w, "allowance_balances")+
 		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY meter_key", merchant.UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
@@ -209,8 +210,8 @@ func storedBalancesOf(t *testing.T, w *world, merchant billing.MerchantID, custo
 	for rows.Next() {
 		var meter string
 		var b storedBalance
-		require.NoError(t, rows.Scan(&meter, &b.Key, &b.Balance, &b.RefilledAt))
-		b.RefilledAt = b.RefilledAt.UTC()
+		require.NoError(t, rows.Scan(&meter, &b.Key, &b.Remaining, &b.WindowStartsAt))
+		b.WindowStartsAt = b.WindowStartsAt.UTC()
 		out[meter] = b
 	}
 	require.NoError(t, rows.Err())
@@ -641,7 +642,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		goldWork := usageAdmission(gold, "gold-15", "compute", map[string]int64{"units": 15}, nil)
 		require.True(t, admitOne(t, w.alpha, goldWork).Allowed())
 	})
-	t.Run("OR-J24-S33/usage-without-a-grant-takes-from-no-balance-and-a-lapsed-grants-balances-keep-taking", func(t *testing.T) {
+	t.Run("OR-J24-S33/usage-without-a-grant-or-after-it-lapsed-counts-toward-no-allowance", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, lapsePlan)
 		customer := billing.CustomerID(uuid.New())
@@ -667,25 +668,23 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, allowanceKeys(page.Items), "quota", "a customer reads only the limits it is granted")
 		require.NotContains(t, allowanceKeys(page.Items), "ever")
-		// While the grant has lapsed nothing enforces the allowances, yet usage is
-		// taken from the balances the grant stored, under the entitlement that
-		// refilled them; a rate allowance counts only while held.
+		// While the grant has lapsed nothing enforces the allowances, and its
+		// usage counts toward none: a use is placed in an allowance's window
+		// only while the customer holds it.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.NotContains(t, out.AllowanceSets[0].Allowances, "quota", "a lapsed grant's limits bind nothing")
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "lapsed", 30))...)
-		stored := storedBalances(t, w, customer)
-		require.Equal(t, [2]any{"quota", int64(60)}, [2]any{stored["work"].Key, stored["work"].Balance}, "the day's balance took the lapsed use")
-		require.Equal(t, [2]any{"ever", int64(960)}, [2]any{stored["work-ever"].Key, stored["work-ever"].Balance})
+		require.Empty(t, storedBalances(t, w, customer), "synced usage stores no balance")
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		quota := customerAllowance(t, w.alpha, customer, "quota")
 		require.EqualValues(t, 100, quota.Capacity)
-		require.EqualValues(t, 40, quota.Used, "the day's balance kept taking while the grant lapsed")
-		require.EqualValues(t, 40, customerAllowance(t, w.alpha, customer, "weekly").Used)
-		require.EqualValues(t, 40, customerAllowance(t, w.alpha, customer, "ever").Used, "so did the lifetime balance")
+		require.EqualValues(t, 10, quota.Used, "the day's window counts the granted use, not the lapsed one")
+		require.EqualValues(t, 10, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, 10, customerAllowance(t, w.alpha, customer, "ever").Used, "nor did the lifetime allowance")
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "recent").Used, "the granted hour left the rolling window and the lapsed use counted in none")
 	})
 
-	t.Run("OR-J24-S91/a-read-stores-nothing-and-a-use-stores-one-balance-per-metered-entitlement", func(t *testing.T) {
+	t.Run("OR-J24-S91/a-read-or-a-synced-use-stores-nothing-and-a-staff-refill-stores-one-grant", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Wednesday).Add(250 * time.Millisecond)
 		w.clock.advanceTo(start)
@@ -727,17 +726,9 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 10, period.Used)
 		require.False(t, period.WindowStartsAt.After(start))
 		require.True(t, period.ResetsAt.After(start))
-		// One balance per metered entitlement's meter, as of its window's
-		// start; the rate allowances keep theirs in Redis.
-		same(t, map[string]storedBalance{
-			"work-quota":  {Key: "quota", Balance: 90, RefilledAt: second},
-			"work-visit":  {Key: "visit", Balance: 90, RefilledAt: second},
-			"work-tiles":  {Key: "tiles", Balance: 90, RefilledAt: tile},
-			"work-week":   {Key: "week", Balance: 90, RefilledAt: monday},
-			"work-month":  {Key: "month", Balance: 90, RefilledAt: firstOfMonth},
-			"work-ever":   {Key: "ever", Balance: 90, RefilledAt: second},
-			"work-period": {Key: "period", Balance: 90, RefilledAt: *period.WindowStartsAt},
-		}, storedBalances(t, w, customer))
+		// The use is the event store's: no grant is stored until a fold, and
+		// the rate allowances count theirs in Redis.
+		require.Empty(t, storedBalances(t, w, customer), "a synced use stores no balance")
 
 		// A staff refill fills the week and keeps its calendar window: the
 		// next use takes from the refilled balance.
@@ -760,13 +751,13 @@ func TestUsageStreamVersions(t *testing.T) {
 			same(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
 			same(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
 		}
-		stored := storedBalances(t, w, customer)
-		same(t, storedBalance{Key: "quota", Balance: 97, RefilledAt: second.Add(time.Hour)}, stored["work-quota"])
-		same(t, storedBalance{Key: "visit", Balance: 97, RefilledAt: second.Add(time.Hour)}, stored["work-visit"])
-		same(t, storedBalance{Key: "week", Balance: 92, RefilledAt: monday}, stored["work-week"])
+		// The refill alone stored a grant: the week's amount, and the usage
+		// it had already counted, which the store still holds.
+		same(t, map[string]storedBalance{"work-week": {Key: "week", Remaining: 110, WindowStartsAt: monday}}, storedBalances(t, w, customer))
+		require.EqualValues(t, 8, customerAllowance(t, w.alpha, customer, "week").Used)
 	})
 
-	t.Run("OR-J24-S121/a-sync-locks-only-customers-whose-metered-entitlements-take-their-usage", func(t *testing.T) {
+	t.Run("OR-J24-S121/a-sync-locks-no-customer-and-its-metered-entitlements-read-its-usage-from-the-store", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, crossingQuota)
 		customer := billing.CustomerID(uuid.New())
@@ -784,11 +775,18 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Empty(t, storedBalances(t, w, customer), "no entitlement took it")
 		require.NoError(t, tx.Rollback(t.Context()))
 
-		// A customer holding the plan is locked, and its use taken.
+		// A customer holding the plan is not locked either: its use is the
+		// store's, and its balance is read from it.
 		holder := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, holder, "plan", 24)
+		tx, err = w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, tx.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), holder.UUID()).Scan(&locked))
 		settleUsage(t, w.alpha, stream, numbered(3, workReport(holder, "held", 4))...)
-		require.EqualValues(t, 6, storedBalances(t, w, holder)["work"].Balance)
+		require.Empty(t, storedBalances(t, w, holder), "the sync stored nothing")
+		require.NoError(t, tx.Rollback(t.Context()))
+		require.EqualValues(t, 4, customerAllowance(t, w.alpha, holder, "quota").Used)
 	})
 
 	t.Run("OR-J24-S92/a-grant-that-lapsed-unused-takes-nothing-of-the-use-after-it", func(t *testing.T) {

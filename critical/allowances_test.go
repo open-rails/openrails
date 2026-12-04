@@ -63,26 +63,28 @@ func voteLine(t *testing.T, client *openrails.Client, customer billing.CustomerI
 	return out[0]
 }
 
-// allowanceRow is a stored allowance balance.
+// allowanceRow is a stored allowance grant: what it held at its window's
+// start less exact consumptions; the event store's usage of the window is
+// not in it.
 type allowanceRow struct {
 	Meter, Allowance string
-	Balance          int64
-	RefilledAt       time.Time
+	Remaining        int64
+	WindowStartsAt   time.Time
 }
 
-// allowanceRows are the customer's stored allowance balances, by meter:
-// what PostgreSQL keeps, which no read of the API shows.
+// allowanceRows are the customer's stored allowance grants, by meter: what
+// PostgreSQL keeps, which no read of the API shows.
 func allowanceRows(t *testing.T, w *world, customer billing.CustomerID) []allowanceRow {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, allowance_key, balance, refilled_at FROM "+pgx.Identifier{w.schema, "allowance_balances"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, allowance_key, remaining, window_starts_at FROM "+pgx.Identifier{w.schema, "allowance_balances"}.Sanitize()+
 		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY meter_key", w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
 	out := []allowanceRow{}
 	for rows.Next() {
 		var r allowanceRow
-		require.NoError(t, rows.Scan(&r.Meter, &r.Allowance, &r.Balance, &r.RefilledAt))
-		r.RefilledAt = r.RefilledAt.UTC()
+		require.NoError(t, rows.Scan(&r.Meter, &r.Allowance, &r.Remaining, &r.WindowStartsAt))
+		r.WindowStartsAt = r.WindowStartsAt.UTC()
 		out = append(out, r)
 	}
 	require.NoError(t, rows.Err())
@@ -339,18 +341,17 @@ func TestAllowances(t *testing.T) {
 		require.Nil(t, third.Refusal)
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used)
 
-		// The event store out of reach, perhaps why the action failed: the
-		// balance is PostgreSQL's, so a consumption is still decided and a
-		// reversal still reads its lines.
+		// The event store out of reach, perhaps why the action failed: a
+		// balance is derived from its usage, so a consumption is refused
+		// unavailable and takes nothing, while a reversal, which gives back
+		// to the stored grant alone, still commits.
 		conn.down.Store(true)
-		down, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "down", body)
-		require.NoError(t, err, "a consumption needs no event store")
-		require.Equal(t, billing.DenyAllowanceExhausted, down.Refusal.DenyCode)
+		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "down", body)
+		requireUnavailable(t, err)
 		reversedThird, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", third.ID)
 		require.NoError(t, err)
 		require.NotNil(t, reversedThird.ReversedAt)
-		require.Len(t, reversedThird.Allowances, 1)
-		require.Zero(t, reversedThird.Allowances[0].Used, "the vote came back")
+		require.Empty(t, reversedThird.Allowances, "its lines wait for the store")
 		conn.down.Store(false)
 		// Usage fails fast until the health probe hears the store again.
 		storeAnswers(t, a.world)
@@ -394,9 +395,9 @@ func TestAllowances(t *testing.T) {
 		require.NoError(t, ticket.Capture(t.Context(), new(billing.CaptureUsage{})))
 		gateFlush(t, g)
 		require.EqualValues(t, 1, voteLine(t, a.alpha, customer).Used, "the gate's vote counts in the allowance")
-		// The sync took it from the one balance an exact consumption spends.
-		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-free", Balance: 0, RefilledAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
-			allowanceRows(t, a.world, customer))
+		// The sync stored nothing: its vote is the event store's, which the
+		// balance an exact consumption spends is derived from.
+		require.Empty(t, allowanceRows(t, a.world, customer))
 		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, customer, "exact-after-gate").Refusal.DenyCode, "one balance, two speeds")
 		voteRequest.RequestID = "gate-vote-2"
 		refused, err := g.Admit(t.Context(), voteRequest)
@@ -568,7 +569,7 @@ default_entitlements: [ai-weekly]
 
 		require.Nil(t, vote(t, w.alpha, customer, "first").Refusal)
 		monday := mondayAfter(w.clock.Now()).AddDate(0, 0, -7)
-		want := []allowanceRow{{Meter: "translation-votes", Allowance: "votes-free", Balance: 0, RefilledAt: monday}}
+		want := []allowanceRow{{Meter: "translation-votes", Allowance: "votes-free", Remaining: 0, WindowStartsAt: monday}}
 		same(t, want, allowanceRows(t, w, customer), "one row: the balance as of this week's refill")
 		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 14))
 		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Remaining, "two weeks later the read refills it")
@@ -702,7 +703,8 @@ default_entitlements: [votes-bulk]
 		gateFlush(t, g)
 		line := voteLine(t, a.alpha, customer)
 		require.EqualValues(t, 41, line.Used, "one vote, twenty exact and twenty synced: none lost or taken twice")
-		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Balance: 959, RefilledAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
+		// The grant holds the exact ones; the synced ones are the store's.
+		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Remaining: 979, WindowStartsAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
 			allowanceRows(t, a.world, customer))
 	})
 }

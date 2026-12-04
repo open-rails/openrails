@@ -55,8 +55,8 @@ func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusin
 const quotaCapacity = 1_000_000
 
 // computeQuota grants the free tier a lifetime metered entitlement of
-// compute units: a sync takes its usage from the balance in the transaction
-// that settles it, and the event store keeps no units of it.
+// compute units: a sync stamps its usage in the event store, and the
+// customer's grant derives its balance from it.
 func computeQuota(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", "compute-quota", billing.SetAllowanceParams{Meter: "compute", IssueAfterReset: catalog.IssueAfterReset{Amount: catalog.AllowanceAmount(quotaCapacity)},
@@ -65,13 +65,11 @@ func computeQuota(t *testing.T, client *openrails.Client) {
 	grantTierKeys(t, client, "free", "compute-quota")
 }
 
-// quotaTaken is what syncs took of alpha's customers' compute quotas.
+// quotaTaken is what syncs took of alpha's customers' compute quotas: their
+// events' compute lines, each event once.
 func quotaTaken(t *testing.T, w *world) int64 {
 	t.Helper()
-	var taken int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum($2::bigint - balance), 0)::bigint FROM "+booksTable(w, "allowance_balances")+
-		" WHERE merchant_id = $1 AND meter_key = 'compute'", w.alpha.MerchantID().UUID(), int64(quotaCapacity)).Scan(&taken))
-	return taken
+	return int64(storeCount(t, w, "SELECT toUInt64(sum(arraySum((k, u) -> if(k = 'allowance:compute', u, 0), `limits.key`, `limits.units`))) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome != 'refused'")) // #nosec G115 -- a test's small sum
 }
 
 // storeRows are a query's rows, every column as text.
@@ -300,7 +298,7 @@ func TestUsageRefusedItems(t *testing.T) {
 		settledAgo(t, w, idle, stale)
 		settleUsage(t, w.alpha, idle, numbered(2, usageInput(customer, "fresh", 1))...)
 		balance(t, w.alpha, customer, 600, 400, 1000)
-		require.Equal(t, billedUsage{Requests: 4, Quantity: 4, PeriodQuantity: 4}, readUsage(t, w, w.alpha.MerchantID()), "the expired items count nowhere")
+		require.Equal(t, billedUsage{Requests: 4, Quantity: 4, PeriodQuantity: 4, Units: 4}, readUsage(t, w, w.alpha.MerchantID()), "the expired items count nowhere")
 		require.Len(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""), 1)
 	})
 
@@ -329,7 +327,7 @@ func TestUsageRefusedItems(t *testing.T) {
 		counted := func(what string) {
 			t.Helper()
 			balance(t, w.alpha, customer, 800, 200, 1000)
-			require.Equal(t, billedUsage{Requests: 1, Quantity: 2, PeriodQuantity: 2}, readUsage(t, w, w.alpha.MerchantID()), what)
+			require.Equal(t, billedUsage{Requests: 1, Quantity: 2, PeriodQuantity: 2, Units: 2}, readUsage(t, w, w.alpha.MerchantID()), what)
 			require.EqualValues(t, 2, quotaTaken(t, w), "%s: only the settled item took from the quota", what)
 			now := w.clock.Now()
 			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
