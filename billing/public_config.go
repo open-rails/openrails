@@ -18,7 +18,7 @@ type PublicConfig struct {
 	// captcha_required; null when the deployment challenges nobody.
 	Captcha *CaptchaConfig `json:"captcha"`
 	// Usage is whether the deployment has the event store usage needs:
-	// false answers usage, limits and admissions with event_store_required.
+	// false answers usage, allowances and admissions with event_store_required.
 	Usage bool `json:"usage"`
 }
 

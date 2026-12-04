@@ -64,9 +64,9 @@ type LogObjectType string
 const (
 	LogObjectProduct LogObjectType = "product"
 	// LogObjectPrice is a price key: its object id is product-key:price-key.
-	LogObjectPrice LogObjectType = "price"
-	LogObjectMeter LogObjectType = "meter"
-	LogObjectLimit LogObjectType = "limit"
+	LogObjectPrice     LogObjectType = "price"
+	LogObjectMeter     LogObjectType = "meter"
+	LogObjectAllowance LogObjectType = "allowance"
 	// LogObjectGrant is the keys granted without a product: its object id is
 	// default (every customer) or tier:<tier>.
 	LogObjectGrant LogObjectType = "grant"

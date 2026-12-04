@@ -33,7 +33,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 		SchemaVersion: params.SchemaVersion,
 		Products:      map[string]catalogwire.ApplyProduct{},
 		Meters:        map[string]catalogwire.ApplyMeter{},
-		Limits:        map[string]catalogwire.ApplyLimit{},
+		Entitlements:  map[string]catalogwire.ApplyAllowance{},
 	}, fields: map[string]bool{}}
 	renamed, err := renamedProducts(live, params.EntitlementReplacements)
 	if err != nil {
@@ -104,10 +104,10 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 			plan.document.Meters[key] = decl
 		}
 	}
-	for key, decl := range params.Limits {
-		fields, err := documentLimitFields(key, decl)
-		if st := live[limitObject(key)]; err != nil || st == nil || !catalogFieldsEqual(st, fields) {
-			plan.document.Limits[key] = decl
+	for key, decl := range params.Entitlements {
+		fields, err := documentAllowanceFields(key, decl)
+		if st := live[allowanceObject(key)]; err != nil || st == nil || !catalogFieldsEqual(st, fields) {
+			plan.document.Entitlements[key] = decl
 		}
 	}
 	return plan, nil
@@ -252,7 +252,7 @@ func renamedProducts(live catalogState, pairs []catalogwire.EntitlementReplaceme
 }
 
 // catalogApplyChanges records resulting revisions for the receipt. Writers
-// already advance their rows. Product limits and meter projections are handled
+// already advance their rows. Product allowances and meter projections are handled
 // here when they changed without a direct row write.
 func catalogApplyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, before, after catalogState) ([]billing.CatalogChange, error) {
 	diff := diffCatalogState(before, after)

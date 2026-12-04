@@ -1,4 +1,4 @@
-package limits
+package allowances
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// Meter is a declared meter as a limit's counts read it.
+// Meter is a declared meter as an allowance's counts read it.
 type Meter = catalogrules.Meter
 
 // Meters are the merchant's declared meters, by key.
@@ -40,7 +40,7 @@ func Meters(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (map[stri
 	return out, nil
 }
 
-// Usage is what a limit's counts read of one request or event.
+// Usage is what an allowance's counts read of one request or event.
 type Usage struct {
 	EventType  string
 	Dimensions map[string]int64
@@ -51,7 +51,7 @@ type Usage struct {
 // property for a sum meter.
 func MeterUnits(m Meter, u Usage) (int64, error) { return quantity(m, u) }
 
-// Counts reports whether the limit's meter reads this event type.
+// Counts reports whether the allowance's meter reads this event type.
 func Counts(def Definition, meters map[string]Meter, eventType string) bool {
 	m, ok := meters[def.Meter]
 	return ok && m.EventType == eventType
@@ -72,7 +72,7 @@ func quantity(m Meter, u Usage) (int64, error) {
 	switch m.Aggregation {
 	case catalog.AggregationCount, catalog.AggregationSum:
 	default:
-		return 0, fmt.Errorf("meter %q: aggregation %q cannot count toward a limit", m.Key, m.Aggregation)
+		return 0, fmt.Errorf("meter %q: aggregation %q cannot count toward an allowance", m.Key, m.Aggregation)
 	}
 	n, err := m.Quantity(u.event(), MaxUnits)
 	return n, underUsage(err)

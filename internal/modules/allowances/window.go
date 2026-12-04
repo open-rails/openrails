@@ -1,4 +1,4 @@
-package limits
+package allowances
 
 import (
 	"fmt"
@@ -11,14 +11,14 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// Epoch is the start of a lifetime or rate limit's one window.
+// Epoch is the start of a lifetime or rate allowance's one window.
 var Epoch = time.Unix(0, 0).UTC()
 
 // RollingBuckets is how many buckets a rolling window is counted in.
 const RollingBuckets = 60
 
-// Window is a limit's window as the server clock places it. A session or
-// first-use window not yet opened is not Open; a lifetime or rate limit's
+// Window is an allowance's window as the server clock places it. A session or
+// first-use window not yet opened is not Open; a lifetime or rate allowance's
 // one window starts at Epoch and has no end.
 type Window struct {
 	StartsAt time.Time
@@ -26,14 +26,14 @@ type Window struct {
 	Open     bool
 }
 
-// FirstUse reports a limit whose window the first use opens: a session, or
+// FirstUse reports an allowance whose window the first use opens: a session, or
 // fixed tiles from the first use.
-func FirstUse(reset catalog.LimitReset) bool {
-	return reset.Kind == catalog.ResetSession || reset.Kind == catalog.ResetFixed && reset.Anchor == catalog.AnchorFirstUse
+func FirstUse(reset catalog.UsagePeriod) bool {
+	return reset.Kind == catalog.PeriodSession || reset.Kind == catalog.PeriodFixed && reset.Anchor == catalog.AnchorFirstUse
 }
 
 // Anchors place a customer's windows: the start of its subscription to a
-// product giving the limit (nil: none), and its pricing period at an instant.
+// product giving the allowance (nil: none), and its pricing period at an instant.
 type Anchors struct {
 	Subscription *time.Time
 	Period       func(at time.Time) (start, end time.Time, err error)
@@ -41,20 +41,20 @@ type Anchors struct {
 
 // Locate is the window the clock and anchors place now in; a session or
 // first-use window, which its first use opens, is not Open. A rolling
-// limit's window is the bucket now falls in.
-func Locate(reset catalog.LimitReset, anchors Anchors, now time.Time) (Window, error) {
+// allowance's window is the bucket now falls in.
+func Locate(reset catalog.UsagePeriod, anchors Anchors, now time.Time) (Window, error) {
 	now = now.UTC()
 	width := time.Duration(reset.WindowSeconds) * time.Second
 	switch reset.Kind {
-	case catalog.ResetWeek:
+	case catalog.PeriodWeek:
 		day := now.Truncate(24 * time.Hour)
 		return span(day.AddDate(0, 0, -(int(day.Weekday())+6)%7), 7*24*time.Hour), nil
-	case catalog.ResetMonth:
+	case catalog.PeriodMonth:
 		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 		return Window{StartsAt: start, EndsAt: ptr(start.AddDate(0, 1, 0)), Open: true}, nil
-	case catalog.ResetLifetime, catalog.ResetRate:
+	case catalog.PeriodLifetime, catalog.PeriodRate:
 		return Window{StartsAt: Epoch, Open: true}, nil
-	case catalog.ResetFixed:
+	case catalog.PeriodFixed:
 		anchor := Epoch
 		switch {
 		case reset.Anchor == catalog.AnchorFirstUse:
@@ -63,14 +63,14 @@ func Locate(reset catalog.LimitReset, anchors Anchors, now time.Time) (Window, e
 			anchor = *anchors.Subscription
 		}
 		return span(tile(anchor, now, width), width), nil
-	case catalog.ResetSession:
+	case catalog.PeriodSession:
 		return Window{}, nil
-	case catalog.ResetRolling:
+	case catalog.PeriodRolling:
 		bucket := BucketWidth(reset.WindowSeconds)
 		return span(tile(Epoch, now, bucket), bucket), nil
-	case catalog.ResetBillingPeriod:
+	case catalog.PeriodBillingPeriod:
 		if anchors.Period == nil {
-			return Window{}, fmt.Errorf("limit window: no pricing period")
+			return Window{}, fmt.Errorf("allowance window: no pricing period")
 		}
 		start, end, err := anchors.Period(now)
 		if err != nil {
@@ -78,7 +78,7 @@ func Locate(reset catalog.LimitReset, anchors Anchors, now time.Time) (Window, e
 		}
 		return Window{StartsAt: start.UTC(), EndsAt: ptr(end.UTC()), Open: true}, nil
 	}
-	return Window{}, fmt.Errorf("limit window: unknown reset %q", reset.Kind)
+	return Window{}, fmt.Errorf("allowance window: unknown usage period %q", reset.Kind)
 }
 
 // BucketWidth is a rolling window's bucket: a RollingBuckets-th of it, at
@@ -87,7 +87,7 @@ func BucketWidth(windowSeconds int) time.Duration {
 	return time.Duration(max(windowSeconds/RollingBuckets, 1)) * time.Second
 }
 
-// BucketAt is the bucket of a rolling or rate limit at falls in.
+// BucketAt is the bucket of a rolling or rate allowance at falls in.
 func BucketAt(windowSeconds int, at time.Time) Window {
 	width := BucketWidth(windowSeconds)
 	return span(tile(Epoch, at.UTC(), width), width)
@@ -99,18 +99,18 @@ func RollingFrom(windowSeconds int, now time.Time) time.Time {
 	return tile(Epoch, now.UTC().Add(-time.Duration(windowSeconds)*time.Second), BucketWidth(windowSeconds))
 }
 
-// RateBuckets is how many buckets a rate limit's level is read from: two
+// RateBuckets is how many buckets a rate allowance's level is read from: two
 // windows' worth, past which a bucket has drained by twice the capacity.
 const RateBuckets = 2 * RollingBuckets
 
-// RateFrom is the start of the oldest bucket a rate limit's level reads at
+// RateFrom is the start of the oldest bucket a rate allowance's level reads at
 // now.
 func RateFrom(windowSeconds int, now time.Time) time.Time {
 	bucket := BucketWidth(windowSeconds)
 	return tile(Epoch, now.UTC(), bucket).Add(-RateBuckets * bucket)
 }
 
-// RateLevelOf is a rate limit's level at now from its buckets, in order: the
+// RateLevelOf is a rate allowance's level at now from its buckets, in order: the
 // most any run of the latest buckets holds beyond what drained, at capacity
 // per window, since the run's first bucket ended. Counting a bucket's units
 // at its end drains them no earlier than they arrived.
@@ -132,7 +132,7 @@ func RateLevelOf(buckets []eventstore.LimitRow, capacity int64, windowSeconds in
 	return level
 }
 
-// RateLevel is a rate limit's level at now: the level it held at an
+// RateLevel is a rate allowance's level at now: the level it held at an
 // instant, drained at capacity per window since.
 func RateLevel(level, capacity int64, windowSeconds int, at, now time.Time) int64 {
 	if level <= 0 || capacity <= 0 || !now.After(at) {
@@ -150,7 +150,7 @@ func RateLevel(level, capacity int64, windowSeconds int, at, now time.Time) int6
 	return level - signed(drained)
 }
 
-// RateRefilledAt is when a rate limit at level drains to zero.
+// RateRefilledAt is when a rate allowance at level drains to zero.
 func RateRefilledAt(level, capacity int64, windowSeconds int, now time.Time) *time.Time {
 	if level <= 0 || capacity <= 0 {
 		return nil

@@ -1,5 +1,5 @@
 // Package admission checks whether a customer's request may proceed before
-// the gate applies its balance and metered resource limits.
+// the gate applies its balance and metered allowances.
 package admission
 
 import (
@@ -35,7 +35,7 @@ func (a *Admitter) WithFailedUsageCutoff(c FailedUsageCutoff) *Admitter {
 }
 
 // Check returns the refusal for failed-usage cutoffs, delinquency or a
-// delegated invoker. The gate checks spendable balance and metered limits.
+// delegated invoker. The gate checks spendable balance and metered allowances.
 func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, invoker string, invokerType billing.InvokerType, currency string) (*billing.Refusal, error) {
 	delegated := strings.TrimSpace(string(invokerType)) != string(billing.InvokerTypeCustomer)
 	if a.failedCutoff != nil && delegated && invoker != "" {

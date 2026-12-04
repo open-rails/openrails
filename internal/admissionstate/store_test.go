@@ -31,8 +31,8 @@ func holdsCase(t *testing.T, s *Store) {
 		t.Helper()
 		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: except}}))[0]
 	}
-	holds := []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 3}, {Customer: c, Limit: "votes", Unit: "votes", Amount: 2},
-		{Customer: c, Limit: "balance", Unit: "USD", Amount: 100}}
+	holds := []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 3}, {Customer: c, Allowance: "votes", Unit: "votes", Amount: 2},
+		{Customer: c, Allowance: "balance", Unit: "USD", Amount: 100}}
 	if err := s.ReplaceHolds(ctx, m, stream, t0, holds); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func holdsCase(t *testing.T, s *Store) {
 	if got := read(t0.Add(Lease), other); len(got.Held) != 0 {
 		t.Fatalf("a lapsed stream still holds %+v", got.Held)
 	}
-	if err := s.ReplaceHolds(ctx, m, stream, t0, []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 1}}); err != nil {
+	if err := s.ReplaceHolds(ctx, m, stream, t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t0, other); got.HeldOf("votes") != 1 || got.Held[HoldKey{"balance", "USD"}] != 0 {
@@ -59,7 +59,7 @@ func holdsCase(t *testing.T, s *Store) {
 	}
 	// Each stream's hold is within the bound; together they pass it.
 	for _, s2 := range []uuid.UUID{stream, uuid.New()} {
-		if err := s.ReplaceHolds(ctx, m, s2, t0, []Hold{{Customer: c, Limit: "balance", Unit: "USD", Amount: MaxAmount}}); err != nil {
+		if err := s.ReplaceHolds(ctx, m, s2, t0, []Hold{{Customer: c, Allowance: "balance", Unit: "USD", Amount: MaxAmount}}); err != nil {
 			t.Fatal(err)
 		}
 	}

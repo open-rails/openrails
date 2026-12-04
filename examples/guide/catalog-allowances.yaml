@@ -3,9 +3,9 @@ schema_version: 1
 meters:
   translation-votes: {aggregation: count}
 default_entitlements: [votes-free] # every customer, signed up or not
-limits:
-  votes-free: {meter: translation-votes, capacity: '1', reset: {kind: week}}
-  votes-premium: {meter: translation-votes, capacity: '10', reset: {kind: week}}
+entitlements:
+  votes-free: {meter: translation-votes, issue_after_reset: {amount: '1'}, usage_period: {kind: week}}
+  votes-premium: {meter: translation-votes, issue_after_reset: {amount: '10'}, usage_period: {kind: week}}
 products:
   premium:
     display_name: Premium

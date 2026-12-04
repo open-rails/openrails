@@ -10,8 +10,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ListLimits is one page of the merchant's limits, by key.
-func ListLimits(r *httprequest.Request) {
+// ListAllowances is one page of the merchant's allowances, by key.
+func ListAllowances(r *httprequest.Request) {
 	page, ok := r.Page()
 	if !ok {
 		return
@@ -20,7 +20,7 @@ func ListLimits(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.ListLimits(r.Request.Context(), page)
+	out, err := svc.ListAllowances(r.Request.Context(), page)
 	if err != nil {
 		writeRefusal(r, err, "catalog operation failed")
 		return
@@ -28,13 +28,13 @@ func ListLimits(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// GetLimit reads the limit under the path's key.
-func GetLimit(r *httprequest.Request) {
+// GetAllowance reads the allowance under the path's key.
+func GetAllowance(r *httprequest.Request) {
 	svc, ok := newAdminBillingService(r)
 	if !ok {
 		return
 	}
-	out, err := svc.GetLimit(r.Request.Context(), r.Param("key"))
+	out, err := svc.GetAllowance(r.Request.Context(), r.Param("key"))
 	if err != nil {
 		writeRefusal(r, err, "catalog operation failed")
 		return
@@ -42,9 +42,9 @@ func GetLimit(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// SetLimit declares the limit under the path's key whole.
-func SetLimit(r *httprequest.Request) {
-	var params billing.SetLimitParams
+// SetAllowance declares the allowance under the path's key whole.
+func SetAllowance(r *httprequest.Request) {
+	var params billing.SetAllowanceParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -52,7 +52,7 @@ func SetLimit(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.SetLimit(r.Request.Context(), r.Param("key"), params)
+	out, err := svc.SetAllowance(r.Request.Context(), r.Param("key"), params)
 	if err != nil {
 		writeRefusal(r, err, "catalog operation failed")
 		return
@@ -60,9 +60,9 @@ func SetLimit(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// ListCustomerLimits is where ?customer_id= stands on every limit.
-func ListCustomerLimits(r *httprequest.Request) {
-	var query billing.CustomerLimitListParams
+// ListCustomerAllowances is where ?customer_id= stands on every allowance.
+func ListCustomerAllowances(r *httprequest.Request) {
+	var query billing.CustomerAllowanceListParams
 	if !r.BindQuery(&query) {
 		return
 	}
@@ -74,39 +74,39 @@ func ListCustomerLimits(r *httprequest.Request) {
 	if !requireServiceCustomerScope(r, id) {
 		return
 	}
-	listCustomerLimits(r, billing.CustomerID(id))
+	listCustomerAllowances(r, billing.CustomerID(id))
 }
 
-// ListMyLimits is where the signed-in customer stands on every limit.
-func ListMyLimits(r *httprequest.Request) {
+// ListMyAllowances is where the signed-in customer stands on every allowance.
+func ListMyAllowances(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
-	listCustomerLimits(r, customer)
+	listCustomerAllowances(r, customer)
 }
 
-func listCustomerLimits(r *httprequest.Request, customer billing.CustomerID) {
+func listCustomerAllowances(r *httprequest.Request, customer billing.CustomerID) {
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, err := svc.ListCustomerLimits(r.Request.Context(), customer)
+	out, err := svc.ListCustomerAllowances(r.Request.Context(), customer)
 	if err != nil {
-		writeRefusal(r, err, "limit read failed")
+		writeRefusal(r, err, "allowance read failed")
 		return
 	}
 	r.SuccessJSON(out)
 }
 
-// ResetCustomerLimit restarts a customer's calendar window of a limit. The
-// staff action audit records who reset it and why.
-func ResetCustomerLimit(r *httprequest.Request) {
+// RefillCustomerAllowance refills a customer's allowance now. The staff
+// action audit records who refilled it and why.
+func RefillCustomerAllowance(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
 		return
 	}
-	var params billing.ResetCustomerLimitParams
+	var params billing.RefillCustomerAllowanceParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -114,18 +114,18 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, reset, err := svc.ResetCustomerLimit(r.Request.Context(), billing.CustomerID(customer), params)
+	out, refilled, err := svc.RefillCustomerAllowance(r.Request.Context(), billing.CustomerID(customer), params)
 	if err != nil {
-		writeRefusal(r, err, "limit reset failed")
+		writeRefusal(r, err, "allowance refill failed")
 		return
 	}
-	fields := []any{"actor", resolveActorIdentity(r), "event", "admin_limit_reset", "customer_id", customer.String(),
-		"limit", strings.TrimSpace(params.Limit), "source_id", strings.TrimSpace(params.SourceID), "reason", strings.TrimSpace(params.Reason),
-		"window_starts_at", out.WindowStartsAt, "replayed", !reset, "request_id", r.RequestID()}
+	fields := []any{"actor", resolveActorIdentity(r), "event", "admin_allowance_refill", "customer_id", customer.String(),
+		"allowance", strings.TrimSpace(params.Allowance), "source_id", strings.TrimSpace(params.SourceID), "reason", strings.TrimSpace(params.Reason),
+		"window_starts_at", out.WindowStartsAt, "replayed", !refilled, "request_id", r.RequestID()}
 	if mid, found := merchant.FromContext(r.Request.Context()); found {
 		fields = append(fields, "merchant_id", mid.String())
 	}
-	r.Log.With(fields...).InfoContext(r.Request.Context(), "admin limit reset processed")
+	r.Log.With(fields...).InfoContext(r.Request.Context(), "admin allowance refill processed")
 	r.SuccessJSON(out)
 }
 

@@ -43,8 +43,8 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/admission"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -56,7 +56,7 @@ const (
 	// clock: an id with no stream older than the replay horizon less it names
 	// a stream that may already be forgotten.
 	streamIDSkew = retention.Day
-	// commitMargin is how far inside limits.SyncTimeout a sync must reach its
+	// commitMargin is how far inside allowances.SyncTimeout a sync must reach its
 	// commit; one that ran longer is refused and retried.
 	commitMargin = time.Second
 	// workBudget is how far into its transaction a sync still starts a view:
@@ -98,8 +98,8 @@ func invalid(param, format string, args ...any) error {
 }
 
 var (
-	limitKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	unitPattern     = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63}|[A-Z0-9]{3,12})$`)
+	allowanceKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	unitPattern         = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63}|[A-Z0-9]{3,12})$`)
 )
 
 // validate refuses a sync whose shape is wrong before anything is read. A
@@ -121,10 +121,10 @@ func validate(p billing.SyncUsageParams) error {
 		switch {
 		case h.CustomerID.IsZero():
 			return invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
-		case h.Limit == catalog.BalanceLimit && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
+		case h.Allowance == catalog.BalanceAllowance && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
 			return invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
-		case !limitKeyPattern.MatchString(h.Limit):
-			return invalid(fmt.Sprintf("holds[%d].limit", i), "limit must be a limit key or a spend window")
+		case !allowanceKeyPattern.MatchString(h.Allowance):
+			return invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key or a spend window")
 		case !unitPattern.MatchString(h.Unit):
 			return invalid(fmt.Sprintf("holds[%d].unit", i), "unit must be a unit or currency code")
 		case h.Amount < 0:
@@ -186,7 +186,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	began := time.Now() //openrails:clock a sync's lock budget is elapsed real time, never the business clock
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(limits.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
+		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
 			return err
 		}
 		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
@@ -292,7 +292,7 @@ func (r *syncRun) withinTimeout() error {
 	if err != nil {
 		return err
 	}
-	if time.Duration(elapsed)*time.Microsecond > limits.SyncTimeout-commitMargin {
+	if time.Duration(elapsed)*time.Microsecond > allowances.SyncTimeout-commitMargin {
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the sync ran too long to commit; retry it")
 	}
 	return nil
@@ -367,7 +367,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 		return nil, err
 	}
 	r.prefix = r.usagePrefix()
-	r.result = &billing.SyncUsageResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
+	r.result = &billing.SyncUsageResult{Views: []billing.View{}, AllowanceSets: make([]*billing.AllowanceSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
 		Usage: billing.UsageItemsResult{Refused: []billing.UsageItemRefusal{}}}
 	// Usage settles first, always.
 	through, err := r.settle()
@@ -395,11 +395,11 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	if closedAt == nil && r.now.After(lastSync) {
 		lastSync = r.now
 	}
-	expires := lastSync.Add(limits.StreamLifetime)
+	expires := lastSync.Add(allowances.StreamLifetime)
 	if closedAt != nil && closedAt.Before(expires) {
 		expires = *closedAt
 	}
-	live, err := r.q.CountLiveUsageStreams(r.ctx, gen.CountLiveUsageStreamsParams{MerchantID: r.merchant, LiveSince: limits.StreamLiveSince(r.now)})
+	live, err := r.q.CountLiveUsageStreams(r.ctx, gen.CountLiveUsageStreamsParams{MerchantID: r.merchant, LiveSince: allowances.StreamLiveSince(r.now)})
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +516,7 @@ func (r *syncRun) lockStream() error {
 }
 
 // replaceHolds makes the sync's usage holds its stream's, on the balance and
-// limits alike, once its usage committed: until then that usage counts both
+// allowances alike, once its usage committed: until then that usage counts both
 // settled and held, never neither. A closed stream holds nothing. With the
 // admission store out of reach they stay as they were and lapse with their
 // lease.
@@ -529,7 +529,7 @@ func (r *syncRun) replaceHolds(ctx context.Context) {
 	if !r.closed {
 		for _, h := range r.p.Holds {
 			if h.Amount > 0 && (r.Allows == nil || r.Allows(h.CustomerID)) {
-				holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Limit: h.Limit, Unit: h.Unit, Amount: h.Amount})
+				holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Allowance: h.Allowance, Unit: h.Unit, Amount: h.Amount})
 			}
 		}
 	}
@@ -886,14 +886,14 @@ func subSat(a, b int64) int64 {
 
 const maxInt64 = int64(^uint64(0) >> 1)
 
-// clampHolds caps each usage hold, on the balance too, at limits.MaxUnits. A
-// hold is short, each sync replaces it and it only makes limits stricter, so
+// clampHolds caps each usage hold, on the balance too, at allowances.MaxUnits. A
+// hold is short, each sync replaces it and it only makes allowances stricter, so
 // an absurd one (open tickets of absurd estimates) holds the most rather than
 // failing the sync, which would leave the gate's every customer unsettled.
 func clampHolds(holds []billing.UsageHold) []billing.UsageHold {
 	out := slices.Clone(holds)
 	for i := range out {
-		out[i].Amount = min(out[i].Amount, limits.MaxUnits)
+		out[i].Amount = min(out[i].Amount, allowances.MaxUnits)
 	}
 	return out
 }

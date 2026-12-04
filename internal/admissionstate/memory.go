@@ -72,7 +72,7 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 	delete(m.streams, index)
 	for _, h := range holds {
 		c := m.customer(merchant, h.Customer, now, true)
-		c.holds[memHold{HoldKey{h.Limit, h.Unit}, stream}] = h.Amount
+		c.holds[memHold{HoldKey{h.Allowance, h.Unit}, stream}] = h.Amount
 		c.leases[stream] = now.Add(Lease)
 		if m.streams[index] == nil {
 			m.streams[index] = map[uuid.UUID]bool{}

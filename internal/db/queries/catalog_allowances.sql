@@ -1,51 +1,51 @@
--- name: ListCatalogLimits :many
-SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
-       l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
-FROM billing.catalog_limits l
+-- name: ListCatalogAllowances :many
+SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.issue_after_reset_amount, l.unit,
+       l.usage_period_kind, l.usage_period_window_seconds, l.usage_period_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_allowances l
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY l.key;
 
--- name: PageCatalogLimits :many
-SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
-       l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
-FROM billing.catalog_limits l
+-- name: PageCatalogAllowances :many
+SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.issue_after_reset_amount, l.unit,
+       l.usage_period_kind, l.usage_period_window_seconds, l.usage_period_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_allowances l
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(after_key)::text IS NULL OR l.key > sqlc.narg(after_key)::text)
 ORDER BY l.key
 LIMIT sqlc.arg(fetch_limit)::int;
 
--- name: GetCatalogLimit :one
-SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.capacity, l.unit,
-       l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
-FROM billing.catalog_limits l
-WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.key = sqlc.arg(limit_key)::text;
+-- name: GetCatalogAllowance :one
+SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.issue_after_reset_amount, l.unit,
+       l.usage_period_kind, l.usage_period_window_seconds, l.usage_period_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
+FROM billing.catalog_allowances l
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.key = sqlc.arg(allowance_key)::text;
 
--- name: UpsertCatalogLimit :execrows
-INSERT INTO billing.catalog_limits AS prior (merchant_id, key, meter_key, capacity, unit, reset_kind, window_seconds, reset_anchor, overrun, rollover, max_balance)
+-- name: UpsertCatalogAllowance :execrows
+INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, issue_after_reset_amount, unit, usage_period_kind, usage_period_window_seconds, usage_period_anchor, overrun, rollover, max_balance)
 VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(limit_key)::text, sqlc.narg(meter_key)::text, sqlc.arg(capacity)::bigint,
-    sqlc.arg(unit)::text, sqlc.arg(reset_kind)::text, sqlc.narg(window_seconds)::int, sqlc.narg(reset_anchor)::text, sqlc.arg(overrun)::text,
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(allowance_key)::text, sqlc.narg(meter_key)::text, sqlc.arg(issue_after_reset_amount)::bigint,
+    sqlc.arg(unit)::text, sqlc.arg(usage_period_kind)::text, sqlc.narg(usage_period_window_seconds)::int, sqlc.narg(usage_period_anchor)::text, sqlc.arg(overrun)::text,
     sqlc.arg(rollover)::boolean, sqlc.narg(max_balance)::bigint
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET
-    meter_key = EXCLUDED.meter_key, capacity = EXCLUDED.capacity, unit = EXCLUDED.unit,
-    reset_kind = EXCLUDED.reset_kind, window_seconds = EXCLUDED.window_seconds, reset_anchor = EXCLUDED.reset_anchor,
+    meter_key = EXCLUDED.meter_key, issue_after_reset_amount = EXCLUDED.issue_after_reset_amount, unit = EXCLUDED.unit,
+    usage_period_kind = EXCLUDED.usage_period_kind, usage_period_window_seconds = EXCLUDED.usage_period_window_seconds, usage_period_anchor = EXCLUDED.usage_period_anchor,
     overrun = EXCLUDED.overrun, rollover = EXCLUDED.rollover, max_balance = EXCLUDED.max_balance, updated_at = now(), revision = prior.revision + 1
-WHERE ROW(prior.meter_key, prior.capacity, prior.unit, prior.reset_kind, prior.window_seconds, prior.reset_anchor, prior.overrun, prior.rollover, prior.max_balance)
-    IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.capacity, EXCLUDED.unit, EXCLUDED.reset_kind, EXCLUDED.window_seconds, EXCLUDED.reset_anchor, EXCLUDED.overrun, EXCLUDED.rollover, EXCLUDED.max_balance);
+WHERE ROW(prior.meter_key, prior.issue_after_reset_amount, prior.unit, prior.usage_period_kind, prior.usage_period_window_seconds, prior.usage_period_anchor, prior.overrun, prior.rollover, prior.max_balance)
+    IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.issue_after_reset_amount, EXCLUDED.unit, EXCLUDED.usage_period_kind, EXCLUDED.usage_period_window_seconds, EXCLUDED.usage_period_anchor, EXCLUDED.overrun, EXCLUDED.rollover, EXCLUDED.max_balance);
 
--- name: ListCatalogLimitsUsingMeters :many
-SELECT l.key FROM billing.catalog_limits l
+-- name: ListCatalogAllowancesUsingMeters :many
+SELECT l.key FROM billing.catalog_allowances l
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.meter_key = ANY(sqlc.arg(meter_keys)::text[])
 ORDER BY l.key;
 
--- The declared limits customers hold at at, one row per customer, limit
--- and grant: every customer's (tier ''), a live window's product (tier ''),
+-- The declared allowances customers hold at at, one row per customer,
+-- allowance and grant: every customer's (tier ''), a live window's product (tier ''),
 -- or one of the customer's tiers (tier_customer_ids, tiers). granted_at is
 -- when it began: a product's earliest live window's start; a catalog
--- grant's, the later of the customer's record and the limit's declaration;
+-- grant's, the later of the customer's record and the allowance's declaration;
 -- the epoch when unknown (no customer record).
--- name: ListCustomersHeldLimits :many
+-- name: ListCustomersHeldAllowances :many
 WITH c AS (
     SELECT DISTINCT x.id FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS x(id)
 ), ct AS (
@@ -64,64 +64,64 @@ WITH c AS (
       AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= sqlc.arg(at)::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz)
 )
-SELECT g.customer_id::uuid AS customer_id, l.key AS limit_key, g.tier::text AS tier,
+SELECT g.customer_id::uuid AS customer_id, l.key AS allowance_key, g.tier::text AS tier,
        COALESCE(MIN(CASE WHEN g.granted_at IS NULL THEN NULL WHEN g.catalog THEN GREATEST(g.granted_at, l.created_at) ELSE g.granted_at END),
            'epoch'::timestamptz)::timestamptz AS granted_at
-FROM billing.catalog_limits l
+FROM billing.catalog_allowances l
 JOIN grants g ON g.entitlements @> ARRAY[l.key]::text[]
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
 GROUP BY g.customer_id, l.key, g.tier
 ORDER BY g.customer_id, l.key, tier;
 
--- When the customer's product access granting each limit last ended, among
+-- When the customer's product access granting each allowance last ended, among
 -- the access that started and ended by at.
--- name: ListLimitGrantEnds :many
-SELECT l.key AS limit_key, MAX(LEAST(pa.ends_at, pa.revoked_at))::timestamptz AS ended_at
+-- name: ListAllowanceGrantEnds :many
+SELECT l.key AS allowance_key, MAX(LEAST(pa.ends_at, pa.revoked_at))::timestamptz AS ended_at
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-JOIN billing.catalog_limits l ON l.merchant_id = pa.merchant_id AND p.entitlements @> ARRAY[l.key]::text[]
+JOIN billing.catalog_allowances l ON l.merchant_id = pa.merchant_id AND p.entitlements @> ARRAY[l.key]::text[]
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
   AND pa.deleted_at IS NULL AND pa.starts_at <= sqlc.arg(at)::timestamptz
   AND LEAST(pa.ends_at, pa.revoked_at) <= sqlc.arg(at)::timestamptz
 GROUP BY l.key;
 
 -- Whether a metered entitlement has a customer's balance or log row.
--- name: LimitHasBalances :one
+-- name: AllowanceHasBalances :one
 SELECT (EXISTS (
     SELECT 1 FROM billing.allowance_balances
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND limit_key = sqlc.arg(limit_key)::text
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND allowance_key = sqlc.arg(allowance_key)::text
 ) OR EXISTS (
     SELECT 1 FROM billing.allowance_log
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND limit_key = sqlc.arg(limit_key)::text
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND allowance_key = sqlc.arg(allowance_key)::text
 ))::boolean AS used;
 
 -- The start of the customer's earliest live subscription to a product that
--- grants one of limit_keys: what a subscription-anchored window tiles from.
+-- grants one of allowance_keys: what a subscription-anchored window tiles from.
 -- One no read has dated anchors at its period's end, on its own cycle.
--- name: GetLimitSubscriptionAnchor :one
+-- name: GetAllowanceSubscriptionAnchor :one
 SELECT COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
-  AND p.entitlements && sqlc.arg(limit_keys)::text[]
+  AND p.entitlements && sqlc.arg(allowance_keys)::text[]
 ORDER BY anchor_at
 LIMIT 1;
 
--- name: ListLimitSubscriptionAnchors :many
--- GetLimitSubscriptionAnchor for many customers at once: each live
--- subscription of theirs to a product granting one of limit_keys, with what
+-- name: ListAllowanceSubscriptionAnchors :many
+-- GetAllowanceSubscriptionAnchor for many customers at once: each live
+-- subscription of theirs to a product granting one of allowance_keys, with what
 -- its product grants.
 SELECT s.customer_id, p.entitlements::text[] AS entitlements, COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
-  AND p.entitlements && sqlc.arg(limit_keys)::text[]
+  AND p.entitlements && sqlc.arg(allowance_keys)::text[]
   AND COALESCE(s.started_at, s.current_period_ends_at) IS NOT NULL
 ORDER BY s.customer_id, anchor_at;
 
--- The keys some trust tier's grant names: limits whose holders depend on
+-- The keys some trust tier's grant names: allowances whose holders depend on
 -- the customer's tier.
 -- name: ListTierGrantedKeys :many
 SELECT DISTINCT k.key::text AS entitlement

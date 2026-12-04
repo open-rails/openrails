@@ -157,7 +157,7 @@ CREATE TABLE billing.merchant_config_changes (
     occurred_at timestamptz NOT NULL DEFAULT now(),
     actor text NOT NULL CHECK (octet_length(actor) <= 4200 AND (actor ~ '^(staff|customer):.' OR actor IN ('system', 'file', 'vault'))),
     source text NOT NULL CHECK (source IN ('api', 'customer', 'console', 'catalog_apply', 'cli', 'reload', 'job', 'webhook', 'provider_read')),
-    object_type text NOT NULL CHECK (object_type IN ('product', 'price', 'meter', 'limit', 'grant', 'merchant', 'messages', 'psp', 'custodian', 'controls')),
+    object_type text NOT NULL CHECK (object_type IN ('product', 'price', 'meter', 'allowance', 'grant', 'merchant', 'messages', 'psp', 'custodian', 'controls')),
     object_id text NOT NULL CHECK (octet_length(object_id) BETWEEN 1 AND 512),
     action text NOT NULL CHECK (action IN ('create', 'update', 'archive', 'unarchive', 'delete', 'key_add', 'key_remove', 'key_rename', 'move')),
     changes jsonb NOT NULL CHECK (jsonb_typeof(changes) = 'object' AND jsonb_typeof(changes->'version') = 'number' AND octet_length(changes::text) <= 262144),
@@ -899,15 +899,15 @@ CREATE INDEX price_migrations_to_price_id_idx ON billing.price_migrations (merch
 CREATE INDEX price_migrations_live_idx ON billing.price_migrations (merchant_id, created_at, id)
     WHERE canceled_at IS NULL;
 
-CREATE TABLE billing.catalog_limits (
+CREATE TABLE billing.catalog_allowances (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_-]{0,63}$' AND key <> 'balance'),
     meter_key text CHECK (meter_key <> 'rated-spend'),
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
-    capacity bigint NOT NULL CHECK (capacity >= 0),
-    reset_kind text NOT NULL CHECK (reset_kind IN ('week', 'month', 'fixed', 'billing_period', 'session', 'rolling', 'rate', 'lifetime')),
-    window_seconds integer CHECK (window_seconds BETWEEN 1 AND 31622400),
-    reset_anchor text CHECK (reset_anchor IN ('subscription', 'first_use')),
+    issue_after_reset_amount bigint NOT NULL CHECK (issue_after_reset_amount >= 0),
+    usage_period_kind text NOT NULL CHECK (usage_period_kind IN ('week', 'month', 'fixed', 'billing_period', 'session', 'rolling', 'rate', 'lifetime')),
+    usage_period_window_seconds integer CHECK (usage_period_window_seconds BETWEEN 1 AND 31622400),
+    usage_period_anchor text CHECK (usage_period_anchor IN ('subscription', 'first_use')),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
     rollover boolean NOT NULL,
     max_balance bigint,
@@ -915,21 +915,21 @@ CREATE TABLE billing.catalog_limits (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, key),
-    CONSTRAINT catalog_limits_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
-    CONSTRAINT catalog_limits_window_check CHECK ((window_seconds IS NOT NULL) = (reset_kind IN ('fixed', 'session', 'rolling', 'rate'))),
-    CONSTRAINT catalog_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
-    CONSTRAINT catalog_limits_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]')),
-    CONSTRAINT catalog_limits_rated_spend_check CHECK (meter_key IS NOT NULL OR reset_kind <> 'session' AND reset_anchor IS DISTINCT FROM 'first_use'),
-    CONSTRAINT catalog_limits_rollover_check CHECK ((max_balance IS NOT NULL) = rollover
-        AND (NOT rollover OR meter_key IS NOT NULL AND reset_kind NOT IN ('rolling', 'rate') AND max_balance >= capacity))
+    CONSTRAINT catalog_allowances_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
+    CONSTRAINT catalog_allowances_window_check CHECK ((usage_period_window_seconds IS NOT NULL) = (usage_period_kind IN ('fixed', 'session', 'rolling', 'rate'))),
+    CONSTRAINT catalog_allowances_anchor_check CHECK ((usage_period_anchor IS NOT NULL) = (usage_period_kind = 'fixed')),
+    CONSTRAINT catalog_allowances_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]')),
+    CONSTRAINT catalog_allowances_rated_spend_check CHECK (meter_key IS NOT NULL OR usage_period_kind <> 'session' AND usage_period_anchor IS DISTINCT FROM 'first_use'),
+    CONSTRAINT catalog_allowances_rollover_check CHECK ((max_balance IS NOT NULL) = rollover
+        AND (NOT rollover OR meter_key IS NOT NULL AND usage_period_kind NOT IN ('rolling', 'rate') AND max_balance >= issue_after_reset_amount))
 );
-COMMENT ON TABLE billing.catalog_limits IS 'A metered limit: what it counts, its capacity and window. On a named meter it is a metered entitlement whose balance refills (allowance_balances), or a rate limit (rolling and rate resets) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product''s entitlements.';
+COMMENT ON TABLE billing.catalog_allowances IS 'An allowance, a metered entitlement: what it counts, the amount it issues each usage period, and the period. On a named meter it is a balance that refills (allowance_balances), or a rate allowance (rolling and rate periods) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product''s entitlements.';
 
-COMMENT ON COLUMN billing.catalog_limits.meter_key IS 'NULL represents the built-in rated-spend meter.';
-COMMENT ON COLUMN billing.catalog_limits.rollover IS 'A metered entitlement''s refill adds capacity to its balance up to max_balance; without, it resets the balance to capacity.';
-COMMENT ON COLUMN billing.catalog_limits.max_balance IS 'The most a rollover entitlement''s own balance refills to; NULL without rollover.';
+COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'NULL represents the built-in rated-spend meter.';
+COMMENT ON COLUMN billing.catalog_allowances.rollover IS 'A metered entitlement''s refill adds issue_after_reset_amount to its balance up to max_balance; without, it resets the balance to issue_after_reset_amount.';
+COMMENT ON COLUMN billing.catalog_allowances.max_balance IS 'The most a rollover entitlement''s own balance refills to; NULL without rollover.';
 
-CREATE INDEX catalog_limits_meter_key_idx ON billing.catalog_limits (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
+CREATE INDEX catalog_allowances_meter_key_idx ON billing.catalog_allowances (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
 
 CREATE TABLE billing.catalog_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2933,9 +2933,9 @@ CREATE TABLE billing.allowance_balances (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
     meter_key text NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
+    allowance_key text NOT NULL CHECK (allowance_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
     balance bigint NOT NULL,
-    capacity bigint NOT NULL CHECK (capacity >= 0),
+    issue_after_reset_amount bigint NOT NULL CHECK (issue_after_reset_amount >= 0),
     refilled_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -2944,13 +2944,13 @@ CREATE TABLE billing.allowance_balances (
     CONSTRAINT allowance_balances_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT
 );
 COMMENT ON TABLE billing.allowance_balances IS 'A customer''s balance of the metered entitlement that applies to it on one meter, as of refilled_at: refills since are computed when it is read or spent, so a customer who never spends one has no row. Exact consumptions and synced usage take from it under the customer lock.';
-COMMENT ON COLUMN billing.allowance_balances.limit_key IS 'The catalog limit that last refilled it; when another applies, the balance settles under this one first.';
+COMMENT ON COLUMN billing.allowance_balances.allowance_key IS 'The catalog allowance that last refilled it; when another applies, the balance settles under this one first.';
 COMMENT ON COLUMN billing.allowance_balances.balance IS 'Units held at refilled_at less what was taken since; below zero when synced usage overran it.';
-COMMENT ON COLUMN billing.allowance_balances.capacity IS 'The capacity balance was counted against: a changed capacity moves an unrefilled balance by the difference.';
+COMMENT ON COLUMN billing.allowance_balances.issue_after_reset_amount IS 'The issue_after_reset amount balance was counted against: a changed amount moves an unrefilled balance by the difference.';
 COMMENT ON COLUMN billing.allowance_balances.refilled_at IS 'The start of the window it was last refilled for: a calendar or billing period''s start, a first-use tile''s or a session''s first use.';
 
-CREATE INDEX allowance_balances_limit_key_idx ON billing.allowance_balances (merchant_id, limit_key);
-COMMENT ON INDEX billing.allowance_balances_limit_key_idx IS 'Whether a limit has balances, before its meter or reset may change.';
+CREATE INDEX allowance_balances_allowance_key_idx ON billing.allowance_balances (merchant_id, allowance_key);
+COMMENT ON INDEX billing.allowance_balances_allowance_key_idx IS 'Whether an allowance has balances, before its meter or usage period may change.';
 
 CREATE TABLE billing.allowance_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2958,7 +2958,7 @@ CREATE TABLE billing.allowance_log (
     customer_id uuid NOT NULL,
     meter_key text NOT NULL,
     type text NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
+    allowance_key text NOT NULL CHECK (allowance_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
     units bigint NOT NULL CHECK (units BETWEEN -9007199254740992 AND 9007199254740992),
     idempotency_key text CHECK (octet_length(idempotency_key) BETWEEN 1 AND 255),
     source_id text CHECK (octet_length(source_id) BETWEEN 1 AND 255),
@@ -2974,7 +2974,7 @@ CREATE TABLE billing.allowance_log (
 COMMENT ON TABLE billing.allowance_log IS 'Exact changes to allowance balances, append-only: a Consume''s take of each meter (one row per meter, sharing the consumption''s id), its reversal (the same id), and a staff refill. Synced usage is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.';
 COMMENT ON COLUMN billing.allowance_log.id IS 'The consumption (csm_ on the wire), shared by its rows and their reversal; a refill''s own id.';
 COMMENT ON COLUMN billing.allowance_log.units IS 'The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.';
-COMMENT ON COLUMN billing.allowance_log.limit_key IS 'The catalog limit that applied when it was written.';
+COMMENT ON COLUMN billing.allowance_log.allowance_key IS 'The catalog allowance that applied when it was written.';
 COMMENT ON COLUMN billing.allowance_log.idempotency_key IS 'The Idempotency-Key that took a consume: a retry with it for the customer replays it.';
 COMMENT ON COLUMN billing.allowance_log.source_id IS 'A staff refill''s source_id: a retry with it replays the refill.';
 COMMENT ON COLUMN billing.allowance_log.created_at IS 'When it happened, on the engine clock: a consume''s consumed_at, a reversal''s reversed_at.';
@@ -2985,7 +2985,7 @@ CREATE UNIQUE INDEX allowance_log_source_id_key ON billing.allowance_log (mercha
     WHERE type = 'refill';
 CREATE INDEX allowance_log_created_at_idx ON billing.allowance_log (merchant_id, created_at);
 CREATE INDEX allowance_log_meter_key_idx ON billing.allowance_log (merchant_id, meter_key);
-CREATE INDEX allowance_log_limit_key_idx ON billing.allowance_log (merchant_id, limit_key);
+CREATE INDEX allowance_log_allowance_key_idx ON billing.allowance_log (merchant_id, allowance_key);
 
 CREATE TABLE billing.usage_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

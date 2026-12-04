@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -113,7 +113,7 @@ func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.T
 		}
 	}
 	// A live usage stream's holds claim capacity the archive would drop.
-	if err := refuseRows(ctx, tx, id, "usage_streams", "closed_at IS NULL AND last_sync_at > $2::timestamptz", now.Add(-limits.StreamLifetime)); err != nil {
+	if err := refuseRows(ctx, tx, id, "usage_streams", "closed_at IS NULL AND last_sync_at > $2::timestamptz", now.Add(-allowances.StreamLifetime)); err != nil {
 		return err
 	}
 	if err := validateRetainedOperations(ctx, tx, id, "unsupported_state"); err != nil {

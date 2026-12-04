@@ -19,7 +19,7 @@ const (
 
 // AdmitParams is one request a Gate decides against a customer's money
 // (customer capacity, spend windows and failed-usage cutoffs) and the usage
-// limits its usage counts toward, on the gate's view: nothing is held on
+// allowances its usage counts toward, on the gate's view: nothing is held on
 // the server.
 type AdmitParams struct {
 	// RequestID names the request: its capture's SourceID by default.

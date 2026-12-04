@@ -19,14 +19,14 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A catalog object is what a document declares and an edit changes: a
 // product, one of its price keys (every version, ours or a provider's), a
-// meter or a limit. Each carries a revision; a document applies an object
+// meter or an allowance. Each carries a revision; a document applies an object
 // whole or fails it.
 type catalogObject struct {
 	kind     billing.CatalogObjectKind
@@ -43,8 +43,8 @@ func priceObject(product, key string) catalogObject {
 func meterObject(key string) catalogObject {
 	return catalogObject{kind: billing.CatalogObjectMeter, key: key}
 }
-func limitObject(key string) catalogObject {
-	return catalogObject{kind: billing.CatalogObjectLimit, key: key}
+func allowanceObject(key string) catalogObject {
+	return catalogObject{kind: billing.CatalogObjectAllowance, key: key}
 }
 
 // grantObject is the keys catalog_grants give a tier's customers, or every
@@ -87,11 +87,11 @@ func compareCatalogObjects(a, b catalogObject) int {
 
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
-	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
-	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
-	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "dimensions"},
-	billing.CatalogObjectLimit:   {"meter", "capacity", "unit", "reset", "overrun", "rollover", "max_balance"},
-	billing.CatalogObjectGrant:   {"entitlements"},
+	billing.CatalogObjectProduct:   {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
+	billing.CatalogObjectPrice:     {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
+	billing.CatalogObjectMeter:     {"event_type", "value_property", "aggregation", "unit", "dimensions"},
+	billing.CatalogObjectAllowance: {"meter", "issue_after_reset", "unit", "usage_period", "overrun", "rollover", "max_balance"},
+	billing.CatalogObjectGrant:     {"entitlements"},
 }
 
 // catalogObjectState is one object as stored: each field as the document
@@ -267,12 +267,12 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		record := meterRevisions[m.Key]
 		state[meterObject(m.Key)] = &catalogObjectState{revision: record.Revision, fields: catalogMeterValues(m)}
 	}
-	definitions, err := limits.Definitions(ctx, q, merchantID)
+	definitions, err := allowances.Definitions(ctx, q, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	for _, d := range definitions {
-		state[limitObject(d.Key)] = &catalogObjectState{revision: d.Revision, fields: catalogLimitValues(d)}
+		state[allowanceObject(d.Key)] = &catalogObjectState{revision: d.Revision, fields: catalogAllowanceValues(d)}
 	}
 	grants, err := q.ListCatalogGrants(ctx, merchantID)
 	if err != nil {
@@ -286,15 +286,15 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	return state, nil
 }
 
-// catalogLimitValues are a limit's fields as the document writes them.
-func catalogLimitValues(d limits.Definition) map[string]json.RawMessage {
+// catalogAllowanceValues are an allowance's fields as the document writes them.
+func catalogAllowanceValues(d allowances.Definition) map[string]json.RawMessage {
 	var maxBalance *int64
 	if d.Rollover {
 		maxBalance = &d.MaxBalance
 	}
 	return map[string]json.RawMessage{
-		"meter": catalogJSON(d.Meter), "capacity": catalogMoney(d.Capacity),
-		"unit": catalogJSON(d.Unit), "reset": catalogJSON(d.Reset), "overrun": catalogJSON(string(d.Overrun)),
+		"meter": catalogJSON(d.Meter), "issue_after_reset": catalogJSON(catalogwire.IssueAfterReset{Amount: catalogwire.AllowanceAmount(d.Amount)}),
+		"unit": catalogJSON(d.Unit), "usage_period": catalogJSON(d.UsagePeriod), "overrun": catalogJSON(string(d.Overrun)),
 		"rollover": catalogJSON(d.Rollover), "max_balance": catalogOptionalMoney(maxBalance),
 	}
 }
@@ -417,14 +417,14 @@ func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.R
 	return catalogMeterValues(spec)
 }
 
-// documentLimitFields are a limit declaration's fields, whole, with the
+// documentAllowanceFields are an allowance declaration's fields, whole, with the
 // defaults the apply gives them.
-func documentLimitFields(key string, d catalogwire.ApplyLimit) (map[string]json.RawMessage, error) {
-	def, err := declaredLimit(key, d)
+func documentAllowanceFields(key string, d catalogwire.ApplyAllowance) (map[string]json.RawMessage, error) {
+	def, err := declaredAllowance(key, d)
 	if err != nil {
 		return nil, err
 	}
-	return catalogLimitValues(def), nil
+	return catalogAllowanceValues(def), nil
 }
 
 // emptyCatalogValue is a field at its default: a document leaves it out.

@@ -122,7 +122,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
         <p className="text-xs text-muted-foreground">
           <AdminMessage
             id={
-              "The credit limit is how much unpaid usage the customer may run up. Products and trust tiers grant metered limits."
+              "The credit limit is how much unpaid usage the customer may run up. Products and trust tiers grant metered allowances."
             }
           />
         </p>

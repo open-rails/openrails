@@ -99,8 +99,8 @@ const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
 // current revision; metadata.revision is the current one.
 const CodeRevisionMismatch ErrorCode = "revision_mismatch"
 
-// CodeLimitNotFound: the catalog declares no limit under the key.
-const CodeLimitNotFound ErrorCode = "limit_not_found"
+// CodeAllowanceNotFound: the catalog declares no allowance under the key.
+const CodeAllowanceNotFound ErrorCode = "allowance_not_found"
 
 // Consumption codes.
 const (
@@ -110,11 +110,11 @@ const (
 	// CodeConsumptionNotFound: no consumption of the merchant has the id.
 	CodeConsumptionNotFound ErrorCode = "consumption_not_found"
 	// CodeAllowanceNotGranted: the customer holds no metered entitlement on
-	// the limit's meter.
+	// the allowance's meter.
 	CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
-	// CodeAllowanceResetMismatch: metered entitlements on one meter must
-	// share a reset, so the largest held is comparable.
-	CodeAllowanceResetMismatch ErrorCode = "allowance_reset_mismatch"
+	// CodeAllowanceUsagePeriodMismatch: metered entitlements on one meter must
+	// share a usage period, so the largest held is comparable.
+	CodeAllowanceUsagePeriodMismatch ErrorCode = "allowance_usage_period_mismatch"
 )
 
 // CodeTrustTierPending: the customer's first trust tier waits for a replica
@@ -510,11 +510,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
 	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
 	{CodeMeteredPriceOverlap, 409, invalid, "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it."},
-	{CodeLimitNotFound, 404, invalid, "The catalog declares no limit under this key."},
+	{CodeAllowanceNotFound, 404, invalid, "The catalog declares no allowance under this key."},
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
 	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},
-	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the limit's meter."},
-	{CodeAllowanceResetMismatch, 409, invalid, "Metered entitlements on one meter must share a reset: declare them alike, or on separate meters."},
+	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
+	{CodeAllowanceUsagePeriodMismatch, 409, invalid, "Metered entitlements on one meter must share a usage period: declare them alike, or on separate meters."},
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},

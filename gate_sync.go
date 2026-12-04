@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
 // maxColdRounds bounds the syncs one request waits through for its view.
@@ -29,7 +29,7 @@ type gateState struct {
 	// vmu guards views, sets and prices. Lock order: mu, vmu, a customer.
 	vmu    sync.RWMutex
 	views  map[billing.CustomerID]*customerViews
-	sets   map[string]*billing.LimitSet
+	sets   map[string]*billing.AllowanceSet
 	prices map[priceKey]*pricing
 
 	mu sync.Mutex
@@ -92,7 +92,7 @@ type viewWait struct {
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	return &gateState{c: c, outbox: outbox, stream: newStreamID(),
-		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.LimitSet{}, prices: map[priceKey]*pricing{},
+		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.AllowanceSet{}, prices: map[priceKey]*pricing{},
 		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
 		queues: map[billing.UsageStreamID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -126,14 +126,14 @@ func (g *gateState) offline() outage {
 	return outage{since: g.downSince, gates: g.gates}
 }
 
-// lookup is the limit set, view and pricing of a request's attributes.
-func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*billing.LimitSet, *custView, *pricing) {
+// lookup is the allowance set, view and pricing of a request's attributes.
+func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*billing.AllowanceSet, *custView, *pricing) {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
 	return g.lookupLocked(attrs, p)
 }
 
-func (g *gateState) lookupLocked(attrs string, p billing.AdmitParams) (*billing.LimitSet, *custView, *pricing) {
+func (g *gateState) lookupLocked(attrs string, p billing.AdmitParams) (*billing.AllowanceSet, *custView, *pricing) {
 	set := g.sets[attrs]
 	if set == nil {
 		return nil, nil, nil
@@ -153,11 +153,11 @@ type priceKey struct {
 }
 
 // lines are a view's lines a set claims, nil when one is missing.
-func (v *custView) claimed(set *billing.LimitSet) []*lineState {
+func (v *custView) claimed(set *billing.AllowanceSet) []*lineState {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	out := make([]*lineState, len(set.Limits))
-	for i, key := range set.Limits {
+	out := make([]*lineState, len(set.Allowances))
+	for i, key := range set.Allowances {
 		if out[i] = v.lines[key]; out[i] == nil {
 			return nil
 		}
@@ -196,7 +196,7 @@ func (g *gateState) waitLocked(attrs string) *viewWait {
 
 // tryAdmit looks up and decides an admission while holding g.vmu.RLock so
 // evict cannot drop the view before v.decide records its open hold.
-func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (*billing.LimitSet, *custView, decision, error) {
+func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (*billing.AllowanceSet, *custView, decision, error) {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
 	set, v, pr := g.lookupLocked(attrs, p)
@@ -274,7 +274,7 @@ func (g *gateState) open(gate *Gate, p billing.AdmitParams, v *custView, takes [
 func (g *gateState) recentFailure(now time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.failure != nil && g.unreachable && now.Sub(g.failedAt) < limits.SyncInterval {
+	if g.failure != nil && g.unreachable && now.Sub(g.failedAt) < allowances.SyncInterval {
 		return g.failure
 	}
 	return nil
@@ -592,7 +592,7 @@ func (g *gateState) failWrites(err error) {
 
 func (g *gateState) run() {
 	defer close(g.done)
-	ticker := time.NewTicker(limits.SyncInterval)
+	ticker := time.NewTicker(allowances.SyncInterval)
 	defer ticker.Stop()
 	kicked := true
 	for {
@@ -701,16 +701,16 @@ func itemSize(item billing.UsageItem) int {
 
 // holdsLocked is the gate's usage holds: the takes of tickets open since
 // before the previous sync (number prev) was built, and the costs of usage
-// captured before it that no sync has settled, by customer and limit, the
+// captured before it that no sync has settled, by customer and allowance, the
 // balance (in its currency) included. Other gates' views count them, so a
-// long job's estimate is off their balance and limits while it runs.
+// long job's estimate is off their balance and allowances while it runs.
 // carried is this sync's usage: an item it carries is never also held, first
 // send or resend, so no view counts it twice. What the server had no time to
 // settle is carried again by the next sync, at once.
 func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.UsageHold {
 	type key struct {
-		customer    billing.CustomerID
-		limit, unit string
+		customer        billing.CustomerID
+		allowance, unit string
 	}
 	sum := map[key]int64{}
 	var order []key
@@ -719,7 +719,7 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 			return
 		}
 		for _, t := range takes {
-			k := key{v.key.customer, t.limit, t.unit}
+			k := key{v.key.customer, t.allowance, t.unit}
 			if _, ok := sum[k]; !ok {
 				order = append(order, k)
 			}
@@ -739,7 +739,7 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 	out := make([]billing.UsageHold, 0, len(order))
 	for _, k := range order {
 		if sum[k] > 0 && len(out) < billing.MaxSyncHolds {
-			out = append(out, billing.UsageHold{CustomerID: k.customer, Limit: k.limit, Unit: k.unit, Amount: sum[k]})
+			out = append(out, billing.UsageHold{CustomerID: k.customer, Allowance: k.allowance, Unit: k.unit, Amount: sum[k]})
 		}
 	}
 	return out
@@ -828,7 +828,7 @@ func (g *gateState) syncOnce() {
 }
 
 // coldLocked reports a request waiting for a view, or asking for one the
-// gate has no limit set for, which it is about to wait for.
+// gate has no allowance set for, which it is about to wait for.
 func (g *gateState) coldLocked() bool {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
@@ -850,8 +850,8 @@ func partial(usage []billing.UsageItem, res *billing.SyncUsageResult, err error)
 // usage leaves the views it was counted in at the moment the same views are
 // replaced, and the requests waiting for a view are answered.
 func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) []billing.UsageItemRef {
-	if err == nil && len(res.LimitSets) != len(params.Views) {
-		err = fmt.Errorf("%w: a sync answered %d limit sets for %d views", billing.ErrUnreachable, len(res.LimitSets), len(params.Views))
+	if err == nil && len(res.AllowanceSets) != len(params.Views) {
+		err = fmt.Errorf("%w: a sync answered %d allowance sets for %d views", billing.ErrUnreachable, len(res.AllowanceSets), len(params.Views))
 	}
 	g.mu.Lock()
 	if err != nil {
@@ -942,12 +942,12 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 		refused[keys[f.Index]] = cause
 		delete(g.sets, keys[f.Index])
 	}
-	for i, ls := range res.LimitSets {
+	for i, ls := range res.AllowanceSets {
 		if ls == nil {
 			continue
 		}
 		if len(g.sets) >= maxGateSets {
-			g.sets = map[string]*billing.LimitSet{}
+			g.sets = map[string]*billing.AllowanceSet{}
 		}
 		g.sets[keys[i]] = ls
 	}
@@ -956,7 +956,7 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 
 	g.mu.Lock()
 	var setKeys, deferred []string
-	for i, ls := range res.LimitSets {
+	for i, ls := range res.AllowanceSets {
 		switch k := keys[i]; {
 		case ls != nil:
 			setKeys = append(setKeys, k)
@@ -1278,7 +1278,7 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 		if attempted && failure != nil && (!closing || !down) {
 			return failure
 		}
-		if time.Since(kicked) >= limits.SyncInterval {
+		if time.Since(kicked) >= allowances.SyncInterval {
 			g.poke()
 			kicked = time.Now()
 		}
@@ -1366,7 +1366,7 @@ func (g *gateState) closeStream(ctx context.Context) error {
 		case tried && failure != nil && !down:
 			return failure
 		}
-		if wait := limits.SyncInterval - time.Since(kicked); wait > 0 {
+		if wait := allowances.SyncInterval - time.Since(kicked); wait > 0 {
 			select {
 			case <-ctx.Done():
 				return waitErr(ctx)
@@ -1383,9 +1383,9 @@ func (g *gateState) closeStream(ctx context.Context) error {
 	}
 }
 
-// limits is the customer's lines from the gate's views, or a read when it
+// allowances is the customer's lines from the gate's views, or a read when it
 // has none.
-func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
+func (g *gateState) allowances(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerAllowance, error) {
 	g.vmu.RLock()
 	var views []*custView
 	if c := g.views[customer]; c != nil {
@@ -1395,7 +1395,7 @@ func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]
 	}
 	g.vmu.RUnlock()
 	if len(views) == 0 {
-		page, err := g.c.customerLimits(ctx, customer)
+		page, err := g.c.customerAllowances(ctx, customer)
 		if errors.Is(err, billing.ErrUnreachable) {
 			return nil, unavailable(err)
 		}
@@ -1404,20 +1404,20 @@ func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]
 		}
 		return page.Items, nil
 	}
-	var out []billing.CustomerLimit
+	var out []billing.CustomerAllowance
 	seen := map[[2]string]bool{}
 	for _, v := range views {
 		for _, line := range v.display() {
-			key := [2]string{line.Limit, line.Unit}
+			key := [2]string{line.Allowance, line.Unit}
 			if !seen[key] {
 				seen[key] = true
 				out = append(out, line)
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b billing.CustomerLimit) int {
-		if a.Limit != b.Limit {
-			if a.Limit < b.Limit {
+	slices.SortFunc(out, func(a, b billing.CustomerAllowance) int {
+		if a.Allowance != b.Allowance {
+			if a.Allowance < b.Allowance {
 				return -1
 			}
 			return 1

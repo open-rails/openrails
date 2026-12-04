@@ -1,11 +1,11 @@
 // Package admissionstate keeps what every replica's views count beyond
 // PostgreSQL and the event store: the usage holds syncs report, and rate
-// limits' counters. In Redis when one is configured, otherwise in this
+// allowances' counters. In Redis when one is configured, otherwise in this
 // process's memory, which serves one node. Never PostgreSQL.
 //
 // Only the server writes it: a sync replaces its stream's holds once it
-// commits, and intake counts rate limits (rolling and rate resets on a named
-// meter) once its sync commits. Every instant is the server's clock, passed
+// commits, and intake counts rate allowances (rolling and rate usage periods on a
+// named meter) once its sync commits. Every instant is the server's clock, passed
 // in, as stream liveness is.
 package admissionstate
 
@@ -43,8 +43,8 @@ func New(rdb redis.UniversalClient) *Store {
 	return &Store{rdb: rdb}
 }
 
-// Throttle is a rate limit's counter: the limits of one named meter with
-// one reset count alike.
+// Throttle is a rate allowance's counter: the allowances of one named
+// meter with one usage period count alike.
 type Throttle struct {
 	Meter string
 	// Rate refills continuously over the window; otherwise the window rolls
@@ -57,8 +57,8 @@ type Throttle struct {
 // second.
 func (t Throttle) BucketSeconds() int64 { return int64(max(t.WindowSeconds/60, 1)) }
 
-// Count is units counted in a throttle at an instant: a rolling limit's in
-// the bucket At falls in, a rate limit's level from At, draining at
+// Count is units counted in a throttle at an instant: a rolling allowance's in
+// the bucket At falls in, a rate allowance's level from At, draining at
 // Capacity per window.
 type Count struct {
 	Throttle
@@ -67,8 +67,8 @@ type Count struct {
 	Units    int64
 }
 
-// AddCount adds n to counts, once per throttle: the limits of one meter and
-// reset (a group) count a use once, at the largest of their capacities.
+// AddCount adds n to counts, once per throttle: the allowances of one meter and
+// usage period (a group) count a use once, at the largest of their capacities.
 func AddCount(counts []Count, n Count) []Count {
 	for i, c := range counts {
 		if c.Throttle == n.Throttle {
@@ -81,14 +81,14 @@ func AddCount(counts []Count, n Count) []Count {
 
 // Hold is a usage hold a sync reports.
 type Hold struct {
-	Customer    uuid.UUID
-	Limit, Unit string
-	Amount      int64
+	Customer        uuid.UUID
+	Allowance, Unit string
+	Amount          int64
 }
 
-// HoldKey names what a hold claims: a limit (the balance) in a unit (its
-// currency).
-type HoldKey struct{ Limit, Unit string }
+// HoldKey names what a hold claims: an allowance (the balance) in a unit
+// (its currency).
+type HoldKey struct{ Allowance, Unit string }
 
 // ReadRequest asks where one customer stands: the holds of every live
 // stream but Except, and the level of each throttle at its capacity.
@@ -99,7 +99,7 @@ type ReadRequest struct {
 	Capacities         []int64
 }
 
-// Level is a throttle's level; Oldest is a rolling limit's oldest bucket
+// Level is a throttle's level; Oldest is a rolling allowance's oldest bucket
 // with usage, nil when none has.
 type Level struct {
 	Used   int64
@@ -112,11 +112,11 @@ type Read struct {
 	Levels []Level
 }
 
-// HeldOf is what the holds claim of a limit, in any unit.
-func (r Read) HeldOf(limit string) int64 {
+// HeldOf is what the holds claim of an allowance, in any unit.
+func (r Read) HeldOf(allowance string) int64 {
 	var out int64
 	for k, v := range r.Held {
-		if k.Limit == limit {
+		if k.Allowance == allowance {
 			out = addSat(out, v)
 		}
 	}
@@ -157,12 +157,12 @@ func (s *Store) Read(ctx context.Context, now time.Time, reqs []ReadRequest) ([]
 	return s.redisRead(ctx, now, reqs)
 }
 
-// merged sums the holds of one customer, limit and unit, and drops empty
+// merged sums the holds of one customer, allowance and unit, and drops empty
 // ones.
 func merged(holds []Hold) []Hold {
 	type key struct {
-		customer    uuid.UUID
-		limit, unit string
+		customer        uuid.UUID
+		allowance, unit string
 	}
 	at := map[key]int{}
 	var out []Hold
@@ -170,7 +170,7 @@ func merged(holds []Hold) []Hold {
 		if h.Amount <= 0 {
 			continue
 		}
-		k := key{h.Customer, h.Limit, h.Unit}
+		k := key{h.Customer, h.Allowance, h.Unit}
 		if i, ok := at[k]; ok {
 			out[i].Amount = addSat(out[i].Amount, h.Amount)
 			continue

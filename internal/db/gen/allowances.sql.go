@@ -13,7 +13,7 @@ import (
 )
 
 const getAllowanceRefill = `-- name: GetAllowanceRefill :one
-SELECT meter_key, limit_key
+SELECT meter_key, allowance_key
 FROM billing.allowance_log
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND source_id = $3::text AND type = 'refill'
@@ -26,14 +26,14 @@ type GetAllowanceRefillParams struct {
 }
 
 type GetAllowanceRefillRow struct {
-	MeterKey string
-	LimitKey string
+	MeterKey     string
+	AllowanceKey string
 }
 
 func (q *Queries) GetAllowanceRefill(ctx context.Context, arg GetAllowanceRefillParams) (GetAllowanceRefillRow, error) {
 	row := q.db.QueryRow(ctx, getAllowanceRefill, arg.MerchantID, arg.CustomerID, arg.SourceID)
 	var i GetAllowanceRefillRow
-	err := row.Scan(&i.MeterKey, &i.LimitKey)
+	err := row.Scan(&i.MeterKey, &i.AllowanceKey)
 	return i, err
 }
 
@@ -85,10 +85,10 @@ func (q *Queries) GetConsumption(ctx context.Context, arg GetConsumptionParams) 
 }
 
 const insertAllowanceLog = `-- name: InsertAllowanceLog :exec
-INSERT INTO billing.allowance_log (merchant_id, id, customer_id, meter_key, type, limit_key, units, idempotency_key, source_id, created_at)
-SELECT $1::uuid, $2::uuid, $3::uuid, x.meter_key, $4::text, x.limit_key, x.units,
+INSERT INTO billing.allowance_log (merchant_id, id, customer_id, meter_key, type, allowance_key, units, idempotency_key, source_id, created_at)
+SELECT $1::uuid, $2::uuid, $3::uuid, x.meter_key, $4::text, x.allowance_key, x.units,
     $5::text, $6::text, $7::timestamptz
-FROM unnest($8::text[], $9::text[], $10::bigint[]) AS x(meter_key, limit_key, units)
+FROM unnest($8::text[], $9::text[], $10::bigint[]) AS x(meter_key, allowance_key, units)
 `
 
 type InsertAllowanceLogParams struct {
@@ -100,7 +100,7 @@ type InsertAllowanceLogParams struct {
 	SourceID       *string
 	CreatedAt      time.Time
 	MeterKeys      []string
-	LimitKeys      []string
+	AllowanceKeys  []string
 	Units          []int64
 }
 
@@ -114,7 +114,7 @@ func (q *Queries) InsertAllowanceLog(ctx context.Context, arg InsertAllowanceLog
 		arg.SourceID,
 		arg.CreatedAt,
 		arg.MeterKeys,
-		arg.LimitKeys,
+		arg.AllowanceKeys,
 		arg.Units,
 	)
 	return err
@@ -122,7 +122,7 @@ func (q *Queries) InsertAllowanceLog(ctx context.Context, arg InsertAllowanceLog
 
 const listAllowanceBalances = `-- name: ListAllowanceBalances :many
 
-SELECT customer_id, meter_key, limit_key, balance, capacity, refilled_at
+SELECT customer_id, meter_key, allowance_key, balance, issue_after_reset_amount, refilled_at
 FROM billing.allowance_balances
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, meter_key
@@ -134,12 +134,12 @@ type ListAllowanceBalancesParams struct {
 }
 
 type ListAllowanceBalancesRow struct {
-	CustomerID uuid.UUID
-	MeterKey   string
-	LimitKey   string
-	Balance    int64
-	Capacity   int64
-	RefilledAt time.Time
+	CustomerID            uuid.UUID
+	MeterKey              string
+	AllowanceKey          string
+	Balance               int64
+	IssueAfterResetAmount int64
+	RefilledAt            time.Time
 }
 
 // Allowance balances: one row per customer and meter, written only under the
@@ -156,9 +156,9 @@ func (q *Queries) ListAllowanceBalances(ctx context.Context, arg ListAllowanceBa
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.MeterKey,
-			&i.LimitKey,
+			&i.AllowanceKey,
 			&i.Balance,
-			&i.Capacity,
+			&i.IssueAfterResetAmount,
 			&i.RefilledAt,
 		); err != nil {
 			return nil, err
@@ -219,22 +219,22 @@ func (q *Queries) ListConsumedByKey(ctx context.Context, arg ListConsumedByKeyPa
 }
 
 const saveAllowanceBalances = `-- name: SaveAllowanceBalances :exec
-INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, limit_key, balance, capacity, refilled_at)
-SELECT $1::uuid, x.customer_id, x.meter_key, x.limit_key, x.balance, x.capacity, x.refilled_at
+INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, balance, issue_after_reset_amount, refilled_at)
+SELECT $1::uuid, x.customer_id, x.meter_key, x.allowance_key, x.balance, x.issue_after_reset_amount, x.refilled_at
 FROM unnest($2::uuid[], $3::text[], $4::text[],
-    $5::bigint[], $6::bigint[], $7::timestamptz[]) AS x(customer_id, meter_key, limit_key, balance, capacity, refilled_at)
+    $5::bigint[], $6::bigint[], $7::timestamptz[]) AS x(customer_id, meter_key, allowance_key, balance, issue_after_reset_amount, refilled_at)
 ON CONFLICT (merchant_id, customer_id, meter_key) DO UPDATE SET
-    limit_key = EXCLUDED.limit_key, balance = EXCLUDED.balance, capacity = EXCLUDED.capacity, refilled_at = EXCLUDED.refilled_at, updated_at = now()
+    allowance_key = EXCLUDED.allowance_key, balance = EXCLUDED.balance, issue_after_reset_amount = EXCLUDED.issue_after_reset_amount, refilled_at = EXCLUDED.refilled_at, updated_at = now()
 `
 
 type SaveAllowanceBalancesParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-	MeterKeys   []string
-	LimitKeys   []string
-	Balances    []int64
-	Capacities  []int64
-	RefilledAts []time.Time
+	MerchantID             uuid.UUID
+	CustomerIds            []uuid.UUID
+	MeterKeys              []string
+	AllowanceKeys          []string
+	Balances               []int64
+	IssueAfterResetAmounts []int64
+	RefilledAts            []time.Time
 }
 
 func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBalancesParams) error {
@@ -242,9 +242,9 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 		arg.MerchantID,
 		arg.CustomerIds,
 		arg.MeterKeys,
-		arg.LimitKeys,
+		arg.AllowanceKeys,
 		arg.Balances,
-		arg.Capacities,
+		arg.IssueAfterResetAmounts,
 		arg.RefilledAts,
 	)
 	return err

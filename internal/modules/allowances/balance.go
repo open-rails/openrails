@@ -1,4 +1,4 @@
-package limits
+package allowances
 
 import (
 	"time"
@@ -7,30 +7,30 @@ import (
 )
 
 // A metered entitlement (an allowance) refills a customer's balance on its
-// meter: Capacity each window of its reset, reset to Capacity, or with
+// meter: Amount each window of its usage period, reset to Amount, or with
 // Rollover added to the balance up to MaxBalance. The balance is stored only
 // once spent, as of the window it was last refilled for; every refill since
 // is computed when it is read or spent, so a customer who never spends
 // writes nothing.
 
-// Allowance reports a metered entitlement: a limit on a named meter that
+// Balanced reports an allowance kept as a balance: on a named meter, it
 // refills, neither a throttle nor rated spend.
-func (d Definition) Allowance() bool { return !d.Restriction() && !IsThrottle(d.Reset) }
+func (d Definition) Balanced() bool { return !d.Restriction() && !IsThrottle(d.UsagePeriod) }
 
 // Most is the most a refill leaves the allowance holding.
 func (d Definition) Most() int64 {
 	if d.Rollover {
 		return d.MaxBalance
 	}
-	return d.Capacity
+	return d.Amount
 }
 
 // larger reports whether allowance d applies over o on one meter: the
-// larger capacity, then the larger most, then the lower key.
+// larger amount, then the larger most, then the lower key.
 func (d Definition) larger(o Definition) bool {
 	switch {
-	case d.Capacity != o.Capacity:
-		return d.Capacity > o.Capacity
+	case d.Amount != o.Amount:
+		return d.Amount > o.Amount
 	case d.Most() != o.Most():
 		return d.Most() > o.Most()
 	}
@@ -43,19 +43,19 @@ func (d Definition) refilled(balance, n int64) int64 {
 	case n <= 0:
 		return balance
 	case !d.Rollover:
-		return d.Capacity
+		return d.Amount
 	case balance >= d.MaxBalance:
 		return balance
 	}
-	return min(addSat(balance, mulSat(n, d.Capacity)), d.MaxBalance)
+	return min(addSat(balance, mulSat(n, d.Amount)), d.MaxBalance)
 }
 
 // Stored is an allowance balance as stored: Balance as of RefilledAt, the
-// start of the window Key last refilled it for, counted against Capacity.
+// start of the window Key last refilled it for, counted against Amount.
 type Stored struct {
 	Key        string
 	Balance    int64
-	Capacity   int64
+	Amount     int64
 	RefilledAt time.Time
 }
 
@@ -79,7 +79,7 @@ type Settled struct {
 // never moves it back.
 func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now time.Time, from *time.Time) (Settled, error) {
 	now = now.UTC()
-	out := Settled{Key: d.Key, Balance: d.Capacity}
+	out := Settled{Key: d.Key, Balance: d.Amount}
 	if prior == nil {
 		w, err := clockWindow(d, anchors, now)
 		if err != nil || w == nil {
@@ -93,7 +93,7 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 		if err != nil {
 			return out, err
 		}
-		s, _, err := advance(d, d.Capacity, first.StartsAt, anchors, now)
+		s, _, err := advance(d, d.Amount, first.StartsAt, anchors, now)
 		s.Key = d.Key
 		return s, err
 	}
@@ -106,17 +106,17 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 		if err != nil {
 			return out, err
 		}
-		if !d.Rollover && n == 0 && prior.Capacity != d.Capacity {
-			s.Balance = addSat(s.Balance, subSat(d.Capacity, prior.Capacity))
+		if !d.Rollover && n == 0 && prior.Amount != d.Amount {
+			s.Balance = addSat(s.Balance, subSat(d.Amount, prior.Amount))
 		}
 		s.Key = d.Key
 		return s, nil
 	}
 	// Another allowance applies since change: settle under the old one until
-	// then (one no longer declared: d's reset at its stored capacity).
+	// then (one no longer declared: d's usage period at its stored amount).
 	old := d
-	old.Key, old.Capacity, old.Rollover, old.MaxBalance = prior.Key, prior.Capacity, false, 0
-	if was != nil && was.Allowance() {
+	old.Key, old.Amount, old.Rollover, old.MaxBalance = prior.Key, prior.Amount, false, 0
+	if was != nil && was.Balanced() {
 		old = *was
 	}
 	change := at
@@ -130,12 +130,12 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 	if err != nil {
 		return out, err
 	}
-	balance, base := s.Balance, prior.Capacity
+	balance, base := s.Balance, prior.Amount
 	if n > 0 {
-		base = old.Capacity
+		base = old.Amount
 	}
 	if !d.Rollover {
-		balance = min(addSat(balance, subSat(d.Capacity, base)), d.Capacity)
+		balance = min(addSat(balance, subSat(d.Amount, base)), d.Amount)
 	}
 	start := change.Truncate(time.Second)
 	if w, err := clockWindow(d, anchors, change); err != nil {
@@ -151,19 +151,19 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 // advance applies d's refills from a balance refilled at at to now, and
 // counts them.
 func advance(d Definition, balance int64, at time.Time, anchors Anchors, now time.Time) (Settled, int64, error) {
-	width := time.Duration(d.Reset.WindowSeconds) * time.Second
+	width := time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
 	out := Settled{Key: d.Key, Balance: balance, Window: Window{StartsAt: at, Open: true}}
 	switch {
-	case d.Reset.Kind == catalog.ResetLifetime:
+	case d.UsagePeriod.Kind == catalog.PeriodLifetime:
 		return out, 0, nil
-	case d.Reset.Kind == catalog.ResetSession:
+	case d.UsagePeriod.Kind == catalog.PeriodSession:
 		if now.Before(at.Add(width)) {
 			out.Window.EndsAt = ptr(at.Add(width))
 			return out, 0, nil
 		}
 		out.Balance, out.Window = d.refilled(balance, 1), Window{}
 		return out, 1, nil
-	case FirstUse(d.Reset):
+	case FirstUse(d.UsagePeriod):
 		n := int64(0)
 		if elapsed := now.Sub(at); elapsed >= width {
 			n = int64(elapsed / width)
@@ -188,10 +188,10 @@ func advance(d Definition, balance int64, at time.Time, anchors Anchors, now tim
 // now: nil for an allowance its first use opens (session, first use,
 // lifetime).
 func clockWindow(d Definition, anchors Anchors, now time.Time) (*Window, error) {
-	if FirstUse(d.Reset) || d.Reset.Kind == catalog.ResetSession || d.Reset.Kind == catalog.ResetLifetime {
+	if FirstUse(d.UsagePeriod) || d.UsagePeriod.Kind == catalog.PeriodSession || d.UsagePeriod.Kind == catalog.PeriodLifetime {
 		return nil, nil
 	}
-	w, err := Locate(d.Reset, anchors, now)
+	w, err := Locate(d.UsagePeriod, anchors, now)
 	return &w, err
 }
 
@@ -205,14 +205,14 @@ func windowsBetween(d Definition, anchors Anchors, at time.Time, current Window,
 	if !current.StartsAt.After(at) {
 		return 0, nil
 	}
-	switch d.Reset.Kind {
-	case catalog.ResetWeek, catalog.ResetFixed:
+	switch d.UsagePeriod.Kind {
+	case catalog.PeriodWeek, catalog.PeriodFixed:
 		width := 7 * 24 * time.Hour
-		if d.Reset.Kind == catalog.ResetFixed {
-			width = time.Duration(d.Reset.WindowSeconds) * time.Second
+		if d.UsagePeriod.Kind == catalog.PeriodFixed {
+			width = time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
 		}
 		return int64((current.StartsAt.Sub(at) + width - 1) / width), nil
-	case catalog.ResetMonth:
+	case catalog.PeriodMonth:
 		months := int64(current.StartsAt.Year()-at.Year())*12 + int64(current.StartsAt.Month()-at.Month())
 		if months == 0 {
 			months = 1
@@ -220,12 +220,12 @@ func windowsBetween(d Definition, anchors Anchors, at time.Time, current Window,
 		return months, nil
 	}
 	enough := int64(1)
-	if d.Rollover && d.Capacity > 0 && balance < d.MaxBalance {
-		enough = min(subSat(d.MaxBalance, balance)/d.Capacity+1, maxPeriods)
+	if d.Rollover && d.Amount > 0 && balance < d.MaxBalance {
+		enough = min(subSat(d.MaxBalance, balance)/d.Amount+1, maxPeriods)
 	}
 	n := int64(0)
 	for cursor := at; n < enough; n++ {
-		w, err := Locate(d.Reset, anchors, cursor)
+		w, err := Locate(d.UsagePeriod, anchors, cursor)
 		if err != nil {
 			return n, err
 		}
@@ -243,8 +243,8 @@ func (s Settled) Spent(d Definition, units int64, now time.Time) Settled {
 	if !s.Window.Open {
 		start := now.UTC().Truncate(time.Second)
 		s.Window = Window{StartsAt: start, Open: true}
-		if d.Reset.Kind != catalog.ResetLifetime {
-			s.Window = span(start, time.Duration(d.Reset.WindowSeconds)*time.Second)
+		if d.UsagePeriod.Kind != catalog.PeriodLifetime {
+			s.Window = span(start, time.Duration(d.UsagePeriod.WindowSeconds)*time.Second)
 		}
 	}
 	s.Balance = subSat(s.Balance, units)
@@ -254,10 +254,10 @@ func (s Settled) Spent(d Definition, units int64, now time.Time) Settled {
 // Next is the allowance's next refill: its start (nil: at the first use
 // after the window ends) and what it leaves; nil when it never refills.
 func (s Settled) Next(d Definition) (start *time.Time, balance int64, ok bool) {
-	if d.Reset.Kind == catalog.ResetLifetime || !s.Window.Open {
+	if d.UsagePeriod.Kind == catalog.PeriodLifetime || !s.Window.Open {
 		return nil, 0, false
 	}
-	if d.Reset.Kind == catalog.ResetSession {
+	if d.UsagePeriod.Kind == catalog.PeriodSession {
 		return nil, d.refilled(s.Balance, 1), true
 	}
 	return s.Window.EndsAt, d.refilled(s.Balance, 1), s.Window.EndsAt != nil

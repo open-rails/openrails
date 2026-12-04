@@ -64,7 +64,7 @@ var exceptions = []exception{
 	{"untyped-const", "billing.Scope*", "OAuth scope strings of an issuer's access tokens"},
 	{"untyped-const", "billing.*GroupPersona", "AuthKit permission-group personas, which AuthKit takes as strings"},
 	{"untyped-const", "catalog.AccessForever", "a value of the catalog document's access duration string"},
-	{"untyped-const", "catalog.BalanceLimit", "the built-in limit key; limit keys are strings"},
+	{"untyped-const", "catalog.BalanceAllowance", "the built-in allowance key; allowance keys are strings"},
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
 	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},

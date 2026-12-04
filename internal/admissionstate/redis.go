@@ -18,7 +18,7 @@ local function int(v) return string.format('%d', v) end
 
 // replaceScript replaces one stream's holds on one customer. KEYS: the
 // holds. ARGV: stream, now (ms), lease (ms), idle (ms), holds, then each
-// hold's limit, unit and amount.
+// hold's allowance, unit and amount.
 var replaceScript = redis.NewScript(luaCommon + `
 local key, stream = KEYS[1], ARGV[1]
 local now, lease, idle, n = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
@@ -223,11 +223,11 @@ func decodeRead(r ReadRequest, got []any) (Read, error) {
 		name, ok := got[at].(string)
 		at++
 		amount, ok2 := next()
-		limit, unit, ok3 := strings.Cut(name, "|")
+		allowance, unit, ok3 := strings.Cut(name, "|")
 		if !ok || !ok2 || !ok3 {
 			return Read{}, bad
 		}
-		out.Held[HoldKey{limit, unit}] = addSat(out.Held[HoldKey{limit, unit}], amount)
+		out.Held[HoldKey{allowance, unit}] = addSat(out.Held[HoldKey{allowance, unit}], amount)
 	}
 	for i := range r.Throttles {
 		used, ok1 := next()
@@ -286,7 +286,7 @@ func (s *Store) redisReplace(ctx context.Context, merchant, stream uuid.UUID, no
 		hs := byCustomer[c]
 		cl := call{keys: []string{holdsKey(merchant, c)}, args: []any{stream.String(), now.UnixMilli(), Lease.Milliseconds(), idle.Milliseconds(), len(hs)}}
 		for _, h := range hs {
-			cl.args = append(cl.args, h.Limit, h.Unit, h.Amount)
+			cl.args = append(cl.args, h.Allowance, h.Unit, h.Amount)
 		}
 		calls = append(calls, cl)
 	}

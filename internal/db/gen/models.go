@@ -16,12 +16,12 @@ type BillingAllowanceBalance struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	MeterKey   string
-	// The catalog limit that last refilled it; when another applies, the balance settles under this one first.
-	LimitKey string
+	// The catalog allowance that last refilled it; when another applies, the balance settles under this one first.
+	AllowanceKey string
 	// Units held at refilled_at less what was taken since; below zero when synced usage overran it.
 	Balance int64
-	// The capacity balance was counted against: a changed capacity moves an unrefilled balance by the difference.
-	Capacity int64
+	// The issue_after_reset amount balance was counted against: a changed amount moves an unrefilled balance by the difference.
+	IssueAfterResetAmount int64
 	// The start of the window it was last refilled for: a calendar or billing period's start, a first-use tile's or a session's first use.
 	RefilledAt time.Time
 	CreatedAt  time.Time
@@ -36,8 +36,8 @@ type BillingAllowanceLog struct {
 	CustomerID uuid.UUID
 	MeterKey   string
 	Type       string
-	// The catalog limit that applied when it was written.
-	LimitKey string
+	// The catalog allowance that applied when it was written.
+	AllowanceKey string
 	// The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.
 	Units int64
 	// The Idempotency-Key that took a consume: a retry with it for the customer replays it.
@@ -93,6 +93,27 @@ type BillingBookIdentity struct {
 	EventStoreAttachedAt *time.Time
 }
 
+// An allowance, a metered entitlement: what it counts, the amount it issues each usage period, and the period. On a named meter it is a balance that refills (allowance_balances), or a rate allowance (rolling and rate periods) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
+type BillingCatalogAllowance struct {
+	MerchantID uuid.UUID
+	Key        string
+	// NULL represents the built-in rated-spend meter.
+	MeterKey                 *string
+	Unit                     string
+	IssueAfterResetAmount    int64
+	UsagePeriodKind          string
+	UsagePeriodWindowSeconds *int32
+	UsagePeriodAnchor        *string
+	Overrun                  string
+	// A metered entitlement's refill adds issue_after_reset_amount to its balance up to max_balance; without, it resets the balance to issue_after_reset_amount.
+	Rollover bool
+	// The most a rollover entitlement's own balance refills to; NULL without rollover.
+	MaxBalance *int64
+	Revision   int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
 type BillingCatalogGrant struct {
 	MerchantID uuid.UUID
@@ -103,27 +124,6 @@ type BillingCatalogGrant struct {
 	Revision     int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-}
-
-// A metered limit: what it counts, its capacity and window. On a named meter it is a metered entitlement whose balance refills (allowance_balances), or a rate limit (rolling and rate resets) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
-type BillingCatalogLimit struct {
-	MerchantID uuid.UUID
-	Key        string
-	// NULL represents the built-in rated-spend meter.
-	MeterKey      *string
-	Unit          string
-	Capacity      int64
-	ResetKind     string
-	WindowSeconds *int32
-	ResetAnchor   *string
-	Overrun       string
-	// A metered entitlement's refill adds capacity to its balance up to max_balance; without, it resets the balance to capacity.
-	Rollover bool
-	// The most a rollover entitlement's own balance refills to; NULL without rollover.
-	MaxBalance *int64
-	Revision   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
 }
 
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.

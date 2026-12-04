@@ -8,7 +8,7 @@ import (
 )
 
 // RaiseLimits gives one customer more room than its plan: a credit line and
-// a larger weekly limit.
+// a larger weekly allowance.
 func RaiseLimits(ctx context.Context, shop *openrails.Client, customer billing.CustomerID) error {
 	// guide:customers
 	c, err := shop.Customers().Get(ctx, customer) // settings, balances, contact; 404 if it never billed

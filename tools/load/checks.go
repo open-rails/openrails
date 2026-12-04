@@ -19,14 +19,14 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
 // boundWindow is how far back the bound counts others' admissions: a view
 // decides for up to two sync intervals and an admission reaches the server
 // by its gate's second sync.
-const boundWindow = 4 * limits.SyncInterval
+const boundWindow = 4 * allowances.SyncInterval
 
 // Overshoot is how far draining customers went below zero, against the
 // gate's bound.

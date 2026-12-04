@@ -1,4 +1,4 @@
-package limits
+package allowances
 
 import (
 	"context"
@@ -31,7 +31,7 @@ func LoadBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, custo
 		out[c] = map[string]Stored{}
 	}
 	for _, r := range rows {
-		out[r.CustomerID][r.MeterKey] = Stored{Key: r.LimitKey, Balance: r.Balance, Capacity: r.Capacity, RefilledAt: r.RefilledAt.UTC()}
+		out[r.CustomerID][r.MeterKey] = Stored{Key: r.AllowanceKey, Balance: r.Balance, Amount: r.IssueAfterResetAmount, RefilledAt: r.RefilledAt.UTC()}
 	}
 	return out, nil
 }
@@ -52,9 +52,9 @@ func SaveBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, saved
 	for _, s := range saved {
 		p.CustomerIds = append(p.CustomerIds, s.Customer)
 		p.MeterKeys = append(p.MeterKeys, s.Meter)
-		p.LimitKeys = append(p.LimitKeys, s.Key)
+		p.AllowanceKeys = append(p.AllowanceKeys, s.Key)
 		p.Balances = append(p.Balances, s.Balance)
-		p.Capacities = append(p.Capacities, s.Capacity)
+		p.IssueAfterResetAmounts = append(p.IssueAfterResetAmounts, s.Amount)
 		p.RefilledAts = append(p.RefilledAts, s.RefilledAt)
 	}
 	return q.SaveAllowanceBalances(ctx, p)
@@ -70,7 +70,7 @@ func (c Customer) balances(ctx context.Context) (map[string]Stored, error) {
 }
 
 // settle is where allowance def stands on its meter now; defs are every
-// declared limit, which name the one that refilled the stored balance.
+// declared allowance, which name the one that refilled the stored balance.
 func (c Customer) settle(ctx context.Context, defs []Definition, def Definition, stored map[string]Stored) (Settled, Anchors, error) {
 	anchors, err := c.anchors(ctx, def, defs)
 	if err != nil {
@@ -104,12 +104,12 @@ func (c Customer) appliesFrom(ctx context.Context, defs []Definition, def Defini
 	if prior == nil || prior.Key == def.Key || g.held[prior.Key] {
 		return from, nil
 	}
-	ends, err := c.Q.ListLimitGrantEnds(ctx, gen.ListLimitGrantEndsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
+	ends, err := c.Q.ListAllowanceGrantEnds(ctx, gen.ListAllowanceGrantEndsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range ends {
-		if e.LimitKey == prior.Key && (from == nil || e.EndedAt.After(*from)) {
+		if e.AllowanceKey == prior.Key && (from == nil || e.EndedAt.After(*from)) {
 			end := e.EndedAt.UTC()
 			from = &end
 		}
@@ -117,19 +117,19 @@ func (c Customer) appliesFrom(ctx context.Context, defs []Definition, def Defini
 	return from, nil
 }
 
-// allowanceLine is where the customer stands on allowance def: Capacity is
+// balanceLine is where the customer stands on allowance def: Capacity is
 // the most a refill leaves it, Remaining its balance less what live
 // streams hold of it.
-func (c Customer) allowanceLine(ctx context.Context, defs []Definition, def Definition, stored map[string]Stored) (Line, error) {
+func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Definition, stored map[string]Stored) (Line, error) {
 	s, anchors, err := c.settle(ctx, defs, def, stored)
 	if err != nil {
 		return Line{}, err
 	}
 	most := def.Most()
-	line := Line{Def: def, CustomerLimit: billing.CustomerLimit{CustomerID: billing.CustomerID(c.CustomerID), Limit: def.Key, Meter: def.Meter, Unit: def.Unit,
+	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
 		Capacity: most, Used: subSat(most, s.Balance), Held: c.Holds[def.Key]}}
 	line.Remaining = subSat(s.Balance, line.Held)
-	if !s.Window.Open || def.Reset.Kind == catalog.ResetLifetime {
+	if !s.Window.Open || def.UsagePeriod.Kind == catalog.PeriodLifetime {
 		return line, nil
 	}
 	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
@@ -140,8 +140,8 @@ func (c Customer) allowanceLine(ctx context.Context, defs []Definition, def Defi
 	line.Next = &billing.ViewWindow{Remaining: balance}
 	if start != nil {
 		line.Next.StartsAt = start
-		if FirstUse(def.Reset) {
-			line.Next.EndsAt = ptr(start.Add(time.Duration(def.Reset.WindowSeconds) * time.Second))
+		if FirstUse(def.UsagePeriod) {
+			line.Next.EndsAt = ptr(start.Add(time.Duration(def.UsagePeriod.WindowSeconds) * time.Second))
 		} else if w, err := clockWindow(def, anchors, *start); err != nil {
 			return line, err
 		} else if w != nil {
@@ -154,15 +154,15 @@ func (c Customer) allowanceLine(ctx context.Context, defs []Definition, def Defi
 // Consumed is what an exact consumption decided: the customer's lines on
 // its meters after it, or as they refused it, and the refusal.
 type Consumed struct {
-	Lines   []billing.CustomerLimit
+	Lines   []billing.CustomerAllowance
 	Refusal *billing.Refusal
 }
 
 // Consume takes units[meter] of each named meter from the customer's
-// allowances and rate limits exactly, all or none, logged under id and
+// allowances and rate allowances exactly, all or none, logged under id and
 // idempotencyKey. The caller holds the customer's lock. A customer holding no
 // line on the meters is refused allowance_not_granted, a line its meter's
-// units do not fit limit_reached. A rate limit counts in the admission store
+// units do not fit allowance_exhausted. A rate allowance counts in the admission store
 // once the transaction commits; a reversal leaves its count to its window.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
@@ -185,13 +185,13 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{}, err
 	}
 	if len(lines) == 0 {
-		return Consumed{Lines: []billing.CustomerLimit{}, Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted}}, nil
+		return Consumed{Lines: []billing.CustomerAllowance{}, Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted}}, nil
 	}
 	h := c.holder()
 	settled := map[string]Settled{}
 	for _, line := range lines {
 		def, want := line.Def, units[line.Def.Meter]
-		if def.Allowance() {
+		if def.Balanced() {
 			s, _, err := c.settle(ctx, defs, def, stored)
 			if err != nil {
 				return Consumed{}, err
@@ -209,16 +209,16 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			if err != nil {
 				return Consumed{}, err
 			}
-			claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun}
+			claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, UsagePeriod: def.UsagePeriod, Window: w, Capacity: def.Amount, Overrun: def.Overrun}
 			resets = h.ResetsAt(ctx, claim, Standing{Capacity: line.Capacity, Settled: line.Used, Held: line.Held})
 		}
 		key := def.Key
-		refusal := &billing.Refusal{DenyCode: billing.DenyLimitReached, Limit: &key, ResetsAt: resets}
+		refusal := &billing.Refusal{DenyCode: billing.DenyAllowanceExhausted, Allowance: &key, ResetsAt: resets}
 		if resets != nil {
 			retry := max(int64(resets.Sub(c.Now)+time.Second-1)/int64(time.Second), 0)
 			refusal.RetryAfterSeconds = &retry
 		}
-		return Consumed{Lines: customerLimits(lines), Refusal: refusal}, nil
+		return Consumed{Lines: customerAllowances(lines), Refusal: refusal}, nil
 	}
 	var saved []Saved
 	var counts []admissionstate.Count
@@ -226,13 +226,13 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	for _, line := range lines {
 		def, n := line.Def, units[line.Def.Meter]
 		if def.Throttle() {
-			counts = admissionstate.AddCount(counts, admissionstate.Count{Throttle: Counter(def.Meter, def.Reset), Capacity: def.Capacity, At: c.Now, Units: n})
+			counts = admissionstate.AddCount(counts, admissionstate.Count{Throttle: Counter(def.Meter, def.UsagePeriod), Capacity: def.Amount, At: c.Now, Units: n})
 			continue
 		}
 		s := settled[def.Meter].Spent(def, n, c.Now)
-		saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: Stored{Key: def.Key, Balance: s.Balance, Capacity: def.Capacity, RefilledAt: s.Window.StartsAt}})
+		saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: Stored{Key: def.Key, Balance: s.Balance, Amount: def.Amount, RefilledAt: s.Window.StartsAt}})
 		stored[def.Meter] = saved[len(saved)-1].Stored
-		log.MeterKeys, log.LimitKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.LimitKeys, def.Key), append(log.Units, -n)
+		log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.AllowanceKeys, def.Key), append(log.Units, -n)
 	}
 	if err := SaveBalances(ctx, c.Q, c.MerchantID, saved); err != nil {
 		return Consumed{}, err
@@ -249,10 +249,10 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	return Consumed{Lines: after}, err
 }
 
-func customerLimits(lines []Line) []billing.CustomerLimit {
-	out := make([]billing.CustomerLimit, len(lines))
+func customerAllowances(lines []Line) []billing.CustomerAllowance {
+	out := make([]billing.CustomerAllowance, len(lines))
 	for i, l := range lines {
-		out[i] = l.CustomerLimit
+		out[i] = l.CustomerAllowance
 	}
 	return out
 }
@@ -299,7 +299,7 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 				// Never past what a refill leaves it: a staff refill since
 				// gave the units back already.
 				back = min(t.Units, max(subSat(def.Most(), s.Balance), 0))
-				saved = append(saved, Saved{Customer: c.CustomerID, Meter: t.Meter, Stored: Stored{Key: def.Key, Balance: addSat(s.Balance, back), Capacity: def.Capacity, RefilledAt: s.Window.StartsAt}})
+				saved = append(saved, Saved{Customer: c.CustomerID, Meter: t.Meter, Stored: Stored{Key: def.Key, Balance: addSat(s.Balance, back), Amount: def.Amount, RefilledAt: s.Window.StartsAt}})
 			}
 		} else if s, ok := stored[t.Meter]; ok {
 			key = s.Key
@@ -307,7 +307,7 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 		if key == "" {
 			continue
 		}
-		log.MeterKeys, log.LimitKeys, log.Units = append(log.MeterKeys, t.Meter), append(log.LimitKeys, key), append(log.Units, back)
+		log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, t.Meter), append(log.AllowanceKeys, key), append(log.Units, back)
 	}
 	if err := SaveBalances(ctx, c.Q, c.MerchantID, saved); err != nil {
 		return err
@@ -335,7 +335,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	if err != nil {
 		return def, false, err
 	}
-	i := slices.IndexFunc(defs, func(d Definition) bool { return d.Allowance() && d.Meter == def.Meter && g.lines[d.Key] })
+	i := slices.IndexFunc(defs, func(d Definition) bool { return d.Balanced() && d.Meter == def.Meter && g.lines[d.Key] })
 	if i < 0 {
 		return def, false, nil
 	}
@@ -344,7 +344,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	if err != nil {
 		return applied, false, err
 	}
-	balance := max(s.Balance, applied.Capacity)
+	balance := max(s.Balance, applied.Amount)
 	if applied.Rollover {
 		balance = applied.refilled(s.Balance, 1)
 	}
@@ -354,11 +354,11 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	} else if w == nil {
 		at = c.Now.Truncate(time.Second)
 	}
-	if err := SaveBalances(ctx, c.Q, c.MerchantID, []Saved{{Customer: c.CustomerID, Meter: applied.Meter, Stored: Stored{Key: applied.Key, Balance: balance, Capacity: applied.Capacity, RefilledAt: at}}}); err != nil {
+	if err := SaveBalances(ctx, c.Q, c.MerchantID, []Saved{{Customer: c.CustomerID, Meter: applied.Meter, Stored: Stored{Key: applied.Key, Balance: balance, Amount: applied.Amount, RefilledAt: at}}}); err != nil {
 		return applied, false, err
 	}
 	return applied, true, c.Q.InsertAllowanceLog(ctx, gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "refill",
-		SourceID: &sourceID, CreatedAt: c.Now, MeterKeys: []string{applied.Meter}, LimitKeys: []string{applied.Key}, Units: []int64{max(subSat(balance, s.Balance), 0)}})
+		SourceID: &sourceID, CreatedAt: c.Now, MeterKeys: []string{applied.Meter}, AllowanceKeys: []string{applied.Key}, Units: []int64{max(subSat(balance, s.Balance), 0)}})
 }
 
 // Use is synced usage of a meter admitted at an instant.
@@ -415,7 +415,7 @@ func (c Customer) Take(ctx context.Context, defs []Definition, uses []Use) ([]Sa
 			continue
 		}
 		s = s.Spent(def, u.Units, at)
-		state[u.Meter] = Stored{Key: def.Key, Balance: s.Balance, Capacity: def.Capacity, RefilledAt: s.Window.StartsAt}
+		state[u.Meter] = Stored{Key: def.Key, Balance: s.Balance, Amount: def.Amount, RefilledAt: s.Window.StartsAt}
 		taken[u.Meter] = true
 	}
 	var out []Saved
@@ -425,7 +425,7 @@ func (c Customer) Take(ctx context.Context, defs []Definition, uses []Use) ([]Sa
 	return out, nil
 }
 
-// count adds counts to the customer's rate limits once the transaction
+// count adds counts to the customer's rate allowances once the transaction
 // commits, or at once outside one OpenRails commits.
 func (c Customer) count(ctx context.Context, counts []admissionstate.Count) error {
 	if len(counts) == 0 || c.Admission == nil {

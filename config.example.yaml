@@ -43,7 +43,7 @@ database:
   skip_migrations: false # true: boot only checks the migrations; run `openrails migrate up` first
 
 # The event store usage needs (ClickHouse's native protocol). Without it
-# usage, limits and admissions answer event_store_required. Unset, it is
+# usage, allowances and admissions answer event_store_required. Unset, it is
 # Compose's ClickHouse, clickhouse://localhost:9000/openrails, and usage is
 # off when that does not answer at boot; a url set here is waited for, and an
 # empty one declares none.

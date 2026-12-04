@@ -682,16 +682,16 @@ export const customerEntitlementSchema: z.ZodType<wire.CustomerEntitlement> =
 export type CustomerEntitlement = wire.CustomerEntitlement
 
 /**
- * Where the customer stands on one limit in its current window, in `unit`.
+ * Where the customer stands on one allowance in its current window, in `unit`.
  * For a metered entitlement `capacity` is the most a refill leaves it and
  * `remaining` its balance less `held` by open holds; for a rate or spend
- * limit `used` is what usage took. `remaining` may be negative. A window not
- * yet open, a rate and a lifetime limit have no `window_starts_at`;
+ * allowance `used` is what usage took. `remaining` may be negative. A window
+ * not yet open, a rate and a lifetime allowance have no `window_starts_at`;
  * `resets_at` is null when nothing refills it.
  */
-export const customerLimitSchema: z.ZodType<wire.CustomerLimit> = z.object({
+export const customerAllowanceSchema: z.ZodType<wire.CustomerAllowance> = z.object({
   customer_id: z.string(),
-  limit: z.string(),
+  allowance: z.string(),
   meter: z.string(),
   unit: z.string(),
   capacity: amount,
@@ -701,7 +701,7 @@ export const customerLimitSchema: z.ZodType<wire.CustomerLimit> = z.object({
   window_starts_at: time.nullable(),
   resets_at: time.nullable(),
 })
-export type CustomerLimit = wire.CustomerLimit
+export type CustomerAllowance = wire.CustomerAllowance
 
 /** Where the host's page says a checkout's customer came from; each field is optional. */
 export type Attribution = Partial<wire.Attribution>

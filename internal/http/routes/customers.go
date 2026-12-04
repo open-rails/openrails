@@ -22,7 +22,7 @@ var customersRoutes = []Route{
 			"key and saved settings; a customer not billed yet is created. Its authority is the route's permission; no " +
 			"recent sign-in is asked for.",
 		Request: billing.UpdateCustomerParams{}, Responses: []Reply{{200, billing.CustomerSettingsResult{}}},
-		Errors: withCustomer("billing_policy_not_found", "currency_unsupported", "customer_key_taken", "invalid_param", billing.CodeLimitNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
+		Errors: withCustomer("billing_policy_not_found", "currency_unsupported", "customer_key_taken", "invalid_param", billing.CodeAllowanceNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
 	{Method: POST, Path: "/v1/admin/customers", Group: Admin, Auth: AuthMerchant, Name: "EnsureCustomers", Level: LevelUpdate,
 		Doc:     "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
 		Request: billing.EnsureCustomersParams{}, Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "invalid_query"), Handler: h(handlers.EnsureCustomers)},

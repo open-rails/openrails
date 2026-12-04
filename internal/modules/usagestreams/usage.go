@@ -8,14 +8,14 @@ import (
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
 // UsageReader is every read of what usage used that a view makes beyond
-// the limits it reads: the customer's money standing (with its pending
+// the allowances it reads: the customer's money standing (with its pending
 // usage) and what other streams hold of it. Views read nothing of usage
-// but through it and limits.Customer.
+// but through it and allowances.Customer.
 type UsageReader interface {
 	// Capacity is the customer's money in a currency: its balance, pending
 	// usage and running-charge accrual.
@@ -28,7 +28,7 @@ type UsageReader interface {
 // storeUsage answers a sync's views in batches: every viewed customer's
 // money is read at once (prefetch, PostgreSQL alone), other streams' holds
 // on it at once (readHolds, the admission store), and their allowance
-// balances at once on the first limit read (PostgreSQL, in the views'
+// balances at once on the first allowance read (PostgreSQL, in the views'
 // snapshot).
 type storeUsage struct {
 	v      *viewing
@@ -38,7 +38,7 @@ type storeUsage struct {
 	// are what it answered of each viewed customer.
 	admission *admissionstate.Store
 	reads     map[uuid.UUID]admissionstate.Read
-	balances  map[uuid.UUID]map[string]limits.Stored
+	balances  map[uuid.UUID]map[string]allowances.Stored
 }
 
 // prefetch reads the money of every customer and currency the views name in
@@ -112,18 +112,18 @@ func (u *storeUsage) readHolds(ctx context.Context, keys []viewKey) {
 }
 
 func (u *storeUsage) BalanceHeld(customer uuid.UUID, currency string) int64 {
-	return u.reads[customer].Held[admissionstate.HoldKey{Limit: catalog.BalanceLimit, Unit: currency}]
+	return u.reads[customer].Held[admissionstate.HoldKey{Allowance: catalog.BalanceAllowance, Unit: currency}]
 }
 
 // holds are what other live streams hold of each of a viewed customer's
-// limits; none when the admission store did not answer.
+// allowances; none when the admission store did not answer.
 func (u *storeUsage) holds(customer uuid.UUID) map[string]int64 {
-	return limits.HoldsByLimit(u.reads[customer])
+	return allowances.HoldsByAllowance(u.reads[customer])
 }
 
 // allowances are a viewed customer's stored allowance balances: every
 // viewed customer's, read at once.
-func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[string]limits.Stored, error) {
+func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[string]allowances.Stored, error) {
 	if u.balances != nil {
 		return u.balances[customer], nil
 	}
@@ -137,7 +137,7 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 	if !slices.Contains(ids, customer) {
 		ids = append(ids, customer)
 	}
-	balances, err := limits.LoadBalances(ctx, u.v.q, r.merchant, ids)
+	balances, err := allowances.LoadBalances(ctx, u.v.q, r.merchant, ids)
 	if err != nil {
 		return nil, err
 	}
