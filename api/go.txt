@@ -308,6 +308,7 @@ pkg openrails/billing, const ChannelRail PaymentChannel = "rail"
 pkg openrails/billing, const ChargeFailed ChargeOutcome = "failed"
 pkg openrails/billing, const ChargeSucceeded ChargeOutcome = "succeeded"
 pkg openrails/billing, const CheckoutSessionComplete CheckoutSessionStatus = "complete"
+pkg openrails/billing, const CheckoutSessionDraft CheckoutSessionStatus = "draft"
 pkg openrails/billing, const CheckoutSessionExpired CheckoutSessionStatus = "expired"
 pkg openrails/billing, const CheckoutSessionOpen CheckoutSessionStatus = "open"
 pkg openrails/billing, const CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
@@ -340,6 +341,7 @@ pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_bene
 pkg openrails/billing, const CodeCatalogManagedByDashboard ErrorCode = "catalog_managed_by_dashboard"
 pkg openrails/billing, const CodeCatalogManagedByFile ErrorCode = "catalog_managed_by_file"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
+pkg openrails/billing, const CodeCheckoutSessionNotDraft ErrorCode = "checkout_session_not_draft"
 pkg openrails/billing, const CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 pkg openrails/billing, const CodeCheckoutSessionNotPayable ErrorCode = "checkout_session_not_payable"
 pkg openrails/billing, const CodeConsumptionNotFound ErrorCode = "consumption_not_found"
@@ -759,7 +761,6 @@ pkg openrails/billing, const MandateRequiresReconsent MandateStatus = "requires_
 pkg openrails/billing, const MandateRevoked MandateStatus = "revoked"
 pkg openrails/billing, const MandateUnscheduled MandateKind = "unscheduled"
 pkg openrails/billing, const MaxBatchItems untyped int = 100
-pkg openrails/billing, const MaxCartLines untyped int = 100
 pkg openrails/billing, const MaxEntitlementChecks untyped int = 100
 pkg openrails/billing, const MaxEntitlementPrefixes untyped int = 10
 pkg openrails/billing, const MaxHeldEntitlements untyped int = 10000
@@ -1449,13 +1450,6 @@ pkg openrails/billing, type CardVaultConfig struct
 pkg openrails/billing, type CardVaultConfig struct, KVMount string `yaml:"kv_mount"`
 pkg openrails/billing, type CardVaultConfig struct, TenantID string `yaml:"tenant_id"`
 pkg openrails/billing, type CardVaultKind string
-pkg openrails/billing, type Cart struct
-pkg openrails/billing, type Cart struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type Cart struct, ExpiresAt *time.Time `json:"expires_at"`
-pkg openrails/billing, type Cart struct, LastChangedAt *time.Time `json:"last_changed_at"`
-pkg openrails/billing, type Cart struct, Lines []PreviewLine `json:"lines"`
-pkg openrails/billing, type Cart struct, PaymentOptions []PaymentOption `json:"payment_options"`
-pkg openrails/billing, type Cart struct, Total int64 `json:"total,string"`
 pkg openrails/billing, type CatalogApplicationReceipt struct
 pkg openrails/billing, type CatalogApplicationReceipt struct, ApplicationID string `json:"application_id"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, AppliedRevision int64 `json:"applied_revision"`
@@ -1550,6 +1544,7 @@ pkg openrails/billing, type CheckoutSessionLine struct, Description string `json
 pkg openrails/billing, type CheckoutSessionLine struct, PriceID PriceID `json:"price_id"`
 pkg openrails/billing, type CheckoutSessionLine struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type CheckoutSessionLine struct, Quantity *int `json:"quantity"`
+pkg openrails/billing, type CheckoutSessionLine struct, Refusal *LineRefusal `json:"refusal"`
 pkg openrails/billing, type CheckoutSessionLine struct, UnitAmount int64 `json:"unit_amount,string"`
 pkg openrails/billing, type CheckoutSessionListParams struct
 pkg openrails/billing, type CheckoutSessionListParams struct, CustomerID CustomerID `form:"customer_id"`
@@ -1641,7 +1636,7 @@ pkg openrails/billing, type CreateMerchantParams struct, DisplayName string `jso
 pkg openrails/billing, type CreateMerchantParams struct, Name string `json:"name"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
-pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Cart bool `json:"cart,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, DraftID CheckoutSessionID `json:"draft_id,omitzero"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedTotal *int64 `json:"expected_total,string,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, KeepDefault bool `json:"keep_default,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Lines []LineParams `json:"lines,omitempty"`
@@ -3281,8 +3276,7 @@ pkg openrails/billing, type PreviewLine struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type PreviewLine struct, Refusal *LineRefusal `json:"refusal"`
 pkg openrails/billing, type PreviewLine struct, UnitAmount int64 `json:"unit_amount,string"`
 pkg openrails/billing, type PreviewMyCheckoutSessionParams struct
-pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, Cart bool `json:"cart,omitempty"`
-pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, Lines []LineParams `json:"lines,omitempty"`
+pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, Lines []LineParams `json:"lines"`
 pkg openrails/billing, type PreviewPSPRoutingParams struct
 pkg openrails/billing, type PreviewPSPRoutingParams struct, Country string `json:"country"`
 pkg openrails/billing, type PreviewPSPRoutingParams struct, PSP string `json:"psp"`
@@ -3671,9 +3665,6 @@ pkg openrails/billing, type ScheduledMRR struct, Amount int64 `json:"amount,stri
 pkg openrails/billing, type ScheduledMRR struct, EffectiveAt time.Time `json:"effective_at"`
 pkg openrails/billing, type ScheduledMRR struct, Kind ScheduledMRRKind `json:"kind"`
 pkg openrails/billing, type ScheduledMRRKind string
-pkg openrails/billing, type SetCartLineParams struct
-pkg openrails/billing, type SetCartLineParams struct, Amount *int64 `json:"amount,omitempty,string"`
-pkg openrails/billing, type SetCartLineParams struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type SetCustodianParams struct
 pkg openrails/billing, type SetCustodianParams struct, AccountID string `json:"account_id"`
 pkg openrails/billing, type SetCustodianParams struct, Credentials map[string]string `json:"credentials,omitempty"`
@@ -3685,6 +3676,9 @@ pkg openrails/billing, type SetDashboardParams struct
 pkg openrails/billing, type SetDashboardParams struct, Widgets []DashboardWidget `json:"widgets"`
 pkg openrails/billing, type SetDefaultPaymentMethodParams struct
 pkg openrails/billing, type SetDefaultPaymentMethodParams struct, PaymentMethodID PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type SetDraftLineParams struct
+pkg openrails/billing, type SetDraftLineParams struct, Amount *int64 `json:"amount,omitempty,string"`
+pkg openrails/billing, type SetDraftLineParams struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type SetLimitParams struct
 pkg openrails/billing, type SetLimitParams struct, Capacity int64 `json:"capacity,string"`
 pkg openrails/billing, type SetLimitParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`

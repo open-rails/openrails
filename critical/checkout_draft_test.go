@@ -5,7 +5,6 @@ package critical_test
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,21 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// checkoutDraft is a checkout session's status while its customer edits it.
-const checkoutDraft = billing.CheckoutSessionStatus("draft")
-
 // setDraftLine puts quantity of price (nil: the price's default) in the draft
 // of the customer token signs in, as billing-ui's Cart does.
 func setDraftLine(t *testing.T, a *authorityWorld, token string, price billing.PriceID, quantity *int) billing.CheckoutSession {
 	t.Helper()
-	body := map[string]any{}
-	if quantity != nil {
-		body["quantity"] = *quantity
-	}
-	status, raw := a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+price.String(), token, body)
+	status, raw := a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+price.String(), token, billing.SetDraftLineParams{Quantity: quantity})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	draft := readCheckout(t, raw)
-	require.Equal(t, checkoutDraft, draft.Status, string(raw))
+	require.Equal(t, billing.CheckoutSessionDraft, draft.Status, string(raw))
 	return draft
 }
 
@@ -49,7 +41,7 @@ func myDraft(t *testing.T, a *authorityWorld, token string) (billing.CheckoutSes
 func freezeDraft(t *testing.T, a *authorityWorld, draft billing.CheckoutSessionID, total int64, key string) (int, []byte) {
 	t.Helper()
 	return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken,
-		map[string]any{"draft_id": draft, "expected_total": strconv.FormatInt(total, 10)}, map[string]string{"Idempotency-Key": key})
+		billing.CreateMyCheckoutSessionParams{DraftID: draft, ExpectedTotal: &total}, map[string]string{"Idempotency-Key": key})
 }
 
 // checkoutLineOf is session's line of price.
@@ -91,7 +83,7 @@ func TestCheckoutDraft(t *testing.T) {
 		}{{phone, book.ID, 3}, {laptop, film.ID, 2}} {
 			go func() {
 				<-start
-				status, raw, err := a.do(t.Context(), http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+edit.price.String(), edit.token, map[string]any{"quantity": edit.quantity})
+				status, raw, err := a.do(t.Context(), http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+edit.price.String(), edit.token, billing.SetDraftLineParams{Quantity: ptr(edit.quantity)})
 				done <- answer{status, raw, err}
 			}()
 		}
@@ -105,7 +97,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.True(t, found)
 		onLaptop, _ := myDraft(t, a, laptop)
 		require.Equal(t, onPhone.ID, onLaptop.ID, "one draft per customer")
-		require.Equal(t, checkoutDraft, onPhone.Status)
+		require.Equal(t, billing.CheckoutSessionDraft, onPhone.Status)
 		require.EqualValues(t, 34_970_000, onPhone.Total, "priced on read: 3 × 9.99 + 2 × 2.50")
 		require.Len(t, onPhone.Lines, 2)
 		require.EqualValues(t, 29_970_000, checkoutLineOf(t, onPhone, book.ID).Amount)
@@ -121,7 +113,7 @@ func TestCheckoutDraft(t *testing.T) {
 		// A draft is a checkout session: read by its id, never listed and
 		// never paid until it freezes.
 		byID := myCheckoutSession(t, a, onPhone.ID)
-		require.Equal(t, checkoutDraft, byID.Status)
+		require.Equal(t, billing.CheckoutSessionDraft, byID.Status)
 		require.EqualValues(t, 14_990_000, byID.Total)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions", phone, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -216,7 +208,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		_, found := myDraft(t, a, a.aliceToken)
 		require.False(t, found)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+after.ID.String(), laptop, map[string]any{"quantity": 0})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+after.ID.String(), laptop, billing.SetDraftLineParams{Quantity: ptr(0)})
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		_, found = myDraft(t, a, a.aliceToken)
 		require.False(t, found, "a removal starts no draft")
@@ -282,7 +274,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, archived.Archived, "the new version archives the old")
 		// A draft prices live: the old price is refused, the new one costs more.
-		status, raw = a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+price.ID.String(), a.aliceToken, map[string]any{})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+price.ID.String(), a.aliceToken, billing.SetDraftLineParams{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"code":"unavailable"`)
 		current := setDraftLine(t, a, a.aliceToken, repriced.ID, ptr(2))

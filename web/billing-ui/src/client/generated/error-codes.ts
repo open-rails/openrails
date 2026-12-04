@@ -28,6 +28,7 @@ export type OpenRailsErrorCode =
   | "catalog_managed_by_dashboard"
   | "catalog_managed_by_file"
   | "catalog_revision_conflict"
+  | "checkout_session_not_draft"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
   | "consumption_not_found"
@@ -229,6 +230,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   catalog_managed_by_dashboard: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file." },
   catalog_managed_by_file: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
+  checkout_session_not_draft: { status: 409, type: "invalid_request_error", meaning: "The checkout session is no longer a draft: it froze when its customer started to pay." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired." },
   consumption_not_found: { status: 404, type: "invalid_request_error", meaning: "No consumption has this id." },

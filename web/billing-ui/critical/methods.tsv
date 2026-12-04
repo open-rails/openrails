@@ -2,8 +2,9 @@ method	executable_case	asserted_contract
 getConfig	OR-UI-01	Public configuration exposes USD scale6 and sends no credential.
 getCustomerConfig	OR-UI-01	Customer configuration identifies the actual merchant Alpha.
 getAccount	OR-UI-01	Actual signed-in customer ID, persisted balance policy and default card are returned.
-setCartLine	OR-UI-01	Quantity3 of9.99USD returns29970000 native units and the selected price identity.
-clearCart	OR-UI-01	Public cart readback has no lines after clearing.
+setDraftLine	OR-UI-01,OR-UI-04	Quantity3 of9.99USD returns the draft checkout session at29970000 native units with the selected price identity.
+getDraftCheckoutSession	OR-UI-01,OR-UI-04	Reads the same draft by its ID, and null once it is deleted or never started.
+deleteDraftCheckoutSession	OR-UI-01	Deleting the draft leaves no draft to read.
 createCheckoutSession	OR-UI-01,OR-UI-02,OR-UI-05	Prepares exact frozen terms and commits once when the first token has expired.
 getCheckoutSession	OR-UI-01,OR-UI-05	Own session retains ID and frozen amount; the same read by another customer returns 404.
 getInvoice	OR-UI-01,OR-UI-02	Receipt returns the original checkout session and the fulfilled membership.

@@ -1,7 +1,7 @@
-// Shows the customer's cart, priced live, removes lines and checks it out:
-// one checkout made from the cart at the total shown, then paid
-// here through CheckoutPayment unless the host takes the session itself. Hosts add
-// and change lines with client.setCartLine.
+// Shows the customer's cart, their draft checkout session priced live,
+// removes lines and checks it out: the draft freezes at the total shown, then
+// is paid here through CheckoutPayment unless the host takes the session
+// itself. Hosts add and change lines with client.setDraftLine.
 import * as React from "react"
 
 import {
@@ -10,11 +10,7 @@ import {
   type BillingAppearance,
 } from "./appearance"
 import type { BillingClient } from "./client/client"
-import type {
-  Cart as CartData,
-  CheckoutSession,
-  Attribution,
-} from "./client/types"
+import type { CheckoutSession, Attribution } from "./client/types"
 import { PayButton } from "./components/pay-button"
 import type { PaymentFallbacks } from "./fallbacks"
 import { LoadingSkeleton } from "./components/states"
@@ -30,7 +26,7 @@ export interface CartProps {
   /** The client to read and buy through; default: the provider's. */
   client?: BillingClient
   /**
-   * The session made from the cart. Otherwise Cart shows its payment form.
+   * The frozen session. Otherwise Cart shows its payment form.
    */
   onCheckout?: (session: CheckoutSession) => void
   /** The checkout completed or its payment is processing. */
@@ -43,7 +39,7 @@ export interface CartProps {
   className?: string
 }
 
-/** The customer's cart. Requires `BillingProvider`. */
+/** The customer's cart: their draft checkout session. Requires `BillingProvider`. */
 export function Cart({
   client: given,
   onCheckout,
@@ -58,21 +54,26 @@ export function Cart({
   const context = useBillingContext()
   const client = given ?? context.client
   const scales = useCurrencyScales()
-  const [cart, setCart] = React.useState<CartData>()
+  // undefined while loading; null when the customer has no draft.
+  const [draft, setDraft] = React.useState<CheckoutSession | null>()
   const [session, setSession] = React.useState<CheckoutSession>()
   const [error, setError] = React.useState<string>()
   const [busy, setBusy] = React.useState(false)
-  // A retry for the same cart creates one checkout.
+  // A retry for the same cart freezes it once.
   const [key, setKey] = React.useState(() => crypto.randomUUID())
 
   React.useEffect(() => {
     const abort = new AbortController()
-    client.getCart(abort.signal).then(setCart, (cause: unknown) => {
-      if (!abort.signal.aborted) setError(m.error(cause))
-    })
+    client
+      .getDraftCheckoutSession(abort.signal)
+      .then(setDraft, (cause: unknown) => {
+        if (!abort.signal.aborted) setError(m.error(cause))
+      })
     return () => abort.abort()
   }, [client, m])
 
+  // A refused change reads the draft again: another device may have changed,
+  // checked out or emptied it.
   const act = async (work: () => Promise<void>) => {
     if (busy) return
     setBusy(true)
@@ -81,6 +82,8 @@ export function Cart({
       await work()
     } catch (cause) {
       setError(m.error(cause))
+      setKey(crypto.randomUUID())
+      setDraft(await client.getDraftCheckoutSession().catch(() => draft))
     } finally {
       setBusy(false)
     }
@@ -98,7 +101,7 @@ export function Cart({
         className={className}
       />
     )
-  if (!cart)
+  if (draft === undefined)
     return error ? (
       <p role="alert" className="text-sm text-destructive">
         {error}
@@ -107,23 +110,24 @@ export function Cart({
       <LoadingSkeleton />
     )
 
-  const decimals = scales[cart.currency.toUpperCase()] ?? 2
-  const money = (amount: string) =>
-    formatAmount(amount, cart.currency, decimals)
-  const buyable =
-    cart.lines.length > 0 && cart.lines.every((line) => !line.refusal)
+  const lines = draft?.lines ?? []
+  const currency = draft?.currency ?? ""
+  const decimals = scales[currency.toUpperCase()] ?? 2
+  const money = (amount: string) => formatAmount(amount, currency, decimals)
+  const buyable = lines.length > 0 && lines.every((line) => !line.refusal)
 
   const remove = (priceId: string) =>
     act(async () => {
-      setCart(await client.setCartLine(priceId, { quantity: 0 }))
+      setDraft(await client.setDraftLine(priceId, { quantity: 0 }))
       setKey(crypto.randomUUID())
     })
 
   const purchase = () =>
     act(async () => {
+      if (!draft) return
       const result = await client.createCheckoutSession({
-        cart: true,
-        expectedTotal: cart.total,
+        draftId: draft.id,
+        expectedTotal: draft.total,
         ...(attribution ? { attribution } : {}),
         idempotencyKey: key,
       })
@@ -137,13 +141,13 @@ export function Cart({
       data-orck-theme={appearanceTheme(appearance)}
       style={appearanceStyle(appearance)}
     >
-      {cart.lines.length === 0 ? (
+      {lines.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
           Your cart is empty.
         </p>
       ) : (
         <div className="grid">
-          {cart.lines.map((line) => (
+          {lines.map((line) => (
             <div
               key={line.price_id}
               className="grid gap-1 border-b border-border py-2 text-[13.5px]"
@@ -179,12 +183,12 @@ export function Cart({
           <div className="flex items-start justify-between gap-4 pt-3 text-[13.5px] font-semibold">
             <span>Total</span>
             <span className="whitespace-nowrap tabular-nums">
-              {money(cart.total)}
+              {money(draft?.total ?? "0")}
             </span>
           </div>
         </div>
       )}
-      {cart.lines.length > 0 ? (
+      {lines.length > 0 ? (
         <form
           className="grid gap-2"
           onSubmit={(event) => {
@@ -199,8 +203,8 @@ export function Cart({
             disabled={busy}
             onClick={() =>
               void act(async () => {
-                await client.clearCart()
-                setCart(await client.getCart())
+                await client.deleteDraftCheckoutSession()
+                setDraft(null)
               })
             }
           >

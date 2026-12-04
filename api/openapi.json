@@ -1340,6 +1340,7 @@
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
+          "checkout_session_not_draft",
           "customer_action_required",
           "customer_email_required",
           "customer_session_required",
@@ -1414,6 +1415,7 @@
               "type": "string",
               "enum": [
                 "complete",
+                "draft",
                 "expired",
                 "open"
               ]
@@ -1463,6 +1465,122 @@
           "invalid_cursor",
           "invalid_param",
           "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/draft": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/draft/lines/{price_id}": {
+      "put": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "price_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDraftLineParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -2307,6 +2425,7 @@
               "type": "string",
               "enum": [
                 "complete",
+                "draft",
                 "expired",
                 "open"
               ]
@@ -2434,121 +2553,6 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
-        ]
-      }
-    },
-    "/v1/me/cart": {
-      "get": {
-        "tags": [
-          "customer"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Cart"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      },
-      "delete": {
-        "tags": [
-          "customer"
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      }
-    },
-    "/v1/me/cart/lines/{price_id}": {
-      "put": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "price_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetCartLineParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Cart"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "invalid_param",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer",
-          "request"
         ]
       }
     },
@@ -16768,60 +16772,6 @@
           }
         }
       },
-      "Cart": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "total": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PreviewLine"
-            }
-          },
-          "payment_options": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PaymentOption"
-            }
-          },
-          "last_changed_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "expires_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "currency",
-          "total",
-          "lines",
-          "payment_options",
-          "last_changed_at",
-          "expires_at"
-        ]
-      },
       "CatalogApplicationReceipt": {
         "type": "object",
         "properties": {
@@ -17173,6 +17123,7 @@
             "type": "string",
             "enum": [
               "complete",
+              "draft",
               "expired",
               "open"
             ]
@@ -17368,6 +17319,16 @@
                 "type": "null"
               }
             ]
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LineRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -17379,7 +17340,8 @@
           "amount",
           "billing_interval_hours",
           "billing_interval_months",
-          "access_duration_hours"
+          "access_duration_hours",
+          "refusal"
         ]
       },
       "Collection": {
@@ -17732,8 +17694,8 @@
               "$ref": "#/components/schemas/LineParams"
             }
           },
-          "cart": {
-            "type": "boolean"
+          "draft_id": {
+            "type": "string"
           },
           "expected_total": {
             "type": "string",
@@ -20041,6 +20003,7 @@
               "catalog_managed_by_dashboard",
               "catalog_managed_by_file",
               "catalog_revision_conflict",
+              "checkout_session_not_draft",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "consumption_not_found",
@@ -25694,9 +25657,6 @@
             "items": {
               "$ref": "#/components/schemas/LineParams"
             }
-          },
-          "cart": {
-            "type": "boolean"
           }
         }
       },
@@ -27768,18 +27728,6 @@
           "links"
         ]
       },
-      "SetCartLineParams": {
-        "type": "object",
-        "properties": {
-          "quantity": {
-            "type": "integer"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
       "SetCustodianParams": {
         "type": "object",
         "properties": {
@@ -27835,6 +27783,18 @@
         "properties": {
           "payment_method_id": {
             "type": "string"
+          }
+        }
+      },
+      "SetDraftLineParams": {
+        "type": "object",
+        "properties": {
+          "quantity": {
+            "type": "integer"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
           }
         }
       },
@@ -31155,6 +31115,11 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The catalog changed during the application; retry."
+    },
+    "checkout_session_not_draft": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The checkout session is no longer a draft: it froze when its customer started to pay."
     },
     "checkout_session_not_expirable": {
       "status": 409,

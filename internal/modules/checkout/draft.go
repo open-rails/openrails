@@ -1,0 +1,230 @@
+package checkout
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/retention"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+)
+
+// A draft is the customer's cart: one per customer of a merchant, lines the
+// quote engine prices on every read. Every change goes through changeDraft
+// under the draft's row lock; starting to pay freezes it (Create).
+
+var ErrNotDraft = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNotDraft, "The checkout session is no longer a draft.")
+
+// draftLine is one stored line of a draft.
+type draftLine struct {
+	PriceID  uuid.UUID `json:"price_id"`
+	Quantity *int      `json:"quantity,omitempty"`
+	Amount   *int64    `json:"amount,omitempty,string"`
+}
+
+// draftParams are a draft's stored lines as a request names them.
+func draftParams(ctx context.Context, q *gen.Queries, raw []byte) ([]billing.LineParams, error) {
+	var lines []draftLine
+	if err := json.Unmarshal(raw, &lines); err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(lines))
+	for _, l := range lines {
+		ids = append(ids, l.PriceID)
+	}
+	refs, err := db.PriceReferences(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]billing.LineParams, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, billing.LineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: l.Amount})
+	}
+	return out, nil
+}
+
+// draftLapsed is a draft past its retention that the cleanup has not deleted yet:
+// it reads as gone.
+func draftLapsed(row gen.BillingCheckoutSession, now time.Time) bool {
+	return row.Status == string(billing.CheckoutSessionDraft) && !row.ExpiresAt.After(now)
+}
+
+// Draft reads the customer's draft.
+func (s *Service) Draft(ctx context.Context, customer uuid.UUID) (*Session, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := s.database.Gen(ctx)
+	row, err := q.GetCheckoutDraft(ctx, gen.GetCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+	if db.IsNotFound(err) || err == nil && draftLapsed(row, s.now()) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.session(ctx, q, row)
+}
+
+// SetDraftLine puts price in the customer's draft, starting one when they
+// have none: quantity 0 removes its line, and a price of a product already in
+// the draft takes that line's place. It returns the draft's id.
+func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *int64) (uuid.UUID, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	remove := quantity != nil && *quantity == 0
+	switch {
+	case quantity != nil && *quantity < 0:
+		return uuid.Nil, apperr.Invalidf("quantity is 0 (remove the line) or more").WithParam("quantity")
+	case remove && amount != nil:
+		return uuid.Nil, apperr.Invalidf("quantity 0 removes the line; send no amount").WithParam("amount")
+	}
+	var id uuid.UUID
+	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+		var err error
+		id, err = s.changeDraft(ctx, q, mid.UUID(), customer, !remove, func(lines []draftLine) ([]draftLine, error) {
+			if remove {
+				return slices.DeleteFunc(lines, func(l draftLine) bool { return l.PriceID == price }), nil
+			}
+			ids := []uuid.UUID{price}
+			for _, l := range lines {
+				ids = append(ids, l.PriceID)
+			}
+			rows, err := q.ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+			if err != nil {
+				return nil, err
+			}
+			productOf := map[uuid.UUID]uuid.UUID{}
+			for _, row := range rows {
+				productOf[row.BillingPrice.ID] = row.BillingProduct.ID
+			}
+			product, ok := productOf[price]
+			if !ok {
+				return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price not found")
+			}
+			line := draftLine{PriceID: price, Quantity: quantity, Amount: amount}
+			at := slices.IndexFunc(lines, func(l draftLine) bool { return l.PriceID == price || productOf[l.PriceID] == product })
+			if at < 0 {
+				if len(lines) >= billing.MaxLines {
+					return nil, apperr.Invalidf("a draft has at most %d lines", billing.MaxLines).WithParam("price_id")
+				}
+				return append(lines, line), nil
+			}
+			lines[at] = line
+			kept := lines[:0]
+			for i, l := range lines {
+				if i == at || l.PriceID != price && productOf[l.PriceID] != product {
+					kept = append(kept, l)
+				}
+			}
+			return kept, nil
+		})
+		return err
+	})
+	return id, err
+}
+
+// DeleteDraft deletes the customer's draft, if they have one.
+func (s *Service) DeleteDraft(ctx context.Context, customer uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	return s.database.Gen(ctx).DeleteCheckoutDraft(ctx, gen.DeleteCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+}
+
+// changeDraft is the one way a draft changes: under its row lock, in q's
+// transaction, edit turns its lines into the new ones, and the draft keeps
+// retention.CheckoutDrafts from now. start makes a draft when the customer
+// has none (else ErrNotFound); a lapsed draft is replaced by a new one.
+func (s *Service) changeDraft(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, start bool, edit func([]draftLine) ([]draftLine, error)) (uuid.UUID, error) {
+	now := s.now()
+	expires := now.Add(retention.CheckoutDrafts)
+	lock := func() (gen.BillingCheckoutSession, error) {
+		if !start {
+			row, err := q.LockCheckoutDraft(ctx, gen.LockCheckoutDraftParams{MerchantID: merchantID, CustomerID: customer})
+			if db.IsNotFound(err) {
+				return row, ErrNotFound
+			}
+			return row, err
+		}
+		if err := db.EnsureCustomerRowQ(ctx, q, merchantID, customer); err != nil {
+			return gen.BillingCheckoutSession{}, err
+		}
+		return q.LockOrCreateCheckoutDraft(ctx, gen.LockOrCreateCheckoutDraftParams{MerchantID: merchantID, CustomerID: customer, ExpiresAt: expires, Now: now})
+	}
+	row, err := lock()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if draftLapsed(row, now) {
+		if err := q.DeleteCheckoutDraft(ctx, gen.DeleteCheckoutDraftParams{MerchantID: merchantID, CustomerID: customer}); err != nil {
+			return uuid.Nil, err
+		}
+		if !start {
+			return uuid.Nil, ErrNotFound
+		}
+		if row, err = lock(); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	var lines []draftLine
+	if err := json.Unmarshal(row.DraftLines, &lines); err != nil {
+		return uuid.Nil, err
+	}
+	next, err := edit(lines)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if next == nil {
+		next = []draftLine{}
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return row.ID, q.SetCheckoutDraftLines(ctx, gen.SetCheckoutDraftLinesParams{MerchantID: merchantID, ID: row.ID, DraftLines: raw, ExpiresAt: expires, Now: now})
+}
+
+// lockDraft takes the row lock of the customer's draft id, to freeze it, and
+// reads its lines.
+func lockDraft(ctx context.Context, q *gen.Queries, merchantID, customer, id uuid.UUID, now time.Time) ([]billing.LineParams, error) {
+	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: id})
+	switch {
+	case db.IsNotFound(err) || err == nil && (row.CustomerID != customer || draftLapsed(row, now)):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, err
+	case row.Status != string(billing.CheckoutSessionDraft):
+		return nil, ErrNotDraft
+	}
+	lines, err := draftParams(ctx, q, row.DraftLines)
+	if err == nil && len(lines) == 0 {
+		err = apperr.Invalidf("the draft has no lines").WithParam("draft_id")
+	}
+	return lines, err
+}
+
+// freezeParams are a new session's terms written onto the draft id.
+func freezeParams(id uuid.UUID, p gen.CreateCheckoutSessionParams) gen.FreezeCheckoutDraftParams {
+	return gen.FreezeCheckoutDraftParams{
+		MerchantID: p.MerchantID, ID: id, Currency: p.Currency, Total: p.Total,
+		IdempotencyKey: p.IdempotencyKey, RequestDigest: p.RequestDigest, ExpiresAt: p.ExpiresAt, Now: p.Now,
+		CustomerType: p.CustomerType, PurchaseNumber: p.PurchaseNumber, IpCountry: p.IpCountry, Language: p.Language,
+		AttributionSource: p.AttributionSource, AttributionMedium: p.AttributionMedium, AttributionCampaign: p.AttributionCampaign,
+		AttributionTerm: p.AttributionTerm, AttributionContent: p.AttributionContent, AttributionReferrer: p.AttributionReferrer,
+		AttributionAffiliate: p.AttributionAffiliate,
+	}
+}

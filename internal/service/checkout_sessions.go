@@ -29,7 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// PreviewCheckoutSession prices the customer's cart or the given lines.
+// PreviewCheckoutSession prices the given lines for the customer.
 func (s *Service) PreviewCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.PreviewMyCheckoutSessionParams) (*billing.Preview, error) {
 	return s.previewCheckout(ctx, actor.Customer, &actor, p)
 }
@@ -48,15 +48,10 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 		return nil, err
 	}
 	defer release()
-	rt, err := s.invoiceRuntime()
-	if err != nil {
+	if _, err := s.invoiceRuntime(); err != nil {
 		return nil, err
 	}
-	lines, err := invoiceLinesOf(ctx, rt, customer, p.Lines, p.Cart)
-	if err != nil {
-		return nil, err
-	}
-	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), lines)
+	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), p.Lines)
 	if err != nil {
 		return nil, err
 	}
@@ -96,13 +91,13 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			return nil, false, false, err
 		}
 	}
-	if p.Cart && len(p.Lines) > 0 {
-		return nil, false, false, apperr.Invalidf("choose the cart or lines").WithParam("lines")
+	if !p.DraftID.IsZero() && len(p.Lines) > 0 {
+		return nil, false, false, apperr.Invalidf("send lines or draft_id, not both").WithParam("lines")
 	}
 	facts := actor.checkout()
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
-		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, FromCart: p.Cart,
+		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, Draft: p.DraftID.UUID(),
 		ExpectedTotal: p.ExpectedTotal, Facts: facts,
 	}
 	if p.Payment != nil {
@@ -116,7 +111,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			return nil, false, false, err
 		}
 	}
-	if !p.Cart && key == "" {
+	if p.DraftID.IsZero() && key == "" {
 		if in.LinesDigest, err = s.invoiceLinesDigest(ctx, p.Lines); err != nil {
 			return nil, false, false, err
 		}
@@ -344,6 +339,9 @@ func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		return nil, err
 	}
 	if actor.Customer.IsZero() {
+		if session.IsDraft() {
+			return s.draftView(ctx, session, nil)
+		}
 		view := session.View()
 		view.Facts = session.Facts()
 		return &view, nil
@@ -368,6 +366,8 @@ func (s *Service) ListCheckoutSessions(ctx context.Context, customer billing.Cus
 	}
 	switch p.Status {
 	case "", billing.CheckoutSessionOpen, billing.CheckoutSessionExpired, billing.CheckoutSessionComplete:
+	case billing.CheckoutSessionDraft:
+		return billing.ListPage[billing.CheckoutSession]{}, apperr.Invalidf("a list pages purchases; GET /v1/me/checkout-sessions/draft reads the customer's draft").WithParam("status")
 	default:
 		return billing.ListPage[billing.CheckoutSession]{}, apperr.Invalidf("unknown checkout status").WithParam("status")
 	}
@@ -402,10 +402,14 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err != nil {
 		return nil, false, err
 	}
+	if session.IsDraft() {
+		// A draft is paid once frozen: CreateMyCheckoutSession with its id.
+		return nil, false, checkout.ErrNotPayable
+	}
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
 		return nil, false, err
 	}
-	if session.Total != p.ExpectedTotal {
+	if *session.Total != p.ExpectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
 	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
@@ -491,6 +495,9 @@ func (s *Service) checkoutFrozenQuote(ctx context.Context, session *checkout.Ses
 }
 
 func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, actor *InvoiceActor) (*billing.CheckoutSession, error) {
+	if session.IsDraft() {
+		return s.draftView(ctx, session, actor)
+	}
 	view := session.View()
 	if view.Status != billing.CheckoutSessionOpen {
 		return &view, nil
