@@ -265,17 +265,17 @@ func shortfallOnAccount(t *testing.T) {
 }
 
 // creditsLine is the customer's CREDITS balance line.
-func creditsLine(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.CustomerLimit {
+func creditsLine(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	for _, line := range page.Items {
-		if line.Limit == catalog.BalanceLimit && line.Unit == "CREDITS" {
+		if line.Allowance == catalog.BalanceAllowance && line.Unit == "CREDITS" {
 			return line
 		}
 	}
 	t.Fatalf("no CREDITS balance line")
-	return billing.CustomerLimit{}
+	return billing.CustomerAllowance{}
 }
 
 // Alice's 8 units bill $80 at the first volume band on an issued invoice;
@@ -344,17 +344,17 @@ func oneLineShared(t *testing.T) {
 			Properties: billing.UsageProperties{"units": units}, Source: "critical", ID: id}
 	}
 	settleUsage(t, a.alpha, newStream(), event("s25-dollars", "usd-compute", "USD", 60), event("s25-credits", "credit-compute", "CREDITS", 30))
-	line := func(unit string) billing.CustomerLimit {
+	line := func(unit string) billing.CustomerAllowance {
 		t.Helper()
-		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		for _, l := range page.Items {
-			if l.Limit == catalog.BalanceLimit && l.Unit == unit {
+			if l.Allowance == catalog.BalanceAllowance && l.Unit == unit {
 				return l
 			}
 		}
 		t.Fatalf("no %s balance line", unit)
-		return billing.CustomerLimit{}
+		return billing.CustomerAllowance{}
 	}
 	require.EqualValues(t, 10_000_000, line("USD").Remaining, "$100 less $60 of dollars and the $30 the credits take")
 	require.EqualValues(t, 1000, line("CREDITS").Remaining, "10 CREDITS: the same $10")

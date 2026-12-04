@@ -63,7 +63,7 @@ type SyncUsageParams struct {
 }
 
 // UsageHold is a gate's upper-bound claim on one customer's balance, declared
-// limit or spend window, for work it has had open across at least one sync:
+// allowance or spend window, for work it has had open across at least one sync:
 // tickets admitted before its previous sync, at their estimates, and usage a
 // previous sync left unsettled. Other streams' views count it as held while
 // the stream is live, so long-running work bounds what other gates admit. The
@@ -71,11 +71,12 @@ type SyncUsageParams struct {
 // work): the rest returns to what is left.
 type UsageHold struct {
 	CustomerID CustomerID `json:"customer_id"`
-	// Limit is "balance", a declared limit or a spend window's key; Unit is
-	// its unit (the balance's currency).
-	Limit  string `json:"limit"`
-	Unit   string `json:"unit"`
-	Amount int64  `json:"amount,string"`
+	// Allowance is "balance", a declared allowance or a spend window's key;
+	// Unit is its unit (the balance's currency), which Amount counts in:
+	// micro-units of a named meter's unit, native units of a currency.
+	Allowance string `json:"allowance"`
+	Unit      string `json:"unit"`
+	Amount    int64  `json:"amount,string"`
 }
 
 // ViewParams names a customer and the invoker attributes of its requests, as
@@ -94,15 +95,15 @@ type ViewParams struct {
 // SyncUsageResult answers a sync: the stream, the events it refused (every
 // other event it carried is stored), a view of each customer and currency it
 // named (read after its events were stored), the
-// limit set of each ViewParams in order (null when the sync ran out of time
+// allowance set of each ViewParams in order (null when the sync ran out of time
 // for it: ask again, or when RefusedViews names it), the pricing of each
 // customer, currency and event type named, and how many of the merchant's
 // streams are live.
 type SyncUsageResult struct {
-	Stream    UsageStream         `json:"stream"`
-	Refused   []UsageEventRefusal `json:"refused"`
-	Views     []View              `json:"views"`
-	LimitSets []*LimitSet         `json:"limit_sets"`
+	Stream        UsageStream         `json:"stream"`
+	Refused       []UsageEventRefusal `json:"refused"`
+	Views         []View              `json:"views"`
+	AllowanceSets []*AllowanceSet     `json:"allowance_sets"`
 	// RefusedViews are the ViewParams refused alone, as Admit would refuse
 	// their requests; the rest of the sync stands.
 	RefusedViews []ViewRefusal `json:"refused_views"`
@@ -126,59 +127,60 @@ type UsageStream struct {
 	ExpiresAt time.Time     `json:"expires_at"`
 }
 
-// View is where one customer stands on every limit its requests in Currency
-// may claim, as of AsOf: balance, each declared limit it is granted in the
-// currency or a named unit, and the spend windows of the limit sets the sync
-// resolved. It reserves nothing.
+// View is where one customer stands on every allowance its requests in
+// Currency may claim, as of AsOf: balance, each declared allowance it is
+// granted in the currency or a named unit, and the spend windows of the
+// allowance sets the sync resolved. It reserves nothing.
 type View struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
 	AsOf       time.Time        `json:"as_of"`
-	Limits     []ViewLimit      `json:"limits"`
+	Allowances []ViewAllowance  `json:"allowances"`
 }
 
-// ViewLimit is one limit of a view in its current window. Used is what
+// ViewAllowance is one allowance of a view in its current window. Used is what
 // usage took (for balance, what is spent for sure: pending usage, running
 // charges' accrual and, prepaid, what is owed); Held is what other live
 // streams' usage holds claim; Remaining is Capacity − Used − Held (for
-// balance, what the customer may spend before any credit line). A session
-// not yet open has no window.
-type ViewLimit struct {
-	Limit          string              `json:"limit"`
-	Meter          string              `json:"meter"`
-	Unit           string              `json:"unit"`
-	Reset          *catalog.LimitReset `json:"reset"`
-	Overrun        catalog.Overrun     `json:"overrun"`
-	Capacity       int64               `json:"capacity,string"`
-	Used           int64               `json:"used,string"`
-	Held           int64               `json:"held,string"`
-	Remaining      int64               `json:"remaining,string"`
-	WindowStartsAt *time.Time          `json:"window_starts_at"`
-	WindowEndsAt   *time.Time          `json:"window_ends_at"`
-	ResetsAt       *time.Time          `json:"resets_at"`
+// balance, what the customer may spend before any credit line). Each counts
+// in Unit: micro-units of a named meter's unit, native units of a currency.
+// A first-use window not yet open has none. A null UsagePeriod never resets.
+type ViewAllowance struct {
+	Allowance      string               `json:"allowance"`
+	Meter          string               `json:"meter"`
+	Unit           string               `json:"unit"`
+	UsagePeriod    *catalog.UsagePeriod `json:"usage_period"`
+	Overrun        catalog.Overrun      `json:"overrun"`
+	Capacity       int64                `json:"capacity,string"`
+	Used           int64                `json:"used,string"`
+	Held           int64                `json:"held,string"`
+	Remaining      int64                `json:"remaining,string"`
+	WindowStartsAt *time.Time           `json:"window_starts_at"`
+	WindowEndsAt   *time.Time           `json:"window_ends_at"`
+	ResetsAt       *time.Time           `json:"resets_at"`
 	// Next is the window after WindowEndsAt; a null StartsAt opens at the
-	// first use after it (a session).
+	// first use after it (anchor first_use).
 	Next *ViewWindow `json:"next"`
 	// DrainPerHour is what running charges take from balance each hour.
 	DrainPerHour int64 `json:"drain_per_hour,string"`
 }
 
-// ViewWindow is a limit's next window and what it will hold.
+// ViewWindow is an allowance's next window and what it will hold.
 type ViewWindow struct {
 	StartsAt  *time.Time `json:"starts_at"`
 	EndsAt    *time.Time `json:"ends_at"`
 	Remaining int64      `json:"remaining,string"`
 }
 
-// LimitSet names the limits claimed by a request after resolving its
-// effective tier and entitlements. SpendRates quotes the view currency in each
-// target currency used by a rated-spend limit. Its own currency has rate one.
-type LimitSet struct {
+// AllowanceSet names the allowances claimed by a request after resolving
+// its effective tier and entitlements. SpendRates quotes the view currency
+// in each target currency used by a rated-spend allowance. Its own currency has rate one.
+type AllowanceSet struct {
 	CustomerID       CustomerID         `json:"customer_id"`
 	Currency         catalog.Currency   `json:"currency"`
 	TrustLevel       string             `json:"trust_level"`
 	TrustLevelSource TrustLevelSource   `json:"trust_level_source"`
-	Limits           []string           `json:"limits"`
+	Allowances       []string           `json:"allowances"`
 	SpendRates       map[string]float64 `json:"spend_rates"`
 	CreditLine       int64              `json:"credit_line,string"`
 	BalanceDenyCode  DenyCode           `json:"balance_deny_code"`
@@ -186,11 +188,11 @@ type LimitSet struct {
 }
 
 // ViewPricing is how a gate costs a request of CustomerID's of EventType in
-// Currency: how each named-unit limit counts it, and the metered prices in
+// Currency: how each named-unit allowance counts it, and the metered prices in
 // force for the customer (its plans', else the meters' defaults) with their
 // price bounds. Unpriced is an event type no metered price prices for the
 // customer in any currency: it costs nothing and spends no balance or
-// rated-spend limit. The server prices settlement exactly.
+// rated-spend allowance. The server prices settlement exactly.
 type ViewPricing struct {
 	CustomerID    CustomerID         `json:"customer_id"`
 	Currency      catalog.Currency   `json:"currency"`
@@ -201,10 +203,10 @@ type ViewPricing struct {
 	PriceBounds   []PriceBound       `json:"price_bounds"`
 }
 
-// ViewCount is how one named-unit limit counts a meter: each matching
+// ViewCount is how one named-unit allowance counts a meter: each matching
 // request adds quantity × Weight ÷ Per of its unit.
 type ViewCount struct {
-	Limit         string              `json:"limit"`
+	Allowance     string              `json:"allowance"`
 	Meter         string              `json:"meter"`
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
@@ -212,7 +214,7 @@ type ViewCount struct {
 }
 
 // ViewMeteredPrice is a meter as the catalog declares it and the money rate
-// card that prices it.
+// card that prices it; Included counts micro-units, as Price's quantities do.
 type ViewMeteredPrice struct {
 	Currency      catalog.Currency    `json:"currency,omitempty"`
 	PriceID       PriceID             `json:"price_id,omitzero"`
@@ -222,15 +224,18 @@ type ViewMeteredPrice struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Dimensions    map[string]string   `json:"dimensions"`
 	Filter        map[string][]string `json:"filter"`
-	Included      int64               `json:"included"`
+	Included      int64               `json:"included,string"`
 	Price         catalog.RatePrice   `json:"price"`
 }
 
 // PriceBound is the highest marginal price of one meter cell: UnitAmount
-// native units per DivideBy units. Cell is null without a matrix.
+// native units per DivideBy micro-units of a quantity, the quantity first
+// rounded up to whole PackageSize micro-units (1 but for a package price,
+// whose next package costs its whole amount). Cell is null without a matrix.
 type PriceBound struct {
-	Meter      string  `json:"meter"`
-	Cell       *string `json:"cell"`
-	UnitAmount int64   `json:"unit_amount,string"`
-	DivideBy   int64   `json:"divide_by,string"`
+	Meter       string  `json:"meter"`
+	Cell        *string `json:"cell"`
+	UnitAmount  int64   `json:"unit_amount,string"`
+	DivideBy    int64   `json:"divide_by,string"`
+	PackageSize int64   `json:"package_size,string"`
 }

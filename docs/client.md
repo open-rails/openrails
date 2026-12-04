@@ -11,7 +11,7 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 | `*Engine` | `openrails.New` | the embedded engine: workers, routes, every declared merchant ([embedded.md](embedded.md)) |
 | `*Client` | `Engine.Merchant(id)`, `Remote.Merchant(id)` | one merchant's operations, in process or over HTTP |
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
-| `*Gate`, `*Ticket` | `openrails.NewGate` | admission against usage limits ([the Gate](#limits-and-the-gate)) |
+| `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
 The groups are `Catalog`, `Access`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `Charges` and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Access()`, a sell page `shop.Catalog()`.
 
@@ -71,7 +71,7 @@ A merchant API key (`RemoteCredential.APIKey`) works the same way and carries it
 |---|---|
 | read or change the catalog | `merchant:catalog:read`, `merchant:catalog:manage` |
 | read or change configuration, imports and archives | `merchant:config:read`, `merchant:config:manage` |
-| admit and report usage, limits and running charges (a Gate needs both) | `merchant:usage:read`, `merchant:usage:manage` |
+| admit and report usage, allowances and running charges (a Gate needs both) | `merchant:usage:read`, `merchant:usage:manage` |
 | check entitlements | `merchant:entitlements:read` |
 | create invoices | `merchant:invoices:manage` |
 | read the event log | `merchant:events:read` |
@@ -123,7 +123,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 The database is the catalog. Each merchant's catalog has one writer, its `catalog_source` control: `file` (the default), where an operator applies **documents** (`Apply`, [the guide's example](guide.md#a-minimal-integration)) and the catalog routes refuse writes (`409 catalog_managed_by_file`), or `dashboard`, where the console and HTTP **edit** it and applying a document is refused (`409 catalog_managed_by_dashboard`). `Merchant().UpdateControls` or `openrails merchant catalog file|dashboard` switches it; the catalog stays as it is. Starting OpenRails never applies one.
 
 
-Products, prices, meters and limits are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `default_entitlements` grants keys to every customer and `tier_entitlements` to each trust tier's customers, product or not, and a key naming a limit grants it ([limits](#limits-and-the-gate)); `required_entitlements` must already be held to buy, to change a subscription into the product and to record a payment of an invoice for it, held when the customer paid (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself, and a metered price on a plan prices its holders' usage ([usage](#usage-and-running-charges)); `credit_grant` makes a product top up a balance. Every amount a document carries is written in major units with its currency, as `9.99 USD` or `0.001 USD`, a merchant's unit to six places (`1.5 CREDITS`), exactly: more places than the currency counts, a currency other than its price's, or the integer form (`unit_amount: "1000"`, refused with the `"0.001 USD"` it means) is refused. A fixed price's `amount` is `9.99 USD`; a metered price's rate card writes `unit_amount`, `maximum_amount`, `flat_amount` and a package's `amount` the same way, and names its currency unless it is `dynamic`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`.
+Products, prices, meters and allowances are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `default_entitlements` grants keys to every customer and `tier_entitlements` to each trust tier's customers, product or not; none of them names an allowance, whose amount every customer gets and whose levels raise it ([allowances](#allowances-and-the-gate)); `required_entitlements` must already be held to buy, to change a subscription into the product and to record a payment of an invoice for it, held when the customer paid (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself, and a metered price on a plan prices its holders' usage ([usage](#usage-and-running-charges)); `credit_grant` makes a product top up a balance. Every amount a document carries is written in major units with its currency, as `9.99 USD` or `0.001 USD`, a merchant's unit to six places (`1.5 CREDITS`), exactly: more places than the currency counts, a currency other than its price's, or the integer form (`unit_amount: "1000"`, refused with the `"0.001 USD"` it means) is refused. A fixed price's `amount` is `9.99 USD`; a metered price's rate card writes `unit_amount`, `maximum_amount`, `flat_amount` and a package's `amount` the same way, and names its currency unless it is `dynamic`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`. A quantity a document carries is a bare decimal in its meter's unit, to six places, never with a currency (`"0.5"`, `1000`), beside amounts that always name theirs: `tiers: [{up_to: "1.5", unit_amount: "1 USD"}, {unit_amount: "0.50 USD"}]`. The quantities are a metered price's `included` (in its `divide_by` units for per unit), its tiers' `up_to`, a package's `package_size` and `free_units`, and a meter allowance's `amount`, levels and rollover amounts (a rated-spend allowance's are amounts, `"5 USD"`). The API and the Go client carry them, and every reported quantity, as micro-units (`catalog.Unit` to the unit; `"500000"` is 0.5), as they carry amounts in native units.
 
 ```go guide:catalog-apply
 products, err := catalog.ReadFile(path)
@@ -139,7 +139,7 @@ if receipt != nil {
 return err
 ```
 
-A document is the whole catalog. Applying it makes each product, price key, meter, limit and grant it declares match its declaration, whole: an omitted field is its default. A product or price key it does not declare is archived, never deleted; a meter or limit it does not declare is kept. Archiving a metered price stops rating usage on its meter. Applying it again changes nothing. `GET /v1/catalog/document` reads the live catalog, of any size, as a document that applies back unchanged, archived objects left out: the start of a file for a merchant moving from the dashboard. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one; the `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
+A document is the whole catalog. Applying it makes each product, price key, meter, allowance and grant it declares match its declaration, whole: an omitted field is its default. A product or price key it does not declare is archived, never deleted; a meter or allowance it does not declare is kept. Archiving a metered price stops rating usage on its meter. Applying it again changes nothing. `GET /v1/catalog/document` reads the live catalog, of any size, as a document that applies back unchanged, archived objects left out: the start of a file for a merchant moving from the dashboard. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one; the `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
 
 Objects apply independently. One that fails (a price no method can sell, a provider that does not answer for a new provider price, a write that refuses it) is named in the receipt's `Failed`, the others apply, and `Apply` answers the receipt with a `catalog_apply_failed` `*billing.StatusError` whose `CatalogReceipt` it is (`422` over HTTP). Fix the file and apply it again. Over HTTP, a retry with the first request's `Idempotency-Key` answers its receipt.
 
@@ -162,11 +162,11 @@ for _, post := range posts {
 return shop.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: products})
 ```
 
-A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public route reads the catalog: your server reads it and puts products in its own pages with `billing.BuyerPrices`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits (products, prices, meters, limits, provider prices), the editable snapshot, price history and verification are the console's and HTTP's ([HTTP-only](#http-only-operations)).
+A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public route reads the catalog: your server reads it and puts products in its own pages with `billing.BuyerPrices`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits (products, prices, meters, allowances, provider prices), the editable snapshot, price history and verification are the console's and HTTP's ([HTTP-only](#http-only-operations)).
 
 ## Entitlements and access
 
-An entitlement is a plain string a product grants. A customer holds a key during each window of a product that grants it now, and always holds the keys the catalog grants every customer (`default_entitlements`) or its trust tier (`tier_entitlements`); nothing stores a customer's keys. Editing a product's keys changes every holder at once, past and present: a key added later counts from the start of each holder's window, and a removed key is gone from every read. Staff grant products, never keys: a key with no product for sale gets a product with no live price. A key that names a limit is metered ([limits](#limits-and-the-gate)).
+An entitlement is a plain string a product grants. A customer holds a key during each window of a product that grants it now, and always holds the keys the catalog grants every customer (`default_entitlements`) or its trust tier (`tier_entitlements`); nothing stores a customer's keys. Editing a product's keys changes every holder at once, past and present: a key added later counts from the start of each holder's window, and a removed key is gone from every read. Staff grant products, never keys: a key with no product for sale gets a product with no live price. Keys are boolean: an allowance's level may name one to raise its amount for the key's holders ([allowances](#allowances-and-the-gate)).
 
 ### Access
 
@@ -373,7 +373,7 @@ Customers change plans in billing-ui; staff change, resume and move them in the 
 
 - **Changes.** An upgrade or more seats charge now (the new price less unused credit); a downgrade or fewer seats apply at period end as its `scheduled_change`. Another change while one is scheduled is `409 subscription_change_already_scheduled`. A price migration's move reads as the `scheduled_change` (`source` `migration`) while none is pending and waits while one is. An NMI schedule keeps its billing date, so only a price of the same cycle qualifies (`409 subscription_change_cadence_unsupported`), and a named NMI plan needs a linked plan on the target (`409 subscription_change_requires_linked_plan`). CCBill upgrades redirect; downgrades are refused.
 - **Cancels.** A staff cancel of an NMI or CCBill schedule cancels it at once; while the merchant's destructive actions are disarmed its provider stop waits for their arming (`blocked_by` the `disarmed` control's `hold.controls` incident), and the provider keeps billing until then. A customer's own cancel is never held or refused by the customer card-removal budget. A card renewal in flight no longer blocks a cancel: the cancel is recorded at once. If its pending charge succeeds, the customer keeps that paid period; a `revoke_access` cancel refunds it instead. A submitted Solana renewal still refuses a cancel (`409 payment_in_progress`); a Solana cancel needs no signature.
-- **Dunning.** OpenRails retries the renewals it collects on a schedule sized to the cycle (a monthly one on days 3, 5, 7 and 10; the fifth failure cancels); `dunning_policy` replaces it, and an edit applies to open cases from their next step. The case is on the renewal invoice (`Subscription.dunning.invoice_id`). Stripe- and CCBill-billed subscriptions use the provider's own retries. A declined renewal is an open invoice the customer pays with a saved card (`POST /v1/me/subscriptions/{id}/retry-now` for a provider-scheduled one); a retry of a card past its limit is refused `payment_not_retryable` before any provider call.
+- **Dunning.** OpenRails retries the renewals it collects on a schedule sized to the cycle (a monthly one on days 3, 5, 7 and 10; the fifth failure cancels); `dunning_policy` replaces it, and an edit applies to open cases from their next step. The case is on the renewal invoice (`Subscription.dunning.invoice_id`). Stripe- and CCBill-billed subscriptions use the provider's own retries. A declined renewal is an open invoice the customer pays with a saved card (`POST /v1/me/subscriptions/{id}/retry-now` for a provider-scheduled one); a retry of a card past its allowance is refused `payment_not_retryable` before any provider call.
 
 ## Payments and refunds
 
@@ -402,7 +402,7 @@ A refund through Solana is `refund_unsupported`, and so is a CCBill refund of an
 
 ## Credits
 
-A product with a `credit_grant` (`credit_grant: {amount: 500 CREDITS, expires_after_days: 365}`) tops up a balance in one of the merchant's own units (`settings.currencies`) that usage priced in the unit draws down; gates call it the built-in limit `balance`. Credits are a unit, never a currency, even sold 1:1: a document refuses a grant in a currency. The [gate example's catalog](../examples/gate/catalog.yaml) sells one beside its meters and limits.
+A product with a `credit_grant` (`credit_grant: {amount: 500 CREDITS, expires_after_days: 365}`) tops up a balance in one of the merchant's own units (`settings.currencies`) that usage priced in the unit draws down; gates call it the built-in allowance `balance`. Credits are a unit, never a currency, even sold 1:1: a document refuses a grant in a currency. The [gate example's catalog](../examples/gate/catalog.yaml) sells one beside its meters and allowances.
 
 
 A credit product is a pack: each purchase is one wallet grant, its amount and expiry (`expires_after_days`, default 365) fixed at purchase. Over the API, `from_payment: true` (with its `currency`) grants what was paid, with a `customer_amount` price (`{min_amount: 5 USD, max_amount: 500 USD}`) whose amount the buyer names on the invoice line. A recurring price with a `credit_grant` grants its credit after each paid renewal. A voluntary refund needs the grant's share unused: it leaves the balance when the refund is asked for, and comes back if the provider refuses it.
@@ -424,24 +424,22 @@ _, err := shop.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{
 return err
 ```
 
-## Limits and the Gate
+## Allowances and the Gate
 
-A limit under `limits` is what it counts and how much: `meter`, `capacity` and `reset`. A named-unit limit counts its meter's quantity; its optional `unit` defaults to the meter key with hyphens replaced by underscores. A currency limit names a currency in `unit`, the `rated-spend` meter, and counts the rated amount. Who holds a limit is an entitlement key: a limit's key granted every customer (`default_entitlements`), a trust tier (`tier_entitlements`) or a product's holders (its `entitlements`). A meter needs no price.
+An allowance under `allowances` is what spends it and how much each customer gets per usage period. Its `amount`, in major units, says what spends it: a plain number with `meter` counts that meter's units (`"10"`); with the built-in `rated-spend` meter it names a real currency (`"100 USD"`) and caps what usage cost, never paying for it; without `meter` it names a unit the merchant declares (`"10 CREDITS"`) and is credit in that unit's wallet (declared and stored; wallets issue it). A real currency on a credit allowance is refused: declare a unit. A meter needs no price.
 
-On each meter and reset the customer's line is the largest limit it holds, the lowest key on a tie; limits on one meter with different windows all bind; every rated-spend limit it holds applies. The limits on one meter and reset count usage alike, so a customer who upgrades or downgrades reads what it already used. A customer holding no limit on a meter some limit counts is refused `allowance_not_granted`. `Gate.Limits` answers each line with its `meter`.
+Every customer gets the base `amount`. `levels` raise it, in order: `{tier: trusted, amount: "100"}` names a tier the merchant declares in `trust_tiers` and qualifies a customer whose effective trust tier is at or above it in that order (on a meter its highest in any currency; on `rated-spend` its tier in the cap's currency; a tier the merchant does not declare meets only a level naming it), `{entitlement: premium, amount: "10"}` one holding the boolean entitlement `premium` (from a product, `default_entitlements`, `tier_entitlements` or a staff grant). The last level the customer qualifies for applies, else the base; levels never add up. An amount of `0` still binds: it refuses all the usage it counts (`allowance_not_granted`), never reading as unlimited. A level may override the rollover amounts. A level change mid-period applies at once: the period's balance becomes the new amount less what the period used. Distinct keys all apply: two allowances on one meter both bind, each at its own bound. An exact consumption's counters (a calendar window of a day or less, rolling or rate) take in Redis in one step with their check, less live gates' holds, before it commits; a rollback gives the take back, and a store that cannot answer refuses it `service_unavailable`. `Gate.Allowances` answers each line with its `meter`.
 
 ```yaml guide:allowance-catalog
 schema_version: 1
 meters:
   translation-votes: {aggregation: count}
-default_entitlements: [votes-free] # every customer, signed up or not
-limits:
-  votes-free: {meter: translation-votes, capacity: '1', reset: {kind: week}}
-  votes-premium: {meter: translation-votes, capacity: '10', reset: {kind: week}}
+allowances:
+  votes: {meter: translation-votes, amount: "1", usage_period: {interval: "1 week"}, levels: [{entitlement: premium, amount: "10"}]}
 products:
   premium:
     display_name: Premium
-    entitlements: [votes-premium] # the larger grant on the meter wins
+    entitlements: [premium] # a boolean entitlement the votes level names
 ```
 
 Every customer gets one vote a week, and `premium` holders ten. A **strict** admission (`AdmitParams.Strict`) decides an action rare enough to take one at a time exactly: OpenRails locks the customer, reads every window whole (other strict admissions, settled and pending usage, gates' usage holds), and takes the units the request's usage counts on each meter reading its event type, all or none, or refuses. It needs no event store and replays by `RequestID`. `Ticket.Release` gives the units back if the action fails; `Ticket.Capture` confirms. A meter a metered price prices is `409 meter_priced`: admit its usage without `Strict`.
@@ -457,7 +455,7 @@ if err != nil {
 	return err
 }
 if r := vote.Refusal(); r != nil {
-	return errNoVotesLeft(r.ResetsAt) // limit_reached until the line resets, or allowance_not_granted
+	return errNoVotesLeft(r.ResetsAt) // allowance_exhausted until the line resets, or allowance_not_granted
 }
 if err := castVote(ctx, customer, gallery); err != nil {
 	_ = vote.Release(ctx)
@@ -466,36 +464,36 @@ if err := castVote(ctx, customer, gallery); err != nil {
 if err := vote.Capture(ctx, nil); err != nil {
 	return err
 }
-lines, err := gate.Limits(ctx, customer)
+lines, err := gate.Allowances(ctx, customer)
 if err != nil {
 	return err
 }
 for _, line := range lines { // the customer's line on the meter, after this vote
 	if line.Meter == "translation-votes" {
-		showVotesLeft(line.Remaining, line.ResetsAt)
+		showVotesLeft(line.Remaining/catalog.Unit, line.ResetsAt) // lines count micro-units: whole votes
 	}
 }
 return nil
 ```
 
-A limit on a named meter is a metered entitlement: it refills `capacity` each window of its `reset`. `reset.kind` accepts `week` and `month` for UTC calendar windows (weeks start on Monday), `fixed` (from the subscription or the first use), `billing_period`, `session` and `lifetime`. Without `rollover` a refill resets the balance to `capacity`; with `rollover: true` it adds `capacity` up to `max_balance`, which caps that entitlement's own balance (an allowance of 10 a week held up to 30). Several held on one meter never add up: the largest applies, and a customer moving to a larger or smaller one keeps what it already used this window; they must share a reset (`allowance_reset_mismatch`). A customer that never spends one stores nothing; refills are computed when it is read or spent. A `rolling` or `rate` reset makes a rate limit instead, counted in Redis. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
+`usage_period` says when it resets: `interval` in words as `billing_interval` writes them (`"1 minute"`, `"5 hours"`, `"1 day"`, `"1 week"`, `"1 month"`, `"30 days"`; `h`, `d` and `w` also, never `m`, which reads as minute or month) or `billing_period`; `anchor` `calendar` (the default: UTC, weeks from Monday, months from the 1st), `subscription` (from the customer's subscription's start) or `first_use` (a window opens at the first use after the previous one closed); and `kind` `fixed` (the default), `rolling` or `rate` (refills continuously), the last two for an interval in minutes to weeks. Without `usage_period` it never resets. `overage: refuse` (the default, and for now the only value) refuses usage once it is used up. At a reset what is left carries over within `min_rollover_amount` and `max_rollover_amount` (both `0` by default: none): the new balance is `min(max, max(min, ending))` plus the amount, so 10 a week held up to 30 is `amount: "10"`, `max_rollover_amount: "20"`; an overspend carries into the next period only with `preserve_overage_at_reset`. An allowance on a meter with a `calendar` window of a day or less, or a `rolling` or `rate` one, is a counter in Redis; any other is a balance computed when it is read or spent, so a customer that never spends one stores nothing. Two allowances that keep a balance never name one meter (`allowance_balance_shared`): give one key levels instead. `overrun: admit_while_positive` lets the crossing request finish; `require_estimate` admits only an estimate that fits.
 
-Staff (`POST /v1/admin/customers/{customer_id}/limit-resets`) refill the customer's metered entitlement on the limit's meter now: to its capacity, or with rollover by one refill; a first-use, session or lifetime window restarts now. Live usage holds stay counted until capture or release. A retry with the same `source_id` returns the current standing without refilling again. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who refilled the limit.
+Staff (`POST /v1/admin/customers/{customer_id}/allowance-refills`) refill the customer's allowance now: to the amount its levels give it, or with rollover by one refill; a first-use window, or one that never resets, restarts now. Live usage holds stay counted until capture or release. A retry with the same `source_id` returns the current standing without refilling again. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_allowance_refill` log record) keeps it with who refilled the allowance.
 
 Refusals are verdicts, not errors:
 
 | Deny code | Means |
 |---|---|
-| `limit_reached` | the limit is spent until `resets_at` |
-| `allowance_not_granted` | the customer holds no limit on a meter a limit counts |
-| `insufficient_balance`, `insufficient_credit`, `outstanding_cap_reached` | the built-in `balance` limit: prepaid balance, credit line, unpaid arrears |
+| `allowance_exhausted` | the allowance is spent until `resets_at` |
+| `allowance_not_granted` | an allowance counts the meter at an amount of 0 for the customer, or none counts it |
+| `insufficient_balance`, `insufficient_credit`, `outstanding_cap_reached` | the built-in `balance` allowance: prepaid balance, credit line, unpaid arrears |
 | `delinquent_unpaid_invoice` | an unpaid usage bill past grace |
 | `failure_rate_limited` | a delegated invoker's failed usage passed its limit |
 | `delegated_spend_not_allowed` | only the customer's own credential spends its balance |
 
-**The Gate** admits in your process over any `*Client` whose credential holds `merchant:usage:manage` and `merchant:usage:read`. Each sync of its usage stream answers views: where each customer it serves stands on its limits, reserving nothing. A decision takes the request's cost from the view, less what the gate itself holds (open tickets and unsettled usage), with no network call; nothing is decided on OpenRails. What a gate holds across a sync reaches the other gates' views as its usage holds. A customer with no view waits for one usage sync. Nothing tunes it.
+**The Gate** admits in your process over any `*Client` whose credential holds `merchant:usage:manage` and `merchant:usage:read`. Each sync of its usage stream answers views: where each customer it serves stands on its allowances, reserving nothing. A decision takes the request's cost from the view, less what the gate itself holds (open tickets and unsettled usage), with no network call; nothing is decided on OpenRails. What a gate holds across a sync reaches the other gates' views as its usage holds. A customer with no view waits for one usage sync. Nothing tunes it.
 
-A limit, the balance included, may be overshot by a small, bounded amount: what other gates (and batch jobs) admit for the customer within about four sync intervals, plus one request per gate. A long job counts against the other gates' views from its gate's second sync on, at its estimate, so the bound does not grow with how long it runs; its usage takes the hold's place when it settles. Spending past zero posts as owed, or is forgiven in your own unit. While OpenRails is unreachable a gate keeps deciding on the views it had when the outage began, spending at most its share of what each had left (the remaining under the request's credit line and caps, less what running charges drain, divided by the merchant's live gates), so the gates together never spend more than was left; a request no share covers, or for a customer with no such view, is `openrails.ErrUnavailable`. A gate with nothing to do stops syncing and its usage stream lapses; its next request is decided on its last view, and the next waits for a sync. A request whose view OpenRails refuses (a currency or invoker type it does not take, or a billing policy it cannot resolve now) gets that error alone; the gate's other customers and usage go on.
+An allowance, the balance included, may be overshot by a small, bounded amount: what other gates (and batch jobs) admit for the customer within about four sync intervals, plus one request per gate. A long job counts against the other gates' views from its gate's second sync on, at its estimate, so the bound does not grow with how long it runs; its usage takes the hold's place when it settles. Spending past zero posts as owed, or is forgiven in your own unit. While OpenRails is unreachable a gate keeps deciding on the views it had when the outage began, spending at most its share of what each had left (the remaining under the request's credit line and caps, less what running charges drain, divided by the merchant's live gates), so the gates together never spend more than was left; a request no share covers, or for a customer with no such view, is `openrails.ErrUnavailable`. A gate with nothing to do stops syncing and its usage stream lapses; its next request is decided on its last view, and the next waits for a sync. A request whose view OpenRails refuses (a currency or invoker type it does not take, or a billing policy it cannot resolve now) gets that error alone; the gate's other customers and usage go on.
 
 ```go guide:gate-new
 gate, err := openrails.NewGate(client, openrails.GateDeps{})
@@ -540,7 +538,7 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Properties: billing.
 |---|---|
 | `Admit` | decide a request: on the gate's view, or with `Strict` on OpenRails; returns a `*Ticket` |
 | `Record` | report a usage event no ticket admitted; one with no id is given one before it is queued, so its resends count once |
-| `Limits` | a customer's lines less usage not yet sent, for display |
+| `Allowances` | a customer's lines less usage not yet sent, for display |
 | `Flush` | sync now and wait for settlement |
 | `Close` | send pending usage and close the usage stream, clearing its usage holds |
 
@@ -550,13 +548,13 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Properties: billing.
 
 | Method | Use it to |
 |---|---|
-| `Allowed`, `Refusal` | the verdict, and the `billing.Refusal` with its deny code, limit and reset |
+| `Allowed`, `Refusal` | the verdict, and the `billing.Refusal` with its deny code, allowance and reset |
 | `Capture` | report what the request used as one event (its id the request id, from `admit`), sent on the next sync and priced exactly; nil captures the usage it was admitted with |
 | `Release` | give the request's take back when the work failed |
 
 Usage is never refused for money: the work happened, and admission is the check before it. A Gate without an outbox keeps captured usage in memory until it is sent: a crash loses it, never billed. `GateDeps.Outbox` stores it before `Capture` returns, and a restarted process resends it. Each process is its own gate with its own usage stream.
 
-**Resource limits.** Each catalog limit names a meter, capacity and window; grants, tiers and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
+**Resource allowances.** Each catalog allowance names a meter, amount and usage period; grants, tiers and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD allowance counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 
 The billing policy and trust tiers are merchant settings ([merchant configuration](merchant-configuration.md#billing-policies-and-trust-tiers)).
 
@@ -566,7 +564,7 @@ Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/conf
 
 Usage arrives as events (`billing.UsageEvent`): sent in batches with `Usage().Create` (`POST /v1/app/usage/events`), or by a gate, which sends one per captured request on its usage sync. [Sending usage events](usage-events.md) is the field-by-field guide, with what changes coming from Stripe meters or OpenMeter. An event is its `source` and `id`, one event of one customer: sent again, by either path, it counts once per customer while the deployment keeps raw events (7 days by default) and is answered as its first copy was, refused with that copy's code or not; the same id sent for two customers is a sender error and may count for both. An event that does not decode is refused alone. An event with no `id` is given one, so its retry counts again. It names its customer by `customer_id` or by `customer_key`, its [key](#customers), exactly one (`400 invalid_param` otherwise); a key none of your customers holds refuses it alone (`404 customer_not_found`). It may be dated up to 35 days back (`timestamp`; receipt when absent). Its `properties` are what its meters read, at most 4 KiB as compact JSON (`billing.MaxUsagePropertiesBytes`; strings, numbers, booleans and objects of them). Its `currency` is, when it names none, the one currency your metered prices price its event type in; when none does, several do or a price takes any currency, it is required. A batch is 1 to 10,000 events (`billing.MaxUsageEvents`) in at most 4 MiB, all taken or none: the answer lists the refused events by index, each kept with its code. Usage counts toward every limit that applies to it, in the windows current when its request was admitted (`admitted_at`, else its `timestamp`). Each meter prices it at the metered price of the plan its customer held when it occurred (the highest-ranked of two), else at the meter's default, the price on a product outside any tier group; with neither, a meter only plans price refuses the event (`422 usage_not_priced`), as an event type no meter reads is refused. Each price is in the version in force when the event arrives. The plans pricing one meter share one tier group at distinct ranks, beside at most one default: a catalog that would let a customer hold two prices on one meter is refused (`409 metered_price_overlap`). `GET /v1/catalog/meters/{key}` names the meter's default (`price_id`) and its plans' prices (`plan_price_ids`). `outcome: failed` states its own cost in `amount`: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
 
-Each event is written to the event store before its call answers: once it answers, every view and limit reads it, and the balance holds its price as pending. While the store is out of reach a call answers `503 service_unavailable` and stores nothing; send it again.
+Each event is written to the event store before its call answers: once it answers, every view and allowance reads it, and the balance holds its price as pending. While the store is out of reach a call answers `503 service_unavailable` and stores nothing; send it again.
 
 **Meters.** A meter (`meters` in a document, `PUT /v1/catalog/meters/{key}`) reads the events of its `event_type` in OpenMeter's terms: a `sum` adds the integer at its `value_property`, `value` when it names none (Stripe's default key), and refuses an event that holds none (`422 usage_value_missing`); a `count` counts events whatever they carry; only these two bill. Its `dimensions` name the property each dimension reads, which a metered price's `filter` and per-unit `matrix` compare as text. A property is a key of the event's `properties` or a JSONPath into their nested objects (`$.usage.tokens`). A sum bills the same whether a sender reports each action or one event holding a window's total; a count needs an event per action.
 
@@ -685,9 +683,9 @@ The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`, `
 
 These routes have no Go operation: they are support, operator and reporting work the console and the `openrails` CLI do, and any stack reaches them over HTTP ([routes.md](api/routes.md)). Each needs its route's permission.
 
-- **Catalog edits:** `/v1/catalog/products`, `/v1/catalog/prices`, `/v1/catalog/meters`, `/v1/catalog/limits`, `/v1/catalog/provider-prices`, `GET /v1/catalog/document` (the live catalog as a document that applies back unchanged), price history and verification, and listing or canceling price migrations.
+- **Catalog edits:** `/v1/catalog/products`, `/v1/catalog/prices`, `/v1/catalog/meters`, `/v1/catalog/allowances`, `/v1/catalog/provider-prices`, `GET /v1/catalog/document` (the live catalog as a document that applies back unchanged), price history and verification, and listing or canceling price migrations.
 - **Plan changes:** change, resume, preview, change options, a subscription's own card, its history and the dunning plan, under `/v1/admin/subscriptions`; customers change plans in billing-ui (`/v1/me`).
-- **Support:** customer lists and search, payment methods, shared cards, wallet transactions, usage, limit resets, invoice lists, voids, waivers and write-offs, checkout lists and expiry, renewals, payment lists and attempts, disputes and external payments, under `/v1/admin` and `/v1/app`.
+- **Support:** customer lists and search, payment methods, shared cards, wallet transactions, usage, allowance refills, invoice lists, voids, waivers and write-offs, checkout lists and expiry, renewals, payment lists and attempts, disputes and external payments, under `/v1/admin` and `/v1/app`.
 - **Merchant operations:** PSPs (`/v1/merchant/psps`), custodians, connections, provider reads, the configuration history (`GET /v1/merchant/changes`), PSP imports, message previews and tests, the billing archive.
 - **Incidents and actions:** incidents with their actions, the forecast, provider intents and holds, under `/v1/merchant`.
 - **Reporting:** metrics, the revenue report, dispute programs, the dashboard and the forecast, under `/v1/metrics` and `/v1/merchant`.

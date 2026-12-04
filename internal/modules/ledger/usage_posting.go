@@ -120,9 +120,10 @@ func (s *Service) PostUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 	svc := s.WithDatabase(s.db.InTx(q)).at(now)
 	if issue {
 		invoice, err := svc.billUsageTx(ctx, q, merchantID, customer, currency, instant(now), billForced, nil)
-		return invoice != nil, err
+		return invoice != nil, s.reportOverflow(ctx, err)
 	}
-	return svc.postUsageTx(ctx, q, merchantID, customer, currency, cut, through)
+	moved, err := svc.postUsageTx(ctx, q, merchantID, customer, currency, cut, through)
+	return moved, s.reportOverflow(ctx, err)
 }
 
 // usageAccount is one customer's usage in a currency while a posting holds
@@ -379,6 +380,10 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 		return false, err
 	}
 	u := p.usage
+	// A total past int64 prices nothing true: the account's postings fail.
+	if err := overflowed(a, u); err != nil {
+		return false, err
+	}
 	// Before a cut a posting takes what occurred before it: history's quarter
 	// hours and the raw events of the last.
 	var occurred periodTotals
@@ -1064,7 +1069,7 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 		}
 		return svc.reschedule(ctx, q, a)
 	})
-	return posted, err
+	return posted, s.reportOverflow(ctx, err)
 }
 
 // How a draft is issued: at its period's end (carried into the next period
@@ -1092,7 +1097,7 @@ func (s *Service) BillUsageNow(ctx context.Context, customer uuid.UUID, currency
 		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, gen.New(tx), mid.UUID(), customer, currency, instant(now), billForced, nil)
 		return err
 	})
-	return out, err
+	return out, s.reportOverflow(ctx, err)
 }
 
 // billUsageTx posts everything a customer's usage in a currency cost and its
@@ -1316,7 +1321,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, q, mid.UUID(), customer.UUID(), cur, to.UTC(), billForced, nil)
 		return err
 	})
-	return out, err
+	return out, s.reportOverflow(ctx, err)
 }
 
 // billReopened bills what a chargeback reopened on a usage invoice of its
@@ -1348,5 +1353,5 @@ func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUI
 	a.draft = &claim
 	_, err = svc.issueDraft(ctx, q, a, claim.PeriodEndsAt.UTC(), billForced)
 	a.draft = draft
-	return err
+	return reportOverflowOf(ctx, q, err)
 }

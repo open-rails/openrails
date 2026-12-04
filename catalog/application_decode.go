@@ -72,7 +72,13 @@ var keyedCollections = map[reflect.Type]string{
 	reflect.TypeFor[ApplyPrice]():         "price",
 	reflect.TypeFor[ApplyProviderPrice](): "provider price",
 	reflect.TypeFor[ApplyMeter]():         "meter",
-	reflect.TypeFor[ApplyLimit]():         "limit",
+	reflect.TypeFor[ApplyAllowance]():     "allowance",
+}
+
+// retiredFields name what replaced a field a declaration no longer takes.
+var retiredFields = map[reflect.Type]map[string]string{
+	reflect.TypeFor[ApplyAllowance](): retiredAllowanceFields,
+	reflect.TypeFor[UsagePeriod]():    retiredUsagePeriodFields,
 }
 
 // renamedFields are the fields a catalog record took a new name for: the old
@@ -117,6 +123,9 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 			if noun, keyed := keyedCollections[shape]; !ok && keyed && name == "key" {
 				return fmt.Errorf("field \"key\" is not allowed: a %s's map key is its key", noun)
 			}
+			if hint, retired := retiredFields[shape][name]; !ok && retired {
+				return fmt.Errorf("%s", hint)
+			}
 			if to, renamed := renamedFields[shape][name]; !ok && renamed {
 				return fmt.Errorf("field %q was renamed %q", name, to)
 			}
@@ -132,7 +141,7 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 		}
 	case reflect.Map:
 		if noun, keyed := keyedCollections[shape.Elem()]; keyed && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
-			return fmt.Errorf("must be a map keyed by %s key, not a list: catalog products, prices, meters and limits are maps keyed by their key (write `<key>:`, not `- key: <key>`)", noun)
+			return fmt.Errorf("must be a map keyed by %s key, not a list: catalog products, prices, meters and allowances are maps keyed by their key (write `<key>:`, not `- key: <key>`)", noun)
 		}
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &object); err != nil {

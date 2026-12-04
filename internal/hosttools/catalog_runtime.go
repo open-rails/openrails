@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	boot "github.com/open-rails/openrails/internal/merchantbootstrap"
@@ -100,7 +99,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 type catalogPlanAddressReader struct{ recurring.Submitter }
 
 func (catalogPlanAddressReader) Submit(context.Context, billing.MerchantID, solanago.PublicKey, []solanago.Instruction) (solanago.Signature, error) {
-	return solanago.Signature{}, solana.ErrProviderReadOnly
+	return solanago.Signature{}, solanamodule.ErrProviderReadOnly
 }
 
 func catalogMerchantContext(ctx context.Context, directory *merchants.Service, name string) (context.Context, string, error) {

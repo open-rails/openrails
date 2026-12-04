@@ -106,14 +106,14 @@ func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (ma
 	return out, err
 }
 
-// BalanceLimits are the customer's built-in limit balance in each currency
-// it holds a wallet in, as admission sees it: capacity is the balance plus
+// BalanceAllowances are the customer's built-in balance allowance in each
+// currency it holds a wallet in, as admission sees it: capacity is the balance plus
 // the credit line usage billing gives (none when prepaid), used what is spent
 // for sure (what it owes, its pending usage and running charges' accrual),
 // and held what live streams' holds claim in the admission store (none while
 // it is out of reach). Display values: a billing policy's own cap is not
 // applied.
-func (s *Service) BalanceLimits(ctx context.Context, q *gen.Queries, customer uuid.UUID) ([]billing.CustomerLimit, error) {
+func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, customer uuid.UUID) ([]billing.CustomerAllowance, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -124,7 +124,7 @@ func (s *Service) BalanceLimits(ctx context.Context, q *gen.Queries, customer uu
 	}
 	now := s.now()
 	held := s.balanceHeld(ctx, mid.UUID(), customer)
-	out := []billing.CustomerLimit{}
+	out := []billing.CustomerAllowance{}
 	for _, a := range accounts {
 		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
 		if err != nil {
@@ -142,7 +142,7 @@ func (s *Service) BalanceLimits(ctx context.Context, q *gen.Queries, customer uu
 		if err != nil {
 			return nil, err
 		}
-		line := billing.CustomerLimit{CustomerID: billing.CustomerID(customer), Limit: catalog.BalanceLimit, Unit: a.Currency,
+		line := billing.CustomerAllowance{CustomerID: billing.CustomerID(customer), Allowance: catalog.BalanceAllowance, Unit: a.Currency,
 			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[a.Currency]}
 		if capacity.BillingMode == BillingModeArrears && capacity.CreditLimit > 0 {
 			line.Capacity += capacity.CreditLimit
@@ -160,7 +160,7 @@ func (s *Service) balanceHeld(ctx context.Context, merchantID, customer uuid.UUI
 	out, err := s.walletHolds(ctx, merchantID, customer)
 	if err != nil {
 		if s.db.Log != nil {
-			s.db.Log.WarnContext(ctx, "balance limits: the admission store is out of reach; holds read as none", logx.Err(err))
+			s.db.Log.WarnContext(ctx, "balance allowances: the admission store is out of reach; holds read as none", logx.Err(err))
 		}
 		return map[string]int64{}
 	}
@@ -179,7 +179,7 @@ func (s *Service) walletHolds(ctx context.Context, merchantID, customer uuid.UUI
 		return nil, err
 	}
 	for k, v := range read[0].Held {
-		if k.Limit == catalog.BalanceLimit {
+		if k.Allowance == catalog.BalanceAllowance {
 			out[k.Unit] = v
 		}
 	}

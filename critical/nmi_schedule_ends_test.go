@@ -105,7 +105,7 @@ func (n *nmiEnds) restart(t *testing.T, fleet *river.Client[pgx.Tx], connected b
 	var err error
 	n.a.engine, err = openrails.New(t.Context(), n.a.cfg, n.a.deps)
 	require.NoError(t, err)
-	n.a.applyLimits()
+	n.a.applyAllowances()
 	n.a.alpha, err = declaredMerchant(n.a.engine, "alpha")
 	require.NoError(t, err)
 	return quietFleet(t, n.a.world)

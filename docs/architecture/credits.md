@@ -132,7 +132,7 @@ Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
-Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/limit-resets`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's wallet reads and its low-balance line are in no bucket.
+Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's wallet reads and its low-balance line are in no bucket.
 
 Checks:
 - `POST /v1/admin/wallet-grants` carries `Limit: middleware.AdminOperationGrant` in

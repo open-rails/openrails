@@ -22,11 +22,11 @@ const throttlePlan = `schema_version: 1
 meters:
   calls: {event_type: call, value_property: units, aggregation: sum}
   pings: {event_type: ping, value_property: units, aggregation: sum}
-limits:
-  burst: {capacity: '4', meter: calls, unit: units, reset: {kind: rate, window_seconds: 60}}
-  recent: {capacity: '3', meter: pings, unit: units, reset: {kind: rolling, window_seconds: 120}}
+allowances:
+  burst: {meter: calls, amount: "0", levels: [{entitlement: plan, amount: "4"}], usage_period: {interval: "1 minute", kind: rate}}
+  recent: {meter: pings, amount: "0", levels: [{entitlement: plan, amount: "3"}], usage_period: {interval: "2 minutes", kind: rolling}}
 products:
-  plan: {display_name: Plan, entitlements: [burst, recent]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `
 
 func throttled(customer billing.CustomerID, id, event string) billing.AdmitParams {
@@ -97,7 +97,7 @@ func TestRedisAdmission(t *testing.T) {
 		for _, g := range gates {
 			gateFlush(t, g)
 		}
-		line := customerLimit(t, w.alpha, customer, catalog.BalanceLimit)
+		line := customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance)
 		require.Zero(t, line.Held, "settled usage took every hold's place")
 		require.Equal(t, admitted.Load(), line.Used, "every admitted job settled once")
 		// Overspend is bounded by the sync lag: what the other gate admits
@@ -107,31 +107,31 @@ func TestRedisAdmission(t *testing.T) {
 		require.Less(t, line.Remaining, int64(funded), "they spent the balance")
 	})
 
-	t.Run("OR-J23-S79/rate-limits-count-across-two-replicas-through-redis-and-reset-as-their-windows-pass", func(t *testing.T) {
+	t.Run("OR-J23-S79/rate-allowances-count-across-two-replicas-through-redis-and-reset-as-their-windows-pass", func(t *testing.T) {
 		w := newWorld(t, withRedis(t))
-		applyLimits(t, w.alpha, throttlePlan)
+		applyAllowances(t, w.alpha, throttlePlan)
 		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, customer, "plan", 24)
+		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		clients := replicaClients(t, newReplicaSet(t, w, 2, nil))
 		// Usage reported on either replica counts in one counter.
 		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "ping-a", "ping", 2))
 		settleUsage(t, clients[1], newStream(), throttledUsage(customer, "ping-b", "ping", 1))
 		for _, client := range clients {
-			require.EqualValues(t, 3, customerLimit(t, client, customer, "recent").Used)
+			require.EqualValues(t, 3*catalog.Unit, customerAllowance(t, client, customer, "recent").Used)
 		}
 		refused, err := newGate(t, clients[1], openrails.GateDeps{}).Admit(t.Context(), throttled(customer, "ping-past", "ping"))
 		require.NoError(t, err)
 		require.False(t, refused.Allowed())
-		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		require.NotNil(t, refused.Refusal().ResetsAt)
 		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "calls", "call", 4))
-		require.EqualValues(t, 4, customerLimit(t, clients[1], customer, "burst").Used)
+		require.EqualValues(t, 4*catalog.Unit, customerAllowance(t, clients[1], customer, "burst").Used)
 		// The rate limit drains four a minute; the rolling window lets its
 		// buckets go once they pass.
 		w.clock.Advance(15 * time.Second)
-		require.EqualValues(t, 3, customerLimit(t, clients[1], customer, "burst").Used)
+		require.EqualValues(t, 3*catalog.Unit, customerAllowance(t, clients[1], customer, "burst").Used)
 		w.clock.Advance(2*time.Minute + 5*time.Second)
-		require.Zero(t, customerLimit(t, clients[0], customer, "recent").Used)
+		require.Zero(t, customerAllowance(t, clients[0], customer, "recent").Used)
 		require.True(t, gateAdmit(t, newGate(t, clients[0], openrails.GateDeps{}), throttled(customer, "ping-again", "ping")).Allowed())
 	})
 }

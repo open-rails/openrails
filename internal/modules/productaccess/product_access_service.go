@@ -136,20 +136,24 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	return window, true, jobargs.QueueCustomerConverge(ctx, s.db, mid, g.CustomerID)
 }
 
-// sameGrantTerms reports whether g asks for the grant recorded under its key.
+// sameGrantTerms reports whether g asks for the grant recorded under its key,
+// as that request was first made: a paid pass may since have moved its window.
 func sameGrantTerms(recorded gen.BillingProductAccess, g Grant) bool {
-	if *recorded.GrantReason != string(g.Reason) || (recorded.Note == nil) != (g.Note == nil) {
+	if models.DerefStr(recorded.GrantReason) != string(g.Reason) || (recorded.Note == nil) != (g.Note == nil) {
 		return false
 	}
 	if recorded.Note != nil && *recorded.Note != *g.Note {
 		return false
 	}
-	granted := recorded.GrantedEndsAt
+	requested, granted := recorded.RequestedEndsAt, recorded.GrantedEndsAt
 	switch {
-	case g.Hours != nil:
-		return granted != nil && granted.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
 	case g.EndsAt != nil:
-		return granted != nil && granted.Equal(g.EndsAt.Truncate(time.Microsecond))
+		return requested != nil && requested.Equal(g.EndsAt.Truncate(time.Microsecond))
+	case requested != nil:
+		return false
+	case g.Hours != nil:
+		// A move keeps the window's length.
+		return granted != nil && granted.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
 	default:
 		return granted == nil
 	}

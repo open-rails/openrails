@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -104,14 +103,17 @@ func (e Event) Text(property string) (string, string) {
 	return string(raw), field
 }
 
-// Quantity is what one event adds to meter m: one for a count meter,
-// whatever the event carries; otherwise the integer its value property
-// holds. An event that holds none is refused usage_value_missing, as
-// OpenMeter and Stripe refuse it (an estimate's counts as none), and a value
-// that is not an integer from 0 to most is refused; each names its field.
-func (m Meter) Quantity(e Event, most int64) (int64, error) {
+// Quantity is what one event adds to meter m, in micro-units: a count
+// meter's catalog.Unit, whatever the event carries; otherwise the decimal
+// its value property holds, a JSON number or a numeric string in the
+// meter's unit, read exactly. An event that holds none is refused
+// usage_value_missing, as OpenMeter and Stripe refuse it (an estimate's
+// counts as none); a value that is not a decimal of at most six places from
+// 0 to billing.MaxUsageValue micro-units is refused invalid_param. Each
+// names its field.
+func (m Meter) Quantity(e Event) (int64, error) {
 	if m.Aggregation == catalog.AggregationCount {
-		return 1, nil
+		return catalog.Unit, nil
 	}
 	property := strings.TrimSpace(m.ValueProperty)
 	if property == "" {
@@ -125,13 +127,19 @@ func (m Meter) Quantity(e Event, most int64) (int64, error) {
 		return 0, apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageValueMissing,
 			fmt.Sprintf("meter %q reads the event's value at %s, which it does not hold", m.Key, field)).WithParam(field)
 	}
-	if n, ok := integerOf(v); ok && n >= 0 && n <= most {
-		return n, nil
+	text, isNumber := numberText(v)
+	if !isNumber {
+		return 0, apperr.Invalidf("%s must be a number or a numeric string", field).WithParam(field)
 	}
-	if most == math.MaxInt64 {
-		return 0, apperr.Invalidf("%s must be a nonnegative integer", field).WithParam(field)
+	n, err := catalog.ParseQuantity(text)
+	switch {
+	case err == nil && n > billing.MaxUsageValue:
+		err = fmt.Errorf("%q is more than one event counts", text)
+		fallthrough
+	case err != nil:
+		return 0, apperr.Invalidf("%s: %s (a value is from 0 to %s, to %d decimal places)", field, err, catalog.FormatQuantity(billing.MaxUsageValue), catalog.UnitScale).WithParam(field)
 	}
-	return 0, apperr.Invalidf("%s must be an integer from 0 to %d", field, most).WithParam(field)
+	return n, nil
 }
 
 // Property is the event property dimension reads: the one m declares for
@@ -173,22 +181,20 @@ func asObject(v any) (map[string]any, bool) {
 	return m, true
 }
 
-func integerOf(v any) (int64, bool) {
+// numberText is a value's number as the sender wrote it: a string's text,
+// a decoded JSON number's, or a host's own Go number as JSON writes it.
+func numberText(v any) (string, bool) {
 	switch x := v.(type) {
-	case int64:
+	case string:
 		return x, true
 	case json.Number:
-		n, err := x.Int64()
-		return n, err == nil
-	case string:
-		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
-		return n, err == nil
+		return x.String(), true
+	case bool, map[string]any, []any:
+		return "", false
 	}
-	// A decoded JSON number: its text, as the request spelled it.
 	text, err := json.Marshal(v)
-	if err != nil {
-		return 0, false
+	if err != nil || len(text) == 0 || (text[0] != '-' && (text[0] < '0' || text[0] > '9')) {
+		return "", false
 	}
-	n, err := strconv.ParseInt(string(text), 10, 64)
-	return n, err == nil
+	return string(text), true
 }

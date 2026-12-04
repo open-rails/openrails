@@ -278,6 +278,77 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, comp[0].ID, replay[0].ID)
 		})
 	})
+	// A replay of a free grant compares the request as first made, not the
+	// window a paid pass has moved since: the end it named, or its length.
+	compReplay := func(t *testing.T, key string) (a *authorityWorld, grant func(ends *time.Time, hours *int) ([]billing.ProductAccessGrant, error), pass func(), windowOf func(billing.ProductAccessID) billing.ProductAccessGrant, count func() int) {
+		a, p := newPaymentWorld(t, atMicrosecond)
+		product, price := publicSale(t, a, key, 9_990_000, ptr(24))
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		grant = func(ends *time.Time, hours *int) ([]billing.ProductAccessGrant, error) {
+			return a.alphaRemote.Access().Grant(t.Context(), key+"-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, EndsAt: ends, Hours: hours, Reason: billing.GrantReasonComp}})
+		}
+		pass = func() { publicPurchase(t, a, p, price.ID, 1, 9_990_000, key+"-pass") }
+		windowOf = func(id billing.ProductAccessID) billing.ProductAccessGrant {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alphaRemote, "ListProductAccess", billing.ProductAccessListParams{IDs: []billing.ProductAccessID{id}})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			return page.Items[0]
+		}
+		count = func() int {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alphaRemote, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
+			require.NoError(t, err)
+			return len(page.Items)
+		}
+		return a, grant, pass, windowOf, count
+	}
+	t.Run("OR-J27-S26/a-fixed-end-comp-a-pass-moved-replays-under-the-end-it-was-granted-with", func(t *testing.T) {
+		a, grant, pass, windowOf, count := compReplay(t, "fixed-comp")
+		grantedAt := a.clock.Now()
+		end := grantedAt.Add(48 * time.Hour)
+		comp, err := grant(&end, nil)
+		require.NoError(t, err)
+		require.Len(t, comp, 1)
+		// A pass bought as the comp starts moves the whole comp after it.
+		pass()
+		moved := windowOf(comp[0].ID)
+		sameInstant(t, grantedAt.Add(24*time.Hour), moved.StartsAt, "the comp moved after the pass")
+		sameInstant(t, end.Add(24*time.Hour), *moved.EndsAt)
+
+		replay, err := grant(&end, nil)
+		require.NoError(t, err, "the replay names the end the comp was granted with")
+		require.Len(t, replay, 1)
+		require.Equal(t, comp[0].ID, replay[0].ID, "the replay answers the original grant")
+		sameInstant(t, moved.StartsAt, replay[0].StartsAt)
+		sameInstant(t, *moved.EndsAt, *replay[0].EndsAt)
+		require.Equal(t, 2, count(), "the pass and the comp: the replay granted nothing")
+
+		_, err = grant(moved.EndsAt, nil)
+		requireCode(t, err, billing.CodeIdempotencyKeyReused)
+		_, err = grant(nil, ptr(48))
+		requireCode(t, err, billing.CodeIdempotencyKeyReused)
+	})
+	t.Run("OR-J27-S27/an-hours-comp-a-pass-moved-replays-by-its-length-and-not-by-an-end", func(t *testing.T) {
+		a, grant, pass, windowOf, count := compReplay(t, "hours-comp")
+		grantedAt := a.clock.Now()
+		comp, err := grant(nil, ptr(48))
+		require.NoError(t, err)
+		require.Len(t, comp, 1)
+		pass()
+		moved := windowOf(comp[0].ID)
+		sameInstant(t, grantedAt.Add(24*time.Hour), moved.StartsAt, "the comp moved after the pass")
+		sameInstant(t, grantedAt.Add(72*time.Hour), *moved.EndsAt)
+
+		replay, err := grant(nil, ptr(48))
+		require.NoError(t, err, "a move keeps the hours the comp was granted for")
+		require.Len(t, replay, 1)
+		require.Equal(t, comp[0].ID, replay[0].ID)
+		require.Equal(t, 2, count(), "the pass and the comp: the replay granted nothing")
+
+		_, err = grant(moved.EndsAt, nil)
+		requireCode(t, err, billing.CodeIdempotencyKeyReused)
+	})
 	t.Run("OR-J27-S03/exact-window-boundaries-and-historical-tenure", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, atMicrosecond)
 		grant := publicGrant(t, a, "six-hour-window", 6)
@@ -301,8 +372,8 @@ func TestPublicEntitlements(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrInvalid)
 	})
 	t.Run("OR-J27-S23/checks-answer-keys-granted-every-customer-and-a-trust-tier", func(t *testing.T) {
-		w := newWorld(t)
-		applyLimits(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: ['site:priority']}\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
+		w := newWorld(t, goldTrust)
+		applyAllowances(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: ['site:priority']}\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
 		customer := billing.CustomerID(uuid.New())
 		keys := []string{"site:plus", "site:priority", "site:read"}
 		check := func(validity bool) *billing.EntitlementCheck {
@@ -329,7 +400,7 @@ func TestPublicEntitlements(t *testing.T) {
 		// Its trust tier's keys, then a product's beside them.
 		setCustomerTier(t, w, customer, "USD", "gold")
 		require.True(t, check(false).Entitlements["site:priority"])
-		grantLimitProduct(t, w.alpha, customer, "plus", 24)
+		grantAllowanceProduct(t, w.alpha, customer, "plus", 24)
 		require.Equal(t, map[string]bool{"site:plus": true, "site:priority": true, "site:read": true}, check(true).Entitlements)
 		require.Equal(t, keys, held(), "in byte order")
 		page, err := invoke[*billing.ListPage[billing.CustomerEntitlement]](t.Context(), w.alpha, "ListEntitlements", billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})
@@ -761,7 +832,7 @@ func grantFacts(t *testing.T, a *authorityWorld) string {
 	t.Helper()
 	var facts string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT json_agg(json_build_object('id', id, 'customer_id', customer_id, 'product_id', product_id, 'source_type', source_type, 'source_id', source_id, "+
-		"'payment_id', payment_id, 'starts_at', starts_at, 'granted_ends_at', granted_ends_at, 'quantity', quantity, 'actor', actor, 'grant_reason', grant_reason, 'note', note) ORDER BY id)::text FROM "+
+		"'payment_id', payment_id, 'starts_at', starts_at, 'granted_ends_at', granted_ends_at, 'requested_ends_at', requested_ends_at, 'quantity', quantity, 'actor', actor, 'grant_reason', grant_reason, 'note', note) ORDER BY id)::text FROM "+
 		pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&facts))
 	return facts
 }

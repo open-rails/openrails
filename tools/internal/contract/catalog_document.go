@@ -7,8 +7,9 @@ import (
 )
 
 // A catalog document's declarations as their codecs read and write them:
-// every amount a string in major units with its currency ("9.99 USD"), and
-// readable durations beside their hours. The catalog types hold native
+// every amount a string in major units with its currency ("9.99 USD"), every
+// quantity a decimal string in its meter's unit ("1.5"), and readable
+// durations beside their hours. The catalog types hold native
 // units; documentMirrors pins each mirror's members to its type's.
 
 // ApplyProduct is catalog.ApplyProduct in a document.
@@ -86,11 +87,11 @@ type ApplyProviderPrice struct {
 }
 
 // MeteredPriceDocument is catalog.MeteredPrice in a document: its rate
-// card's amounts written.
+// card's amounts written, and its quantities in the meter's unit.
 type MeteredPriceDocument struct {
 	Meter    string              `json:"meter"`
 	Filter   map[string][]string `json:"filter,omitempty"`
-	Included int64               `json:"included,omitempty"`
+	Included string              `json:"included,omitempty" contract:"quantity"`
 	Pricing  RatePriceDocument   `json:"pricing"`
 }
 
@@ -119,9 +120,9 @@ type TieredPriceDocument struct {
 
 // RateTierDocument is catalog.RateTier in a document.
 type RateTierDocument struct {
-	UpTo       *int64 `json:"up_to"`
-	UnitAmount string `json:"unit_amount,omitempty" contract:"written"`
-	FlatAmount string `json:"flat_amount,omitempty" contract:"written"`
+	UpTo       *string `json:"up_to" contract:"quantity"`
+	UnitAmount string  `json:"unit_amount,omitempty" contract:"written"`
+	FlatAmount string  `json:"flat_amount,omitempty" contract:"written"`
 }
 
 // MatrixDocument is catalog.Matrix in a document.
@@ -139,8 +140,8 @@ type MatrixCellDocument struct {
 // PackagePriceDocument is catalog.PackagePrice in a document.
 type PackagePriceDocument struct {
 	Amount      string `json:"amount,omitempty" contract:"written"`
-	PackageSize int64  `json:"package_size,omitempty"`
-	FreeUnits   int64  `json:"free_units,omitempty"`
+	PackageSize string `json:"package_size,omitempty" contract:"quantity"`
+	FreeUnits   string `json:"free_units,omitempty" contract:"quantity"`
 }
 
 // documentMirrors pairs each mirror with its catalog type and the members a

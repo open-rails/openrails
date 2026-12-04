@@ -249,13 +249,14 @@ func (c ratingCard) quantity(ev eventFields) (int64, error) {
 	default:
 		return 0, fmt.Errorf("meter %q: aggregation %q cannot be priced", c.MeterKey, c.Aggregation)
 	}
-	return c.meter().Quantity(ev.Event, maxQuantity)
+	return c.meter().Quantity(ev.Event)
 }
 
 // periodPrice is R(quantity): what a card charges one cell for a whole
-// period's quantity. An allowance's included units are in the price's units
-// (divide_by units for per_unit) and are taken before the price applies. A
-// volume tier's price falls when the total reaches a cheaper band.
+// period's quantity, in micro-units. An allowance's included micro-units are
+// in the price's units (divide_by units for per_unit) and are taken before
+// the price applies. A volume tier's price falls when the total reaches a
+// cheaper band.
 func periodPrice(card ratingCard, cell string, quantity int64) (int64, error) {
 	cm := catalogrules.Of(card.Price)
 	if card.matrix() != nil {
@@ -295,6 +296,8 @@ func marginalPrice(card ratingCard, cell string, before, quantity int64) (int64,
 	return after - prior, nil
 }
 
+// maxQuantity bounds a period's quantity, which sums events of at most
+// billing.MaxUsageValue each.
 const maxQuantity = int64(^uint64(0) >> 1)
 
 // price takes a dynamic card's amount from the event; catalog cards ignore

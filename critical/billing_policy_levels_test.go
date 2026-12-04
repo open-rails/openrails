@@ -46,7 +46,7 @@ func levelsPolicy(w *world) {
 // creditLine is the customer's credit line in its gate view.
 func creditLine(t *testing.T, c *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	return syncUsage(t, c, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}}).LimitSets[0].CreditLine
+	return syncUsage(t, c, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}}).AllowanceSets[0].CreditLine
 }
 
 // atTier assigns the customer tier in USD.

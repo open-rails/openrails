@@ -52,6 +52,39 @@ func (s *Service) effectiveTier(ctx context.Context, assigned, earned *string, p
 	return settings.EffectiveTier(assigned, earned, pending)
 }
 
+// CustomersQualifyingTiers are the tiers each customer qualifies on, by
+// currency (merchantconfig.Settings.QualifyingTiers).
+func (s *Service) CustomersQualifyingTiers(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]map[string][]string, error) {
+	out := make(map[uuid.UUID]map[string][]string, len(customers))
+	for _, id := range customers {
+		out[id] = map[string][]string{}
+	}
+	if len(customers) == 0 {
+		return out, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Gen(ctx).ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: mid.UUID(), CustomerIds: customers,
+		RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		tiers, err := settings.QualifyingTiers(r.AssignedTier, r.EarnedTier, r.TierWaiting)
+		if err != nil {
+			return nil, err
+		}
+		out[r.CustomerID][r.Currency] = tiers
+	}
+	return out, nil
+}
+
 // CustomersTrustLevels are the customers' effective trust tiers in each
 // currency, with payment history for the customer settings response.
 func (s *Service) CustomersTrustLevels(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID][]billing.EffectiveTrustLevel, error) {
@@ -125,6 +158,12 @@ func trustTier(ctx context.Context, q *gen.Queries, settings merchantconfig.Sett
 
 // merchantSettings are the merchant's validated settings; none bound is the
 // defaults.
+// TierOrder is the merchant's declared trust tiers, lowest first.
+func (s *Service) TierOrder(ctx context.Context) ([]string, error) {
+	settings, err := s.merchantSettings(ctx)
+	return settings.TierOrder, err
+}
+
 func (s *Service) merchantSettings(ctx context.Context) (merchantconfig.Settings, error) {
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	if errors.Is(err, merchantconfig.ErrNoSettings) {

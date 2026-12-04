@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,7 +22,7 @@ import (
 // it, and the USD metered price on it, priced as pricing writes it.
 func declareMetered(t *testing.T, client *openrails.Client, meter, pricing string) {
 	t.Helper()
-	applyLimits(t, client, fmt.Sprintf(`schema_version: 1
+	applyAllowances(t, client, fmt.Sprintf(`schema_version: 1
 meters:
   %s
 products:
@@ -109,7 +110,7 @@ func TestMeters(t *testing.T) {
 			walletBalance(t, w.alpha, customer, 700, 0, 700)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
-			same(t, []meteredLine{{meter: "tokens", quantity: 100, amount: 300}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+			same(t, []meteredLine{{meter: "tokens", quantity: 100 * catalog.Unit, amount: 300}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		}
 	})
 

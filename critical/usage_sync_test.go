@@ -67,7 +67,7 @@ func syncUsage(t *testing.T, client *openrails.Client, params billing.SyncUsageP
 	t.Helper()
 	out, err := invoke[*billing.SyncUsageResult](t.Context(), client, "SyncUsage", params)
 	require.NoError(t, err)
-	require.Len(t, out.LimitSets, len(params.Views))
+	require.Len(t, out.AllowanceSets, len(params.Views))
 	return out
 }
 

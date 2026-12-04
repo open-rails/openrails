@@ -2,6 +2,7 @@ package admissionstate
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,11 +20,35 @@ type memory struct {
 }
 
 type memCustomer struct {
+	takes   map[string]memTake
 	holds   map[memHold]int64
 	leases  map[uuid.UUID]time.Time
 	rolling map[Throttle]map[int64]int64
-	rate    map[Throttle]float64 // when the level has drained, Unix ms
+	rate    map[Throttle]memRate
 	written time.Time
+}
+
+// memTake is a recorded take: its result, instant and the counters it
+// took, until it lapses.
+type memTake struct {
+	refused int
+	at      time.Time
+	lapses  time.Time
+	took    []Count
+}
+
+// memRate is a rate counter: its level in units at At (Unix ms).
+type memRate struct {
+	level float64
+	at    int64
+}
+
+// levelAt is the level at ms, drained at capacity per window since At.
+func (r memRate) levelAt(ms int64, capacity int64, windowSeconds int) float64 {
+	if capacity <= 0 || ms <= r.at {
+		return math.Max(r.level, 0)
+	}
+	return math.Max(r.level-float64(ms-r.at)*float64(capacity)/(float64(windowSeconds)*1000), 0)
 }
 
 type memHold struct {
@@ -46,7 +71,7 @@ func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write boo
 	k := [2]uuid.UUID{merchant, customer}
 	c := m.customers[k]
 	if c == nil && write {
-		c = &memCustomer{holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]float64{}}
+		c = &memCustomer{takes: map[string]memTake{}, holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]memRate{}}
 		m.customers[k] = c
 	}
 	if c != nil && write {
@@ -72,7 +97,7 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 	delete(m.streams, index)
 	for _, h := range holds {
 		c := m.customer(merchant, h.Customer, now, true)
-		c.holds[memHold{HoldKey{h.Limit, h.Unit}, stream}] = h.Amount
+		c.holds[memHold{HoldKey{h.Allowance, h.Unit}, stream}] = h.Amount
 		c.leases[stream] = now.Add(Lease)
 		if m.streams[index] == nil {
 			m.streams[index] = map[uuid.UUID]bool{}
@@ -84,16 +109,16 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 func (m *memory) count(merchant, customer uuid.UUID, now time.Time, counts []Count) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.countLocked(merchant, customer, now, counts)
+}
+
+func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts []Count) {
 	c := m.customer(merchant, customer, now, true)
 	for _, n := range counts {
-		window := float64(n.WindowSeconds) * 1000
 		if n.Rate {
-			if capacity := clamp(n.Capacity); capacity > 0 {
-				tat := math.Max(c.rate[n.Throttle], float64(n.At.UnixMilli())) + float64(clamp(n.Units))*window/float64(capacity)
-				if tat > float64(now.UnixMilli()) {
-					c.rate[n.Throttle] = tat
-				}
-			}
+			r := c.rate[n.Throttle]
+			at := max(r.at, n.At.UnixMilli())
+			c.rate[n.Throttle] = memRate{level: math.Max(r.levelAt(at, clamp(n.Capacity), n.WindowSeconds)+float64(clamp(n.Units)), 0), at: at}
 			continue
 		}
 		start := bucketOf(n.Throttle, n.At)
@@ -131,31 +156,111 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 				}
 			}
 			for j, t := range r.Throttles {
-				if t.Rate {
-					over := c.rate[t] - float64(now.UnixMilli())
-					if capacity := clamp(r.Capacities[j]); capacity > 0 && over > 0 {
-						rd.Levels[j].Used = int64(math.Ceil(over * float64(capacity) / (float64(t.WindowSeconds) * 1000)))
-					}
-					continue
-				}
-				from := fromOf(t, now)
-				var oldest int64 = -1
-				for start, units := range c.rolling[t] {
-					if start < from {
-						continue
-					}
-					rd.Levels[j].Used = clamp(rd.Levels[j].Used + units)
-					if units != 0 && (oldest < 0 || start < oldest) {
-						oldest = start
-					}
-				}
-				if oldest >= 0 {
-					at := time.Unix(oldest, 0).UTC()
-					rd.Levels[j].Oldest = &at
-				}
+				rd.Levels[j] = c.level(t, clamp(r.Capacities[j]), now)
 			}
 		}
 		out[i] = rd
+	}
+	return out
+}
+
+// level is a throttle's level at now at capacity.
+func (c *memCustomer) level(t Throttle, capacity int64, now time.Time) Level {
+	if t.Rate {
+		return Level{Used: int64(math.Ceil(c.rate[t].levelAt(now.UnixMilli(), capacity, t.WindowSeconds) - 1e-6))}
+	}
+	var out Level
+	from := fromOf(t, now)
+	var oldest int64 = -1
+	for start, units := range c.rolling[t] {
+		if start < from {
+			continue
+		}
+		out.Used = clamp(out.Used + units)
+		if units != 0 && (oldest < 0 || start < oldest) {
+			oldest = start
+		}
+	}
+	if oldest >= 0 {
+		at := time.Unix(oldest, 0).UTC()
+		out.Oldest = &at
+	}
+	return out
+}
+
+func (m *memory) take(merchant, customer uuid.UUID, now time.Time, id string, takes []Take) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.customer(merchant, customer, now, true)
+	if rec, ok := c.takes[id]; ok && now.Before(rec.lapses) {
+		return rec.refused
+	}
+	for k, rec := range c.takes {
+		if !now.Before(rec.lapses) {
+			delete(c.takes, k)
+		}
+	}
+	refused := -1
+	for i, t := range takes {
+		var held int64
+		for h, amount := range c.holds {
+			if h.key.Allowance == t.Allowance && c.leases[h.stream].After(now) {
+				held = addSat(held, amount)
+			}
+		}
+		left := clamp(t.Capacity) - c.level(t.Throttle, clamp(t.Capacity), now).Used - held
+		if t.AdmitWhilePositive && left <= 0 || !t.AdmitWhilePositive && left < t.Units {
+			refused = i
+			break
+		}
+	}
+	rec := memTake{refused: refused, at: now, lapses: now.Add(keepTake(takes))}
+	if refused < 0 {
+		rec.took = distinct(takes, now, 1)
+		m.countLocked(merchant, customer, now, rec.took)
+	}
+	c.takes[id] = rec
+	return refused
+}
+
+func (m *memory) release(merchant, customer uuid.UUID, now time.Time, id string, fixedOnly, apply bool) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.customer(merchant, customer, now, false)
+	if c == nil {
+		return nil
+	}
+	rec, ok := c.takes[id]
+	if !ok || rec.refused >= 0 || !now.Before(rec.lapses) {
+		if apply {
+			delete(c.takes, id)
+		}
+		return nil
+	}
+	var gave []string
+	var back []Count
+	for _, n := range rec.took {
+		if givesBack(n.Throttle, rec.at, now, fixedOnly) {
+			back = append(back, Count{Throttle: n.Throttle, Capacity: n.Capacity, At: rec.at, Units: -n.Units})
+			if !slices.Contains(gave, n.Meter) {
+				gave = append(gave, n.Meter)
+			}
+		}
+	}
+	if apply {
+		delete(c.takes, id)
+		m.countLocked(merchant, customer, now, back)
+	}
+	return gave
+}
+
+// distinct are takes as counts at at, one per counter, sign their direction.
+func distinct(takes []Take, at time.Time, sign int64) []Count {
+	var out []Count
+	for _, t := range takes {
+		if !slices.ContainsFunc(out, func(c Count) bool { return c.Throttle == t.Throttle }) {
+			out = append(out, Count{Throttle: t.Throttle, Capacity: t.Capacity, At: at, Units: sign * t.Units})
+		}
 	}
 	return out
 }

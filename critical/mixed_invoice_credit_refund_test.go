@@ -131,7 +131,7 @@ func mixedPendingRefund(t *testing.T) {
 	)
 	require.NoError(t, err)
 	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(m.customer)}})
-	require.EqualValues(t, 30_000_000, lineOf(t, viewOf(t, out, m.customer), catalog.BalanceLimit).Remaining)
+	require.EqualValues(t, 30_000_000, lineOf(t, viewOf(t, out, m.customer), catalog.BalanceAllowance).Remaining)
 	spend(t, a.alpha, m.customer, "unrefunded", 5_000_000)
 	// The usage is pending; a top-up does not post it.
 	a.clock.Advance(time.Second)

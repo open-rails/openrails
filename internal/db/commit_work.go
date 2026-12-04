@@ -47,8 +47,10 @@ type commitWork struct {
 	parent  *commitWork
 	stages  map[Stage]CommitStage
 	flushed bool
-	// after runs once the transaction has committed.
+	// after runs once the transaction has committed; undo once it, or this
+	// savepoint, has rolled back.
 	after []func(context.Context)
+	undo  []func(context.Context)
 }
 
 func newCommitWork(parent *commitWork) *commitWork {
@@ -132,12 +134,29 @@ func AfterCommit(q *gen.Queries, fn func(ctx context.Context)) bool {
 	return true
 }
 
+// AfterRollback runs fn if the transaction q runs in, or its current
+// savepoint, rolls back: it undoes work done outside the database. false
+// where this package does not commit that transaction (a host's) or q holds
+// none.
+func AfterRollback(q *gen.Queries, fn func(ctx context.Context)) bool {
+	if q == nil {
+		return false
+	}
+	tx, ok := q.DBTX().(schemaTx)
+	if !ok || tx.work == nil {
+		return false
+	}
+	tx.work.undo = append(tx.work.undo, fn)
+	return true
+}
+
 // committed runs a committed transaction's after-commit work; a savepoint's
 // moved to its parent on release.
 func (w *commitWork) committed(ctx context.Context) {
 	if w == nil || w.parent != nil {
 		return
 	}
+	w.undo = nil
 	after := w.after
 	w.after = nil
 	for _, fn := range after {
@@ -151,6 +170,7 @@ func (w *commitWork) release() {
 		return
 	}
 	w.parent.after, w.after = append(w.parent.after, w.after...), nil
+	w.parent.undo, w.undo = append(w.parent.undo, w.undo...), nil
 	for s, stage := range w.stages {
 		if !stage.Pending() {
 			continue
@@ -164,11 +184,18 @@ func (w *commitWork) release() {
 	clear(w.stages)
 }
 
-// discard drops the work of a transaction or savepoint rolled back.
-func (w *commitWork) discard() {
-	if w != nil {
-		clear(w.stages)
-		w.after = nil
+// discard drops the work of a transaction or savepoint rolled back, and
+// runs its undo work.
+func (w *commitWork) discard(ctx context.Context) {
+	if w == nil {
+		return
+	}
+	clear(w.stages)
+	w.after = nil
+	undo := w.undo
+	w.undo = nil
+	for _, fn := range undo {
+		fn(ctx)
 	}
 }
 

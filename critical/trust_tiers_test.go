@@ -30,15 +30,11 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	var document strings.Builder
-	document.WriteString("schema_version: 1\nlimits:\n  free-quota: {meter: rated-spend, unit: USD, capacity: '5 USD', reset: {kind: month}}\n")
+	document.WriteString("schema_version: 1\nallowances:\n  quota:\n    meter: rated-spend\n    amount: \"5 USD\"\n    usage_period: {interval: \"1 month\"}\n    levels:\n")
 	for _, tier := range tiers {
-		document.WriteString(fmt.Sprintf("  %s-quota: {meter: rated-spend, unit: USD, capacity: '50 USD', reset: {kind: month}}\n", tier.Name))
+		document.WriteString(fmt.Sprintf("      - {tier: %s, amount: \"50 USD\"}\n", tier.Name))
 	}
-	document.WriteString("tier_entitlements:\n  free: [free-quota]\n")
-	for _, tier := range tiers {
-		document.WriteString(fmt.Sprintf("  %s: [%s-quota]\n", tier.Name, tier.Name))
-	}
-	applyLimits(t, s.a.alpha, document.String())
+	applyAllowances(t, s.a.alpha, document.String())
 	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
 		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
 	}
@@ -82,7 +78,7 @@ func requireGraduated(t *testing.T, s *sales, customer billing.CustomerID, id st
 		d.release(t)
 		return
 	}
-	requireLimitReached(t, d, "free-quota")
+	requireAllowanceExhausted(t, d, "quota")
 }
 
 // trustViews resolves the customer's own USD requests.
@@ -93,25 +89,26 @@ func trustViews(t *testing.T, s *sales, customers ...billing.CustomerID) *billin
 		views = append(views, billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"})
 	}
 	out := syncUsage(t, s.a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: views})
-	require.Len(t, out.LimitSets, len(customers))
+	require.Len(t, out.AllowanceSets, len(customers))
 	return out
 }
 
-// requireTierView checks the stored tier and its metered limit in a fresh view.
+// requireTierView checks the stored tier and the amount its level gives the
+// quota in a fresh view.
 func requireTierView(t *testing.T, out *billing.SyncUsageResult, i int, customer billing.CustomerID, tier string, source billing.TrustLevelSource, capacity int64) {
 	t.Helper()
-	set := out.LimitSets[i]
+	set := out.AllowanceSets[i]
 	require.NotNil(t, set)
 	require.Nil(t, set.Refusal)
 	require.Equal(t, tier, set.TrustLevel)
 	require.Equal(t, source, set.TrustLevelSource)
-	key := tier + "-quota"
+	key := "quota"
 	view := viewOf(t, out, customer)
-	require.Len(t, view.Limits, 2, "balance and the customer's tier quota")
+	require.Len(t, view.Allowances, 2, "balance and the quota at the customer's level")
 	line := lineOf(t, view, key)
 	require.Equal(t, catalog.RatedSpendMeter, line.Meter)
 	require.EqualValues(t, capacity, line.Capacity)
-	require.Contains(t, set.Limits, key)
+	require.Contains(t, set.Allowances, key)
 }
 
 func TestTrustTiers(t *testing.T) {
@@ -245,9 +242,9 @@ func TestTrustTiers(t *testing.T) {
 			m.TrustTiers = []billing.TrustTier{usdTier("builder", 5_000_000, 0)}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		view := func() *billing.LimitSet {
+		view := func() *billing.AllowanceSet {
 			t.Helper()
-			return syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}}).LimitSets[0]
+			return syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}}).AllowanceSets[0]
 		}
 		set := view()
 		require.Equal(t, freeTier, set.TrustLevel)
@@ -312,7 +309,7 @@ func TestTrustTiers(t *testing.T) {
 			{CustomerID: bob(s), Invoker: bob(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
 		}})
 		requireTierView(t, out, 0, alice(s), "builder", billing.TrustLevelRule, 50_000_000)
-		require.Nil(t, out.LimitSets[1])
+		require.Nil(t, out.AllowanceSets[1])
 		require.Len(t, out.RefusedViews, 1)
 		require.Equal(t, 1, out.RefusedViews[0].Index)
 		require.Equal(t, http.StatusServiceUnavailable, out.RefusedViews[0].Status)

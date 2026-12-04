@@ -28,7 +28,7 @@ import (
 type fakeViews struct {
 	mu         sync.Mutex
 	merchant   billing.MerchantID
-	limits     map[string]fakeLimit
+	limits     map[string]fakeAllowance
 	money      bool
 	balance    int64
 	settled    map[fakeKey]int64
@@ -54,7 +54,7 @@ type fakeViews struct {
 	hold, held chan struct{}
 }
 
-type fakeLimit struct {
+type fakeAllowance struct {
 	capacity int64
 	window   time.Duration
 	overrun  catalog.Overrun
@@ -71,7 +71,7 @@ type fakeStream struct {
 	closed bool
 }
 
-func newFakeViews(limits map[string]fakeLimit) *fakeViews {
+func newFakeViews(limits map[string]fakeAllowance) *fakeViews {
 	return &fakeViews{merchant: billing.MerchantID(uuid.New()), limits: limits, settled: map[fakeKey]int64{},
 		usageHolds: map[billing.UsageStreamID]map[fakeKey]int64{}, streams: map[billing.UsageStreamID]*fakeStream{}, events: map[string]bool{}}
 }
@@ -131,7 +131,7 @@ func (f *fakeViews) pool(t *testing.T, n int) {
 func (f *fakeViews) keys() []string {
 	keys := []string{}
 	if f.money {
-		keys = append(keys, catalog.BalanceLimit)
+		keys = append(keys, catalog.BalanceAllowance)
 	}
 	for k := range f.limits {
 		keys = append(keys, k)
@@ -147,11 +147,13 @@ func boolInt(b bool) int {
 	return 0
 }
 
+// cost is what units cost on a limit: money at 1,000 a unit on balance,
+// micro-units on a named limit.
 func (f *fakeViews) cost(limit string, units int64) int64 {
-	if limit == catalog.BalanceLimit {
+	if limit == catalog.BalanceAllowance {
 		return units * 1000
 	}
-	return units
+	return units * catalog.Unit
 }
 
 func (f *fakeViews) window(limit string, at time.Time) (int64, *time.Time, *time.Time) {
@@ -164,7 +166,7 @@ func (f *fakeViews) window(limit string, at time.Time) (int64, *time.Time, *time
 	return start.UnixMicro(), &start, &end
 }
 
-// usedLocked is what is settled and held of a limit's current window, other
+// usedLocked is what is settled and held of an allowance's current window, other
 // than except's usage holds.
 func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now time.Time, except billing.UsageStreamID) (settled, held int64) {
 	win, _, _ := f.window(limit, now)
@@ -183,10 +185,10 @@ func (f *fakeViews) live(stream billing.UsageStreamID, now time.Time) bool {
 }
 
 func (f *fakeViews) capacity(limit string) int64 {
-	if limit == catalog.BalanceLimit {
+	if limit == catalog.BalanceAllowance {
 		return f.balance
 	}
-	return f.limits[limit].capacity
+	return f.limits[limit].capacity * catalog.Unit
 }
 
 func (f *fakeViews) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +231,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		stream.last = now
 	}
 	res := billing.SyncUsageResult{Stream: billing.UsageStream{ID: p.StreamID, ExpiresAt: now.Add(10 * time.Second).UTC()},
-		Refused: []billing.UsageEventRefusal{}, Views: []billing.View{}, LimitSets: []*billing.LimitSet{}, Pricing: []billing.ViewPricing{}}
+		Refused: []billing.UsageEventRefusal{}, Views: []billing.View{}, AllowanceSets: []*billing.AllowanceSet{}, Pricing: []billing.ViewPricing{}}
 	for _, u := range p.Events {
 		if key := u.Source + "\x00" + u.ID; f.events[key] {
 			continue
@@ -252,7 +254,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	} else {
 		lines := map[fakeKey]int64{}
 		for _, h := range p.Holds {
-			lines[fakeKey{h.CustomerID, h.Limit, 0}] += h.Amount
+			lines[fakeKey{h.CustomerID, h.Allowance, 0}] += h.Amount
 		}
 		f.usageHolds[p.StreamID] = lines
 	}
@@ -261,19 +263,19 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	for i, vp := range p.Views {
 		switch {
 		case f.broken[vp.CustomerID]:
-			res.LimitSets = append(res.LimitSets, nil)
+			res.AllowanceSets = append(res.AllowanceSets, nil)
 			res.RefusedViews = append(res.RefusedViews, billing.ViewRefusal{Index: i, Status: 500, Error: &billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeInternalError}})
 			continue
 		case vp.InvokerType != billing.InvokerTypeCustomer && vp.InvokerType != billing.InvokerTypeDelegated:
-			res.LimitSets = append(res.LimitSets, nil)
+			res.AllowanceSets = append(res.AllowanceSets, nil)
 			res.RefusedViews = append(res.RefusedViews, billing.ViewRefusal{Index: i, Status: 400, Error: &billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeInvalidParam}})
 			continue
 		case f.deferred[vp.CustomerID]:
-			res.LimitSets = append(res.LimitSets, nil)
+			res.AllowanceSets = append(res.AllowanceSets, nil)
 			continue
 		}
-		set := &billing.LimitSet{CustomerID: vp.CustomerID, Currency: vp.Currency, Limits: f.keys(), BalanceDenyCode: billing.DenyInsufficientBalance}
-		res.LimitSets = append(res.LimitSets, set)
+		set := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: vp.Currency, Allowances: f.keys(), BalanceDenyCode: billing.DenyInsufficientBalance}
+		res.AllowanceSets = append(res.AllowanceSets, set)
 		if !viewed[vp.CustomerID] {
 			viewed[vp.CustomerID] = true
 			res.Views = append(res.Views, f.view(vp.CustomerID, now, p.StreamID))
@@ -298,31 +300,29 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except billing.UsageStreamID) billing.View {
-	v := billing.View{CustomerID: customer, Currency: "USD", AsOf: now.UTC(), Limits: []billing.ViewLimit{}}
+	v := billing.View{CustomerID: customer, Currency: "USD", AsOf: now.UTC(), Allowances: []billing.ViewAllowance{}}
 	for _, k := range f.keys() {
 		settled, held := f.usedLocked(customer, k, now, except)
 		unit := "units"
-		if k == catalog.BalanceLimit {
+		if k == catalog.BalanceAllowance {
 			unit = "USD"
 		}
-		line := billing.ViewLimit{Limit: k, Unit: unit, Overrun: catalog.OverrunRequireEstimate, Capacity: f.capacity(k), Used: settled, Held: held,
+		line := billing.ViewAllowance{Allowance: k, Unit: unit, Overrun: catalog.OverrunRequireEstimate, Capacity: f.capacity(k), Used: settled, Held: held,
 			Remaining: f.capacity(k) - settled - held}
 		if def, ok := f.limits[k]; ok {
 			line.Meter = "work"
 			if def.overrun != "" {
 				line.Overrun = def.overrun
 			}
-			reset := catalog.LimitReset{Kind: catalog.ResetLifetime}
 			if def.window > 0 {
-				reset = catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: int(def.window / time.Second)}
+				line.UsagePeriod = &catalog.UsagePeriod{Interval: fmt.Sprintf("%d minutes", int(def.window/time.Minute)), Anchor: catalog.AnchorSubscription, Kind: catalog.PeriodFixed}
 				_, start, end := f.window(k, now)
 				nextEnd := end.Add(def.window)
 				line.WindowStartsAt, line.WindowEndsAt = start, end
-				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: def.capacity}
+				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: def.capacity * catalog.Unit}
 			}
-			line.Reset = &reset
 		}
-		v.Limits = append(v.Limits, line)
+		v.Allowances = append(v.Allowances, line)
 	}
 	return v
 }
@@ -341,12 +341,12 @@ func (f *fakeViews) pricing(customer billing.CustomerID, eventType string) billi
 		return p
 	}
 	for k := range f.limits {
-		p.Counts = append(p.Counts, billing.ViewCount{Limit: k, Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum})
+		p.Counts = append(p.Counts, billing.ViewCount{Allowance: k, Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum})
 	}
 	if f.money {
 		p.MeteredPrices = append(p.MeteredPrices, billing.ViewMeteredPrice{Currency: "USD", Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
 			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1000, DivideBy: 1}}})
-		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: 1})
+		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: catalog.Unit, PackageSize: 1})
 	}
 	return p
 }
@@ -462,8 +462,8 @@ func warm(t *testing.T, g *Gate, customer billing.CustomerID) {
 	flush(t, g)
 }
 
-func TestGateRacesOnOneViewNeverTakePastEitherLimit(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"hourly": {capacity: 100}, "daily": {capacity: 60}})
+func TestGateRacesOnOneViewNeverTakePastEitherAllowance(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"hourly": {capacity: 100}, "daily": {capacity: 60}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -486,7 +486,7 @@ func TestGateRacesOnOneViewNeverTakePastEitherLimit(t *testing.T) {
 		}
 		wg.Wait()
 		// daily has 59 left, and one gate decides against its view less what
-		// it has open: the limit is never passed.
+		// it has open: the allowance is never passed.
 		if admitted != 59 {
 			t.Fatalf("admitted %d past daily's 59", admitted)
 		}
@@ -494,7 +494,7 @@ func TestGateRacesOnOneViewNeverTakePastEitherLimit(t *testing.T) {
 }
 
 func TestGateCapturesInPlaceOfItsTake(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -502,29 +502,29 @@ func TestGateCapturesInPlaceOfItsTake(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		warm(t, g, customer)
 		tk := mustAdmit(t, g, work(customer, "big", 40))
-		lines, err := g.Limits(t.Context(), customer)
+		lines, err := g.Allowances(t.Context(), customer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if lines[0].Remaining != 59 {
-			t.Fatalf("remaining with 40 open = %d, want 59", lines[0].Remaining)
+		if lines[0].Remaining != 59*catalog.Unit {
+			t.Fatalf("remaining with 40 open = %d, want 59 units", lines[0].Remaining)
 		}
 		if err := tk.Capture(t.Context(), new(capture(30))); err != nil {
 			t.Fatal(err)
 		}
-		lines, _ = g.Limits(t.Context(), customer)
-		if lines[0].Remaining != 69 {
-			t.Fatalf("remaining after capturing 30 = %d, want 69", lines[0].Remaining)
+		lines, _ = g.Allowances(t.Context(), customer)
+		if lines[0].Remaining != 69*catalog.Unit {
+			t.Fatalf("remaining after capturing 30 = %d, want 69 units", lines[0].Remaining)
 		}
 		flush(t, g)
-		if got := f.settledOf(customer, "quota"); got != 31 {
+		if got := f.settledOf(customer, "quota"); got != 31*catalog.Unit {
 			t.Fatalf("settled %d, want 31", got)
 		}
 	})
 }
 
 func TestGateSettlesOnceAfterALostReply(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -538,18 +538,18 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 		}
 		time.Sleep(3 * time.Second)
 		flush(t, g)
-		if got := f.settledOf(customer, "quota"); got != 6 {
+		if got := f.settledOf(customer, "quota"); got != 6*catalog.Unit {
 			t.Fatalf("settled %d after a lost reply, want 6", got)
 		}
-		lines, _ := g.Limits(t.Context(), customer)
-		if lines[0].Remaining != 994 {
-			t.Fatalf("remaining %d, want 994: settled usage counted once", lines[0].Remaining)
+		lines, _ := g.Allowances(t.Context(), customer)
+		if lines[0].Remaining != 994*catalog.Unit {
+			t.Fatalf("remaining %d, want 994 units: settled usage counted once", lines[0].Remaining)
 		}
 	})
 }
 
 func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -568,8 +568,8 @@ func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 			held += l
 		}
 		f.mu.Unlock()
-		if held != 7 {
-			t.Fatalf("held %d, want the long ticket's 7 only", held)
+		if held != 7*catalog.Unit {
+			t.Fatalf("held %d, want the long ticket's 7 units only", held)
 		}
 		if err := long.Release(t.Context()); err != nil {
 			t.Fatal(err)
@@ -588,7 +588,7 @@ func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 }
 
 func TestGateSpendsItsShareWhileUnreachable(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 2)
 	synctest.Test(t, func(t *testing.T) {
 		a, b := newTestGate(t, f, GateDeps{}), newTestGate(t, f, GateDeps{})
@@ -638,7 +638,7 @@ func TestGateSpendsItsShareWhileUnreachable(t *testing.T) {
 }
 
 func TestGateDecidesOneRequestOnAStaleView(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -677,7 +677,7 @@ func TestGateDecidesOneRequestOnAStaleView(t *testing.T) {
 }
 
 func TestGateMovesIntoTheNextWindowWithoutASync(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"minute": {capacity: 5, window: time.Minute}})
+	f := newFakeViews(map[string]fakeAllowance{"minute": {capacity: 5, window: time.Minute}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		time.Sleep(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
@@ -736,7 +736,7 @@ func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageEventRef) error {
 }
 
 func TestGateOutboxResendsAfterRestart(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 2)
 	synctest.Test(t, func(t *testing.T) {
 		box := &memOutbox{items: map[string]billing.OutboxItem{}}
@@ -770,7 +770,7 @@ func TestGateOutboxResendsAfterRestart(t *testing.T) {
 		warm(t, restarted, customer)
 		time.Sleep(3 * time.Second)
 		flush(t, restarted)
-		if got := f.settledOf(customer, "quota"); got != 1+2+3+1 {
+		if got := f.settledOf(customer, "quota"); got != (1+2+3+1)*catalog.Unit {
 			t.Fatalf("settled %d, want 7: each event once", got)
 		}
 		f.mu.Lock()
@@ -799,7 +799,7 @@ func TestGateOutboxResendsAfterRestart(t *testing.T) {
 }
 
 func TestGateRefusesBadInput(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 10}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 10}})
 	f.pool(t, 1)
 	g := newTestGate(t, f, GateDeps{})
 	defer closeGate(t, g)
@@ -841,7 +841,7 @@ func syncCount(f *fakeViews) int {
 }
 
 func TestGateRefusesARequestItCannotViewAlone(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -872,7 +872,7 @@ func TestGateRefusesARequestItCannotViewAlone(t *testing.T) {
 		}
 		// The rest of the gate goes on: usage settles and the gate goes idle.
 		warm(t, g, ok)
-		if got := f.settledOf(ok, "quota"); got != 2 {
+		if got := f.settledOf(ok, "quota"); got != 2*catalog.Unit {
 			t.Fatalf("settled %d, want 2", got)
 		}
 		time.Sleep(5 * time.Second)
@@ -888,7 +888,7 @@ func TestGateRefusesARequestItCannotViewAlone(t *testing.T) {
 // for it: the answer, a refusal too, is the request's, and the sync puts
 // the views first.
 func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -935,7 +935,7 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 		if n := len(syncs[first].Events); n > 0 {
 			t.Errorf("the sync answering views requests were about to wait for carried %d usage events", n)
 		}
-		if got := f.settledOf(busy, "quota"); got != 2 {
+		if got := f.settledOf(busy, "quota"); got != 2*catalog.Unit {
 			t.Errorf("settled %d, want 2", got)
 		}
 		// The busy customer's wait was answered with no request on it.
@@ -949,7 +949,7 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 }
 
 func TestGateGivesUpOnAViewNoSyncAnswers(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -972,7 +972,7 @@ func TestGateGivesUpOnAViewNoSyncAnswers(t *testing.T) {
 }
 
 func TestGateKeepsAViewWhileItHoldsUsage(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -1005,7 +1005,7 @@ func TestGateKeepsAViewWhileItHoldsUsage(t *testing.T) {
 // captured ticket the last sync held leaves the usage holds in the sync that
 // carries its usage, and so does usage a lost reply makes the gate resend.
 func TestGateNeverHoldsUsageItCarries(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -1024,7 +1024,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 					}
 					carried++
 					for _, h := range p.Holds {
-						if h.Limit == "quota" && h.Amount > 0 {
+						if h.Allowance == "quota" && h.Amount > 0 {
 							t.Fatalf("a sync carrying %s also held %d of quota", id, h.Amount)
 						}
 					}
@@ -1037,7 +1037,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 
 		long := mustAdmit(t, g, work(customer, "long", 7))
 		time.Sleep(3500 * time.Millisecond)
-		if got := heldOf(f, g.g.stream); got != 7 {
+		if got := heldOf(f, g.g.stream); got != 7*catalog.Unit {
 			t.Fatalf("held %d, want the open ticket's 7", got)
 		}
 		if err := long.Capture(t.Context(), new(capture(7))); err != nil {
@@ -1059,14 +1059,14 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		flush(t, g)
 		carriedNotHeld("resent")
-		if got := f.settledOf(customer, "quota"); got != 13 {
+		if got := f.settledOf(customer, "quota"); got != 13*catalog.Unit {
 			t.Fatalf("settled %d, want 13: each item once", got)
 		}
 	})
 }
 
 func TestGateDecidesAndCapturesConcurrentlyWithSyncs(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1_000_000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1_000_000}})
 	f.pool(t, 1)
 	g := newTestGate(t, f, GateDeps{})
 	defer closeGate(t, g)
@@ -1089,7 +1089,7 @@ func TestGateDecidesAndCapturesConcurrentlyWithSyncs(t *testing.T) {
 }
 
 func TestGateCaptureRacingCloseAnswers(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		box := &memOutbox{items: map[string]billing.OutboxItem{}}
@@ -1109,7 +1109,7 @@ func TestGateCaptureRacingCloseAnswers(t *testing.T) {
 }
 
 func TestGateCloseEndsItsLease(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 10)
 	synctest.Test(t, func(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
@@ -1137,7 +1137,7 @@ func TestGateCloseEndsItsLease(t *testing.T) {
 // bound and settles it. Usage still unsent when the bound ends is named in
 // Close's error.
 func TestGateCloseRidesOutTransientFailures(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 2)
 	synctest.Test(t, func(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
@@ -1158,7 +1158,7 @@ func TestGateCloseRidesOutTransientFailures(t *testing.T) {
 		if err := g.Close(ctx); err != nil {
 			t.Fatalf("Close through a brief outage: %v", err)
 		}
-		if got := f.settledOf(customer, "quota"); got != 11 {
+		if got := f.settledOf(customer, "quota"); got != 11*catalog.Unit {
 			t.Fatalf("%d units settled, want 11: Close dropped captured usage", got)
 		}
 
@@ -1178,7 +1178,7 @@ func TestGateCloseRidesOutTransientFailures(t *testing.T) {
 // A sync sent while OpenRails was unreachable can fail after it is back and
 // a Flush has begun: that failure is not the Flush's.
 func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -1210,7 +1210,7 @@ func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 		if err := <-flushed; err != nil {
 			t.Fatalf("Flush after OpenRails came back: %v", err)
 		}
-		if got := f.settledOf(customer, "quota"); got != 3 {
+		if got := f.settledOf(customer, "quota"); got != 3*catalog.Unit {
 			t.Fatalf("%d units settled, want 3", got)
 		}
 	})
@@ -1218,7 +1218,7 @@ func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 
 // Close ends its stream past a refusal of a sync sent before it began.
 func TestGateCloseCountsOnlySyncsSentAfterItBegins(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -1256,7 +1256,7 @@ func TestGateCloseCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 }
 
 func TestGateAdmitsUnpricedEventsAtZero(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{})
+	f := newFakeViews(map[string]fakeAllowance{})
 	f.money, f.balance = true, -1000
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
@@ -1289,7 +1289,7 @@ func TestGateAdmitsUnpricedEventsAtZero(t *testing.T) {
 }
 
 func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 10_000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 10_000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
@@ -1304,12 +1304,12 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{Outbox: box})
 		defer closeGate(t, g)
 		mustAdmit(t, g, work(customer, "first", 1))
-		lines, err := g.Limits(t.Context(), customer)
+		lines, err := g.Allowances(t.Context(), customer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if lines[0].Remaining != 10_000-1500-1 {
-			t.Fatalf("the first view shows %d remaining, want %d: the earlier process's usage first", lines[0].Remaining, 10_000-1500-1)
+		if lines[0].Remaining != (10_000-1500-1)*catalog.Unit {
+			t.Fatalf("the first view shows %d remaining, want %d units: the earlier process's usage first", lines[0].Remaining, 10_000-1500-1)
 		}
 	})
 }
@@ -1319,15 +1319,15 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	customer := billing.CustomerID(uuid.New())
 	shared := newCustomerViews()
 	usd, eur := shared.view(viewKey{customer, "USD"}), shared.view(viewKey{customer, "EUR"})
-	quota := billing.ViewLimit{Limit: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 100, Remaining: 100}
+	quota := billing.ViewAllowance{Allowance: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 100, Remaining: 100}
 	for _, v := range []*custView{usd, eur} {
 		v.apply(billing.View{CustomerID: customer, Currency: catalog.Currency(v.key.currency),
-			Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: v.key.currency, Remaining: 1000}, quota}}, now)
+			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: 1000}, quota}}, now)
 	}
 	var price *pricing
 	admit := func(v *custView, amount int64, rates map[string]float64) decision {
 		t.Helper()
-		set := billing.LimitSet{Limits: []string{catalog.BalanceLimit, quota.Limit}, SpendRates: rates}
+		set := billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance, quota.Allowance}, SpendRates: rates}
 		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates)
 		if err != nil {
 			t.Fatal(err)
@@ -1340,11 +1340,11 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	}
 	// A fresh sibling view excludes this gate's report as well. It must
 	// account for the hold already made by the first currency view.
-	eur.apply(billing.View{CustomerID: customer, Currency: "EUR", Limits: []billing.ViewLimit{
-		{Limit: catalog.BalanceLimit, Unit: "EUR", Remaining: 1000}, quota,
+	eur.apply(billing.View{CustomerID: customer, Currency: "EUR", Allowances: []billing.ViewAllowance{
+		{Allowance: catalog.BalanceAllowance, Unit: "EUR", Remaining: 1000}, quota,
 	}}, now)
 	rates := map[string]float64{"USD": 1.25}
-	if d := admit(eur, 41, rates); d.verdict != verdictRefuse || d.refusal == nil || d.refusal.Limit == nil || *d.refusal.Limit != quota.Limit {
+	if d := admit(eur, 41, rates); d.verdict != verdictRefuse || d.refusal == nil || d.refusal.Allowance == nil || *d.refusal.Allowance != quota.Allowance {
 		t.Fatalf("EUR hold exceeds the same USD quota after conversion: %+v", d)
 	}
 	euros := admit(eur, 40, rates)
@@ -1357,9 +1357,9 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	// The quota is held once in its unit; each balance in its own currency.
 	held := map[[2]string]int64{}
 	for _, h := range gate.holdsLocked(nil, 1) {
-		held[[2]string{h.Limit, h.Unit}] += h.Amount
+		held[[2]string{h.Allowance, h.Unit}] += h.Amount
 	}
-	want := map[[2]string]int64{{quota.Limit, "USD"}: 100, {catalog.BalanceLimit, "USD"}: 50, {catalog.BalanceLimit, "EUR"}: 40}
+	want := map[[2]string]int64{{quota.Allowance, "USD"}: 100, {catalog.BalanceAllowance, "USD"}: 50, {catalog.BalanceAllowance, "EUR"}: 40}
 	if !maps.Equal(held, want) {
 		t.Fatalf("holds %v, want %v", held, want)
 	}
@@ -1368,37 +1368,37 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 func TestGateOfflineShare(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	customer := billing.CustomerID(uuid.New())
-	viewOf := func(lines ...billing.ViewLimit) *custView {
+	viewOf := func(lines ...billing.ViewAllowance) *custView {
 		v := newCustomerViews().view(viewKey{customer, "USD"})
 		v.mu.Lock()
-		v.apply(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Limits: lines}, t0)
+		v.apply(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, t0)
 		v.mu.Unlock()
 		return v
 	}
-	balance := func(remaining, drain int64) billing.ViewLimit {
-		return billing.ViewLimit{Limit: catalog.BalanceLimit, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Remaining: remaining, DrainPerHour: drain}
+	balance := func(remaining, drain int64) billing.ViewAllowance {
+		return billing.ViewAllowance{Allowance: catalog.BalanceAllowance, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Remaining: remaining, DrainPerHour: drain}
 	}
 	down := func(gates int) outage { return outage{since: t0.Add(time.Second), gates: gates} }
 	cases := []struct {
 		name    string
 		v       *custView
-		set     billing.LimitSet
+		set     billing.AllowanceSet
 		at      time.Time
 		gates   int
 		fits    int64
 		refused int64
 	}{
 		// Remaining −50 on a credit line of 100 leaves 50: 25 a gate.
-		{"credit line below zero", viewOf(balance(-50, 0)), billing.LimitSet{Limits: []string{catalog.BalanceLimit}, CreditLine: 100}, t0.Add(2 * time.Second), 2, 25, 26},
+		{"credit line below zero", viewOf(balance(-50, 0)), billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}, CreditLine: 100}, t0.Add(2 * time.Second), 2, 25, 26},
 		// 40 left draining 10 an hour: after three hours 10 is left, 2 a gate.
-		{"running charges", viewOf(balance(40, 10)), billing.LimitSet{Limits: []string{catalog.BalanceLimit}}, t0.Add(3 * time.Hour), 4, 2, 3},
+		{"running charges", viewOf(balance(40, 10)), billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}}, t0.Add(3 * time.Hour), 4, 2, 3},
 		// The spend window leaves a quarter of 10 for each gate.
-		{"a spend window's cap", viewOf(balance(1000, 0), billing.ViewLimit{Limit: "spend", Meter: catalog.RatedSpendMeter, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Capacity: 10, Remaining: 10}),
-			billing.LimitSet{Limits: []string{catalog.BalanceLimit, "spend"}}, t0.Add(2 * time.Second), 4, 2, 3},
+		{"a spend window's cap", viewOf(balance(1000, 0), billing.ViewAllowance{Allowance: "spend", Meter: catalog.RatedSpendMeter, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Capacity: 10, Remaining: 10}),
+			billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance, "spend"}}, t0.Add(2 * time.Second), 4, 2, 3},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			costs := func(n int64) []int64 { return slices.Repeat([]int64{n}, len(c.set.Limits)) }
+			costs := func(n int64) []int64 { return slices.Repeat([]int64{n}, len(c.set.Allowances)) }
 			if d := c.v.decide(c.set, costs(c.refused), c.at, down(c.gates)); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
@@ -1409,7 +1409,7 @@ func TestGateOfflineShare(t *testing.T) {
 	}
 	t.Run("a view older than the outage", func(t *testing.T) {
 		v := viewOf(balance(100, 0))
-		set := billing.LimitSet{Limits: []string{catalog.BalanceLimit}}
+		set := billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}}
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
 		if d := v.decide(set, []int64{1}, t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)
@@ -1418,7 +1418,7 @@ func TestGateOfflineShare(t *testing.T) {
 }
 
 func TestGateAnswersAFirstViewInASyncWithoutUsage(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -1474,14 +1474,14 @@ func TestGateAnswersAFirstViewInASyncWithoutUsage(t *testing.T) {
 				units += v
 			}
 		}
-		if units != 4 {
-			t.Fatalf("settled %d units of the busy customer, want 4 once", units)
+		if units != 4*catalog.Unit {
+			t.Fatalf("settled %d micro-units of the busy customer, want 4 units once", units)
 		}
 	})
 }
 
 func TestGateCarriesAFullBatchInAFirstViewSync(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1_000_000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1_000_000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{})
@@ -1551,7 +1551,7 @@ func TestGateCaptureIsTheRequestsEvent(t *testing.T) {
 // An evicted view's pricing goes with it: a gate keeps no customer's
 // pricing past its view.
 func TestGateEvictDropsAViewsPricing(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	g := newTestGate(t, f, GateDeps{})
 	defer closeGate(t, g)
@@ -1589,7 +1589,7 @@ func TestGateEvictDropsAViewsPricing(t *testing.T) {
 }
 
 func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	g := newTestGate(t, f, GateDeps{})
 	defer closeGate(t, g)

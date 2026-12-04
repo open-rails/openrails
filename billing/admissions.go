@@ -19,7 +19,7 @@ const (
 
 // AdmitParams is one request a Gate decides against a customer's money
 // (customer capacity, spend windows and failed-usage cutoffs) and the usage
-// limits its usage counts toward, on the gate's view: nothing is held on
+// allowances its usage counts toward, on the gate's view: nothing is held on
 // the server.
 type AdmitParams struct {
 	// RequestID names the request: its capture's event id by default.
@@ -48,7 +48,8 @@ type AdmitParams struct {
 
 // UsageEstimate is the usage a request expects, e.g. {requests: 1} for a
 // call or {input_tokens: <prompt>, output_tokens: <max_tokens>} for an LLM
-// request: the gate costs it by its view's counts and price bounds.
+// request: the gate costs it by its view's counts and price bounds. Values
+// are decimals, read as a UsageEvent's are.
 type UsageEstimate struct {
 	// Amount is what a dynamic card charges for this estimate.
 	Amount     *int64          `json:"amount,omitempty,string"`

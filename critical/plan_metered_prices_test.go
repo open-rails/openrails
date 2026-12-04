@@ -116,8 +116,8 @@ func planRates(t *testing.T) {
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 5, amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5 * catalog.Unit, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 5 * catalog.Unit, amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
 }
 
 // Alice buys Basic, uses 2 units, upgrades to Pro an hour later and uses 3
@@ -149,8 +149,8 @@ func planUpgradeSplit(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	nextDay(a.world)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3, amount: 180},
-		{meter: "compute", price: basicRate, period: month, quantity: 3, amount: 300}}, computeLines(t, a.alpha, alice),
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3 * catalog.Unit, amount: 180},
+		{meter: "compute", price: basicRate, period: month, quantity: 3 * catalog.Unit, amount: 300}}, computeLines(t, a.alpha, alice),
 		"the usage before the upgrade at Basic's rate, after it at Pro's")
 }
 
@@ -177,9 +177,9 @@ func planDefault(t *testing.T) {
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4 * catalog.Unit, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
 	for name, customer := range map[string]billing.CustomerID{"a plan without a compute price": onFree, "no plan": nobody} {
-		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: 4, amount: 600}}, computeLines(t, w.alpha, customer), name)
+		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: 4 * catalog.Unit, amount: 600}}, computeLines(t, w.alpha, customer), name)
 	}
 }
 
@@ -238,10 +238,10 @@ func planChangeOwnTerms(t *testing.T) {
 	require.NoError(t, err)
 	pro, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "pro", TierGroup: ptr("plans"), TierRank: 2})
 	require.NoError(t, err)
-	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Included: 1000, Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(int64(500)), UnitAmount: 60}, {UnitAmount: 40}}}}})
+	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Included: 1000 * catalog.Unit, Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
+		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(500 * catalog.Unit), UnitAmount: 60}, {UnitAmount: 40}}}}})
 	require.NoError(t, err)
-	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Included: 100, Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
+	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Included: 100 * catalog.Unit, Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
 	require.NoError(t, err)
 	customer := billing.CustomerID(uuid.New())
 	fund(t, w.alpha, customer, "funded-"+customer.String(), 1_000_000)
@@ -261,8 +261,8 @@ func planChangeOwnTerms(t *testing.T) {
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 150, amount: 5_000},
-		{meter: "compute", price: proRate, period: month, quantity: 1700, amount: 38_000}}, computeLines(t, w.alpha, customer),
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 150 * catalog.Unit, amount: 5_000},
+		{meter: "compute", price: proRate, period: month, quantity: 1700 * catalog.Unit, amount: 38_000}}, computeLines(t, w.alpha, customer),
 		"each plan's included units and tiers count its own usage")
 }
 

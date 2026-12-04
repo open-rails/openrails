@@ -6,7 +6,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
 // View bounds. None is a setting: the bound holds for any value, and only
@@ -15,13 +15,13 @@ const (
 	// viewFresh is how long a line decides freely after the sync that
 	// answered it was sent; past it, its customer's requests are decided one
 	// at a time until a sync answers again.
-	viewFresh = 2 * limits.SyncInterval
+	viewFresh = 2 * allowances.SyncInterval
 	// viewKeep is how long a view no request uses is kept.
 	viewKeep = 10 * time.Minute
 	// maxGateViews bounds the views a gate keeps; past it the least recently
 	// used go.
 	maxGateViews = 10_000
-	// maxGateSets bounds the cached attributes-to-limit-set map.
+	// maxGateSets bounds the cached attributes-to-allowance-set map.
 	maxGateSets = 100_000
 )
 
@@ -31,17 +31,17 @@ type viewKey struct {
 }
 
 // customerViews owns the local quota state shared by a customer's currency
-// views. Its lock makes each request take from every limit or from none.
+// views. Its lock makes each request take from every allowance or from none.
 type customerViews struct {
 	mu         sync.Mutex
 	currencies map[string]*custView // guarded by gateState.vmu
 	quotas     map[quotaKey]*lineState
 }
 
-type quotaKey struct{ limit, unit, meter string }
+type quotaKey struct{ allowance, unit, meter string }
 
 // custView is the gate's view of one customer in one currency. Balances
-// belong to this currency; resource limit lines are shared by the customer.
+// belong to this currency; resource allowance lines are shared by the customer.
 type custView struct {
 	*customerViews
 	key     viewKey
@@ -52,12 +52,12 @@ type custView struct {
 	used    time.Time
 }
 
-// lineState is the last answer for one limit and what the gate has held in
+// lineState is the last answer for one allowance and what the gate has held in
 // its windows. The key, unit and meter are immutable so pricing uses them
 // outside the customer's lock.
 type lineState struct {
 	key, unit, meter string
-	line             billing.ViewLimit
+	line             billing.ViewAllowance
 	// asOf is when the sync that answered the line was sent, by the gate's
 	// clock.
 	asOf time.Time
@@ -84,17 +84,17 @@ type span struct {
 // its unsettled usage.
 func (s *span) held() int64 { return s.open + s.unsent }
 
-// take is what a decision took from one window of one limit; limit and
+// take is what a decision took from one window of one allowance; allowance and
 // unit name it without the view's lock.
 type take struct {
-	line        *lineState
-	span        *span
-	cost        int64
-	limit, unit string
+	line            *lineState
+	span            *span
+	cost            int64
+	allowance, unit string
 }
 
 func takeOf(l *lineState, s *span, cost int64) take {
-	return take{line: l, span: s, cost: cost, limit: l.key, unit: l.unit}
+	return take{line: l, span: s, cost: cost, allowance: l.key, unit: l.unit}
 }
 
 func newCustomerViews() *customerViews {
@@ -110,11 +110,9 @@ func (c *customerViews) view(k viewKey) *custView {
 	return v
 }
 
-// opensAtUse reports a limit whose window a use opens: a session, or a
-// first-use fixed window.
-func opensAtUse(r *catalog.LimitReset) bool {
-	return r != nil && (r.Kind == catalog.ResetSession || r.Kind == catalog.ResetFixed && r.Anchor == catalog.AnchorFirstUse)
-}
+// opensAtUse reports an allowance whose window a use opens: anchored to the
+// first use.
+func opensAtUse(r *catalog.UsagePeriod) bool { return r != nil && r.FirstUse() }
 
 func before(now time.Time, end *time.Time) bool { return end == nil || now.Before(*end) }
 
@@ -122,7 +120,7 @@ func before(now time.Time, end *time.Time) bool { return end == nil || now.Befor
 // while it lasts, else the next (a tile the view named, or a session opened
 // at this use). ok is false when the gate does not know it.
 func (l *lineState) spanAt(now time.Time) (*span, bool) {
-	open := l.cur != nil && (l.cur.end != nil || !opensAtUse(l.line.Reset))
+	open := l.cur != nil && (l.cur.end != nil || !opensAtUse(l.line.UsagePeriod))
 	if open && before(now, l.cur.end) {
 		return l.cur, true
 	}
@@ -137,13 +135,13 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 		}
 		s.avail = s.remaining
 		l.next = s
-	case opensAtUse(l.line.Reset):
+	case opensAtUse(l.line.UsagePeriod):
 		remaining := l.line.Remaining
 		if l.line.Next != nil {
 			remaining = l.line.Next.Remaining
 		}
 		start := now.UTC().Truncate(time.Second)
-		end := start.Add(time.Duration(l.line.Reset.WindowSeconds) * time.Second)
+		end := start.Add(time.Duration(l.line.UsagePeriod.Seconds()) * time.Second)
 		l.next = &span{start: &start, end: &end, remaining: remaining, local: true, avail: remaining}
 	default:
 		return nil, false
@@ -153,15 +151,15 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 
 // room is what the window leaves for a request at now: the answered
 // remaining, less what the gate holds in it, drained by running
-// charges or refilled by a rate limit since the answer. The balance also has
+// charges or refilled by a rate allowance since the answer. The balance also has
 // its credit line.
 func (l *lineState) room(s *span, now time.Time, creditLine int64) int64 {
 	r := s.remaining
-	if s == l.cur && l.line.Reset != nil && l.line.Reset.Kind == catalog.ResetRate {
-		level := limits.RateLevel(l.line.Used, l.line.Capacity, l.line.Reset.WindowSeconds, l.asOf, now)
+	if s == l.cur && l.line.UsagePeriod != nil && l.line.UsagePeriod.Rate() {
+		level := allowances.RateLevel(l.line.Used, l.line.Capacity, l.line.UsagePeriod.Seconds(), l.asOf, now)
 		r = l.line.Capacity - level - l.line.Held
 	}
-	if l.line.Limit == catalog.BalanceLimit {
+	if l.line.Allowance == catalog.BalanceAllowance {
 		r = satAdd(r, -drained(l.line.DrainPerHour, now.Sub(l.asOf)))
 		r = satAdd(r, creditLine)
 	}
@@ -182,9 +180,9 @@ func drained(perHour int64, d time.Duration) int64 {
 // share is this gate's part of what was left for every gate's new requests
 // when the view was answered. The balance includes its credit line and
 // accounts for charges since the answer.
-func (l *lineState) share(s *span, set billing.LimitSet, now time.Time, gates int) int64 {
+func (l *lineState) share(s *span, set billing.AllowanceSet, now time.Time, gates int) int64 {
 	pool := s.avail
-	if l.key == catalog.BalanceLimit {
+	if l.key == catalog.BalanceAllowance {
 		pool = satAdd(pool, set.CreditLine)
 		pool = satAdd(pool, -drained(l.line.DrainPerHour, now.Sub(l.asOf)))
 	}
@@ -219,22 +217,22 @@ type decision struct {
 	takes   []take
 }
 
-// decide takes a request's costs from every limit its set claims, or from
-// none, against the view less what the gate holds: a limit refuses
+// decide takes a request's costs from every allowance its set claims, or from
+// none, against the view less what the gate holds: an allowance refuses
 // a request that does not fit it, and the first refusal in the set's order
 // wins. Nothing is decided on the server, so what other gates admit unseen
-// may take a limit past its line, by about what they admit in four sync
-// intervals. Offline, a limit fits only within the gate's share of it, of a
+// may take an allowance past its line, by about what they admit in four sync
+// intervals. Offline, an allowance fits only within the gate's share of it, of a
 // view answered about when the outage began. A stale view decides one
 // request (probe) and holds the rest for a sync.
-func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, down outage) decision {
+func (v *custView) decide(set billing.AllowanceSet, costs []int64, now time.Time, down outage) decision {
 	offline := down.on()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.used = now
-	lines := make([]*lineState, len(set.Limits))
+	lines := make([]*lineState, len(set.Allowances))
 	stale := false
-	for i, key := range set.Limits {
+	for i, key := range set.Allowances {
 		if lines[i] = v.lines[key]; lines[i] == nil {
 			return decision{verdict: verdictCold}
 		}
@@ -290,14 +288,18 @@ func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, do
 	return out
 }
 
-// refusalOf is the refusal a limit answers: the affordability code for
-// balance or limit_reached with the resource limit and its reset.
-func refusalOf(set billing.LimitSet, l *lineState, s *span, now time.Time) *billing.Refusal {
-	if l.key == catalog.BalanceLimit {
+// refusalOf is the refusal an allowance answers: the affordability code for
+// balance, allowance_not_granted for one that gives the customer none, or
+// allowance_exhausted with the resource allowance and its reset.
+func refusalOf(set billing.AllowanceSet, l *lineState, s *span, now time.Time) *billing.Refusal {
+	if l.key == catalog.BalanceAllowance {
 		return &billing.Refusal{DenyCode: set.BalanceDenyCode}
 	}
-	key := l.line.Limit
-	out := &billing.Refusal{DenyCode: billing.DenyLimitReached, Limit: &key, ResetsAt: l.line.ResetsAt}
+	key := l.line.Allowance
+	if l.line.Capacity == 0 {
+		return &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}
+	}
+	out := &billing.Refusal{DenyCode: billing.DenyAllowanceExhausted, Allowance: &key, ResetsAt: l.line.ResetsAt}
 	if s.end != nil {
 		out.ResetsAt = s.end
 	}
@@ -329,22 +331,22 @@ func (v *custView) apply(view billing.View, sent time.Time) {
 		v.used = sent
 	}
 	v.visible = v.visible[:0]
-	for _, nl := range view.Limits {
-		key := quotaKey{limit: nl.Limit, unit: nl.Unit, meter: nl.Meter}
+	for _, nl := range view.Allowances {
+		key := quotaKey{allowance: nl.Allowance, unit: nl.Unit, meter: nl.Meter}
 		var l *lineState
-		if nl.Limit == catalog.BalanceLimit {
-			l = v.lines[nl.Limit]
+		if nl.Allowance == catalog.BalanceAllowance {
+			l = v.lines[nl.Allowance]
 		} else {
 			l = v.quotas[key]
 		}
 		if l == nil {
-			l = &lineState{key: key.limit, unit: key.unit, meter: key.meter}
-			if nl.Limit != catalog.BalanceLimit {
+			l = &lineState{key: key.allowance, unit: key.unit, meter: key.meter}
+			if nl.Allowance != catalog.BalanceAllowance {
 				v.quotas[key] = l
 			}
 		}
-		v.lines[nl.Limit] = l
-		v.visible = append(v.visible, nl.Limit)
+		v.lines[nl.Allowance] = l
+		v.visible = append(v.visible, nl.Allowance)
 		same := l.cur != nil && sameTime(l.cur.start, nl.WindowStartsAt)
 		var cur *span
 		switch {
@@ -356,7 +358,7 @@ func (v *custView) apply(view billing.View, sent time.Time) {
 			cur = &span{}
 		}
 		cur.start, cur.end, cur.remaining, cur.local = nl.WindowStartsAt, nl.WindowEndsAt, nl.Remaining, false
-		if nl.WindowStartsAt == nil && opensAtUse(nl.Reset) && l.next != nil && l.next.local {
+		if nl.WindowStartsAt == nil && opensAtUse(nl.UsagePeriod) && l.next != nil && l.next.local {
 			// A session the gate opened that no settlement has opened yet.
 			l.next.remaining = nl.Remaining
 		}
@@ -378,13 +380,13 @@ func sameTime(a, b *time.Time) bool {
 
 // display is the customer's resource quotas in the last view, including
 // what the gate holds.
-func (v *custView) display() []billing.CustomerLimit {
+func (v *custView) display() []billing.CustomerAllowance {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := time.Now()
-	out := []billing.CustomerLimit{}
+	out := []billing.CustomerAllowance{}
 	for _, key := range v.visible {
-		if key == catalog.BalanceLimit {
+		if key == catalog.BalanceAllowance {
 			continue
 		}
 		l := v.lines[key]
@@ -397,7 +399,7 @@ func (v *custView) display() []billing.CustomerLimit {
 		if resets == nil {
 			resets = l.line.ResetsAt
 		}
-		out = append(out, billing.CustomerLimit{CustomerID: v.key.customer, Limit: l.line.Limit, Meter: l.line.Meter, Unit: l.line.Unit,
+		out = append(out, billing.CustomerAllowance{CustomerID: v.key.customer, Allowance: l.line.Allowance, Meter: l.line.Meter, Unit: l.line.Unit,
 			Capacity: l.line.Capacity, Used: satAdd(satAdd(l.line.Capacity, -held), -remaining), Held: held,
 			Remaining: remaining, WindowStartsAt: l.line.WindowStartsAt, ResetsAt: resets})
 	}

@@ -31,7 +31,7 @@ import {
 } from "#orck/admin/components/ui/table"
 import { ApiError } from "#orck/admin/lib/api/client"
 import type { Meter, Price } from "#orck/client/generated/wire"
-import { formatDate } from "#orck/admin/lib/format"
+import { formatDate, formatQuantity } from "#orck/admin/lib/format"
 
 import { useCatalogWrites } from "#orck/admin/lib/capabilities"
 
@@ -42,7 +42,7 @@ import {
   summarizeMeteredPrice,
 } from "./metering-model"
 import { MeteredPriceEditor } from "./metered-price-editor"
-import { CatalogLimits } from "./limits"
+import { CatalogAllowances } from "./allowances"
 
 const PAGE_SIZE = 200
 
@@ -209,7 +209,7 @@ export function CatalogMeteringPage() {
           />
         </>
       )}
-      {state !== "permission" && <CatalogLimits writesAllowed={writesAllowed} />}
+      {state !== "permission" && <CatalogAllowances writesAllowed={writesAllowed} />}
     </div>
   )
 }
@@ -539,7 +539,7 @@ function DefaultRateSection({
             label={adminText("Allowance")}
             value={
               card.included !== undefined
-                ? `${card.included.toLocaleString()} included`
+                ? `${formatQuantity(card.included)} included`
                 : "None"
             }
           />

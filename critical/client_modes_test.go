@@ -116,9 +116,8 @@ func refusedAlike(t *testing.T, a *authorityWorld, code billing.ErrorCode, op fu
 const modesCatalog = `schema_version: 1
 meters:
   mode-votes: {event_type: mode-vote, aggregation: count}
-limits:
-  mode-votes-weekly: {meter: mode-votes, capacity: 3, reset: {kind: week}}
-default_entitlements: [mode-votes-weekly]
+allowances:
+  mode-votes-weekly: {meter: mode-votes, amount: "3", usage_period: {interval: "1 week"}}
 products:
   modes-plan:
     display_name: Plan
@@ -551,7 +550,7 @@ func TestClientModes(t *testing.T) {
 		require.True(t, third.Allowed())
 		refused := vote(gates["remote"], "vote-4")
 		require.False(t, refused.Allowed(), "three a week: the fourth never overshoots")
-		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		require.NoError(t, third.Release(ctx))
 		for _, md := range clientModes(a) {
 			_, err := gates[md.name].Admit(ctx, billing.AdmitParams{RequestID: "vote-3", CustomerID: customer, Strict: true, Usage: &billing.UsageEstimate{EventType: "mode-vote"}})

@@ -12,6 +12,7 @@ func TestMemory(t *testing.T) { exercise(t, New(nil)) }
 func exercise(t *testing.T, s *Store) {
 	t.Run("holds", func(t *testing.T) { holdsCase(t, s) })
 	t.Run("throttles", func(t *testing.T) { throttleCase(t, s) })
+	t.Run("takes", func(t *testing.T) { takeCase(t, s) })
 }
 
 // must is v, panicking (failing the test) on err.
@@ -31,8 +32,8 @@ func holdsCase(t *testing.T, s *Store) {
 		t.Helper()
 		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: except}}))[0]
 	}
-	holds := []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 3}, {Customer: c, Limit: "votes", Unit: "votes", Amount: 2},
-		{Customer: c, Limit: "balance", Unit: "USD", Amount: 100}}
+	holds := []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 3}, {Customer: c, Allowance: "votes", Unit: "votes", Amount: 2},
+		{Customer: c, Allowance: "balance", Unit: "USD", Amount: 100}}
 	if err := s.ReplaceHolds(ctx, m, stream, t0, holds); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func holdsCase(t *testing.T, s *Store) {
 	if got := read(t0.Add(Lease), other); len(got.Held) != 0 {
 		t.Fatalf("a lapsed stream still holds %+v", got.Held)
 	}
-	if err := s.ReplaceHolds(ctx, m, stream, t0, []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 1}}); err != nil {
+	if err := s.ReplaceHolds(ctx, m, stream, t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t0, other); got.HeldOf("votes") != 1 || got.Held[HoldKey{"balance", "USD"}] != 0 {
@@ -59,12 +60,96 @@ func holdsCase(t *testing.T, s *Store) {
 	}
 	// Each stream's hold is within the bound; together they pass it.
 	for _, s2 := range []uuid.UUID{stream, uuid.New()} {
-		if err := s.ReplaceHolds(ctx, m, s2, t0, []Hold{{Customer: c, Limit: "balance", Unit: "USD", Amount: MaxAmount}}); err != nil {
+		if err := s.ReplaceHolds(ctx, m, s2, t0, []Hold{{Customer: c, Allowance: "balance", Unit: "USD", Amount: MaxAmount}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := read(t0, other).Held[HoldKey{"balance", "USD"}]; got != 2*MaxAmount {
 		t.Fatalf("two streams at the bound hold %d, want %d", got, 2*MaxAmount)
+	}
+}
+
+func takeCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c := uuid.New(), uuid.New()
+	daily := Throttle{Meter: "votes", Fixed: true, WindowSeconds: 86400}
+	take := func(at time.Time, id string, units int64) int {
+		t.Helper()
+		return must(s.Take(ctx, m, c, at, id, []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: units}}))
+	}
+	used := func(at time.Time) int64 {
+		t.Helper()
+		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{daily}, Capacities: []int64{3}}}))[0].Levels[0].Used
+	}
+	if got := take(t0, "a", 2); got != -1 {
+		t.Fatalf("a take that fits refused at %d", got)
+	}
+	if got := take(t0, "a", 2); got != -1 || used(t0) != 2 {
+		t.Fatalf("a retried take = %d, used %d: it answers as first and takes nothing again", got, used(t0))
+	}
+	if got := take(t0, "b", 2); got != 0 {
+		t.Fatalf("a take past the capacity = %d", got)
+	}
+	// Another stream's live hold leaves no room for the last unit.
+	if err := s.ReplaceHolds(ctx, m, uuid.New(), t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(t0, "c", 1); got != 0 {
+		t.Fatalf("a take over a live hold = %d", got)
+	}
+	if got := take(t0.Add(Lease), "d", 1); got != -1 {
+		t.Fatalf("a take once the hold lapsed refused at %d", got)
+	}
+	// A release gives a take back once; a refused take gives nothing.
+	for i := range 2 {
+		if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "d", true)); (len(gave) == 1) != (i == 0) {
+			t.Fatalf("release %d gave back to %v", i, gave)
+		}
+	}
+	if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "c", true)); len(gave) != 0 {
+		t.Fatal("a refused take gave units back")
+	}
+	if got := used(t0.Add(Lease)); got != 2 {
+		t.Fatalf("after releases = %d", got)
+	}
+	// A fixed window that has turned gives nothing back.
+	if got := take(t0.Add(Lease), "f", 1); got != -1 {
+		t.Fatalf("take f refused at %d", got)
+	}
+	if gave := must(s.Releasable(ctx, m, c, t0.Add(24*time.Hour), "f", true)); len(gave) != 0 {
+		t.Fatalf("a turned window would give back to %v", gave)
+	}
+	// A reversal gives a rate counter nothing back: it drains by itself.
+	pace := Throttle{Meter: "pace", Rate: true, WindowSeconds: 60}
+	if got := must(s.Take(ctx, m, c, t0, "g", []Take{{Throttle: pace, Allowance: "pace", Capacity: 10, Units: 10}})); got != -1 {
+		t.Fatalf("take g refused at %d", got)
+	}
+	if gave := must(s.Release(ctx, m, c, t0.Add(time.Second), "g", true)); len(gave) != 0 {
+		t.Fatalf("a reversal gave a rate counter back: %v", gave)
+	}
+	steady := Throttle{Meter: "steady", Rate: true, WindowSeconds: 60}
+	if got := must(s.Take(ctx, m, c, t0, "h", []Take{{Throttle: steady, Allowance: "steady", Capacity: 10, Units: 10}})); got != -1 {
+		t.Fatalf("take h refused at %d", got)
+	}
+	if gave := must(s.Release(ctx, m, c, t0, "h", false)); len(gave) != 1 {
+		t.Fatalf("a rollback gave a rate counter back to %v", gave)
+	}
+	// Two allowances on one counter: each checked, counted once.
+	minute := Throttle{Meter: "calls", Fixed: true, WindowSeconds: 60}
+	both := []Take{{Throttle: minute, Allowance: "small", Capacity: 5, Units: 1}, {Throttle: minute, Allowance: "large", Capacity: 50, Units: 1}}
+	if got := must(s.Take(ctx, m, c, t0, "e", both)); got != -1 {
+		t.Fatalf("a shared counter refused at %d", got)
+	}
+	if got := must(s.Read(ctx, t0, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{minute}, Capacities: []int64{5}}}))[0].Levels[0].Used; got != 1 {
+		t.Fatalf("a shared counter counted %d", got)
+	}
+	// A rate counter keeps its used units when its capacity changes.
+	rate := Throttle{Meter: "calls", Rate: true, WindowSeconds: 10}
+	if err := s.Count(ctx, m, c, t0, []Count{{Throttle: rate, Capacity: 10, At: t0, Units: 6}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(s.Read(ctx, t0, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{rate}, Capacities: []int64{100}}}))[0].Levels[0].Used; got != 6 {
+		t.Fatalf("a rate level read at a new capacity = %d", got)
 	}
 }
 
@@ -104,6 +189,17 @@ func throttleCase(t *testing.T, s *Store) {
 	// Past the window from its bucket's end, a bucket counts no more.
 	if got := level(t0.Add(126*time.Second), rolling, 10); got.Used != 0 || got.Oldest != nil {
 		t.Fatalf("rolling past its window = %+v", got)
+	}
+	// A fixed minute counts only the calendar minute now falls in.
+	fixed := Throttle{Meter: "calls", Fixed: true, WindowSeconds: 60}
+	if err := s.Count(ctx, m, c, t0.Add(59*time.Second), []Count{{Throttle: fixed, Capacity: 10, At: t0.Add(59 * time.Second), Units: 4}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := level(t0.Add(59*time.Second), fixed, 10); got.Used != 4 {
+		t.Fatalf("fixed in its minute = %+v", got)
+	}
+	if got := level(t0.Add(60*time.Second), fixed, 10); got.Used != 0 {
+		t.Fatalf("fixed in the next minute = %+v", got)
 	}
 	// Usage counted after its bucket left the window counts nowhere.
 	if err := s.Count(ctx, m, c, t0.Add(10*time.Minute), []Count{{Throttle: rolling, Capacity: 10, At: t0, Units: 7}}); err != nil {

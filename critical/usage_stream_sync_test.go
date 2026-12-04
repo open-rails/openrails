@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,43 +42,39 @@ func viewOf(t *testing.T, out *billing.SyncUsageResult, customer billing.Custome
 	return billing.View{}
 }
 
-// lineOf is a view's line of a limit.
-func lineOf(t *testing.T, v billing.View, limit string) billing.ViewLimit {
+// lineOf is a view's line of an allowance.
+func lineOf(t *testing.T, v billing.View, limit string) billing.ViewAllowance {
 	t.Helper()
-	for _, l := range v.Limits {
-		if l.Limit == limit {
+	for _, l := range v.Allowances {
+		if l.Allowance == limit {
 			return l
 		}
 	}
-	require.Failf(t, "no line", "%s: %+v", limit, v.Limits)
-	return billing.ViewLimit{}
+	require.Failf(t, "no line", "%s: %+v", limit, v.Allowances)
+	return billing.ViewAllowance{}
 }
 
-// quotaPlan is a lifetime quota of work units: a gate's usage holds on it
-// count while its stream is live.
+// quotaPlan is a quota of work units at plan's level that never resets: a
+// gate's usage holds on it count while its stream is live.
 const quotaPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
-limits:
-  quota:
-    capacity: '1000'
-    meter: work
-    unit: units
-    reset: {kind: lifetime}
+allowances:
+  quota: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "1000"}]}
 products:
-  plan: {display_name: Plan, entitlements: [quota]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `
 
-// quotaHold is a usage hold of amount on the customer's quota.
+// quotaHold holds amount whole units of the customer's quota.
 func quotaHold(customer billing.CustomerID, amount int64) []billing.UsageHold {
-	return []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}
+	return []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: amount * catalog.Unit}}
 }
 
 // grantQuota declares quotaPlan and gives the customer its quota.
 func grantQuota(t *testing.T, w *world, customer billing.CustomerID) {
 	t.Helper()
-	applyLimits(t, w.alpha, quotaPlan)
-	grantLimitProduct(t, w.alpha, customer, "plan", 24)
+	applyAllowances(t, w.alpha, quotaPlan)
+	grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 }
 
 func TestUsageStreamSyncs(t *testing.T) {
@@ -112,11 +108,11 @@ func TestUsageStreamSyncs(t *testing.T) {
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
-		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "quota").Held)
+		require.EqualValues(t, 100*catalog.Unit, customerAllowance(t, w.alpha, customer, "quota").Held)
 		// The process dies with item 3 unsent and a request open; once the
 		// stream stops syncing its usage hold counts nowhere.
-		w.clock.Advance(limits.StreamLifetime + time.Second)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
+		w.clock.Advance(allowances.StreamLifetime + time.Second)
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		// Its successor resends the outbox against the dead stream with close:
 		// the first two answer that they settled, the third settles as late
@@ -125,7 +121,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.Empty(t, out.Refused)
 		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
 		walletBalance(t, w.alpha, customer, 400, 600, 1000)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "quota").Held)
 		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox, Resend: true})
 		require.Empty(t, again.Refused)
 		walletBalance(t, w.alpha, customer, 400, 600, 1000)
@@ -174,7 +170,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		w := newWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
 		require.NoError(t, err)
-		ten := int64(10)
+		ten := 10 * catalog.Unit
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
 
 		// Two items of 8 units in two pricing periods (30-day tiles from the
@@ -204,7 +200,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		// Until it posts, the usage is pending: a view leaves what remains.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
-		require.EqualValues(t, 800, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
+		require.EqualValues(t, 800, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 
 		// A top-up posts nothing: the usage stays pending.
 		w.clock.Advance(time.Minute)
@@ -229,7 +225,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's invoice: %s", invoice.Usage.PeriodEndsAt)
 		require.Equal(t, [2]any{int64(300), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, now, invoice))
+		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 300}}, periodless(t, now, invoice))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
@@ -245,7 +241,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		view := walletView(customer)
 		view.Currency = walletUnit
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
-		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
+		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		// The period's end posting takes the balance and forgives the rest:
 		// nothing is owed in a unit.
 		fleet := startFleet(t, w)
@@ -261,29 +257,29 @@ func TestUsageStreamSyncs(t *testing.T) {
 
 	t.Run("OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, unitPlan)
+		applyAllowances(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, customer, "plan", 24)
+		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "opens", 1))
 		gates := make([]billing.UsageStreamID, 10)
 		for i := range gates {
 			gates[i] = newStream()
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gates[i], Views: []billing.ViewParams{workView(customer)}})
-			require.NotNil(t, out.LimitSets[0])
-			require.Nil(t, out.LimitSets[0].Refusal)
-			require.Contains(t, out.LimitSets[0].Limits, "quota")
-			require.EqualValues(t, 99, lineOf(t, viewOf(t, out, customer), "quota").Remaining, "each process sees what is left")
+			require.NotNil(t, out.AllowanceSets[0])
+			require.Nil(t, out.AllowanceSets[0].Refusal)
+			require.Contains(t, out.AllowanceSets[0].Allowances, "quota")
+			require.EqualValues(t, 99*catalog.Unit, lineOf(t, viewOf(t, out, customer), "quota").Remaining, "each process sees what is left")
 			require.Equal(t, i+2, out.Gates, "every live stream counts, the batch job's too")
 		}
-		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held, "views reserve nothing")
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "quota").Held, "views reserve nothing")
 
 		// A batch settles 95 units: each process's next view shows it.
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "batch", 95))
 		for _, gate := range gates {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gate, Views: []billing.ViewParams{workView(customer)}})
 			line := lineOf(t, viewOf(t, out, customer), "quota")
-			require.EqualValues(t, 96, line.Used)
-			require.EqualValues(t, 4, line.Remaining)
+			require.EqualValues(t, 96*catalog.Unit, line.Used)
+			require.EqualValues(t, 4*catalog.Unit, line.Remaining)
 		}
 	})
 	t.Run("OR-J24-S16/a-closed-stream-settles-and-clears-its-usage-holds", func(t *testing.T) {
@@ -293,7 +289,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		grantQuota(t, w, customer)
 		stream := newStream()
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
-		require.EqualValues(t, 200, customerLimit(t, w.alpha, customer, "quota").Held)
+		require.EqualValues(t, 200*catalog.Unit, customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// A sync with close settles its usage, then clears its usage holds
@@ -301,7 +297,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "last", 1)}, Close: true})
 		require.Empty(t, out.Refused)
 		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
-		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 
 		// Usage against a closed stream still settles, in full, and its usage
@@ -309,7 +305,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "late", 1)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		sameInstant(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
@@ -343,10 +339,10 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
-	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit", func(t *testing.T) {
-		w := newWorld(t)
+	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-allowance", func(t *testing.T) {
+		w := newWorld(t, goldTrust)
 		walletMeter(t, w.alpha, 100)
-		setGoldSpendLimits(t, w)
+		setGoldSpendAllowances(t, w)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
 		setCustomerTier(t, w, customer, "USD", "gold")
@@ -359,9 +355,9 @@ func TestUsageStreamSyncs(t *testing.T) {
 			Views: []billing.ViewParams{walletView(customer), attributed},
 		})
 		require.Empty(t, out.Refused)
-		require.Equal(t, []string{"balance", "gold-month"}, out.LimitSets[0].Limits)
-		require.Equal(t, out.LimitSets[0].Limits, out.LimitSets[1].Limits)
-		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), "gold-month").Used)
+		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
+		require.Equal(t, out.AllowanceSets[0].Allowances, out.AllowanceSets[1].Allowances)
+		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), "monthly").Used)
 	})
 
 	t.Run("OR-J24-S42/missing-fx-refuses-only-the-affected-view-and-capture-needs-none", func(t *testing.T) {
@@ -369,9 +365,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		fx.down.Store(true)
 		w := newWorld(t, func(w *world) { w.deps.FXTransport = fx })
 		usageMeter(t, w.alpha, 100)
-		setTierSpendLimit(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.LimitReset{
-			Kind: catalog.ResetRolling, WindowSeconds: 3600,
-		})
+		setTierSpendAllowance(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		// Spend limits convert real money: these customers spend dollars,
 		// which no wallet holds.
 		plain, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
@@ -384,19 +378,20 @@ func TestUsageStreamSyncs(t *testing.T) {
 		agent.InvokerType = "agent"
 		goldJPY := computeView(gold)
 		goldJPY.Currency, goldJPY.EventType = "JPY", nil
+		// Every customer has the JPY cap, the plain one at its base of 0, so
+		// each USD view needs the rate; the JPY view does not.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
-			btc, agent, computeView(gold), goldJPY, computeView(plain),
+			btc, agent, computeView(gold), computeView(plain), goldJPY,
 		}})
-		require.Len(t, out.RefusedViews, 3)
+		require.Len(t, out.RefusedViews, 4)
 		require.Equal(t, billing.CodeCurrencyUnsupported, out.RefusedViews[0].Error.Code)
 		require.Equal(t, billing.CodeInvalidParam, out.RefusedViews[1].Error.Code)
 		for i, refusal := range out.RefusedViews {
 			require.Equal(t, i, refusal.Index)
-			require.Nil(t, out.LimitSets[i])
+			require.Nil(t, out.AllowanceSets[i])
 		}
-		require.NotNil(t, out.LimitSets[3], "the JPY view needs no conversion")
-		require.Contains(t, out.LimitSets[3].Limits, "hourly")
-		require.NotNil(t, out.LimitSets[4], "the other customer's USD view has no JPY limit")
+		require.NotNil(t, out.AllowanceSets[4], "the JPY view needs no conversion")
+		require.Contains(t, out.AllowanceSets[4].Allowances, "hourly")
 
 		// Intake prices nothing, so capture needs no conversion; the rated
 		// spend converts when it is read.
@@ -409,13 +404,13 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.NoError(t, engine.Graph(w.engine).Runtime.FXProvider.Refresh(t.Context()))
 		settleUsage(t, w.alpha, stream, items...)
 		pendingUSD(t, w, gold, 200)
-		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
+		require.EqualValues(t, 2, customerAllowance(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
 	})
 
 	t.Run("OR-J24-S43/rated-spend-counts-usage-on-the-correct-side-of-a-millisecond-week-boundary", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
+		setTierSpendAllowance(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.UsagePeriod{Interval: "1 week"})
 		customer := billing.CustomerID(uuid.New())
 		today := w.clock.Now().UTC().Truncate(24 * time.Hour)
 		boundary := today.AddDate(0, 0, 7-(int(today.Weekday())+6)%7)
@@ -432,7 +427,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.True(t, line.WindowStartsAt.Equal(boundary))
 		require.EqualValues(t, 200, line.Used, "only the item admitted at the boundary counts in the new week")
 		// A cap is never refilled by staff.
-		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
+		_, err := invoke[*billing.CustomerAllowance](t.Context(), w.alpha, "RefillCustomerAllowance", customer, billing.RefillCustomerAllowanceParams{Allowance: "weekly", SourceID: "midweek", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
 

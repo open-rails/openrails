@@ -77,7 +77,7 @@ var Tables = map[string]Table{
 	"prices":                 {Permanent, permanent},
 	"price_psp_bindings":     {Class: State},
 	"catalog_meters":         {Class: State},
-	"catalog_limits":         {Class: State},
+	"catalog_allowances":     {Class: State},
 	"catalog_grants":         {Class: State},
 	"allowance_balances":     {Class: State},
 	"payment_methods":        {Class: State},

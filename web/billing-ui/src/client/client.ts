@@ -15,7 +15,7 @@ import {
   accountSchema,
   customerConfigSchema,
   customerEntitlementSchema,
-  customerLimitSchema,
+  customerAllowanceSchema,
   lowBalanceLineSchema,
   publicConfigSchema,
   listPageSchema,
@@ -34,7 +34,7 @@ import {
   type Account,
   type CustomerConfig,
   type CustomerEntitlement,
-  type CustomerLimit,
+  type CustomerAllowance,
   type LowBalanceLine,
   type PublicConfig,
   type CurrencyScales,
@@ -401,7 +401,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
   const invoicePage = listPageSchema(invoiceSchema)
   const checkoutPage = listPageSchema(checkoutSessionSchema)
   const entitlementPage = listPageSchema(customerEntitlementSchema)
-  const limitPage = listPageSchema(customerLimitSchema)
+  const allowancePage = listPageSchema(customerAllowanceSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
   const cursorQuery = (opts: CursorOptions, limit: number) => ({
     limit: opts.limit ?? limit,
@@ -995,11 +995,11 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Where the customer stands on each limit: the declared limits by key,
+     * Where the customer stands on each allowance: the declared allowances by key,
      * then a `balance` line per currency. One page; `next_cursor` is null.
      */
-    getLimits(signal?: AbortSignal): Promise<ListPage<CustomerLimit>> {
-      return json(limitPage, "/me/limits", { signal })
+    getAllowances(signal?: AbortSignal): Promise<ListPage<CustomerAllowance>> {
+      return json(allowancePage, "/me/allowances", { signal })
     },
 
     /**

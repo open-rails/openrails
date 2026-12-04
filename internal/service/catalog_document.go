@@ -28,7 +28,7 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		state, err := readCatalogState(ctx, scoped.catalogDatabase().Gen(ctx), mid.UUID())
+		state, err := scoped.catalogState(ctx, scoped.catalogDatabase().Gen(ctx), mid.UUID())
 		if err != nil {
 			return nil, err
 		}
@@ -54,7 +54,7 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 		}
 		return out
 	}
-	products, meters, limits := map[string]object{}, map[string]object{}, map[string]object{}
+	products, meters, allowances := map[string]object{}, map[string]object{}, map[string]object{}
 	tiers := object{}
 	var defaults json.RawMessage
 	for obj, st := range state {
@@ -64,8 +64,8 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 			products[obj.key] = declared(obj.kind, st)
 		case obj.kind == billing.CatalogObjectMeter:
 			meters[obj.key] = declared(obj.kind, st)
-		case obj.kind == billing.CatalogObjectLimit:
-			limits[obj.key] = declared(obj.kind, st)
+		case obj.kind == billing.CatalogObjectAllowance:
+			allowances[obj.key] = declared(obj.kind, st)
 		case obj.kind == billing.CatalogObjectGrant && emptyCatalogValue(st.fields["entitlements"]):
 		case obj.kind == billing.CatalogObjectGrant && obj.key == "":
 			defaults = st.fields["entitlements"]
@@ -109,7 +109,7 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 	if len(tiers) > 0 {
 		document["tier_entitlements"] = tiers
 	}
-	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "limits": limits} {
+	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "allowances": allowances} {
 		if len(collection) > 0 {
 			document[name] = collection
 		}
@@ -128,19 +128,18 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 // nativeDocument is the catalog's state as a document holds it, in native
 // units: decoded without a document's written amounts.
 type nativeDocument struct {
-	SchemaVersion       int                               `json:"schema_version"`
-	DefaultEntitlements catalogwire.Field[[]string]       `json:"default_entitlements,omitzero"`
-	TierEntitlements    map[string][]string               `json:"tier_entitlements,omitempty"`
-	Products            map[string]nativeProduct          `json:"products,omitempty"`
-	Meters              map[string]catalogwire.ApplyMeter `json:"meters,omitempty"`
-	Limits              map[string]nativeLimit            `json:"limits,omitempty"`
+	SchemaVersion       int                                   `json:"schema_version"`
+	DefaultEntitlements catalogwire.Field[[]string]           `json:"default_entitlements,omitzero"`
+	TierEntitlements    map[string][]string                   `json:"tier_entitlements,omitempty"`
+	Products            map[string]nativeProduct              `json:"products,omitempty"`
+	Meters              map[string]catalogwire.ApplyMeter     `json:"meters,omitempty"`
+	Allowances          map[string]catalogwire.ApplyAllowance `json:"allowances,omitempty"`
 }
 
 type (
 	nativeProductFields catalogwire.ApplyProduct
 	nativePrice         catalogwire.ApplyPrice
 	nativeProvider      catalogwire.ApplyProviderPrice
-	nativeLimit         catalogwire.ApplyLimit
 )
 
 type nativeProduct struct {
@@ -150,7 +149,7 @@ type nativeProduct struct {
 }
 
 func (d nativeDocument) application() *catalogwire.Application {
-	app := &catalogwire.Application{SchemaVersion: d.SchemaVersion, DefaultEntitlements: d.DefaultEntitlements, TierEntitlements: d.TierEntitlements, Meters: d.Meters}
+	app := &catalogwire.Application{SchemaVersion: d.SchemaVersion, DefaultEntitlements: d.DefaultEntitlements, TierEntitlements: d.TierEntitlements, Meters: d.Meters, Allowances: d.Allowances}
 	if len(d.Products) > 0 {
 		app.Products = make(map[string]catalogwire.ApplyProduct, len(d.Products))
 	}
@@ -170,12 +169,6 @@ func (d nativeDocument) application() *catalogwire.Application {
 			product.ProviderPrices[name] = catalogwire.ApplyProviderPrice(price)
 		}
 		app.Products[key] = product
-	}
-	if len(d.Limits) > 0 {
-		app.Limits = make(map[string]catalogwire.ApplyLimit, len(d.Limits))
-	}
-	for key, l := range d.Limits {
-		app.Limits[key] = catalogwire.ApplyLimit(l)
 	}
 	return app
 }

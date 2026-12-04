@@ -86,7 +86,7 @@ type CatalogFailure struct {
 func (f CatalogFailure) Name() string { return catalogObjectName(f.Object, f.Key, f.ProductKey) }
 
 // CatalogObjectKind is a catalog object a document declares: a product, one
-// of its price keys, a meter, a limit, or the keys granted every customer
+// of its price keys, a meter, an allowance, or the keys granted every customer
 // (a grant keyed "") or a trust tier's (keyed by the tier). Each applies whole
 // or not at all, independently of the others.
 type CatalogObjectKind string
@@ -95,7 +95,7 @@ const (
 	CatalogObjectProduct                 CatalogObjectKind = "product"
 	CatalogObjectPrice                   CatalogObjectKind = "price"
 	CatalogObjectMeter                   CatalogObjectKind = "meter"
-	CatalogObjectLimit                   CatalogObjectKind = "limit"
+	CatalogObjectAllowance               CatalogObjectKind = "allowance"
 	CatalogObjectGrant                   CatalogObjectKind = "grant"
 	CatalogObjectEntitlementReplacements CatalogObjectKind = "entitlement_replacements"
 )

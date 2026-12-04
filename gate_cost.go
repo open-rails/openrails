@@ -10,35 +10,35 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/integrations/fx"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 type boundKey struct{ meter, cell string }
 
 type moneyCard struct {
-	meter limits.Meter
+	meter allowances.Meter
 	card  catalog.MeteredPrice
 }
 
 // pricing is how a gate costs requests of one event type in one currency:
-// named-unit limits by their counts, the same code the server runs, and
+// named-unit allowances by their counts, the same code the server runs, and
 // money by the cards in force at their price bounds, which never price below
 // the server.
 type pricing struct {
 	currency string
 	unpriced bool
-	units    map[string]limits.Definition
-	meters   map[string]limits.Meter
+	units    map[string]allowances.Definition
+	meters   map[string]allowances.Meter
 	money    []moneyCard
 	bounds   map[boundKey]billing.PriceBound
 }
 
 func newPricing(v billing.ViewPricing) *pricing {
-	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]limits.Definition{}, meters: map[string]limits.Meter{},
+	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]allowances.Definition{}, meters: map[string]allowances.Meter{},
 		bounds: map[boundKey]billing.PriceBound{}}
-	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, dimensions map[string]string) limits.Meter {
-		m := limits.Meter{Key: key, EventType: eventType, ValueProperty: valueProperty, Aggregation: aggregation, Dimensions: dimensions}
+	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, dimensions map[string]string) allowances.Meter {
+		m := allowances.Meter{Key: key, EventType: eventType, ValueProperty: valueProperty, Aggregation: aggregation, Dimensions: dimensions}
 		if m.EventType == "" {
 			m.EventType = key
 		}
@@ -50,7 +50,7 @@ func newPricing(v billing.ViewPricing) *pricing {
 	}
 	for _, c := range v.Counts {
 		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, nil)
-		p.units[c.Limit] = limits.Definition{Key: c.Limit, Meter: c.Meter}
+		p.units[c.Allowance] = allowances.Definition{Key: c.Allowance, Meter: c.Meter}
 	}
 	for _, rc := range v.MeteredPrices {
 		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.Dimensions)
@@ -71,7 +71,7 @@ func newPricing(v billing.ViewPricing) *pricing {
 // request is what a decision prices: an estimate's usage, or a host-stated
 // amount with none.
 type request struct {
-	usage  *limits.Usage
+	usage  *allowances.Usage
 	stated *int64
 	amount int64
 }
@@ -80,26 +80,26 @@ func admitRequest(p billing.AdmitParams) request {
 	if p.Usage == nil {
 		return request{amount: p.EstimatedAmount}
 	}
-	return request{usage: &limits.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: p.Usage.Amount}
+	return request{usage: &allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: p.Usage.Amount}
 }
 
 func usageRequest(u billing.UsageEvent) request {
-	return request{usage: &limits.Usage{EventType: u.EventType, Properties: u.Properties}, stated: u.Amount}
+	return request{usage: &allowances.Usage{EventType: u.EventType, Properties: u.Properties}, stated: u.Amount}
 }
 
 // free reports a request of an event type no metered price prices: it costs
-// nothing and spends no money limit.
+// nothing and spends no money allowance.
 func (p *pricing) free(r request) bool { return r.usage != nil && p != nil && p.unpriced }
 
-// unmetered is a set and its lines less the money limits: the balance and
+// unmetered is a set and its lines less the money allowances: the balance and
 // rated spend.
-func unmetered(set *billing.LimitSet, lines []*lineState) (*billing.LimitSet, []*lineState) {
+func unmetered(set *billing.AllowanceSet, lines []*lineState) (*billing.AllowanceSet, []*lineState) {
 	out := *set
-	out.Limits = []string{}
+	out.Allowances = []string{}
 	kept := []*lineState{}
 	for i, l := range lines {
-		if l.key != catalog.BalanceLimit && l.meter != catalog.RatedSpendMeter {
-			out.Limits, kept = append(out.Limits, set.Limits[i]), append(kept, l)
+		if l.key != catalog.BalanceAllowance && l.meter != catalog.RatedSpendMeter {
+			out.Allowances, kept = append(out.Allowances, set.Allowances[i]), append(kept, l)
 		}
 	}
 	return &out, kept
@@ -110,15 +110,15 @@ func unmetered(set *billing.LimitSet, lines []*lineState) (*billing.LimitSet, []
 var errUnpriced = &billing.StatusError{Status: http.StatusUnprocessableEntity, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest,
 	Code: billing.CodeUsageNotPriced, Message: "no rate card prices the request's usage"}}
 
-// costs is what r takes from each limit of a view, by key: a money limit the
-// request's rated cost in the limit's currency, and a named-unit limit the
+// costs is what r takes from each allowance of a view, by key: a money allowance the
+// request's rated cost in the allowance's currency, and a named-unit allowance the
 // units its meter counts from usage.
 func (p *pricing) costs(lines []*lineState, r request, currency string, spendRates map[string]float64) ([]int64, error) {
 	out := make([]int64, len(lines))
 	var money int64
 	priced := false
 	for i, l := range lines {
-		if l.key != catalog.BalanceLimit && l.meter != catalog.RatedSpendMeter {
+		if l.key != catalog.BalanceAllowance && l.meter != catalog.RatedSpendMeter {
 			if r.usage == nil || p == nil {
 				continue
 			}
@@ -126,7 +126,7 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 			if !ok {
 				continue
 			}
-			units, err := limits.Units(def, p.meters, *r.usage)
+			units, err := allowances.Units(def, p.meters, *r.usage)
 			if err != nil {
 				return nil, statusOf(err)
 			}
@@ -164,7 +164,7 @@ func (p *pricing) moneyCost(r request) (int64, error) {
 	}
 	var total int64
 	for _, mc := range p.money {
-		q, cell, counted, err := limits.Measure(mc.meter, mc.card, *r.usage)
+		q, cell, counted, err := allowances.Measure(mc.meter, mc.card, *r.usage)
 		if err != nil {
 			return 0, statusOf(err)
 		}
@@ -178,10 +178,10 @@ func (p *pricing) moneyCost(r request) (int64, error) {
 			}
 		} else {
 			b, ok := p.bounds[boundKey{mc.card.Meter, cell}]
-			if !ok || b.DivideBy <= 0 {
+			if !ok || b.DivideBy <= 0 || b.PackageSize <= 0 {
 				return 0, errUnpriced
 			}
-			if c, err = ceilMulDiv(q, b.UnitAmount, b.DivideBy); err != nil {
+			if c, err = boundCost(q, b); err != nil {
 				return 0, err
 			}
 		}
@@ -205,8 +205,20 @@ func satAdd(a, b int64) int64 {
 	return a + b
 }
 
+// boundCost is the most q micro-units cost at bound b: q rounded up to
+// whole packages, priced at the bound and rounded up.
+func boundCost(q int64, b billing.PriceBound) (int64, error) {
+	packages := new(big.Int).Add(big.NewInt(q), big.NewInt(b.PackageSize-1))
+	packages.Quo(packages, big.NewInt(b.PackageSize))
+	return ceilMulDivBig(packages.Mul(packages, big.NewInt(b.PackageSize)), b.UnitAmount, b.DivideBy)
+}
+
 func ceilMulDiv(q, unit, divide int64) (int64, error) {
-	n := new(big.Int).Mul(big.NewInt(q), big.NewInt(unit))
+	return ceilMulDivBig(big.NewInt(q), unit, divide)
+}
+
+func ceilMulDivBig(q *big.Int, unit, divide int64) (int64, error) {
+	n := new(big.Int).Mul(q, big.NewInt(unit))
 	d := big.NewInt(divide)
 	quo, rem := new(big.Int).QuoRem(n, d, new(big.Int))
 	if rem.Sign() > 0 {

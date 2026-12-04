@@ -316,10 +316,9 @@ func TestUsageSeries(t *testing.T) {
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
 		w := newWorld(t)
 		walletMeter(t, w.alpha, 100)
-		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
-			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "compute", Amount: "1000000",
+			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 		require.NoError(t, err)
-		grantTierKeys(t, w.alpha, "free", "weekly")
 		customer, _ := fundedCustomer(t, w)
 		store, ctx := usageStore(t, w)
 		limitRows := func() int {
@@ -334,12 +333,12 @@ func TestUsageSeries(t *testing.T) {
 		late := walletInput(customer, "late", 2)
 		late.Timestamp, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, newStream(), late)
-		require.Zero(t, customerLimit(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
 
 		// Usage admitted now is taken from the week it is in; neither leaves
 		// limit units in the store.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
-		require.EqualValues(t, 1, customerLimit(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})

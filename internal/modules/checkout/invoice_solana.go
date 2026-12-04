@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -102,7 +101,7 @@ func (s *CollectionService) openSolana(ctx context.Context, target payable, atte
 	if err != nil {
 		return err
 	}
-	reference, err := solana.GenerateReference()
+	reference, err := solanamodule.GenerateReference()
 	if err != nil {
 		return err
 	}

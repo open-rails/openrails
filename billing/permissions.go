@@ -40,7 +40,7 @@ const (
 	// The admin group's reads: customers, their subscriptions and payments.
 	MerchantCustomerRead Permission = "merchant:customer:read"
 	RootCustomerRead     Permission = "root:customer:read"
-	// The admin group's changes: refunds, cancellations, credits, limits.
+	// The admin group's changes: refunds, cancellations, credits, allowances.
 	MerchantCustomerManage Permission = "merchant:customer:manage"
 	RootCustomerManage     Permission = "root:customer:manage"
 	// The catalog group.
@@ -66,7 +66,7 @@ const (
 	// The programmatic routes' (/v1/app). The content gate.
 	MerchantEntitlementsRead Permission = "merchant:entitlements:read"
 	RootEntitlementsRead     Permission = "root:entitlements:read"
-	// Catalog reads: products, prices, meters, limits and price migrations.
+	// Catalog reads: products, prices, meters, allowances and price migrations.
 	MerchantCatalogRead Permission = "merchant:catalog:read"
 	RootCatalogRead     Permission = "root:catalog:read"
 	// Read usage and running charges without recording or collecting them.

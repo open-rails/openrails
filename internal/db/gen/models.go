@@ -11,24 +11,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A customer's balance of the metered entitlement that applies to it on one meter, as of refilled_at: refills since are computed when it is read or spent, so a customer who never spends one has no row. Exact consumptions and synced usage take from it under the customer lock.
+// A customer's grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
 type BillingAllowanceBalance struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	MeterKey   string
-	// The catalog limit that last refilled it; when another applies, the balance settles under this one first.
-	LimitKey string
-	// Units held at refilled_at less what was taken since; below zero when synced usage overran it.
-	Balance int64
-	// The capacity balance was counted against: a changed capacity moves an unrefilled balance by the difference.
-	Capacity int64
-	// The start of the window it was last refilled for: a calendar or billing period's start, a first-use tile's or a session's first use.
-	RefilledAt time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// The catalog allowance the grant is of: allowances on one meter each keep their own.
+	AllowanceKey string
+	// Micro-units of the meter's unit held at window_starts_at less the exact consumptions since; the event store's usage of the window is not in it.
+	Remaining int64
+	// The amount the window was issued with, as the customer's levels gave it. With the rollover amounts and preserve_overage_at_reset, the terms it was last settled under: windows that close before the current one reset under them, and only the current one takes the customer's terms now (a changed amount moves it by the difference), so a level never pays out for periods before the customer had it.
+	Amount                 int64
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
+	// The start of the window remaining is held in: every window before it is folded, and usage the event store places before it is not counted.
+	WindowStartsAt time.Time
+	// The window's end, when it refreshes; NULL for a lifetime allowance, equal to window_starts_at when a session or first-use window closed and none is open.
+	WindowEndsAt *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
-// Exact changes to allowance balances, append-only: a Consume's take of each meter (one row per meter, sharing the consumption's id), its reversal (the same id), and a staff refill. Synced usage is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
+// Changes to allowance balances, append-only: a Consume's take of each allowance (one row per allowance, sharing the consumption's id), its reversal (the same id), a staff refill, and a fold of closed windows' synced usage and refreshes. Synced usage itself is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
 type BillingAllowanceLog struct {
 	MerchantID uuid.UUID
 	// The consumption (csm_ on the wire), shared by its rows and their reversal; a refill's own id.
@@ -36,9 +41,9 @@ type BillingAllowanceLog struct {
 	CustomerID uuid.UUID
 	MeterKey   string
 	Type       string
-	// The catalog limit that applied when it was written.
-	LimitKey string
-	// The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.
+	// The catalog allowance that applied when it was written.
+	AllowanceKey string
+	// The change to remaining: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added, what a fold moved (the closed windows' usage burnt, then their refreshes).
 	Units int64
 	// The Idempotency-Key that took a consume: a retry with it for the customer replays it.
 	IdempotencyKey *string
@@ -65,6 +70,35 @@ type BillingBookIdentity struct {
 	EventStoreAttachedAt *time.Time
 }
 
+// An allowance, a metered entitlement: what spends it (a meter's count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.
+type BillingCatalogAllowance struct {
+	MerchantID uuid.UUID
+	Key        string
+	// The declared meter it counts; NULL on rated spend or for credit.
+	MeterKey   *string
+	RatedSpend bool
+	// The currency its amounts name: rated spend's real currency, or a credit allowance's declared unit; NULL on a declared meter.
+	Currency *string
+	// The base: what every customer gets each usage period: micro-units (millionths) of a meter's unit, at most 2^53, else native units of its currency.
+	Amount int64
+	// In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount's units: the last one a customer qualifies for gives its amount, else the base.
+	Levels []byte
+	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.
+	UsagePeriodInterval *string
+	UsagePeriodAnchor   *string
+	UsagePeriodKind     *string
+	Overage             string
+	Overrun             string
+	// At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.
+	MaxRolloverAmount int64
+	MinRolloverAmount int64
+	// An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.
+	PreserveOverageAtReset bool
+	Revision               int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+}
+
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
 type BillingCatalogGrant struct {
 	MerchantID uuid.UUID
@@ -75,27 +109,6 @@ type BillingCatalogGrant struct {
 	Revision     int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-}
-
-// A metered limit: what it counts, its capacity and window. On a named meter it is a metered entitlement whose balance refills (allowance_balances), or a rate limit (rolling and rate resets) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
-type BillingCatalogLimit struct {
-	MerchantID uuid.UUID
-	Key        string
-	// NULL represents the built-in rated-spend meter.
-	MeterKey      *string
-	Unit          string
-	Capacity      int64
-	ResetKind     string
-	WindowSeconds *int32
-	ResetAnchor   *string
-	Overrun       string
-	// A metered entitlement's refill adds capacity to its balance up to max_balance; without, it resets the balance to capacity.
-	Rollover bool
-	// The most a rollover entitlement's own balance refills to; NULL without rollover.
-	MaxBalance *int64
-	Revision   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
 }
 
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
@@ -605,7 +618,7 @@ type BillingInvoiceLine struct {
 	PeriodEndsAt   *time.Time
 	// A metered line's matrix cell; NULL without one.
 	Cell *string
-	// The usage a metered line bills, in its meter's units: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
+	// The usage a metered line bills, in micro-units (millionths) of its meter's unit: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
 	MeteredQuantity *int64
 	// Of a metered line's amount, what a merchant's unit could not take (negative: forgiveness a fall took back); the invoice's total excludes it.
 	Forgiven        *int64
@@ -702,6 +715,8 @@ type BillingMerchant struct {
 	CancelWindowStartedAt *time.Time
 	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
 	CancelsInWindow int32
+	// Where the allowance fold job read ended allowance windows through: its next pass reads those that ended since. NULL before its first pass.
+	AllowancesFoldedThrough *time.Time
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -1075,10 +1090,12 @@ type BillingProductAccess struct {
 	StartsAt time.Time
 	// Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.
 	EndsAt *time.Time
-	// The end the grant gave; replay and accepted-period matching read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.
+	// The end the grant gave; accepted-period matching and an hours grant's replay read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.
 	GrantedEndsAt *time.Time
-	RevokedAt     *time.Time
-	RevokeReason  *string
+	// The end a free grant's request named, set once when it is recorded and never moved: its replay compares the request with it. NULL for an hours or indefinite grant and for the remainder a paid pass moves.
+	RequestedEndsAt *time.Time
+	RevokedAt       *time.Time
+	RevokeReason    *string
 	// A window removed before it started; it never granted access.
 	DeletedAt *time.Time
 	CreatedAt time.Time
@@ -1534,7 +1551,7 @@ type BillingUsageTotal struct {
 	Cell string
 	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
-	// The running total the postings took: the next takes the event store's total less it.
+	// The running total the postings took, in micro-units (millionths) of the meter's unit: the next takes the event store's total less it.
 	Quantity  int64
 	Stated    int64
 	UpdatedAt time.Time

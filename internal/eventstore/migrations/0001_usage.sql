@@ -6,7 +6,8 @@
 -- Raw usage: what was reported, its identity (event_id: a name-based UUID
 -- of the merchant, source and id), its meter cells, each under the price
 -- version in force, in its pricing period (quantities, never prices), and
--- the limit windows that count it. stream_id is the gate's stream that sent
+-- the limit windows that count it. Quantities and limit units are
+-- micro-units, millionths of the meter's unit, at most 2^53 an event. stream_id is the gate's stream that sent
 -- it, zero for an event sent to the endpoint. A refused event is kept with
 -- its error code and counts nowhere. properties are the event's own, as
 -- compact JSON. ingested_at is when the store took this copy, stamped by
@@ -127,12 +128,15 @@ ORDER BY (ingest_window, merchant_id, customer_id, toDate(bucket_at), currency, 
 TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
--- Units per limit window (fixed, session, billing period, lifetime, a rolling
--- or rate limit's bucket, and failed-usage windows), summed exactly; rated
--- spend is priced from history when read. A finished window's units go a day
--- after it ends: nothing reads a window once it is over, and the day covers
--- clock skew and syncs in flight. A window without an end (a lifetime or
--- rate limit) stays.
+-- Units per limit window, summed exactly: an allowance's usage (limit_key
+-- allowance:<meter>) in each window of its usage period, or in each bucket
+-- of a window its first use opens; failed-usage windows. Rated spend is
+-- priced from history when read. A finished failed-usage window's units go a
+-- day after it ends: nothing reads one once it is over, and the day covers
+-- clock skew and syncs in flight. An allowance's go 40 days after it ends:
+-- balances read them until a fold burns them into the customer's grant, which
+-- the fold job does minutes after the window closes. A window without an end
+-- (a lifetime allowance) stays.
 CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     ingest_window UInt32,
     merchant_id UUID,
@@ -145,6 +149,7 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     checked_through SimpleAggregateFunction(max, UInt32)
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
-TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0,
+TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND NOT startsWith(limit_key, 'allowance:'),
+    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
     toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;

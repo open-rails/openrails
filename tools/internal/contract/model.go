@@ -69,7 +69,7 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 	switch {
 	case name == "billing.Card":
 		return reflect.TypeFor[CardEntry](), true
-	case name == "catalog.Capacity":
+	case name == "catalog.AllowanceAmount":
 		return reflect.TypeFor[string](), true
 	case name == "billing.UpdateMerchantConfigurationParams":
 		// Its codec only enforces strictness; the members are the wire.
@@ -161,6 +161,7 @@ type field struct {
 	nullable bool // null when unset: a pointer or map written without omitempty (a nil list is written [])
 	quoted   bool // `,string`: a number written as a string
 	written  bool // `contract:"written"`: an amount with its currency ("9.99 USD")
+	quantity bool // `contract:"quantity"`: a decimal in its meter's unit ("1.5")
 }
 
 // fieldsOf lists t's JSON members the way encoding/json writes them:
@@ -196,7 +197,7 @@ func fieldsOf(t reflect.Type) []field {
 			if name == "" {
 				name = f.Name
 			}
-			member := field{name: name, t: f.Type, written: f.Tag.Get("contract") == "written"}
+			member := field{name: name, t: f.Type, written: f.Tag.Get("contract") == "written", quantity: f.Tag.Get("contract") == "quantity"}
 			for _, rule := range strings.Split(f.Tag.Get("binding"), ",") {
 				if rule == "required" {
 					member.required = true

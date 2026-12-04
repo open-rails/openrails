@@ -17,16 +17,17 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
 // boundWindow is how far back the bound counts others' admissions: a view
 // decides for up to two sync intervals and an admission reaches the server
 // by its gate's second sync.
-const boundWindow = 4 * limits.SyncInterval
+const boundWindow = 4 * allowances.SyncInterval
 
 // Overshoot is how far draining customers went below zero, against the
 // gate's bound.
@@ -86,6 +87,15 @@ func overshootBound(adms []admission, window time.Duration, maxCost int64) (boun
 	return others + int64(len(procs))*maxCost, len(procs)
 }
 
+// wholeUnits is the stored events' quantity in whole units: the store counts
+// micro-units, and the harness reports whole ones.
+var wholeUnits = inWholeUnits("sum(arraySum(charges.quantity))")
+
+// inWholeUnits is a sum of micro-units in whole units.
+func inWholeUnits(sum string) string {
+	return "toInt64(intDiv(" + sum + ", " + strconv.FormatInt(catalog.Unit, 10) + "))"
+}
+
 // checkWorld compares what the gates captured with what ClickHouse stored,
 // the draining customers' balances with the bound, and the balances' audit.
 func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded, admin map[string]*openrails.Client) {
@@ -99,7 +109,7 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 	// Raw events keep their priced quantities: at a per-unit price, the
 	// amount a gate captured is the quantity times it.
 	// Refused items are stored too, with their code; no capture is one.
-	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), toInt64(sum(arraySum(charges.quantity))) FROM `"+schema+"`.usage_events FINAL WHERE outcome != 'refused' GROUP BY merchant_id, customer_id")
+	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), "+wholeUnits+" FROM `"+schema+"`.usage_events FINAL WHERE outcome != 'refused' GROUP BY merchant_id, customer_id")
 	if err != nil {
 		w.fail("final counts: %v", err)
 	} else {
@@ -196,7 +206,7 @@ func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, b
 		want[slug] = s
 	}
 	for _, table := range []string{"usage_periods", "usage_history"} {
-		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+
+		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), "+inWholeUnits("sumIf(quantity, meter != '')")+" FROM `"+schema+"`."+table+
 			" WHERE "+runningTotal+" GROUP BY merchant_id")
 		if err != nil {
 			w.fail("rollups: %s: %v", table, err)
@@ -552,7 +562,7 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			continue
 		}
 		var before int64
-		if err := e.ch.QueryRow(ctx, "SELECT toInt64(sum(arraySum(charges.quantity))) * "+strconv.FormatInt(e.plan.UnitPrice, 10)+
+		if err := e.ch.QueryRow(ctx, "SELECT "+wholeUnits+" * "+strconv.FormatInt(e.plan.UnitPrice, 10)+
 			" FROM `"+schema+"`.usage_events FINAL WHERE merchant_id = "+uuidLit(seeds[slug].id.UUID())+
 			" AND customer_id = "+uuidLit(g.CustomerID.UUID())+" AND occurred_at < "+timeLit(*g.ExpiresAt)).Scan(&before); err != nil {
 			w.fail("usage before lapse: %v", err)

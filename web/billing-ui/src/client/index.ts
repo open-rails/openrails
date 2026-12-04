@@ -49,7 +49,7 @@ export type {
   CurrencyScales,
   CustomerConfig,
   CustomerEntitlement,
-  CustomerLimit,
+  CustomerAllowance,
   PaymentConfig,
   PaymentFailure,
   PublicConfig,

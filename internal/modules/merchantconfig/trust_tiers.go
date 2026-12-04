@@ -1,12 +1,16 @@
 package merchantconfig
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -124,14 +128,19 @@ func (s Settings) AccountPolicy(currency string, assignedTier *string, netPaid i
 
 // tierRank orders tiers: DefaultTrustLevel lowest, then the declared trust
 // tiers, then any other, as a tier no longer declared or never earned is.
-func (s Settings) tierRank(tier string) int {
+func (s Settings) tierRank(tier string) int { return TierRank(s.TierOrder, tier) }
+
+// TierRank is tier's rank among order, the declared trust tiers lowest
+// first: DefaultTrustLevel 0, a declared tier its place from 1, any other
+// above them all.
+func TierRank(order []string, tier string) int {
 	if tier == DefaultTrustLevel {
 		return 0
 	}
-	if i := slices.Index(s.TierOrder, tier); i >= 0 {
+	if i := slices.Index(order, tier); i >= 0 {
 		return i + 1
 	}
-	return len(s.TierOrder) + 1
+	return len(order) + 1
 }
 
 // UsageCreditLimit is a usage account's credit line in currency: its own when
@@ -156,4 +165,19 @@ func UsageCollectionThreshold(currency string, p models.BillingPolicy, terms *in
 		return terms
 	}
 	return nil
+}
+
+// LevelTierRemoved names a trust tier an allowance's level names that order
+// (the tiers settings declare) no longer has, or "" when none.
+func LevelTierRemoved(ctx context.Context, q *gen.Queries, merchant uuid.UUID, order []string) (string, error) {
+	rows, err := q.ListAllowanceLevelTiers(ctx, merchant)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if !slices.Contains(order, r.Tier) {
+			return fmt.Sprintf("trust tier %q is named by a level of allowance %q: change the level first", r.Tier, r.AllowanceKey), nil
+		}
+	}
+	return "", nil
 }

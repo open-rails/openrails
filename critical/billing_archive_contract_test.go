@@ -42,7 +42,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
@@ -702,7 +702,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		// A live gate holds usage for an open request.
 		stream := newStream()
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
 		var partial bytes.Buffer
 		err = exportArchive(t.Context(), source.alpha, &partial)
 		require.Error(t, err)
@@ -724,13 +724,13 @@ func TestBillingArchive(t *testing.T) {
 		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
 		require.NoError(t, err)
 		stream := newStream()
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
 		var refused *billing.StatusError
 		require.ErrorAs(t, exportArchive(t.Context(), source.alpha, io.Discard), &refused, "a live gate's holds keep the merchant")
 		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
 		require.Equal(t, "usage_streams", refused.Metadata["table"])
 		// The gate stops syncing: past its lifetime the stream holds nothing.
-		source.clock.Advance(limits.StreamLifetime + time.Second)
+		source.clock.Advance(allowances.StreamLifetime + time.Second)
 		require.NotEmpty(t, archiveBytes(t, source.alpha))
 	})
 	t.Run("OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book", func(t *testing.T) {

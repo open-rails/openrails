@@ -869,7 +869,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.False(t, owedAccruedAt(t, a.world, second.ID).Before(first.Usage.PeriodEndsAt), "late usage is owed after the invoice that billed its day")
 		require.True(t, second.Usage.PeriodEndsAt.After(first.Usage.PeriodEndsAt))
 		require.True(t, second.Usage.PeriodStartsAt.Equal(first.Usage.PeriodEndsAt), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 30_000_000}}, periodless(t, late.Timestamp, &second), "its line's period covers it")
+		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 30_000_000}}, periodless(t, late.Timestamp, &second), "its line's period covers it")
 	})
 	t.Run("OR-J26-S57/a-period-that-ends-within-a-day-bills-that-days-usage-in-it", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
@@ -995,9 +995,9 @@ func TestUsageBillingContracts(t *testing.T) {
 		// A $1,500 request is within the dollar line, which the yen cap does
 		// not bind.
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-		set := out.LimitSets[0]
+		set := out.AllowanceSets[0]
 		require.Nil(t, set.Refusal)
-		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining+set.CreditLine, int64(1_500_000_000))
+		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining+set.CreditLine, int64(1_500_000_000))
 	})
 	t.Run("OR-J26-S30/a-view-applies-the-customers-own-delinquency-policy", func(t *testing.T) {
 		// The customer holds "strict", whose policy level has no grace.
@@ -1017,8 +1017,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "the customer's policy has no grace")
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-		require.NotNil(t, out.LimitSets[0].Refusal)
-		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)
+		require.NotNil(t, out.AllowanceSets[0].Refusal)
+		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.AllowanceSets[0].Refusal.DenyCode)
 	})
 	t.Run("OR-J26-S70/eur-usage-is-collected-on-the-one-default-card", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("EUR"))

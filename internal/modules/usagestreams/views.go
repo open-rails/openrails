@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,14 +19,14 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/admission"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// A view is where one customer stands on every limit its requests in one
+// A view is where one customer stands on every allowance its requests in one
 // currency may claim, read after the sync committed and leaving out the
 // syncing stream's own usage holds, which its gate counts itself.
 // It reserves nothing and takes no lock. Usage is read only through
@@ -46,10 +47,13 @@ type viewKey struct {
 
 // viewBuild is one view as the sync builds it.
 type viewBuild struct {
-	key        viewKey
-	cap        ledger.AdmissionCapacity
-	view       billing.View
-	lines      map[string]bool
+	key   viewKey
+	cap   ledger.AdmissionCapacity
+	view  billing.View
+	lines map[string]bool
+	// none are the lines whose amount is 0 for the customer: they refuse
+	// what they count.
+	none       map[string]bool
 	tier       billing.EffectiveTrustLevel
 	spendRates map[string]float64
 }
@@ -61,32 +65,35 @@ type viewing struct {
 	q      *gen.Queries
 	ledger *ledger.Service
 	usage  *storeUsage
-	defs   []limits.Definition
-	tiered map[string]bool
-	levels map[uuid.UUID][]billing.EffectiveTrustLevel
-	meters map[string]limits.Meter
-	builds map[viewKey]*viewBuild
-	order  []viewKey
-	rates  map[viewKey]int64
-	tiers  map[viewKey]billing.EffectiveTrustLevel
-	spends map[uuid.UUID]limits.SpendFunc
+	defs   []allowances.Definition
+	// leveled: an allowance has levels, which read the tiers customers
+	// qualify on in every currency (qualifying) and the merchant's order.
+	leveled    bool
+	tierOrder  []string
+	qualifying map[uuid.UUID]map[string][]string
+	meters     map[string]allowances.Meter
+	builds     map[viewKey]*viewBuild
+	order      []viewKey
+	rates      map[viewKey]int64
+	tiers      map[viewKey]billing.EffectiveTrustLevel
+	spends     map[uuid.UUID]allowances.SpendFunc
 }
 
-// spend is how a viewed customer's rated-spend limits price its usage, one
+// spend is how a viewed customer's rated-spend allowances price its usage, one
 // reader per customer so its windows' history is read once.
-func (v *viewing) spend(customer uuid.UUID) limits.SpendFunc {
+func (v *viewing) spend(customer uuid.UUID) allowances.SpendFunc {
 	if f, ok := v.spends[customer]; ok {
 		return f
 	}
 	if v.spends == nil {
-		v.spends = map[uuid.UUID]limits.SpendFunc{}
+		v.spends = map[uuid.UUID]allowances.SpendFunc{}
 	}
 	f := v.ledger.RatedSpend(customer, v.run.FX.Convert)
 	v.spends[customer] = f
 	return f
 }
 
-// views answers each ViewParams with its limit set (null once the sync is
+// views answers each ViewParams with its allowance set (null once the sync is
 // past its work budget), each customer and currency named with its view, and
 // each currency and event type named with its pricing, after the sync
 // committed. A request it cannot answer (malformed, out of the credential's
@@ -118,7 +125,7 @@ func (r *syncRun) views(ctx context.Context) error {
 }
 
 // storeDown notes an admission store out of reach: views answer without
-// other streams' holds or rate limits' counts.
+// other streams' holds or rate allowances' counts.
 func (r *syncRun) storeDown(ctx context.Context, err error) {
 	if r.DB.Log != nil {
 		r.DB.Log.WarnContext(ctx, "usage sync: the admission store is out of reach; views read no holds", logx.Err(err))
@@ -128,20 +135,17 @@ func (r *syncRun) storeDown(ctx context.Context, err error) {
 func (v *viewing) answer() error {
 	r, ctx := v.run, v.ctx
 	var err error
-	if v.defs, err = limits.Definitions(ctx, v.q, r.merchant); err != nil {
+	if v.defs, err = allowances.Definitions(ctx, v.q, r.merchant); err != nil {
 		return err
 	}
 	if len(v.defs) > 0 {
-		if v.meters, err = limits.Meters(ctx, v.q, r.merchant); err != nil {
+		if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
 			return err
 		}
-		keys, err := v.q.ListTierGrantedKeys(ctx, r.merchant)
-		if err != nil {
-			return err
-		}
-		v.tiered = make(map[string]bool, len(keys))
-		for _, key := range keys {
-			v.tiered[key] = true
+		if v.leveled = allowances.Leveled(v.defs); v.leveled {
+			if v.tierOrder, err = v.ledger.TierOrder(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	var keys []viewKey
@@ -155,15 +159,15 @@ func (v *viewing) answer() error {
 	if err := v.usage.prefetch(ctx, keys); err != nil {
 		return err
 	}
-	if len(v.tiered) > 0 {
-		// A named-meter limit a tier grants binds the tier in any currency.
+	if v.leveled {
+		// A tier level reads the customer's highest tier in any currency.
 		var customers []uuid.UUID
 		for _, k := range keys {
 			if !slices.Contains(customers, k.customer) {
 				customers = append(customers, k.customer)
 			}
 		}
-		if v.levels, err = v.ledger.CustomersTrustLevels(ctx, customers); err != nil {
+		if v.qualifying, err = v.ledger.CustomersQualifyingTiers(ctx, customers); err != nil {
 			return err
 		}
 	}
@@ -204,7 +208,7 @@ func (v *viewing) answer() error {
 			continue
 		}
 		eventType := strings.TrimSpace(deref(vp.EventType))
-		set, err := v.limitSet(b, vp, eventType)
+		set, err := v.allowanceSet(b, vp, eventType)
 		if err != nil {
 			if !isolated(err) {
 				return err
@@ -212,7 +216,7 @@ func (v *viewing) answer() error {
 			refuse(i, err)
 			continue
 		}
-		r.result.LimitSets[i] = set
+		r.result.AllowanceSets[i] = set
 		if p := (pricingKey{k.customer, k.currency, eventType}); eventType != "" && !slices.Contains(priced, p) {
 			priced = append(priced, p)
 		}
@@ -304,7 +308,7 @@ func (v *viewing) tier(key viewKey) (billing.EffectiveTrustLevel, error) {
 	return tier, err
 }
 
-// build reads one balance and the metered limits its customer is granted.
+// build reads one balance and the metered allowances its customer is granted.
 func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	if b := v.builds[k]; b != nil {
 		return b, nil
@@ -322,53 +326,52 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	// is owed); held is what other live streams' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
-	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
-		Currency: catalog.Currency(k.currency), AsOf: r.now, Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: k.currency,
+	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
+		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
 			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
-	b.lines[catalog.BalanceLimit] = true
-	// A tier grant of a named-meter limit binds the customer's tier in any
-	// currency, of a rated-spend limit the tier in the limit's own.
-	currencyTiers := map[string]string{k.currency: tier.TrustLevel}
+	b.lines[catalog.BalanceAllowance] = true
+	// A tier level reads the tiers the customer qualifies on in every
+	// currency; a rated-spend allowance's those in the allowance's own.
+	currencyTiers := maps.Clone(v.qualifying[k.customer])
+	if currencyTiers == nil {
+		currencyTiers = map[string][]string{}
+	}
+	if _, ok := currencyTiers[k.currency]; !ok {
+		currencyTiers[k.currency] = []string{tier.TrustLevel}
+	}
 	tiers := []string{merchantconfig.DefaultTrustLevel}
-	if !slices.Contains(tiers, tier.TrustLevel) {
-		tiers = append(tiers, tier.TrustLevel)
-	}
-	for _, level := range v.levels[k.customer] {
-		if _, ok := currencyTiers[string(level.Currency)]; !ok {
-			currencyTiers[string(level.Currency)] = level.TrustLevel
-		}
-		if !slices.Contains(tiers, level.TrustLevel) {
-			tiers = append(tiers, level.TrustLevel)
+	for _, set := range currencyTiers {
+		for _, t := range set {
+			if !slices.Contains(tiers, t) {
+				tiers = append(tiers, t)
+			}
 		}
 	}
-	var eligible []limits.Definition
+	var eligible []allowances.Definition
 	for _, def := range v.defs {
 		if def.Restriction() {
 			if moneyutil.ValidateCurrency(k.currency) != nil {
 				continue
 			}
-			if _, read := currencyTiers[def.Unit]; v.tiered[def.Key] && !read {
-				selected, err := v.tier(viewKey{customer: k.customer, currency: def.Unit})
+			if _, read := currencyTiers[def.Currency]; len(def.Levels) > 0 && !read {
+				selected, err := v.tier(viewKey{customer: k.customer, currency: def.Currency})
 				if err != nil {
 					return nil, err
 				}
-				currencyTiers[def.Unit] = selected.TrustLevel
-				if !slices.Contains(tiers, selected.TrustLevel) {
-					tiers = append(tiers, selected.TrustLevel)
-				}
+				currencyTiers[def.Currency] = []string{selected.TrustLevel}
 			}
 		}
 		eligible = append(eligible, def)
 	}
 	if len(eligible) > 0 {
-		balances, err := v.usage.allowances(ctx, k.customer)
+		balances, uses, err := v.usage.allowances(ctx, k.customer)
 		if err != nil {
 			return nil, err
 		}
-		reader := limits.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
-			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
+		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
+			Tiers: tiers, CurrencyTiers: currencyTiers, TierOrder: v.tierOrder, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
+			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.ledger.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
@@ -377,8 +380,11 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		for _, l := range lines {
-			b.view.Limits = append(b.view.Limits, viewLine(l))
-			b.lines[l.Limit] = true
+			b.view.Allowances = append(b.view.Allowances, viewLine(l))
+			b.lines[l.Allowance] = true
+			if l.Def.Amount == 0 {
+				b.none[l.Allowance] = true
+			}
 		}
 	}
 
@@ -387,39 +393,43 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	return b, nil
 }
 
-// viewLine is where one limit stands, as a view line. A window that ends is
+// viewLine is where one allowance stands, as a view line. A window that ends is
 // the gate's to switch at its end; one that never ends, or a session not yet
 // open, has none.
-func viewLine(l limits.Line) billing.ViewLimit {
-	reset := l.Def.Reset
-	out := billing.ViewLimit{Limit: l.Limit, Meter: l.Meter, Unit: l.Unit, Reset: &reset, Overrun: cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
+func viewLine(l allowances.Line) billing.ViewAllowance {
+	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, Overrun: cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
 		Capacity: l.Capacity, Used: l.Used, Held: l.Held, Remaining: l.Remaining, ResetsAt: l.ResetsAt, Next: l.Next}
+	if period := l.Def.UsagePeriod; !allowances.Never(period) {
+		out.UsagePeriod = &period
+	}
 	if l.WindowEndsAt != nil && l.WindowStartsAt != nil {
 		out.WindowStartsAt, out.WindowEndsAt = l.WindowStartsAt, l.WindowEndsAt
 	}
 	return out
 }
 
-// limitSet selects the built view's limits which measure this request.
-func (v *viewing) limitSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.LimitSet, error) {
+// allowanceSet selects the built view's allowances which measure this request.
+func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
 	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), strings.TrimSpace(vp.Invoker),
 		cmp.Or(vp.InvokerType, billing.InvokerTypeCustomer), b.key.currency)
 	if err != nil {
 		return nil, err
 	}
-	out := &billing.LimitSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
+	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
 		TrustLevel: b.tier.TrustLevel, TrustLevelSource: b.tier.Source, Refusal: refusal,
-		Limits: []string{catalog.BalanceLimit}, SpendRates: map[string]float64{}}
+		Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}
 	if refusal != nil {
 		return out, nil
 	}
-	if eventType != "" && !v.granted(b, eventType) {
-		out.Refusal = &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted}
-		return out, nil
+	if eventType != "" {
+		if granted, none := v.granted(b, eventType); !granted {
+			out.Refusal = &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: none}
+			return out, nil
+		}
 	}
 	_, out.CreditLine, out.BalanceDenyCode = admission.Balance(b.cap)
 	for _, def := range v.defs {
-		if !b.lines[def.Key] || !limits.Applies(def, v.meters, b.key.currency, eventType) {
+		if !b.lines[def.Key] || !allowances.Applies(def, v.meters, b.key.currency, eventType) {
 			continue
 		}
 		if def.Restriction() && def.Unit != b.key.currency {
@@ -436,14 +446,15 @@ func (v *viewing) limitSet(b *viewBuild, vp billing.ViewParams, eventType string
 			}
 			out.SpendRates[def.Unit] = rate
 		}
-		out.Limits = append(out.Limits, def.Key)
+		out.Allowances = append(out.Allowances, def.Key)
 	}
 	return out, nil
 }
 
-// granted reports whether the customer holds a line on every named meter a
-// limit counting eventType counts.
-func (v *viewing) granted(b *viewBuild, eventType string) bool {
+// granted reports whether the customer holds a line on every named meter an
+// allowance counting eventType counts, none of them at an amount of 0 for
+// it; none names one that is.
+func (v *viewing) granted(b *viewBuild, eventType string) (bool, *string) {
 	held := map[string]bool{}
 	for _, def := range v.defs {
 		if b.lines[def.Key] {
@@ -451,15 +462,22 @@ func (v *viewing) granted(b *viewBuild, eventType string) bool {
 		}
 	}
 	for _, def := range v.defs {
-		if !def.Restriction() && limits.Counts(def, v.meters, eventType) && !held[def.Meter] {
-			return false
+		if def.Restriction() || !allowances.Counts(def, v.meters, eventType) {
+			continue
+		}
+		if b.none[def.Key] {
+			key := def.Key
+			return false, &key
+		}
+		if !held[def.Meter] {
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // pricing is how a gate costs a customer's request of an event type in a
-// currency: how each named-unit limit counts it, and the money cards in
+// currency: how each named-unit allowance counts it, and the money cards in
 // force for the customer with their price bounds.
 func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.ViewPricing, error) {
 	currency, eventType := k.currency, k.eventType
@@ -474,11 +492,11 @@ func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.V
 	out := billing.ViewPricing{CustomerID: billing.CustomerID(k.customer), Currency: catalog.Currency(currency), EventType: eventType, Unpriced: unpriced,
 		Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
 	for _, def := range v.defs {
-		if def.Restriction() || !limits.Counts(def, v.meters, eventType) {
+		if def.Restriction() || !allowances.Counts(def, v.meters, eventType) {
 			continue
 		}
 		m := v.meters[def.Meter]
-		out.Counts = append(out.Counts, billing.ViewCount{Limit: def.Key, Meter: def.Meter, EventType: m.EventType,
+		out.Counts = append(out.Counts, billing.ViewCount{Allowance: def.Key, Meter: def.Meter, EventType: m.EventType,
 			ValueProperty: m.ValueProperty, Aggregation: m.Aggregation})
 	}
 	return out, nil

@@ -287,7 +287,7 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "s21-gold"}})
 	require.NoError(t, err)
 	stream := newStream()
-	syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: s.alice, Limit: catalog.BalanceLimit, Unit: "GOLD", Amount: 80}}})
+	syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: s.alice, Allowance: catalog.BalanceAllowance, Unit: "GOLD", Amount: 80}}})
 	chest := s.item(t, "chest", catalog.OwnershipConsumable, 40, "GOLD")
 	status, raw := s.spend(t, chest, "s21-chest-under-a-hold")
 	require.Equal(t, http.StatusPaymentRequired, status, string(raw))

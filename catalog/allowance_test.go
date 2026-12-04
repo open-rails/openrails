@@ -1,0 +1,103 @@
+package catalog
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+)
+
+func TestBalanceAllowanceIsReserved(t *testing.T) {
+	require.Error(t, syntax.ValidateAllowanceKey(BalanceAllowance))
+	require.NoError(t, syntax.ValidateAllowanceKey("seats"))
+}
+
+func TestDeclaredAllowance(t *testing.T) {
+	app, err := ParseApplicationYAML([]byte(`schema_version: 1
+meters:
+  api-calls: {event_type: call, aggregation: count}
+  votes: {event_type: vote, aggregation: count}
+default_entitlements: [free]
+products:
+  premium: {display_name: Premium, entitlements: [premium]}
+allowances:
+  api-calls-per-minute: {meter: api-calls, usage_period: {interval: "1 minute"}, amount: "10", levels: [{tier: trusted, amount: "100"}]}
+  votes: {meter: votes, usage_period: {interval: "1 week"}, amount: 1, levels: [{entitlement: premium, amount: "10", max_rollover_amount: "20"}]}
+  api-credits: {usage_period: {interval: "1 month"}, amount: "0 CREDITS", levels: [{entitlement: pro, amount: "10 CREDITS"}]}
+  spend: {meter: rated-spend, amount: "100 USD", usage_period: {interval: "1 day", kind: rolling}}
+  lifetime: {meter: votes, amount: "3", max_rollover_amount: "0"}
+`))
+	require.NoError(t, err)
+	minute := app.Allowances["api-calls-per-minute"]
+	require.Equal(t, Value("api-calls"), minute.Meter)
+	require.Equal(t, Value(AllowanceAmount("10")), minute.Amount)
+	require.Equal(t, "trusted", *minute.Levels.Value[0].Tier)
+	require.Equal(t, Value(AllowanceAmount("1")), app.Allowances["votes"].Amount, "a number reads as written")
+	period, err := minute.UsagePeriod.Value.Normalized()
+	require.NoError(t, err)
+	require.Equal(t, UsagePeriod{Interval: "1 minute", Anchor: AnchorCalendar, Kind: PeriodFixed}, period)
+	require.Equal(t, 60, period.Seconds())
+	require.False(t, app.Allowances["lifetime"].UsagePeriod.Set, "no usage_period never resets")
+
+	for document, refusal := range map[string]string{
+		"allowances:\n  a: {meter: votes, unit: votes, amount: \"1\"}\n":                                                  "unit is gone",
+		"allowances:\n  a: {meter: votes, issue_after_reset: {amount: 1}}\n":                                              "issue_after_reset is gone: write amount",
+		"allowances:\n  a: {meter: votes, amount: \"1\", max_balance: 3}\n":                                               "max_balance is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                                   "kind week is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n":              "window_seconds is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                             "ambiguous",
+		"allowances:\n  a: {amount: \"10 USD\"}\n":                                                                        "never a real currency",
+		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                                      "counts its units",
+		"allowances:\n  a: {amount: \"10\"}\n":                                                                            "names a meter, or an amount in a declared unit",
+		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                                        "names a real currency",
+		"allowances:\n  a: {meter: votes, amount: \"1\", overage: charge}\n":                                              "not available yet",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                    "exactly one of tier and entitlement",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: t, amount: \"2\"}, {tier: t, amount: \"3\"}]}\n": "repeats",
+		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                        "must take the form",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 month\", kind: rolling}}\n":         "minutes, hours, days or weeks",
+		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                            "no list or product grants",
+		"tier_entitlements: {gold: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                       "no list or product grants",
+		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n": "no list or product grants",
+		"default_entitlements: null\n":                                                                                    "default_entitlements must be a string list",
+		"tier_entitlements: {gold: [a, a]}\n":                                                                             "duplicate entitlement",
+		"tier_entitlements: {\" gold\": [a]}\n":                                                                           "unpadded",
+	} {
+		_, err := ParseApplicationYAML([]byte("schema_version: 1\n" + document))
+		require.Error(t, err, document)
+		require.ErrorContains(t, err, refusal, document)
+	}
+}
+
+func TestAllowanceAmountNative(t *testing.T) {
+	v, err := AllowanceAmount("100.25 USD").Native(6)
+	require.NoError(t, err)
+	require.EqualValues(t, 100_250_000, v)
+	_, err = AllowanceAmount("1.5").Native(0)
+	require.ErrorContains(t, err, "whole number")
+	require.Equal(t, AllowanceAmount("100.25 USD"), FormatAllowanceAmount(100_250_000, "USD", 6))
+	require.Equal(t, AllowanceAmount("10"), FormatAllowanceAmount(10, "", 0))
+	require.Equal(t, AllowanceAmount("0.5 CREDITS"), FormatAllowanceAmount(5, "CREDITS", 1))
+}
+
+func TestIntervalWords(t *testing.T) {
+	for in, want := range map[string]string{"1 minute": "1 minute", "60 minutes": "1 hour", "5 hours": "5 hours", "24h": "", "1 d": "1 day", "2 w": "2 weeks", "1 month": "1 month", "1 year": "12 months", "30 days": "30 days"} {
+		i, err := syntax.ParseInterval(in)
+		if want == "" {
+			require.Error(t, err, in)
+			continue
+		}
+		require.NoError(t, err, in)
+		require.Equal(t, want, i.String(), in)
+	}
+	for _, bad := range []string{"1m", "1 m", "1 mo", "0 hours", "1.5 hours", "13 parsecs"} {
+		_, err := syntax.ParseInterval(bad)
+		require.Error(t, err, bad)
+	}
+	hours, err := syntax.ParseDurationHours("90 minutes")
+	require.ErrorContains(t, err, "whole hours")
+	require.Zero(t, hours)
+	hours, err = syntax.ParseDurationHours("120 minutes")
+	require.NoError(t, err)
+	require.Equal(t, 2, hours)
+}

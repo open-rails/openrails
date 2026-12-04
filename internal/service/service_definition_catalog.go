@@ -79,6 +79,9 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}
+	if err := s.refuseGrantingAllowances(ctx, req.Entitlements); err != nil {
+		return nil, err
+	}
 	req.RequiredEntitlements, err = syntax.NormalizeRequiredEntitlements(req.RequiredEntitlements)
 	if err != nil {
 		return nil, apperr.Invalidf("%v", err)
@@ -303,6 +306,11 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 			if err := s.validateProductCreditUpdate(ctx, id, credit); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if req.SetEntitlements {
+		if err := s.refuseGrantingAllowances(ctx, req.Entitlements); err != nil {
+			return nil, err
 		}
 	}
 	productID := id.UUID()

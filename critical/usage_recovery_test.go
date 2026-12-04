@@ -220,8 +220,8 @@ func TestUsageRecovery(t *testing.T) {
 		lines, ok := behind[0].Evidence["lines"].([]any)
 		require.True(t, ok)
 		require.Len(t, lines, 1)
-		require.EqualValues(t, 2, lines[0].(map[string]any)["quantity"])
-		require.EqualValues(t, 3, lines[0].(map[string]any)["posted_quantity"])
+		require.EqualValues(t, 2*catalog.Unit, lines[0].(map[string]any)["quantity"])
+		require.EqualValues(t, 3*catalog.Unit, lines[0].(map[string]any)["posted_quantity"])
 		// Once the total passes what posted, the rest is pending and posts.
 		more := walletInput(customer, "past-what-posted", 2)
 		more.Timestamp = day.Add(2 * time.Minute)
@@ -313,7 +313,7 @@ func TestUsageRecovery(t *testing.T) {
 		// ran, and the store counts each once.
 		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
-		require.Equal(t, billedUsage{Requests: 251, Quantity: 251, PeriodQuantity: 251}, readUsage(t, w, w.alpha.MerchantID()))
+		require.Equal(t, billedUsage{Requests: 251, Quantity: 251 * catalog.Unit, PeriodQuantity: 251 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()))
 		walletBalance(t, w.alpha, customer, 649, 351, 1000)
 		fleet := startFleet(t, w)
 		nextDay(w)

@@ -459,7 +459,7 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 		}
 		return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: next, PeriodStartsAt: started, Now: now})
 	})
-	return billed, err
+	return billed, s.reportOverflow(ctx, err)
 }
 
 // CustomerCollection is a customer's collection agreement: its default card,

@@ -251,6 +251,33 @@ export function nativeAmountToInput(
   return unitsToDecimal(amount, scale) ?? ""
 }
 
+// A quantity counts micro-units, millionths of its meter's unit, on the wire
+// as an int64 decimal string; people read and write it in the unit.
+export const QUANTITY_SCALE = 6
+
+// quantityFromInput reads a non-negative decimal in the meter's unit as
+// micro-units, or null.
+export function quantityFromInput(units: string): string | null {
+  const micro = amountFromInput(units, QUANTITY_SCALE)
+  return micro === null || micro.startsWith("-") ? null : micro
+}
+
+// quantityToInput prefills an editable quantity in the meter's unit.
+export function quantityToInput(micro?: MoneyAmount | null): string {
+  if (micro === undefined || micro === null) return ""
+  return unitsToDecimal(micro, QUANTITY_SCALE) ?? ""
+}
+
+// formatQuantity shows micro-units in the meter's unit.
+export function formatQuantity(micro?: MoneyAmount | null): string {
+  if (micro === undefined || micro === null) return "—"
+  const decimal = unitsToDecimal(micro, QUANTITY_SCALE)
+  if (decimal === null) return "quantity exceeds the exact display range"
+  return new Intl.NumberFormat(undefined, {
+    maximumFractionDigits: QUANTITY_SCALE,
+  }).format(decimal as `${number}`)
+}
+
 export function formatDate(iso?: string | null): string {
   if (!iso) return "—"
   const d = new Date(iso)

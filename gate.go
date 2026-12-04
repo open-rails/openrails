@@ -14,16 +14,16 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Gate admits requests against a merchant's usage limits in the host's
+// Gate admits requests against a merchant's usage allowances in the host's
 // process. Each sync answers views: where each customer the gate serves
-// stands on its limits, which reserve nothing. Every decision takes the
+// stands on its allowances, which reserve nothing. Every decision takes the
 // request's cost from the view, less what the gate itself holds (open
 // tickets and unsettled usage), with no I/O; nothing is decided on the
-// server. What a gate holds across a sync, on the balance and every limit
+// server. What a gate holds across a sync, on the balance and every allowance
 // alike, reaches other gates' views as its usage holds, so a long job's
 // estimate is off what they may admit while it runs. Overshoot is bounded by
 // what other gates admit within about four syncs, plus one request per gate
@@ -127,7 +127,7 @@ func (g *Gate) isClosed() bool {
 
 // Admit decides one request: on the gate's view with no I/O, or with
 // p.Strict on OpenRails, exactly (billing.AdmitParams.Strict). A refusal is a
-// verdict (Ticket.Refusal), not an error: limit_reached names the limit and
+// verdict (Ticket.Refusal), not an error: allowance_exhausted names the allowance and
 // when it resets, and money refusals keep their deny codes. The error is for
 // bad input, ctx, usage_not_priced (no rate card prices the request's
 // usage), meter_priced (a Strict request's), or ErrUnavailable. A ticket
@@ -173,10 +173,10 @@ func (g *Gate) admitStrict(ctx context.Context, p billing.AdmitParams) (*Ticket,
 }
 
 // Record reports a usage event no ticket admitted, sent on the next sync. It
-// counts toward the customer's limits and is billed as the server prices it.
-// An event with no id is given a UUIDv7 and one with no timestamp is dated
-// now, before it is queued, so every resend of it is the same event. Every
-// Record that returns nil posts once; one that returns an error stored
+// counts toward the customer's allowances and is billed as the server prices
+// it. An event with no id is given a UUIDv7 and one with no timestamp is
+// dated now, before it is queued, so every resend of it is the same event.
+// Every Record that returns nil posts once; one that returns an error stored
 // nothing, and a retry under the same id posts once.
 func (g *Gate) Record(ctx context.Context, e billing.UsageEvent) error {
 	if g.isClosed() {
@@ -189,14 +189,14 @@ func (g *Gate) Record(ctx context.Context, e billing.UsageEvent) error {
 	return g.g.record(ctx, event)
 }
 
-// Limits is where the customer stands on each limit, for display: its
+// Allowances is where the customer stands on each allowance, for display: its
 // views' lines with what the gate holds added, or a read when the gate has
 // no view of it. It never adds spendable capacity.
-func (g *Gate) Limits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
+func (g *Gate) Allowances(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerAllowance, error) {
 	if customer.IsZero() {
 		return nil, invalidParam("customer_id", "customer_id is required")
 	}
-	return g.g.limits(ctx, customer)
+	return g.g.allowances(ctx, customer)
 }
 
 // Flush syncs now and returns once every usage event captured before the
@@ -488,7 +488,7 @@ func currencyUnsupported() error {
 }
 
 // attrsKey names what policy resolution reads of a request: requests with
-// equal keys claim the same limit set.
+// equal keys claim the same allowance set.
 func attrsKey(p billing.AdmitParams) string {
 	roles := make([]string, len(p.Roles))
 	for i, r := range p.Roles {
@@ -561,7 +561,7 @@ func normalizeCurrency(currency string) string {
 // gateTimes are the gate's timing constants; none is a setting.
 const (
 	// syncTimeout bounds one SyncUsage call, well inside the stream's life.
-	syncTimeout = limits.StreamLifetime / 2
+	syncTimeout = allowances.StreamLifetime / 2
 	// gateFlushBound bounds Flush and Close under a context with no deadline.
-	gateFlushBound = 3 * limits.StreamLifetime
+	gateFlushBound = 3 * allowances.StreamLifetime
 )

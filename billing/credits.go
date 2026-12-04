@@ -495,8 +495,8 @@ type BillingPolicyTerms struct {
 	// BadSpendWindows are the per-customer direct-credential wasted-spend
 	// grace windows: at most Limit of host-reported wasted spend is forgiven
 	// per window; direct-customer overage is charged.
-	// Nil defers; an empty list names none, so a level can clear the
-	// windows of the terms below it.
+	// Nil, or a nil list (null on the wire), defers; an empty list ([])
+	// names none, so a level can clear the windows of the terms below it.
 	BadSpendWindows *[]BudgetWindow `json:"bad_spend_windows,omitempty"`
 }
 

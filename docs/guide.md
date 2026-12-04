@@ -298,7 +298,7 @@ A document naming an event type no message is about is not served (the previous 
   trust, upgrades, backups, monitoring and every operator command.
 - [Authentication](authentication.md): who signs in, and with what, as a customer, a backend or staff, in each path.
 - [Client](client.md): every method by capability (catalog, checkout,
-  subscriptions, credits, usage limits and the Gate, events, imports), SaaS and
+  subscriptions, credits, allowances and the Gate, events, imports), SaaS and
   customer credentials, errors, idempotency, and the HTTP API without Go.
 - Generated references: [routes](api/routes.md), [error codes](api/error-codes.md),
   [`api/openapi.json`](../api/openapi.json).

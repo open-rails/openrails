@@ -451,9 +451,9 @@ func (c *Client) syncUsage(ctx context.Context, params billing.SyncUsageParams) 
 	})
 }
 
-func (c *Client) customerLimits(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerLimit], error) {
-	return call(ctx, c, "GET /v1/app/limits", nil, "", billing.CustomerLimitListParams{CustomerID: customer}, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.CustomerLimit], error) {
-		return s.ListCustomerLimits(ctx, customer)
+func (c *Client) customerAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
+	return call(ctx, c, "GET /v1/app/allowances", nil, "", billing.CustomerAllowanceListParams{CustomerID: customer}, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.CustomerAllowance], error) {
+		return s.ListCustomerAllowances(ctx, customer)
 	})
 }
 
