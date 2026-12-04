@@ -24,7 +24,7 @@ const RatedSpendMeter string = "rated-spend"
 
 // BillingPeriodInterval is the usage period interval that follows the
 // customer's pricing period.
-const BillingPeriodInterval = "billing_period"
+const BillingPeriodInterval string = "billing_period"
 
 // UsagePeriodAnchor is what an allowance's windows start from.
 type UsagePeriodAnchor string
