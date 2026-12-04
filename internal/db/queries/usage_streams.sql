@@ -8,10 +8,12 @@ FOR UPDATE;
 
 -- name: InsertUsageStream :one
 -- The first sync under a stream id creates it; a concurrent first sync
--- inserts nothing and locks the row the other made.
+-- inserts nothing and locks the row the other made. It settled when its id
+-- was minted, or now if that is later: a first sync whose commit failed
+-- left no row, and its attempt came after the id.
 INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
-    sqlc.arg(settled_through_n)::bigint, now())
+    sqlc.arg(settled_through_n)::bigint, LEAST(now(), sqlc.arg(minted_at)::timestamptz))
 ON CONFLICT (merchant_id, id) DO NOTHING
 RETURNING *;
 

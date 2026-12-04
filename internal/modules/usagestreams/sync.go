@@ -369,7 +369,8 @@ func (r *syncRun) lockStream() error {
 		if len(r.p.Usage) > 0 {
 			base = r.p.Usage[0].N - 1
 		}
-		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, SettledThroughN: base})
+		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, SettledThroughN: base,
+			MintedAt: time.Unix(sec, nsec).UTC()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			row, err = r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 		}
@@ -477,6 +478,21 @@ func (r *syncRun) settle() (int64, error) {
 		r.sortRefused()
 		return r.p.Usage[end-1].N, nil
 	}
+	// An earlier attempt of these items may have reached the store before
+	// its commit failed: what it stored is read once, for intake (a failed
+	// item's grace) and for the insert, which leaves it out.
+	if store := r.DB.EventStore(); store != nil {
+		probe := make([]eventstore.UsageEvent, 0, end-first)
+		for i := first; i < end; i++ {
+			u := r.p.Usage[i]
+			probe = append(probe, eventstore.UsageEvent{EventID: eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N), CustomerID: u.CustomerID})
+		}
+		stored, err := store.StoredSince(r.ctx, r.attemptedSince(first, end), probe)
+		if err != nil {
+			return 0, err
+		}
+		r.settled.SetStored(stored)
+	}
 	var items []money.UsageItem
 	var index []int
 	for i := first; i < end; i++ {
@@ -581,9 +597,9 @@ func (r *syncRun) raiseExpired(first, end int) error {
 
 // store has the event store take the sync's events, its last step before
 // it commits. An earlier attempt of this sync may have reached the store
-// before its commit failed: the events it holds, stored since that attempt
-// could have (attemptedSince), are not taken again. Every settled event's
-// posting is queued, those too.
+// before its commit failed: the events it holds (read in settle, from when
+// that attempt could have been: attemptedSince) are not taken again. Every
+// settled event's posting is queued, those too.
 func (r *syncRun) store() error {
 	events := r.settled.Events()
 	if len(events) == 0 {
@@ -593,16 +609,13 @@ func (r *syncRun) store() error {
 	if store == nil {
 		return eventstore.Required("usage")
 	}
-	held, err := store.StoredSince(r.ctx, r.attemptedSince(r.prefix.first, r.prefix.end), events)
-	if err != nil {
-		return err
-	}
+	held := r.settled.Stored()
 	var queued, fresh []eventstore.UsageEvent
 	for _, e := range events {
 		if e.Outcome != eventstore.UsageRefused {
 			queued = append(queued, e)
 		}
-		if !held[e.EventID] {
+		if _, ok := held[e.EventID]; !ok {
 			fresh = append(fresh, e)
 		}
 	}

@@ -126,13 +126,14 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	return s.fail(ctx, "insert usage", batch.Send())
 }
 
-// StoredSince are those of the events the store took at or after since: a
+// StoredSince are those of the events the store took at or after since, as
+// their earliest copy holds them (EventID, Charged, Forgiven, Limits): a
 // sync's earlier attempt that reached the store before its commit failed.
 // since is the earliest such an attempt could have been, so the read stays
 // on recent rows. The events are asked for storedChunk at a time, so no
 // query outgrows ClickHouse's max_query_size.
-func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]bool, error) {
-	out := map[uuid.UUID]bool{}
+func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]UsageEvent, error) {
+	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
 	if err != nil || len(events) == 0 {
 		return out, err
@@ -147,15 +148,24 @@ func (s *Store) StoredSince(ctx context.Context, since time.Time, events []Usage
 		for c := range customers {
 			who = append(who, uuidLiteral(c))
 		}
-		sql := fmt.Sprintf(`SELECT DISTINCT event_id FROM {database}.usage_events
-WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)`,
+		sql := fmt.Sprintf(`SELECT event_id, charged, forgiven, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
+FROM {database}.usage_events
+WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)
+ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 			mid, strings.Join(who, ", "), timeLiteral(since), strings.Join(ids, ", "))
 		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
-			var id uuid.UUID
-			if err := rows.Scan(&id); err != nil {
+			var e UsageEvent
+			var keys []string
+			var starts []time.Time
+			var ends []*time.Time
+			var units []int64
+			if err := rows.Scan(&e.EventID, &e.Charged, &e.Forgiven, &keys, &starts, &ends, &units); err != nil {
 				return err
 			}
-			out[id] = true
+			for i := range keys {
+				e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})
+			}
+			out[e.EventID] = e
 			return nil
 		})
 		if err != nil {

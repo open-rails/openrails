@@ -258,12 +258,13 @@ func (s *Store) RollUp(ctx context.Context) error {
 			}
 			rolled, checked = first-1, first-1
 		}
+		// A first pass records how far rechecks stand too: on a new store,
+		// before its first window.
 		for i, w := 0, rolled+1; i < rollupBatch && !w.end().Add(IngestMargin).After(now); i, w = i+1, w+1 {
-			check := window(0)
 			if !w.end().Add(RecheckAfter).After(now) && checked == w-1 {
-				check, checked = w, w
+				checked = w
 			}
-			if err := s.passOver(ctx, r, w, w, check); err != nil {
+			if err := s.passOver(ctx, r, w, w, checked); err != nil {
 				return err
 			}
 			rolled = w
