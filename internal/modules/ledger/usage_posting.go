@@ -912,8 +912,10 @@ func (s *Service) openDraftFor(ctx context.Context, q *gen.Queries, a *usageAcco
 		return err
 	}
 	a.draft, a.queued, a.checked = &draft, true, nil
-	// Due at its period's end and grace, whatever pends.
-	return q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: ptr(end.Add(UsageInvoiceGrace)), Now: a.now, MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	// Due at its period's end and grace, or earlier: a due an earlier
+	// period's pending usage set never moves later.
+	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: a.merchant, Now: a.now,
+		CustomerIds: []uuid.UUID{a.customer}, Currencies: []string{a.currency}, DueAts: []time.Time{end.Add(UsageInvoiceGrace)}})
 }
 
 // periodForgiveness is what the usage invoices of each period whose price
@@ -1294,27 +1296,34 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 	return out, err
 }
 
-// billReopened bills owed a chargeback reopened: what the customer's usage
-// cost posts, the owed is a chargeback line on the usage invoice, and the
-// invoice is issued at once, whatever its minimum.
-func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, now time.Time) error {
+// billReopened bills what a chargeback reopened on a usage invoice of its
+// own (reopens_payment_id), its one chargeback line, issued at once whatever
+// its minimum: the period's draft and its usage are left as they are.
+func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, chargeback uuid.UUID, now time.Time) error {
 	svc := NewService(d).at(now)
 	q := d.Gen(ctx)
-	_, err := svc.billUsageTx(ctx, q, merchantID, customerID, currency, instant(now), billForced, func(a *usageAccount) error {
-		if err := svc.openDraft(ctx, q, a); err != nil {
-			return err
-		}
-		invoice := a.draft.ID
-		if err := q.AddUsageChargebackLine(ctx, gen.AddUsageChargebackLineParams{MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: invoice, CustomerID: customerID,
-			Amount: amount, Now: a.now}); err != nil {
-			return err
-		}
-		draft, err := usage.AddDraftAmounts(ctx, d, merchantID, invoice, amount, amount, a.now)
-		if err != nil {
-			return err
-		}
-		a.draft = &draft
-		return nil
-	})
+	a, err := svc.lockUsageDraft(ctx, q, merchantID, customerID, currency)
+	if err != nil {
+		return err
+	}
+	method, err := svc.usageCollectionMethod(ctx, q, a)
+	if err != nil {
+		return err
+	}
+	claim, err := usage.CreateReopened(ctx, d, merchantID, customerID, currency, chargeback, method, a.now)
+	if err != nil {
+		return err
+	}
+	if err := q.AddUsageChargebackLine(ctx, gen.AddUsageChargebackLineParams{MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: claim.ID, CustomerID: customerID,
+		Amount: amount, Now: a.now}); err != nil {
+		return err
+	}
+	if claim, err = usage.AddDraftAmounts(ctx, d, merchantID, claim.ID, amount, amount, a.now); err != nil {
+		return err
+	}
+	draft := a.draft
+	a.draft = &claim
+	_, err = svc.issueDraft(ctx, q, a, claim.PeriodEndsAt.UTC(), billForced)
+	a.draft = draft
 	return err
 }

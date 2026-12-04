@@ -217,7 +217,7 @@ func TestUsageReceivable(t *testing.T) {
 		win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, reopenedDebt(t, w), "nothing is owed again")
-		require.Equal(t, []int64{14_320_000}, overpaymentRefunds(t, w, payment), "refunded through the rail")
+		require.Equal(t, []int64{14_320_000}, overpaymentRefunds(t, w, customer), "refunded through the rail")
 		noGrants(t, a.alpha, customer)
 		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the loss given back; paying twice is refunded, not revenue")
 		require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
@@ -273,7 +273,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 9_321_000)
 			win(t, w, service, payment, chargeback.ID, 9_330_000, "won-recovery")
 			owedIsReceivable(t, a, customer, 0)
-			require.Empty(t, overpaymentRefunds(t, w, payment))
+			require.Empty(t, overpaymentRefunds(t, w, customer))
 			noGrants(t, a.alpha, customer)
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
@@ -507,12 +507,12 @@ func usageSettlements(t *testing.T, w *world) []int64 {
 		" WHERE p.merchant_id = $1 AND p.reversal_kind IS NULL ORDER BY p.created_at, p.id")
 }
 
-// overpaymentRefunds are the overpayment refunds of alpha's payment, in the
-// order reserved, whatever their status.
-func overpaymentRefunds(t *testing.T, w *world, payment billing.PaymentID) []int64 {
+// overpaymentRefunds are the overpayment refunds of the customer's payments
+// at alpha, in the order reserved, whatever their status.
+func overpaymentRefunds(t *testing.T, w *world, customer billing.CustomerID) []int64 {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT -amount FROM "+booksTable(w, "payments")+
-		" WHERE merchant_id = $1 AND refunded_payment_id = $2 AND refund_reason = 'overpayment' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), payment.UUID())
+		" WHERE merchant_id = $1 AND customer_id = $2 AND refund_reason = 'overpayment' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)

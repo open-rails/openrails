@@ -1656,6 +1656,7 @@ CREATE TABLE billing.invoices (
     psp_id uuid,
     operation_id uuid,
     payment_id uuid,
+    reopens_payment_id uuid,
     last_payment_error jsonb,
     completed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -1771,6 +1772,7 @@ CREATE TABLE billing.invoices (
 );
 COMMENT ON TABLE billing.invoices IS 'Every bill a customer pays or owes (a paid checkout''s invoice, a merchant invoice, a renewal whoever collects it, a period''s usage): its total in one currency, frozen once issued (a draft usage invoice''s grows as its period''s usage posts), and its payment state. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.invoices.origin IS 'checkout (issued paid when its checkout session completed), merchant (a bill the merchant created for the customer), subscription (a renewal of a subscription) or usage (a period''s usage and running charges, billed in arrears).';
+COMMENT ON COLUMN billing.invoices.reopens_payment_id IS 'On a usage invoice of its own, the chargeback whose reopened debt it bills: issued at once, and settled again or voided when its dispute is won. NULL on every other invoice.';
 COMMENT ON COLUMN billing.invoices.status IS 'draft (a usage invoice still taking its period''s usage, issued at the period''s end), open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), void (withdrawn by the merchant, or a renewal its subscription''s end left unowed), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).';
 COMMENT ON COLUMN billing.invoices.number IS 'The invoice number, taken from invoice_number_seq when the invoice completes; unique per merchant, not consecutive.';
 COMMENT ON COLUMN billing.invoices.payment_method_id IS 'The card the latest attempt charged; a card the attempt saved from the customer''s token stays as evidence after it is removed.';
@@ -1828,10 +1830,13 @@ CREATE INDEX invoices_dunning_ends_idx ON billing.invoices (dunning_ends_at, mer
 CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_id, currency, due_at)
     WHERE origin = 'usage' AND status IN ('open', 'uncollectible');
 CREATE UNIQUE INDEX invoices_usage_draft_key ON billing.invoices (merchant_id, customer_id, currency)
-    WHERE origin = 'usage' AND status = 'draft';
+    WHERE origin = 'usage' AND status = 'draft' AND reopens_payment_id IS NULL;
 COMMENT ON INDEX billing.invoices_usage_draft_key IS 'A customer has at most one draft usage invoice in a currency: the period postings bill into.';
 CREATE INDEX invoices_usage_ends_idx ON billing.invoices (merchant_id, period_ends_at)
-    WHERE origin = 'usage' AND status <> 'draft';
+    WHERE origin = 'usage' AND status <> 'draft' AND reopens_payment_id IS NULL;
+CREATE UNIQUE INDEX invoices_reopens_payment_id_key ON billing.invoices (merchant_id, reopens_payment_id)
+    WHERE reopens_payment_id IS NOT NULL;
+COMMENT ON INDEX billing.invoices_reopens_payment_id_key IS 'A chargeback''s reopened debt is one usage invoice of its own.';
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
 
@@ -1922,6 +1927,8 @@ CREATE INDEX payments_subscription_id_idx ON billing.payments (merchant_id, subs
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE billing.invoices ADD CONSTRAINT invoices_reopens_payment_id_fkey
+    FOREIGN KEY (merchant_id, customer_id, reopens_payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
 
 ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
@@ -2307,7 +2314,12 @@ BEGIN
                 WHERE merchant_id = p_merchant AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible')
                 GROUP BY customer_id, currency) i
               ON i.customer_id = r.customer_id AND i.currency = r.currency
-            WHERE COALESCE(i.due, 0) <> COALESCE(r.amount_due, 0)) THEN
+            WHERE COALESCE(i.due, 0) <> COALESCE(r.amount_due, 0))
+       OR EXISTS (SELECT 1 FROM billing.invoice_lines l
+            JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
+            LEFT JOIN (SELECT line_id, sum(amount) AS amount FROM billing.usage_line_postings
+                WHERE merchant_id = p_merchant GROUP BY line_id) p ON p.line_id = l.id
+            WHERE l.merchant_id = p_merchant AND l.amount <> COALESCE(p.amount, 0)) THEN
         RAISE EXCEPTION 'billing restore balance integrity mismatch' USING ERRCODE = '23514';
     END IF;
 END;

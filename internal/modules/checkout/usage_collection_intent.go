@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 
 	"github.com/google/uuid"
@@ -589,6 +590,11 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, nil, now); err != nil {
 			return err
 		}
+		// A chargeback's reopened debt whose dispute was won while this
+		// collection was in flight: the customer paid it twice.
+		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
+			return err
+		}
 		return complete()
 	})
 	if err != nil {
@@ -656,6 +662,9 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		if err := usage.DeclineCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal(), action.Case, now); err != nil {
 			return err
 		}
+		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
+			return err
+		}
 		// The collection names its outcome: a replay records it once.
 		if err := queueCollectionOutcome(ctx, h.DB.NewWithPgxTx(tx), uuidutil.ChildV7(intent.ID, "collection_outcome"), row, action, failureCode, now); err != nil {
 			return err
@@ -713,6 +722,9 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 			return complete()
 		}
 		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
+			return err
+		}
+		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
 			return err
 		}
 		return complete()

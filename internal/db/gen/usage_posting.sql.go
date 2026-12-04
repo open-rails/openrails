@@ -12,6 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const getPendingUsagePosting = `-- name: GetPendingUsagePosting :one
+SELECT usage_post_due_at::timestamptz AS due_at FROM billing.wallets
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND usage_post_due_at IS NOT NULL AND usage_post_checked_at IS NULL
+`
+
+type GetPendingUsagePostingParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// When an account's queued usage is due to post, unless a posting found
+// nothing pending (checked).
+func (q *Queries) GetPendingUsagePosting(ctx context.Context, arg GetPendingUsagePostingParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getPendingUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var due_at time.Time
+	err := row.Scan(&due_at)
+	return due_at, err
+}
+
 const getUsagePosting = `-- name: GetUsagePosting :one
 SELECT usage_post_due_at::timestamptz AS due_at FROM billing.wallets
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text

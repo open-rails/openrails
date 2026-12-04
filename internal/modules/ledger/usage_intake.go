@@ -17,6 +17,7 @@ import (
 
 	safecast "github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -1064,7 +1065,16 @@ func (s *Service) billFailedCharge(ctx context.Context, q *gen.Queries, customer
 		return err
 	}
 	if a.draft == nil {
-		start, end, _, err := s.draftPeriod(ctx, q, a, pendingUsage{}, a.now)
+		// Usage of an ended period still pending (due its grace after the
+		// period's end) posts on that period's draft: the failure joins it,
+		// never a later period's.
+		at := a.now
+		if due, err := q.GetPendingUsagePosting(ctx, gen.GetPendingUsagePostingParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
+			at = earlier(at, due.Add(-UsageInvoiceGrace-time.Microsecond))
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		start, end, _, err := s.draftPeriod(ctx, q, a, pendingUsage{}, at)
 		if err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -280,6 +281,9 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			return fmt.Errorf("%w: invoice changed under recovery lock: %v", ErrUsageRecoveryHeld, err)
 		}
 		if err := refundOverpaid(ctx, s.db.NewWithPgxTx(tx), paymentID, charged-due, s.clock); err != nil {
+			return err
+		}
+		if err := ledger.ResolveWonReopened(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, s.clock); err != nil {
 			return err
 		}
 		result = &settled

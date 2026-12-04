@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -200,6 +201,11 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 			}
 		}
 		if e := refundOverpaid(ctx, s.db.NewWithPgxTx(tx), id, in.Amount-settled, s.clock); e != nil {
+			return e
+		}
+		// A chargeback's reopened debt whose dispute was won meanwhile: the
+		// customer paid it twice.
+		if e := ledger.ResolveWonReopened(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, s.clock); e != nil {
 			return e
 		}
 		row, e := q.GetInvoicePayment(ctx, gen.GetInvoicePaymentParams{MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: in.InvoiceID, ID: id})

@@ -239,6 +239,34 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, 300, due, "the failure beyond its grace is owed on the draft")
 	})
 
+	t.Run("OR-J24-S185/a-failed-charge-just-after-a-period-ends-leaves-that-periods-invoice-due-and-issued", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd, meteredPolicy)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		now := w.clock.Now().UTC()
+		monthEnd := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "s185-before", 7))...)
+		// Ten minutes into the next month, before the month's posting is due,
+		// a failed item is billed: on the ended month's draft, its posting
+		// still due.
+		w.clock.advanceTo(monthEnd.Add(10 * time.Minute))
+		failed := usageInput(customer, "s185-failed", 0)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+		settleUsage(t, w.alpha, newStream(), numbered(1, failed)...)
+		var due time.Time
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_post_due_at FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&due))
+		require.True(t, due.Before(monthEnd.Add(24*time.Hour)), "the ended month's posting stays due: %s", due)
+		w.clock.advanceTo(monthEnd.Add(3 * time.Hour))
+		require.False(t, runPass(t, quietFleet(t, w)))
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.NotEmpty(t, invoices)
+		ended := invoices[0]
+		require.True(t, ended.Usage.PeriodEndsAt.Equal(monthEnd), "the ended month's invoice: %s", ended.Usage.PeriodEndsAt)
+		require.NotEqual(t, billing.InvoiceDraft, ended.Status, "issued at its posting")
+		require.EqualValues(t, 7+300, ended.Total, "its usage and the failure beyond its grace")
+	})
+
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
 		var conn *downConn
 		w := newWorld(t, func(w *world) {

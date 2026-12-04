@@ -504,8 +504,10 @@ type BillingInvoice struct {
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
 	// The collection last started for the invoice.
-	OperationID      *uuid.UUID
-	PaymentID        *uuid.UUID
+	OperationID *uuid.UUID
+	PaymentID   *uuid.UUID
+	// On a usage invoice of its own, the chargeback whose reopened debt it bills: issued at once, and settled again or voided when its dispute is won. NULL on every other invoice.
+	ReopensPaymentID *uuid.UUID
 	LastPaymentError []byte
 	CompletedAt      *time.Time
 	CreatedAt        time.Time

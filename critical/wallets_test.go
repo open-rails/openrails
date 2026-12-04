@@ -36,6 +36,9 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J40-S74/a-won-dispute-of-a-voided-reopened-debt-refunds-nothing-and-is-the-merchants-recovery", voidThenWinKept)
 	t.Run("OR-J40-S75/a-staff-refund-cannot-claim-the-overpayment-reason", staffOverpaymentReasonRefused)
 	t.Run("OR-J40-S76/a-usage-line-grown-into-the-next-month-is-revenue-in-each-month-and-a-closed-month-keeps", lineGrowthByMonth)
+	t.Run("OR-J40-S77/credit-paid-usage-beside-a-voided-reopened-debt-won-refunds-nothing", creditsBesideVoidedWin)
+	t.Run("OR-J40-S78/of-two-payments-chargebacks-won-only-the-one-paid-twice-is-refunded-once", twoPaymentsOneRefund)
+	t.Run("OR-J40-S79/a-win-while-the-reopened-debts-collection-is-in-flight-refunds-when-it-settles", winWhileCollecting)
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
 	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
@@ -148,12 +151,12 @@ func overpaymentIsRefunded(t *testing.T) {
 	owedIsReceivable(t, a, customer, 0)
 	win(t, w, service, payment, chargeback.ID, 30_000_000, "s70-won")
 	owedIsReceivable(t, a, customer, 0)
-	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, payment), "refunded on the charge, through its rail")
+	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, customer), "refunded on the payment that paid it twice, through its rail")
 	noGrants(t, a.alpha, customer)
 	// Replayed, the chargeback syncs again and refunds nothing more.
 	_, err = service.Refund(ctx, payment.UUID(), "s70-chargeback", 30_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
-	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, payment))
+	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, customer))
 	require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "an overpayment's refund is no contra")
 	booksAudited(t, w)
 }
@@ -176,7 +179,7 @@ func remittanceOverpaidForStaff(t *testing.T) {
 	require.Equal(t, payment.String(), overpaid[0].ItemKey)
 	require.True(t, overpaid[0].NeedsPerson)
 	require.Contains(t, *overpaid[0].Action, "refund refund_amount to the payer the way it was received")
-	require.Empty(t, overpaymentRefunds(t, w, billing.PaymentID(payment)), "no rail refunds a remittance")
+	require.Empty(t, overpaymentRefunds(t, w, customer), "no rail refunds a remittance")
 	noGrants(t, a.alpha, customer)
 	remit(t, a, invoice, 45_000_000, "s72-past-due")
 	require.Len(t, incidentItems(t, a.alpha, overpaid[0].ID), 1)
@@ -345,13 +348,13 @@ func partialWinsRefundEach(t *testing.T) {
 	require.NoError(t, err)
 	collectReopened(t, a, customer, fleet, 2)
 	win(t, w, service, payment, first.ID, 18_000_000, "s73-first-won")
-	require.Equal(t, []int64{18_000_000}, overpaymentRefunds(t, w, payment))
+	require.Equal(t, []int64{18_000_000}, overpaymentRefunds(t, w, customer))
 	second, err := service.Refund(ctx, payment.UUID(), "s73-second", 12_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
 	owedIsReceivable(t, a, customer, 12_000_000)
 	collectReopened(t, a, customer, fleet, 3)
 	win(t, w, service, payment, second.ID, 12_000_000, "s73-second-won")
-	require.Equal(t, []int64{18_000_000, 12_000_000}, overpaymentRefunds(t, w, payment), "each won dispute refunds its own")
+	require.Equal(t, []int64{18_000_000, 12_000_000}, overpaymentRefunds(t, w, customer), "each won dispute refunds its own")
 	owedIsReceivable(t, a, customer, 0)
 	noGrants(t, a.alpha, customer)
 	booksAudited(t, w)
@@ -373,7 +376,7 @@ func voidThenWinKept(t *testing.T) {
 	owedIsReceivable(t, a, customer, 0)
 	win(t, w, service, payment, chargeback.ID, 30_000_000, "s74-won")
 	owedIsReceivable(t, a, customer, 0)
-	require.Empty(t, overpaymentRefunds(t, w, payment), "a voided debt was never paid twice")
+	require.Empty(t, overpaymentRefunds(t, w, customer), "a voided debt was never paid twice")
 	noGrants(t, a.alpha, customer)
 	revenue := revenueIn(t, a.alpha, window(w), "USD")
 	require.EqualValues(t, 30_000_000, revenue["chargebacks"], "the won money is the merchant's recovery")
@@ -384,11 +387,11 @@ func voidThenWinKept(t *testing.T) {
 // The overpayment refund reason is OpenRails' own: a staff refund naming it
 // is refused, so a refund of the merchant's choosing is never read as one.
 func staffOverpaymentReasonRefused(t *testing.T) {
-	a, _, payment, _ := cardCollectedUsage(t)
+	a, customer, payment, _ := cardCollectedUsage(t)
 	_, err := a.alpha.Payments().Refund(t.Context(), "s75-overpayment", payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "Overpaid", RefundReason: billing.RefundOverpayment})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
 	require.Equal(t, "refund_reason", *refusal.Param)
-	require.Empty(t, overpaymentRefunds(t, a.world, payment))
+	require.Empty(t, overpaymentRefunds(t, a.world, customer))
 }
 
 // A running charge accrues on one line of Alice's usage invoice, whose
@@ -434,4 +437,104 @@ func lineGrowthByMonth(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, lines, "the charge's one line grew")
+}
+
+// Alice's next usage, $10, waits on the period's draft, which her $10 gift
+// will pay, when her $30.00 card payment is charged back: the reopened debt
+// is an invoice of its own, not a line beside that usage. Staff void it, and
+// the dispute is won: she never paid it, and what the gift paid is no
+// payment of it, so nothing goes back.
+func creditsBesideVoidedWin(t *testing.T) {
+	a, customer, payment, fleet := cardCollectedUsage(t)
+	w := a.world
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "s77-gift"}})
+	require.NoError(t, err)
+	oneUsage(t, a.alpha, usageInput(customer, "s77-later", 1))
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s77-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	reopened := chargebackInvoice(t, a, customer)
+	require.Equal(t, map[string]int64{"chargeback": 30_000_000}, usageLines(reopened), "the reopened debt is an invoice of its own")
+	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", reopened.ID)
+	require.NoError(t, err)
+	nextMonth(w)
+	require.False(t, runPass(t, fleet))
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s77-won")
+	require.Empty(t, overpaymentRefunds(t, w, customer), "credit and a void are no payment of the debt")
+	owedIsReceivable(t, a, customer, 0)
+	booksAudited(t, w)
+}
+
+// Two of Alice's usage payments, $30.00 and then $20.00, are charged back.
+// The first reopened debt is collected from her card again; staff void the
+// second. Both disputes are won: only the first was paid twice, and it is
+// refunded once, on the payment that paid it again.
+func twoPaymentsOneRefund(t *testing.T) {
+	a, customer, first, fleet := cardCollectedUsage(t)
+	w := a.world
+	oneUsage(t, a.alpha, usageInput(customer, "s78-second", 2))
+	toBillDate(w)
+	collectReopened(t, a, customer, fleet, 2)
+	var second billing.PaymentID
+	for _, row := range usageInvoices(t, a.alpha, customer) {
+		if row.Payment.PaymentID != nil && *row.Payment.PaymentID != first {
+			second = *row.Payment.PaymentID
+		}
+	}
+	require.False(t, second.IsZero())
+	ctx, service := paymentService(t, w)
+	one, err := service.Refund(ctx, first.UUID(), "s78-first", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	two, err := service.Refund(ctx, second.UUID(), "s78-second", 20_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", reopenedOf(t, a, customer, 20_000_000).ID)
+	require.NoError(t, err)
+	runUsageDue(t, fleet)
+	eventually(t, func() bool { return reopenedOf(t, a, customer, 30_000_000).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond,
+		"the first reopened debt is collected again")
+	win(t, w, service, first, one.ID, 30_000_000, "s78-first-won")
+	win(t, w, service, second, two.ID, 20_000_000, "s78-second-won")
+	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, customer), "the debt paid twice, refunded once")
+	owedIsReceivable(t, a, customer, 0)
+	booksAudited(t, w)
+}
+
+// Alice's $30.00 card payment is charged back and the dispute is won while
+// the reopened debt's collection is in flight: nothing can go back yet. When
+// the collection settles, she has paid twice, and it is refunded then.
+func winWhileCollecting(t *testing.T) {
+	a, customer, payment, fleet := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s79-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	reopened := chargebackInvoice(t, a, customer)
+	// Its collection is in flight as the win lands.
+	var status string
+	invoices := booksTable(w, "invoices")
+	require.NoError(t, w.pool.QueryRow(t.Context(), "UPDATE "+invoices+" i SET payment_status = 'processing' FROM "+invoices+
+		" o WHERE i.merchant_id = $1 AND i.id = $2 AND o.merchant_id = i.merchant_id AND o.id = i.id RETURNING o.payment_status",
+		w.alpha.MerchantID().UUID(), reopened.ID.UUID()).Scan(&status))
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s79-won")
+	require.Empty(t, overpaymentRefunds(t, w, customer), "nothing is paid twice yet")
+	owedIsReceivable(t, a, customer, 30_000_000)
+	_, err = w.pool.Exec(t.Context(), "UPDATE "+invoices+" SET payment_status = $3 WHERE merchant_id = $1 AND id = $2", w.alpha.MerchantID().UUID(), reopened.ID.UUID(), status)
+	require.NoError(t, err)
+	collectReopened(t, a, customer, fleet, 2)
+	require.Equal(t, []int64{30_000_000}, overpaymentRefunds(t, w, customer), "refunded as the collection settled")
+	booksAudited(t, w)
+}
+
+// reopenedOf is the customer's reopened-debt invoice of amount.
+func reopenedOf(t *testing.T, a *authorityWorld, customer billing.CustomerID, amount int64) *billing.Invoice {
+	t.Helper()
+	for _, row := range usageInvoices(t, a.alpha, customer) {
+		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
+		require.NoError(t, err)
+		if usageLines(invoice)["chargeback"] == amount {
+			return invoice
+		}
+	}
+	t.Fatalf("no reopened debt of %d", amount)
+	return nil
 }
