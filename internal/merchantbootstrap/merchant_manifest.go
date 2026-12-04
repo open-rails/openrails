@@ -196,9 +196,14 @@ func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignor
 		if ignored = append(ignored, w.Strip(merchants[key], reflect.TypeFor[M]())...); len(ignored) > 0 {
 			out[key] = ignored
 		}
+		if entry, ok := merchants[key].(map[string]any); ok {
+			if err := config.ReadMerchantAmounts(entry); err != nil {
+				return nil, nil, fmt.Errorf("load merchant config manifest: merchants.%s.%w", key, err)
+			}
+		}
 	}
 	if len(out) == 0 {
-		return raw, nil, nil
+		out = nil
 	}
 	clean, err := yaml.Marshal(tree)
 	return clean, out, err

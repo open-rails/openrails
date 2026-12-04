@@ -177,13 +177,14 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 		for _, field := range fields {
 			ignored = append(ignored, field.Path+": "+field.Reason())
 		}
-		if len(fields) > 0 {
-			clean, err := yaml.Marshal(tree)
-			if err != nil {
-				return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
-			}
-			raw = clean
+		if err := ReadMerchantAmounts(tree); err != nil {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 		}
+		clean, err := yaml.Marshal(tree)
+		if err != nil {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+		}
+		raw = clean
 	}
 	var m billing.MerchantDocument
 	if err := yaml.UnmarshalWithOptions(raw, &m, yaml.DisallowUnknownField()); err != nil {

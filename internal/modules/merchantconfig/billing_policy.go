@@ -55,6 +55,10 @@ func NormalizeBillingPolicy(name string, p models.BillingPolicy) (models.Billing
 		return models.BillingPolicy{}, err
 	}
 	out := models.BillingPolicy{PolicyCurrency: currency}
+	// An amount is in one currency: the policy's amounts name it.
+	if currency == "" && (p.OutstandingCapAmount != 0 || p.CollectionThresholdAmount != nil || p.DelinquencyAmountFloor != nil) {
+		return models.BillingPolicy{}, fmt.Errorf("%s: its amounts are in policy_currency, which it names", label)
+	}
 
 	if p.OutstandingCapAmount < 0 {
 		return models.BillingPolicy{}, fmt.Errorf("%s: outstanding_cap_amount must be non-negative", label)
@@ -79,10 +83,6 @@ func NormalizeBillingPolicy(name string, p models.BillingPolicy) (models.Billing
 	if p.DelinquencyAmountFloor != nil {
 		if *p.DelinquencyAmountFloor < 0 {
 			return models.BillingPolicy{}, fmt.Errorf("%s: delinquency_amount_floor must be non-negative", label)
-		}
-		// A floor is an amount of one currency: debt in another has its own.
-		if out.PolicyCurrency == "" {
-			return models.BillingPolicy{}, fmt.Errorf("%s: delinquency_amount_floor requires policy_currency, the currency it is in", label)
 		}
 		out.DelinquencyAmountFloor = p.DelinquencyAmountFloor
 	}
@@ -120,6 +120,9 @@ func NormalizeBudgetWindows(label, field string, in []models.BudgetWindowPolicy)
 		currency, err := normalizePolicyCurrency(label, fmt.Sprintf("%s[%d].currency", field, i), w.Currency)
 		if err != nil {
 			return nil, err
+		}
+		if currency == "" {
+			return nil, fmt.Errorf("%s: %s[%d].currency is required: a window's limit is in one currency", label, field, i)
 		}
 		out = append(out, models.BudgetWindowPolicy{Key: key, WindowSeconds: w.WindowSeconds, Limit: w.Limit, Currency: currency})
 	}
