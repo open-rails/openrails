@@ -36,7 +36,7 @@ merchants:
     usage_billing:
       billing_day: 13
       currencies:
-        - {currency: USD, credit_limit: 100000000, minimum_invoice_amount: 1000000, delinquency_floor: 5000000}
+        - {credit_limit: 100 USD, minimum_invoice_amount: 1 USD, delinquency_floor: 5 USD}
     # Arrears delinquency: days past due_at before new spend is refused
     # and the host is signalled to shut off. Default 14; the amount floor
     # is each currency's delinquency_floor (default one unit of it). See
@@ -44,8 +44,8 @@ merchants:
     arrears_grace_days: 7
 
     delegated_invoker_wasted_spend_limits:
-      - { key: burst, window_seconds: 900, limit: 5000000 }
-      - { key: sustained, window_seconds: 18000, limit: 20000000 }
+      - { key: burst, window_seconds: 900, limit: 5 USD }
+      - { key: sustained, window_seconds: 18000, limit: 20 USD }
 
     # Processor routing: ordered rules, FIRST MATCH WINS. `prefer` is
     # both the ranked candidate list and the whitelist: a PSP the winning rule

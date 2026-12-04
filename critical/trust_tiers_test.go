@@ -248,7 +248,7 @@ func TestTrustTiers(t *testing.T) {
 		// a customer who paid $5 is a builder, lent $25 with 30 days' grace.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "starter", OutstandingCapAmount: 10_000_000}, {Name: "builder", OutstandingCapAmount: 25_000_000, DelinquencyGraceDays: ptr(30)}}
+			m.BillingPolicies = []billing.BillingPolicy{{Name: "starter", OutstandingCapAmount: 10_000_000, PolicyCurrency: "USD"}, {Name: "builder", OutstandingCapAmount: 25_000_000, DelinquencyGraceDays: ptr(30), PolicyCurrency: "USD"}}
 			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}, {PolicyName: "builder", Tier: "builder"}}
 			m.TrustTiers = []billing.TrustTier{usdTier("builder", 5_000_000, 0)}
 			setCfgMerchant(&w.cfg, "alpha", m)
@@ -398,7 +398,7 @@ func TestTrustTiers(t *testing.T) {
 	t.Run("OR-J23-S49/trust-tiers-that-cannot-be-met-in-order-are-refused", func(t *testing.T) {
 		bound := func(tiers ...billing.TrustTier) billing.MerchantDeclaration {
 			m := billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Tiered", MerchantSettings: billing.MerchantSettings{
-				BillingPolicies:       []billing.BillingPolicy{{Name: "capped", OutstandingCapAmount: 50_000_000}},
+				BillingPolicies:       []billing.BillingPolicy{{Name: "capped", OutstandingCapAmount: 50_000_000, PolicyCurrency: "USD"}},
 				BillingPolicyBindings: []billing.BillingPolicyBinding{{PolicyName: "capped", Tier: "builder"}, {PolicyName: "capped", Tier: "veteran"}},
 				TrustTiers:            tiers,
 			}}}

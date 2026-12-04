@@ -256,8 +256,8 @@ type Balance struct {
 	DepletesAt         *time.Time        `json:"depletes_at"`
 }
 
-// BudgetWindow caps spend at Limit per WindowSeconds, in Currency (the
-// request's currency when empty). A spend window is at most 31 days.
+// BudgetWindow caps spend at Limit per WindowSeconds, in Currency. A spend
+// window is at most 31 days.
 type BudgetWindow struct {
 	// Key names the window.
 	Key string `json:"key"`
@@ -265,7 +265,8 @@ type BudgetWindow struct {
 	WindowSeconds int64 `json:"window_seconds"`
 	// Limit is the spend allowed per window, in Currency's units.
 	Limit int64 `json:"limit,string"`
-	// Currency is the window's; empty is the request's.
+	// Currency is the window's limit's, which a document writes with it
+	// ("5 USD").
 	Currency catalog.Currency `json:"currency,omitempty"`
 }
 
@@ -470,10 +471,11 @@ type BillingPolicy struct {
 	// windows: at most Limit of host-reported wasted spend is forgiven per window;
 	// direct-customer overage is charged.
 	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`
-	// PolicyCurrency is the currency of the policy's amounts and of a
-	// failed-usage window that names none; absent, the request's. The outstanding
-	// cap and collection threshold bind only money in it, in admission and
-	// usage billing; windows are converted to the request's currency.
+	// PolicyCurrency is the currency of the policy's amounts, which a policy
+	// with amounts names (a document writes it with them, "20 USD"). The
+	// outstanding cap and collection threshold bind only money in it, in
+	// admission and usage billing; windows are converted to the request's
+	// currency.
 	PolicyCurrency catalog.Currency `json:"policy_currency,omitempty"`
 }
 

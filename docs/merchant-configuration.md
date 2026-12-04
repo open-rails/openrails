@@ -110,7 +110,9 @@ Solana is self-custody: `treasury` is the wallet every payment lands in, and Ope
 
 ## Billing policies and trust tiers
 
-**Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
+**Amounts.** A merchant document, the file or its Vault document, writes every amount in major units with its currency (`net_paid_amount: 5 USD`, `outstanding_cap_amount: 20 USD`, a merchant's unit to six places, `amount: 1.5 CREDITS`), exactly, as a catalog document does: the integer form is refused naming the written amount it means. An entry names no currency of its own: it takes it from its amounts, which must agree, so a usage billing currency, a low-balance amount, a trust tier requirement, a billing policy and a spend window (`bad_spend_windows`, `delegated_invoker_wasted_spend_limits`) write none, and a separate `currency` or `policy_currency` beside them is refused. A requirement of days alone writes its currency with a zero amount (`{net_paid_amount: 0 USD, days_since_first_payment: 7}`). The configuration API (`PATCH /v1/merchant/configuration`) takes native units with each entry's currency. A Vault document an earlier build stored with native amounts is refused; `openrails merchants rewrite-config --apply` rewrites it once ([upgrades](standalone.md#upgrades-and-migrations)).
+
+**Billing policies.** A billing policy sets what a customer may owe in its amounts' currency and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
 
 **Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. A tier staff assign (`trust_levels`) is a floor: the customer is at the higher of it and the tier it earns, in the declared order, and an assigned tier the merchant does not declare outranks the declared ones. Lowering a customer goes through its own credit line or a billing-policy assignment. Payment updates and the billing pass maintain the effective tier. Changed rules take effect at once and the tiers are recomputed under them after, a page at a time; until then, and while a replica serving other rules than the active ones records a payment, a tier keeps the last value earned; a customer whose first tier is still pending is refused alone at admission (`503 trust_tier_pending`), and its reported usage, failed requests included, counts in the default tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
 
@@ -123,11 +125,11 @@ billing_policy_bindings:
   - {policy: starter} # every customer below tier-1
   - {policy: tier-1, tier: tier-1}
   - {policy: tier-2, tier: tier-2}
-trust_tiers: # lowest first; amounts in native units (USD micros)
+trust_tiers: # lowest first
   - name: tier-1
-    requirements: [{currency: USD, net_paid_amount: "5000000"}] # $5 paid
+    requirements: [{net_paid_amount: 5 USD}] # $5 paid
   - name: tier-2
-    requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
+    requirements: [{net_paid_amount: 50 USD, days_since_first_payment: 7}] # $50 and a week
 ```
 
 For a $100 monthly cap on the free tier, declare a limit with `meter: rated-spend`, `capacity: "100 USD"` and `reset: {kind: month}`, and grant its key in `tier_entitlements: {free: [...]}`.

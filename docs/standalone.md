@@ -708,6 +708,8 @@ With `database.skip_migrations` the start applies nothing: it checks every ledge
 
 Before v1 the schema is one baseline migration that a release may change. A database that applied a migration whose file differs from the binary's by even a byte is refused, and nothing is applied: a database an earlier release built is rebuilt (dropped, migrated fresh, its data imported again). From v1.0.0 the baseline never changes and the schema grows by numbered migrations, each an addition, so the previous build runs on a schema the next one migrated and rolling upgrades are safe. Migrations are never reversed.
 
+**Merchant documents with written amounts (0.290).** From 0.290 a merchant document writes each amount with its currency (`net_paid_amount: 5 USD`, [merchant configuration](merchant-configuration.md#billing-policies-and-trust-tiers)), and the server refuses a Vault document an earlier build stored with native amounts (`"5000000"` beside its `currency`): the merchant keeps serving its previous revision, and a replica that never loaded one serves no settings. Before deploying 0.290, run `openrails merchants rewrite-config` to print what would change, then `openrails merchants rewrite-config --apply`, which writes each such document once with check-and-set and changes nothing when run again. An amount whose currency the document never named (an earlier build's spend window, then in the request's currency) is listed instead, for the operator to name. A configuration file is rewritten by hand.
+
 From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 ([compatibility](../compatibility/README.md)).
 

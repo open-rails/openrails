@@ -26,9 +26,9 @@ func TestMerchantAmounts(t *testing.T) {
 }
 
 // A trust tier's 5 USD, a policy's 20 USD cap and its window's 1 EUR limit
-// read as native units, the policy naming its currency through its cap; the
-// integer form is refused naming the written amount, and so is an amount in
-// another currency than its entry's.
+// read as native units, each entry naming its currency through its amounts;
+// the integer form is refused naming the written amount, and so are a
+// separate currency and a policy's amounts in two currencies.
 func merchantDocumentAmounts(t *testing.T) {
 	m, _, err := openrails.ParseMerchantDocument([]byte(`slug: shop
 display_name: Shop
@@ -52,23 +52,25 @@ balance_notices:
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_500_000}}, m.BalanceNotices.LowAmounts)
 
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: builder, requirements: [{currency: USD, net_paid_amount: \"5000000\"}]}]\n": `trust_tiers[0].requirements[0].net_paid_amount "5000000" needs a currency: write "5 USD"`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: team, policy_currency: EUR, outstanding_cap_amount: 20 USD}]\n":        `outstanding_cap_amount "20 USD" is in USD, but its policy_currency is EUR`,
+		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: builder, requirements: [{currency: USD, net_paid_amount: \"5000000\"}]}]\n":        `trust_tiers[0].requirements[0].net_paid_amount "5000000" needs a currency: write "5 USD"`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: team, policy_currency: USD, outstanding_cap_amount: 20 USD}]\n":               `billing_policies[0] takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: team, outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}]\n": `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
 	} {
 		_, _, err := openrails.ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)
 	}
 }
 
-// A configuration edit in native units is kept in Vault written ("5 USD")
-// and reads back native. An operator's integer amount refuses the document,
-// naming the written amount, while the served revision keeps serving; a
-// policy with a cap and no currency is refused.
+// A configuration edit in native units, with its currencies, is kept in Vault
+// written ("5 USD") with none beside the amounts, and reads back native. An
+// operator's integer amount refuses the document, naming the written amount,
+// while the served revision keeps serving; over the API a policy with a cap
+// and no currency is refused.
 func vaultMerchantAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
 		"trust_tiers":      []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}},
-		"billing_policies": []any{map[string]any{"name": "team", "policy_currency": "USD", "outstanding_cap_amount": "20000000"}},
+		"billing_policies": []any{map[string]any{"name": "team", "policy_currency": "USD", "outstanding_cap_amount": "20000000", "collection_threshold_amount": "5000000"}},
 	})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -76,9 +78,10 @@ func vaultMerchantAmounts(t *testing.T) {
 	require.NoError(t, err)
 	doc := held.Data["data"].(map[string]any)
 	tier := doc["trust_tiers"].([]any)[0].(map[string]any)
-	require.Equal(t, "5 USD", tier["requirements"].([]any)[0].(map[string]any)["net_paid_amount"])
+	require.Equal(t, map[string]any{"net_paid_amount": "5 USD"}, tier["requirements"].([]any)[0], "its currency is its amount's")
 	policy := doc["billing_policies"].([]any)[0].(map[string]any)
 	require.Equal(t, "20 USD", policy["outstanding_cap_amount"])
+	require.NotContains(t, policy, "policy_currency")
 	state := merchantConfigState(t, a)
 	require.Equal(t, "5000000", state["trust_tiers"].([]any)[0].(map[string]any)["requirements"].([]any)[0].(map[string]any)["net_paid_amount"], "the API reads native units")
 

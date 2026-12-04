@@ -44,11 +44,11 @@ billing_policy_bindings:
   - {policy: starter} # every customer below tier-1
   - {policy: tier-1, tier: tier-1}
   - {policy: tier-2, tier: tier-2}
-trust_tiers: # lowest first; amounts in native units (USD micros)
+trust_tiers: # lowest first
   - name: tier-1
-    requirements: [{currency: USD, net_paid_amount: "5000000"}] # $5 paid
+    requirements: [{net_paid_amount: 5 USD}] # $5 paid
   - name: tier-2
-    requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
+    requirements: [{net_paid_amount: 50 USD, days_since_first_payment: 7}] # $50 and a week
 # guide:end
 # guide:messages
 messages:
