@@ -82,6 +82,8 @@ type MoneyService struct {
 	checks *balanceChecks
 	// views is the replica's pending usage for views.
 	views *viewPending
+	// opened are the accounts this replica opened and queued for usage.
+	opened *openedAccounts
 }
 
 // SetCustodians wires the runtime custodian capability registry.
@@ -99,7 +101,7 @@ func (s *MoneyService) custodiansRegistry() *custodians.Registry {
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {
-	s := &MoneyService{db: database, clock: timeutil.FirstClock(clocks...)}
+	s := &MoneyService{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]struct{}{}}}
 	s.views = newViewPending(s)
 	return s
 }
