@@ -2,6 +2,7 @@ package openrails
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -129,6 +130,10 @@ func (g *gateState) offline() outage {
 func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*billing.LimitSet, *custView, *pricing) {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
+	return g.lookupLocked(attrs, p)
+}
+
+func (g *gateState) lookupLocked(attrs string, p billing.AdmitParams) (*billing.LimitSet, *custView, *pricing) {
 	set := g.sets[attrs]
 	if set == nil {
 		return nil, nil, nil
@@ -182,6 +187,32 @@ func (g *gateState) waitLocked(attrs string) *viewWait {
 	return w
 }
 
+// tryAdmit looks up and decides an admission while holding g.vmu.RLock so
+// evict cannot drop the view before v.decide records its open hold.
+func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (*billing.LimitSet, *custView, decision, error) {
+	g.vmu.RLock()
+	defer g.vmu.RUnlock()
+	set, v, pr := g.lookupLocked(attrs, p)
+	if set != nil && set.Refusal != nil {
+		return set, nil, decision{}, nil
+	}
+	if set == nil || v == nil {
+		return nil, nil, decision{}, nil
+	}
+	lines := v.claimed(set)
+	if lines != nil && pr.free(r) {
+		set, lines = unmetered(set, lines)
+	}
+	if lines == nil {
+		return nil, nil, decision{}, nil
+	}
+	costs, err := pr.costs(lines, r, string(p.Currency), set.SpendRates)
+	if err != nil {
+		return nil, nil, decision{}, err
+	}
+	return set, v, v.decide(*set, costs, now, down), nil
+}
+
 func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams) (*Ticket, error) {
 	g.ensureStarted()
 	attrs := attrsKey(p)
@@ -191,29 +222,22 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 	w := g.serve(attrs, p)
 	for round := 0; ; round++ {
 		now := time.Now()
-		set, v, pr := g.lookup(attrs, p)
+		down := g.offline()
+		set, v, d, err := g.tryAdmit(attrs, p, r, now, down)
+		if err != nil {
+			return nil, err
+		}
 		if set != nil && set.Refusal != nil {
 			return refusedTicket(gate, p, set.Refusal), nil
 		}
 		if set != nil && v != nil {
-			lines := v.claimed(set)
-			if lines != nil && pr.free(r) {
-				set, lines = unmetered(set, lines)
-			}
-			if lines != nil {
-				costs, err := pr.costs(lines, r, string(p.Currency), set.SpendRates)
-				if err != nil {
-					return nil, err
-				}
-				d := v.decide(*set, costs, now, g.offline())
-				switch d.verdict {
-				case verdictLocal:
-					return g.open(gate, p, v, d.takes, set.SpendRates, now), nil
-				case verdictRefuse:
-					return refusedTicket(gate, p, d.refusal), nil
-				case verdictShort:
-					return nil, unavailable(g.lastFailure())
-				}
+			switch d.verdict {
+			case verdictLocal:
+				return g.open(gate, p, v, d.takes, set.SpendRates, now), nil
+			case verdictRefuse:
+				return refusedTicket(gate, p, d.refusal), nil
+			case verdictShort:
+				return nil, unavailable(g.lastFailure())
 			}
 		}
 		if round >= maxColdRounds {
@@ -355,23 +379,7 @@ func (g *gateState) record(ctx context.Context, item billing.UsageItem) error {
 	g.ensureStarted()
 	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, InvokerType: item.InvokerType, Currency: item.Currency,
 		Usage: &billing.UsageEstimate{EventType: item.EventType}}
-	set, v, pr := g.lookup(attrsKey(p), p)
-	var takes []take
-	if set != nil && v != nil {
-		if lines := v.claimed(set); lines != nil {
-			if costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates); err == nil {
-				now := time.Now()
-				v.mu.Lock()
-				for i, l := range lines {
-					if s, ok := l.spanAt(now); ok {
-						takes = append(takes, takeOf(l, s, costs[i]))
-						s.unsent = satAdd(s.unsent, costs[i])
-					}
-				}
-				v.mu.Unlock()
-			}
-		}
-	}
+	v, takes := g.holdRecord(attrsKey(p), p, item)
 	if err := g.enqueue(ctx, item, v, takes, nil); err != nil {
 		if v != nil {
 			v.mu.Lock()
@@ -385,6 +393,34 @@ func (g *gateState) record(ctx context.Context, item billing.UsageItem) error {
 	return nil
 }
 
+func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing.UsageItem) (*custView, []take) {
+	g.vmu.RLock()
+	defer g.vmu.RUnlock()
+	set, v, pr := g.lookupLocked(attrs, p)
+	if set == nil || v == nil {
+		return nil, nil
+	}
+	lines := v.claimed(set)
+	if lines == nil {
+		return v, nil
+	}
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates)
+	if err != nil {
+		return v, nil
+	}
+	now := time.Now()
+	var takes []take
+	v.mu.Lock()
+	for i, l := range lines {
+		if s, ok := l.spanAt(now); ok {
+			takes = append(takes, takeOf(l, s, costs[i]))
+			s.unsent = satAdd(s.unsent, costs[i])
+		}
+	}
+	v.mu.Unlock()
+	return v, takes
+}
+
 // usageQueue is a stream's unsettled usage, in order; next is the highest
 // number issued on it.
 type usageQueue struct {
@@ -396,7 +432,10 @@ type usageQueue struct {
 // carrying it asks for, the sync count when it was captured, how many syncs
 // carried it, and whether its ticket was reported as a usage hold.
 type queued struct {
-	item  billing.UsageItem
+	item billing.UsageItem
+	// size is the item's JSON length: a sync carries at most
+	// billing.MaxSyncUsageBytes of them.
+	size  int
 	view  *custView
 	takes []take
 	attrs string
@@ -621,12 +660,36 @@ func (g *gateState) recover() {
 	g.recovered = true
 }
 
-// headLocked is a queue's first items, up to limit.
+// headLocked is a queue's first items, up to limit and, but for the first,
+// up to billing.MaxSyncUsageBytes. The queue changes only by settling its
+// head and adding at its tail, so a sync carries every item an earlier,
+// unsettled one did: the server finds an earlier attempt's copies by that.
 func headLocked(q *usageQueue, limit int) []*queued {
 	if q == nil {
 		return nil
 	}
-	return q.items[:min(len(q.items), limit)]
+	n, bytes := 0, 0
+	for n < min(len(q.items), limit) {
+		e := q.items[n]
+		if e.size == 0 {
+			e.size = itemSize(e.item)
+		}
+		if n > 0 && bytes+e.size > billing.MaxSyncUsageBytes {
+			break
+		}
+		bytes += e.size
+		n++
+	}
+	return q.items[:n]
+}
+
+// itemSize is an item's length as JSON.
+func itemSize(item billing.UsageItem) int {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return billing.MaxSyncUsageBytes
+	}
+	return len(raw)
 }
 
 // holdsLocked is the gate's usage holds: the takes of tickets open since
@@ -971,7 +1034,11 @@ func (g *gateState) evict() {
 	if over := len(all) - maxGateViews; over > 0 {
 		sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
 		for _, u := range all[:over] {
-			drop(u.view)
+			u.view.mu.Lock()
+			if !u.view.busyLocked() {
+				drop(u.view)
+			}
+			u.view.mu.Unlock()
 		}
 	}
 }

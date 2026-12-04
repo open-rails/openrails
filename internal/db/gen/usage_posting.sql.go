@@ -305,7 +305,7 @@ type LockUsagePostingRow struct {
 	UsagePostCheckedAt *time.Time
 }
 
-// FOR UPDATE: it waits for the deliveries holding the account by key share.
+// FOR UPDATE: it waits for the syncs holding the account by key share.
 func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingParams) (LockUsagePostingRow, error) {
 	row := q.db.QueryRow(ctx, lockUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var i LockUsagePostingRow
@@ -467,12 +467,11 @@ type ShareUsagePostingRow struct {
 	Checked    bool
 }
 
-// A delivery's hold on its queued accounts, taken in (customer, currency)
-// order before the event store takes its usage and kept until it commits: a
-// posting, which locks the account FOR UPDATE, waits for every delivery that
-// may have stored usage, and later deliveries store theirs after it commits,
-// then queue the account again. Deliveries and spends never wait on each
-// other here.
+// A sync's hold on its queued accounts, taken in (customer, currency) order
+// before the event store takes its usage and kept until it commits: a
+// posting, which locks the account FOR UPDATE, waits for every sync that may
+// have stored usage, and later syncs store theirs after it commits, then
+// queue the account again. Syncs and spends never wait on each other here.
 func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingParams) ([]ShareUsagePostingRow, error) {
 	rows, err := q.db.Query(ctx, shareUsagePosting, arg.CustomerIds, arg.Currencies, arg.MerchantID)
 	if err != nil {

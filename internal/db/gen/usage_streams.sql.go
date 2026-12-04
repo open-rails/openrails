@@ -12,21 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const clearUsageHolds = `-- name: ClearUsageHolds :exec
-DELETE FROM billing.usage_holds
-WHERE merchant_id = $1::uuid AND stream_id = $2::uuid
-`
-
-type ClearUsageHoldsParams struct {
-	MerchantID uuid.UUID
-	StreamID   uuid.UUID
-}
-
-func (q *Queries) ClearUsageHolds(ctx context.Context, arg ClearUsageHoldsParams) error {
-	_, err := q.db.Exec(ctx, clearUsageHolds, arg.MerchantID, arg.StreamID)
-	return err
-}
-
 const closeUsageStream = `-- name: CloseUsageStream :exec
 UPDATE billing.usage_streams
 SET closed_at = COALESCE(closed_at, GREATEST(created_at, $1::timestamptz))
@@ -64,37 +49,12 @@ func (q *Queries) CountLiveUsageStreams(ctx context.Context, arg CountLiveUsageS
 	return live, err
 }
 
-const deleteUsageHold = `-- name: DeleteUsageHold :exec
-DELETE FROM billing.usage_holds
-WHERE merchant_id = $1::uuid AND stream_id = $2::uuid
-  AND customer_id = $3::uuid AND limit_key = $4::text AND unit = $5::text
-`
-
-type DeleteUsageHoldParams struct {
-	MerchantID uuid.UUID
-	StreamID   uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-}
-
-func (q *Queries) DeleteUsageHold(ctx context.Context, arg DeleteUsageHoldParams) error {
-	_, err := q.db.Exec(ctx, deleteUsageHold,
-		arg.MerchantID,
-		arg.StreamID,
-		arg.CustomerID,
-		arg.LimitKey,
-		arg.Unit,
-	)
-	return err
-}
-
 const insertUsageStream = `-- name: InsertUsageStream :one
-INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts)
+INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
-    $4::bigint, '[]'::jsonb)
+    $4::bigint, LEAST(now(), $5::timestamptz))
 ON CONFLICT (merchant_id, id) DO NOTHING
-RETURNING merchant_id, id, created_at, last_sync_at, settled_through_n, closed_at, receipts
+RETURNING merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at, closed_at
 `
 
 type InsertUsageStreamParams struct {
@@ -102,16 +62,20 @@ type InsertUsageStreamParams struct {
 	ID              uuid.UUID
 	Now             time.Time
 	SettledThroughN int64
+	MintedAt        time.Time
 }
 
 // The first sync under a stream id creates it; a concurrent first sync
-// inserts nothing and locks the row the other made.
+// inserts nothing and locks the row the other made. It settled when its id
+// was minted, or now if that is later: a first sync whose commit failed
+// left no row, and its attempt came after the id.
 func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamParams) (BillingUsageStream, error) {
 	row := q.db.QueryRow(ctx, insertUsageStream,
 		arg.MerchantID,
 		arg.ID,
 		arg.Now,
 		arg.SettledThroughN,
+		arg.MintedAt,
 	)
 	var i BillingUsageStream
 	err := row.Scan(
@@ -120,61 +84,10 @@ func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamPa
 		&i.CreatedAt,
 		&i.LastSyncAt,
 		&i.SettledThroughN,
+		&i.SettledAt,
 		&i.ClosedAt,
-		&i.Receipts,
 	)
 	return i, err
-}
-
-const listBalanceHeld = `-- name: ListBalanceHeld :many
-SELECT h.customer_id, h.unit AS currency, LEAST(SUM(h.amount), 9223372036854775807)::bigint AS held
-FROM billing.usage_holds h
-JOIN billing.usage_streams s ON s.merchant_id = h.merchant_id AND s.id = h.stream_id
-WHERE h.merchant_id = $1::uuid AND h.customer_id = ANY($2::uuid[])
-  AND h.limit_key = 'balance'
-  AND s.closed_at IS NULL AND s.last_sync_at > $3::timestamptz
-  AND ($4::uuid IS NULL OR h.stream_id <> $4::uuid)
-GROUP BY h.customer_id, h.unit
-`
-
-type ListBalanceHeldParams struct {
-	MerchantID      uuid.UUID
-	CustomerIds     []uuid.UUID
-	StreamLiveSince time.Time
-	ExceptStream    *uuid.UUID
-}
-
-type ListBalanceHeldRow struct {
-	CustomerID uuid.UUID
-	Currency   string
-	Held       int64
-}
-
-// What the usage holds of live gates other than except_stream claim of each
-// customer's balance, by currency. A total saturates.
-func (q *Queries) ListBalanceHeld(ctx context.Context, arg ListBalanceHeldParams) ([]ListBalanceHeldRow, error) {
-	rows, err := q.db.Query(ctx, listBalanceHeld,
-		arg.MerchantID,
-		arg.CustomerIds,
-		arg.StreamLiveSince,
-		arg.ExceptStream,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListBalanceHeldRow
-	for rows.Next() {
-		var i ListBalanceHeldRow
-		if err := rows.Scan(&i.CustomerID, &i.Currency, &i.Held); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listRunningRatesOf = `-- name: ListRunningRatesOf :many
@@ -215,52 +128,9 @@ func (q *Queries) ListRunningRatesOf(ctx context.Context, arg ListRunningRatesOf
 	return items, nil
 }
 
-const listUsageHolds = `-- name: ListUsageHolds :many
-SELECT customer_id, limit_key, unit, amount FROM billing.usage_holds
-WHERE merchant_id = $1::uuid AND stream_id = $2::uuid
-FOR UPDATE
-`
-
-type ListUsageHoldsParams struct {
-	MerchantID uuid.UUID
-	StreamID   uuid.UUID
-}
-
-type ListUsageHoldsRow struct {
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-}
-
-func (q *Queries) ListUsageHolds(ctx context.Context, arg ListUsageHoldsParams) ([]ListUsageHoldsRow, error) {
-	rows, err := q.db.Query(ctx, listUsageHolds, arg.MerchantID, arg.StreamID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUsageHoldsRow
-	for rows.Next() {
-		var i ListUsageHoldsRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.LimitKey,
-			&i.Unit,
-			&i.Amount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockUsageStream = `-- name: LockUsageStream :one
 
-SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, closed_at, receipts FROM billing.usage_streams
+SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at, closed_at FROM billing.usage_streams
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -270,8 +140,7 @@ type LockUsageStreamParams struct {
 	ID         uuid.UUID
 }
 
-// A reporter's usage stream and its usage holds. Every statement names the
-// merchant.
+// A reporter's usage stream. Every statement names the merchant.
 func (q *Queries) LockUsageStream(ctx context.Context, arg LockUsageStreamParams) (BillingUsageStream, error) {
 	row := q.db.QueryRow(ctx, lockUsageStream, arg.MerchantID, arg.ID)
 	var i BillingUsageStream
@@ -281,8 +150,8 @@ func (q *Queries) LockUsageStream(ctx context.Context, arg LockUsageStreamParams
 		&i.CreatedAt,
 		&i.LastSyncAt,
 		&i.SettledThroughN,
+		&i.SettledAt,
 		&i.ClosedAt,
-		&i.Receipts,
 	)
 	return i, err
 }
@@ -305,40 +174,25 @@ func (q *Queries) RenewUsageStream(ctx context.Context, arg RenewUsageStreamPara
 	return err
 }
 
-const sumWindowHeld = `-- name: SumWindowHeld :one
-SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(h.amount), 0), 9223372036854775807)
-    FROM billing.usage_holds h
-    JOIN billing.usage_streams s ON s.merchant_id = h.merchant_id AND s.id = h.stream_id
-    WHERE h.merchant_id = $2::uuid AND h.customer_id = $3::uuid
-      AND h.limit_key = $4::text
-      AND s.closed_at IS NULL AND s.last_sync_at > $5::timestamptz
-      AND ($6::uuid IS NULL OR h.stream_id <> $6::uuid)), 0) ELSE 0 END)::bigint AS held
+const settleUsageStream = `-- name: SettleUsageStream :exec
+UPDATE billing.usage_streams
+SET settled_at = CASE WHEN $1::bigint > settled_through_n THEN GREATEST(settled_at, now()) ELSE settled_at END,
+    settled_through_n = $1::bigint
+WHERE merchant_id = $2::uuid AND id = $3::uuid
 `
 
-type SumWindowHeldParams struct {
-	CurrentWindow   bool
+type SettleUsageStreamParams struct {
+	SettledThroughN int64
 	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-	LimitKey        string
-	StreamLiveSince time.Time
-	ExceptStream    *uuid.UUID
+	ID              uuid.UUID
 }
 
-// What the usage holds of live gates other than except_stream claim of a
-// limit; only a read of its current window counts them (current_window). The
-// total saturates: several streams' holds may add up past bigint.
-func (q *Queries) SumWindowHeld(ctx context.Context, arg SumWindowHeldParams) (int64, error) {
-	row := q.db.QueryRow(ctx, sumWindowHeld,
-		arg.CurrentWindow,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.LimitKey,
-		arg.StreamLiveSince,
-		arg.ExceptStream,
-	)
-	var held int64
-	err := row.Scan(&held)
-	return held, err
+// A committing sync records how far the stream settled and, when it moved,
+// when, by the database's clock: the event store's stamps are compared with
+// it.
+func (q *Queries) SettleUsageStream(ctx context.Context, arg SettleUsageStreamParams) error {
+	_, err := q.db.Exec(ctx, settleUsageStream, arg.SettledThroughN, arg.MerchantID, arg.ID)
+	return err
 }
 
 const syncElapsed = `-- name: SyncElapsed :one
@@ -352,58 +206,4 @@ func (q *Queries) SyncElapsed(ctx context.Context) (int64, error) {
 	var elapsed_micros int64
 	err := row.Scan(&elapsed_micros)
 	return elapsed_micros, err
-}
-
-const updateUsageStreamSettlement = `-- name: UpdateUsageStreamSettlement :exec
-UPDATE billing.usage_streams
-SET settled_through_n = $1::bigint, receipts = $2::jsonb
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-`
-
-type UpdateUsageStreamSettlementParams struct {
-	SettledThroughN int64
-	Receipts        []byte
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-}
-
-func (q *Queries) UpdateUsageStreamSettlement(ctx context.Context, arg UpdateUsageStreamSettlementParams) error {
-	_, err := q.db.Exec(ctx, updateUsageStreamSettlement,
-		arg.SettledThroughN,
-		arg.Receipts,
-		arg.MerchantID,
-		arg.ID,
-	)
-	return err
-}
-
-const upsertUsageHold = `-- name: UpsertUsageHold :exec
-INSERT INTO billing.usage_holds (merchant_id, stream_id, customer_id, limit_key, unit, amount, updated_at)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
-    $5::text, $6::bigint, $7::timestamptz)
-ON CONFLICT (merchant_id, customer_id, limit_key, unit, stream_id)
-DO UPDATE SET amount = EXCLUDED.amount, updated_at = EXCLUDED.updated_at
-`
-
-type UpsertUsageHoldParams struct {
-	MerchantID uuid.UUID
-	StreamID   uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-	Now        time.Time
-}
-
-func (q *Queries) UpsertUsageHold(ctx context.Context, arg UpsertUsageHoldParams) error {
-	_, err := q.db.Exec(ctx, upsertUsageHold,
-		arg.MerchantID,
-		arg.StreamID,
-		arg.CustomerID,
-		arg.LimitKey,
-		arg.Unit,
-		arg.Amount,
-		arg.Now,
-	)
-	return err
 }

@@ -1,21 +1,20 @@
 // Package usagestreams syncs usage streams: in one transaction per sync it
-// settles a stream's usage in order, as far as its time allows, and replaces
-// its usage holds; once it committed it inserts the usage into the event
+// settles a stream's new usage in order and has the event store take it;
+// once it committed it replaces the stream's usage holds in the admission
 // store and answers views of the customers it serves.
 //
 // A sync locks its stream and shares the merchant's catalog fence; it locks
-// a customer only to open a window or charge a failure. Stream progress and
-// the usage delivery envelope commit in the same transaction. Delivery runs
-// after commit, queueing the usage's posting and checking the balances it
-// moved as the event store takes it, and views are read in batches from a
-// snapshot (views.go).
+// a customer only to open a window or charge a failure. Every item it
+// settles, refused ones too, goes to the event store's usage_events, the
+// sync's last step before it commits; the stream's progress commits after.
+// A sync whose commit failed after the store took its usage is sent again
+// and finds the copies the store already holds, so each item is stored and
+// counted once. Views are read in batches from a snapshot (views.go).
 package usagestreams
 
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,11 +31,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -46,15 +47,10 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Bookkeeping constants. None is a setting: only speed depends on them.
 const (
-	// maxReceipts and maxReceiptBytes bound the receipts a stream keeps: a
-	// gate resends only what its lost replies left unacknowledged.
-	maxReceipts     = 64
-	maxReceiptBytes = 128 << 10
 	// streamIDSkew is how far a stream id's time may run ahead of the server
 	// clock: an id with no stream older than the replay horizon less it names
 	// a stream that may already be forgotten.
@@ -68,27 +64,18 @@ const (
 	// lockBudget is how long a sync's statement may wait for a lock: a
 	// posting holding a customer's queue row or an operation locking the customer.
 	lockBudget = workBudget - 500*time.Millisecond
-	// probeBudget bounds the event store's ping before the commit.
-	probeBudget = time.Second
-	// The committed usage's insert: at most insertAttempts tries, insertRetry
-	// apart and doubling, within insertBudget.
-	insertAttempts = 3
-	insertRetry    = 100 * time.Millisecond
-	insertBudget   = limits.SyncTimeout
+	// clockSkew is how far the clocks that date a stream's progress
+	// (PostgreSQL's) and its items (the gate's, within intake's skew) may
+	// differ from ClickHouse's, which stamps what it stores.
+	clockSkew = 10 * time.Minute
+	// expiryMargin is how much sooner than the store drops raw events a
+	// stream's unsettled usage is refused as expired.
+	expiryMargin = retention.Day
 )
 
-// A sync settles its new usage in chunks of at most UsageChunkItems items
-// naming at most UsageChunkCustomers customers, each one intake, and starts
-// no chunk after the first once UsageBudget of it has passed: the rest is
-// left for the next sync. A chunk takes well under commitMargin.
-const (
-	UsageBudget         = 2 * time.Second
-	UsageChunkItems     = 250
-	UsageChunkCustomers = 100
-)
-
-// FailpointKind names a usage sync at failpoint.AfterChunk and, between its
-// commit and its insert, failpoint.Committed.
+// FailpointKind names a usage sync at failpoint.AfterStore, between the
+// event store taking its usage and its commit, and at failpoint.Committed,
+// between its commit and its views.
 const FailpointKind = "usage-sync"
 
 // Syncer syncs streams of the context's merchant.
@@ -103,46 +90,6 @@ type Syncer struct {
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time
-}
-
-// receipt is what one settlement of a stream answered. A refused item keeps
-// only its number and code.
-type receipt struct {
-	FromN    int64          `json:"from_n"`
-	ThroughN int64          `json:"through_n"`
-	Digests  []string       `json:"digests"`
-	Refused  []refusedEntry `json:"refused"`
-}
-
-// digest is the digest the receipt keeps for item n; false when it keeps
-// none, as a receipt written before per-item digests.
-func (rc receipt) digest(n int64) (string, bool) {
-	i := n - rc.FromN
-	if int64(len(rc.Digests)) != rc.ThroughN-rc.FromN+1 || i < 0 || i >= int64(len(rc.Digests)) {
-		return "", false
-	}
-	return rc.Digests[i], true
-}
-
-type refusedEntry struct {
-	N    int64             `json:"n"`
-	Code billing.ErrorCode `json:"code"`
-}
-
-// answer is a refused item's answer rebuilt from its receipt.
-func (e refusedEntry) answer() billing.UsageItemRefusal {
-	status, typ, meaning := http.StatusUnprocessableEntity, billing.ErrorType(""), "the usage item was refused when it settled"
-	if info, ok := billing.LookupErrorCode(e.Code); ok {
-		status, typ = info.Status, info.Type
-		if info.Meaning != "" {
-			meaning = info.Meaning
-		}
-	}
-	if typ == "" {
-		typ = api.TypeForCode(status, e.Code)
-	}
-	return billing.UsageItemRefusal{N: e.N, Status: status, Error: &billing.ErrorDetails{Type: typ, Code: e.Code,
-		Message: fmt.Sprintf("usage item %d was refused when it settled: %s", e.N, meaning)}}
 }
 
 func invalid(param, format string, args ...any) error {
@@ -244,12 +191,6 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		if out, err = run.sync(); err != nil {
 			return err
 		}
-		if err := run.settled.Enqueue(ctx, q, mid.UUID(), run.stream.ID); err != nil {
-			return err
-		}
-		if err := run.probe(); err != nil {
-			return err
-		}
 		return run.withinTimeout()
 	})
 	if lockTimedOut(err) {
@@ -261,9 +202,9 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind, Operation: run.stream.ID}); err != nil {
 		return nil, err
 	}
-	run.insert(ctx)
+	run.replaceHolds(ctx)
 	// A failure here leaves the sync committed: its answer is lost, and the
-	// gate's resend answers the receipts and fresh views.
+	// gate's resend answers that its usage settled, with fresh views.
 	if err := run.views(ctx); err != nil {
 		return nil, err
 	}
@@ -285,51 +226,6 @@ func lockTimedOut(err error) bool {
 func setLockTimeout(ctx context.Context, q *gen.Queries, d time.Duration) error {
 	_, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "lock_timeout", Value: strconv.FormatInt(max(d.Milliseconds(), 1), 10), IsLocal: true})
 	return err
-}
-
-// probe refuses settlement when the event store is out of reach.
-func (r *syncRun) probe() error {
-	ctx, cancel := context.WithTimeout(r.ctx, probeBudget)
-	defer cancel()
-	return r.settled.Ping(ctx)
-}
-
-// insert tries pending deliveries for this stream after commit, including
-// receipts a client resent. The worker takes anything the request leaves.
-func (r *syncRun) insert(ctx context.Context) {
-	if len(r.p.Usage) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertBudget)
-	defer cancel()
-	ids, err := r.DB.Gen(ctx).ListStreamUsageDeliveries(ctx, gen.ListStreamUsageDeliveriesParams{
-		MerchantID: r.merchant, StreamID: r.stream.ID, RowLimit: insertAttempts,
-	})
-	for _, id := range ids {
-		args := usagedelivery.Args{MerchantID: r.merchant, DeliveryID: id}
-		err = usagedelivery.Deliver(ctx, r.DB, args)
-		for attempt, wait := 1, insertRetry; err != nil && attempt < insertAttempts && pause(ctx, wait); attempt, wait = attempt+1, 2*wait {
-			err = usagedelivery.Deliver(ctx, r.DB, args)
-		}
-		if err != nil {
-			break
-		}
-	}
-	if err != nil && r.DB.Log != nil {
-		r.DB.Log.WarnContext(ctx, "usage sync: committed usage is awaiting delivery", "stream_id", r.stream.ID, logx.Err(err))
-	}
-}
-
-// pause waits d, or reports false once ctx is done.
-func pause(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
 }
 
 // withinTimeout is a sync's last statement: one that ran past its timeout
@@ -361,10 +257,13 @@ type syncRun struct {
 	stream gen.BillingUsageStream
 	result *billing.SyncUsageResult
 	prefix prefix
-	// settled is the usage it settled, inserted once it committed.
+	// settled is the usage it settled, which the store takes before it
+	// commits.
 	settled *money.UsageSettlement
 	// viewable are the currencies and units the views may be asked in.
 	viewable map[string]bool
+	// closed is a sync of a closed stream, which holds nothing.
+	closed bool
 }
 
 // prefix is the run of new usage items a sync may settle: from first, the
@@ -408,7 +307,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	r.result = &billing.SyncUsageResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
 		Usage: billing.UsageItemsResult{Refused: []billing.UsageItemRefusal{}}}
 	// Usage settles first, always.
-	through, receipts, err := r.settle()
+	through, err := r.settle()
 	if err != nil {
 		return nil, err
 	}
@@ -416,13 +315,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 		return nil, err
 	}
 	closedAt := r.stream.ClosedAt
-	if r.p.Close || closedAt != nil {
-		if err := r.q.ClearUsageHolds(r.ctx, gen.ClearUsageHoldsParams{MerchantID: r.merchant, StreamID: r.stream.ID}); err != nil {
-			return nil, err
-		}
-	} else if err := r.replaceHolds(); err != nil {
-		return nil, err
-	}
+	r.closed = r.p.Close || closedAt != nil
 	if r.p.Close && closedAt == nil {
 		if err := r.q.CloseUsageStream(r.ctx, gen.CloseUsageStreamParams{ClosedAt: r.now, MerchantID: r.merchant, ID: r.stream.ID}); err != nil {
 			return nil, err
@@ -432,11 +325,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 			closedAt = &r.stream.CreatedAt
 		}
 	}
-	encoded, err := encodeReceipts(receipts)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.q.UpdateUsageStreamSettlement(r.ctx, gen.UpdateUsageStreamSettlementParams{SettledThroughN: through, Receipts: encoded, MerchantID: r.merchant, ID: r.stream.ID}); err != nil {
+	if err := r.q.SettleUsageStream(r.ctx, gen.SettleUsageStreamParams{SettledThroughN: through, MerchantID: r.merchant, ID: r.stream.ID}); err != nil {
 		return nil, err
 	}
 	lastSync := r.stream.LastSyncAt
@@ -454,6 +343,9 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	r.result.Stream = billing.UsageStream{ID: r.p.StreamID, ExpiresAt: expires}
 	r.result.Usage.ThroughN = through
 	r.result.Gates = int(max(live, 1))
+	if err := r.store(); err != nil {
+		return nil, err
+	}
 	return r.result, nil
 }
 
@@ -476,7 +368,8 @@ func (r *syncRun) lockStream() error {
 		if len(r.p.Usage) > 0 {
 			base = r.p.Usage[0].N - 1
 		}
-		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, SettledThroughN: base})
+		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, SettledThroughN: base,
+			MintedAt: time.Unix(sec, nsec).UTC()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			row, err = r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 		}
@@ -493,200 +386,214 @@ func (r *syncRun) lockStream() error {
 	return r.q.RenewUsageStream(r.ctx, gen.RenewUsageStreamParams{Now: r.now, MerchantID: r.merchant, ID: id})
 }
 
-// replaceHolds replaces the stream's usage holds, on the balance and limits
-// alike, writing only the ones that changed: its own rows, never the
-// customer's. In the transaction that settles usage, the usage takes its
-// hold's place at once.
-func (r *syncRun) replaceHolds() error {
-	type line struct {
-		customer    uuid.UUID
-		limit, unit string
+// replaceHolds makes the sync's usage holds its stream's, on the balance and
+// limits alike, once its usage committed: until then that usage counts both
+// settled and held, never neither. A closed stream holds nothing. With the
+// admission store out of reach they stay as they were and lapse with their
+// lease.
+func (r *syncRun) replaceHolds(ctx context.Context) {
+	store := r.Money.Admission()
+	if store == nil {
+		return
 	}
-	want := map[line]int64{}
-	for _, h := range r.p.Holds {
-		if h.Amount == 0 || (r.Allows != nil && !r.Allows(h.CustomerID)) {
-			continue
-		}
-		k := line{h.CustomerID.UUID(), h.Limit, h.Unit}
-		want[k] = satAdd(want[k], h.Amount)
-	}
-	rows, err := r.q.ListUsageHolds(r.ctx, gen.ListUsageHoldsParams{MerchantID: r.merchant, StreamID: r.stream.ID})
-	if err != nil {
-		return err
-	}
-	have := map[line]int64{}
-	for _, row := range rows {
-		k := line{row.CustomerID, row.LimitKey, row.Unit}
-		have[k] = row.Amount
-		if _, kept := want[k]; !kept {
-			if err := r.q.DeleteUsageHold(r.ctx, gen.DeleteUsageHoldParams{MerchantID: r.merchant, StreamID: r.stream.ID,
-				CustomerID: k.customer, LimitKey: k.limit, Unit: k.unit}); err != nil {
-				return err
+	var holds []admissionstate.Hold
+	if !r.closed {
+		for _, h := range r.p.Holds {
+			if h.Amount > 0 && (r.Allows == nil || r.Allows(h.CustomerID)) {
+				holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Limit: h.Limit, Unit: h.Unit, Amount: h.Amount})
 			}
 		}
 	}
-	keys := slices.Collect(func(yield func(line) bool) {
-		for k := range want {
-			if !yield(k) {
-				return
-			}
-		}
-	})
-	slices.SortFunc(keys, func(a, b line) int {
-		return cmp.Or(compareUUID(a.customer, b.customer), strings.Compare(a.limit, b.limit), strings.Compare(a.unit, b.unit))
-	})
-	for _, k := range keys {
-		if have[k] == want[k] {
-			continue
-		}
-		if err := r.q.UpsertUsageHold(r.ctx, gen.UpsertUsageHoldParams{MerchantID: r.merchant, StreamID: r.stream.ID, CustomerID: k.customer,
-			LimitKey: k.limit, Unit: k.unit, Amount: want[k], Now: r.now}); err != nil {
-			return err
-		}
+	if err := store.ReplaceHolds(ctx, r.merchant, r.stream.ID, r.now, holds); err != nil && r.DB.Log != nil {
+		r.DB.Log.WarnContext(ctx, "usage sync: the stream's usage holds were not replaced", "stream_id", r.stream.ID, logx.Err(err))
 	}
-	return nil
 }
 
-// settle settles the sync's usage prefix in order and answers what it
-// resent: through_n covers what settled, and items past it are neither
-// settled nor refused.
-func (r *syncRun) settle() (int64, []receipt, error) {
-	var receipts []receipt
-	if err := json.Unmarshal(r.stream.Receipts, &receipts); err != nil {
-		return 0, nil, fmt.Errorf("decode stream receipts: %w", err)
-	}
+// settle settles the sync's new usage, the run that follows the stream's
+// settled number, in order, all of it or none: through_n covers what
+// settled. Items at or below the settled number settled before and answer
+// nothing; items past a gap are refused usage_out_of_order and not settled.
+// New items whose earliest attempt could be older than the store keeps raw
+// events (less expiryMargin) are refused as usage_expired: an earlier attempt
+// of them may have been stored and dropped since, so storing them again could
+// count them twice (attemptedSince).
+func (r *syncRun) settle() (int64, error) {
 	through := r.stream.SettledThroughN
-	refuse := func(n int64, err error) {
-		status, details := Details(err)
-		r.result.Usage.Refused = append(r.result.Usage.Refused, billing.UsageItemRefusal{N: n, Status: status, Error: &details})
-	}
-	// Resent items answer their settlements' receipts.
-	digests := make([]string, len(r.p.Usage))
-	for i, u := range r.p.Usage {
-		digests[i] = itemDigest(u)[:16]
-	}
-	first := r.prefix.first
-	for _, rc := range receipts {
-		for i := 0; i < first; i++ {
-			n := r.p.Usage[i].N
-			if n < rc.FromN || n > rc.ThroughN {
-				continue
-			}
-			want, ok := rc.digest(n)
-			if !ok {
-				refuse(n, apperr.New(http.StatusConflict, billing.CodeResourceConflict,
-					fmt.Sprintf("usage item %d was settled under a receipt that cannot check it", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
-				continue
-			}
-			if digests[i] != want {
-				refuse(n, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
-					fmt.Sprintf("usage item %d was settled with other terms", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
-				continue
-			}
-			for _, ref := range rc.Refused {
-				if n == ref.N {
-					r.result.Usage.Refused = append(r.result.Usage.Refused, ref.answer())
-				}
-			}
-		}
-	}
-	// New items settle in order, chunk by chunk while the sync has time; a
-	// gap stops them once every item before it settled.
-	var refusals []billing.UsageItemRefusal
-	refuseNew := func(i int, err error) {
-		status, details := Details(err)
-		refusals = append(refusals, billing.UsageItemRefusal{N: r.p.Usage[i].N, Status: status, Error: &details})
-	}
-	end := first
-	for end < r.prefix.end {
-		if end > first {
-			if err := failpoint.Hit(r.ctx, failpoint.Site{Point: failpoint.AfterChunk, Kind: FailpointKind, Operation: r.stream.ID}); err != nil {
-				return 0, nil, err
-			}
-			if time.Since(r.began) > UsageBudget {
-				break
-			}
-		}
-		stop := r.chunkEnd(end)
-		var items []money.UsageItem
-		var index []int
-		for i := end; i < stop; i++ {
-			u := r.p.Usage[i]
-			item, err := r.usageItem(u)
-			if err != nil {
-				if _, coded := asCoded(err); !coded {
-					return 0, nil, err
-				}
-				refuseNew(i, prefixParam(err, fmt.Sprintf("usage[%d]", i)))
-				continue
-			}
-			r.identify(&item, u)
-			items = append(items, item)
-			index = append(index, i)
-		}
-		if len(items) > 0 {
-			results, err := r.intake(items)
-			if err != nil {
-				return 0, nil, err
-			}
-			for j, res := range results {
-				i := index[j]
-				if res.Err != nil {
-					if _, coded := asCoded(res.Err); !coded {
-						return 0, nil, res.Err
-					}
-					refuseNew(i, prefixParam(res.Err, fmt.Sprintf("usage[%d]", i)))
-				}
-			}
-		}
-		end = stop
-	}
-	if r.prefix.gap && end == r.prefix.end {
+	first, end := r.prefix.first, r.prefix.end
+	if r.prefix.gap {
 		next := through + 1
 		if end > first {
 			next = r.p.Usage[end-1].N + 1
 		}
 		for j := end; j < len(r.p.Usage); j++ {
-			refuse(r.p.Usage[j].N, apperr.New(http.StatusConflict, billing.CodeUsageOutOfOrder,
+			r.refuseWire(r.p.Usage[j].N, apperr.New(http.StatusConflict, billing.CodeUsageOutOfOrder,
 				fmt.Sprintf("usage item %d skips %d, which the stream has not settled", r.p.Usage[j].N, next)).WithParam(fmt.Sprintf("usage[%d].n", j)))
 		}
 	}
 	if end == first {
-		slices.SortFunc(r.result.Usage.Refused, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
-		return through, receipts, nil
+		r.sortRefused()
+		return through, nil
 	}
-	last := r.p.Usage[end-1].N
-	slices.SortFunc(refusals, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
-	r.result.Usage.Refused = append(r.result.Usage.Refused, refusals...)
-	slices.SortFunc(r.result.Usage.Refused, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
-	rc := receipt{FromN: through + 1, ThroughN: last, Digests: digests[first:end], Refused: make([]refusedEntry, 0, len(refusals))}
-	for _, ref := range refusals {
-		code := billing.CodeInternalError
-		if ref.Error != nil {
-			code = ref.Error.Code
+	if store := r.DB.EventStore(); store != nil && r.attemptedSince(first, end).Before(time.Now().Add(-(store.EventsKept() - expiryMargin))) { //openrails:clock the store keeps raw events by real time
+		err := apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageExpired,
+			"the stream has not settled for longer than the event store keeps raw usage; its unsettled usage is not billed")
+		for i := first; i < end; i++ {
+			r.refuse(i, err)
 		}
-		rc.Refused = append(rc.Refused, refusedEntry{N: ref.N, Code: code})
+		if err := r.raiseExpired(first, end); err != nil {
+			return 0, err
+		}
+		r.sortRefused()
+		return r.p.Usage[end-1].N, nil
 	}
-	receipts = append(receipts, rc)
-	return last, receipts, nil
+	// An earlier attempt of these items may have reached the store before
+	// its commit failed: what it stored is read once, for intake (a failed
+	// item's grace) and for the insert, which leaves it out.
+	if store := r.DB.EventStore(); store != nil {
+		probe := make([]eventstore.UsageEvent, 0, end-first)
+		for i := first; i < end; i++ {
+			u := r.p.Usage[i]
+			probe = append(probe, eventstore.UsageEvent{EventID: eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N), CustomerID: u.CustomerID})
+		}
+		stored, err := store.StoredSince(r.ctx, r.attemptedSince(first, end), probe)
+		if err != nil {
+			return 0, err
+		}
+		r.settled.SetStored(stored)
+	}
+	var items []money.UsageItem
+	var index []int
+	for i := first; i < end; i++ {
+		u := r.p.Usage[i]
+		item, err := r.usageItem(u)
+		if err != nil {
+			if _, coded := asCoded(err); !coded {
+				return 0, err
+			}
+			r.refuse(i, prefixParam(err, fmt.Sprintf("usage[%d]", i)))
+			continue
+		}
+		r.identify(&item, u)
+		items = append(items, item)
+		index = append(index, i)
+	}
+	if len(items) > 0 {
+		results, err := r.intake(items)
+		if err != nil {
+			return 0, err
+		}
+		for j, res := range results {
+			if res.Err == nil {
+				continue
+			}
+			if _, coded := asCoded(res.Err); !coded {
+				return 0, res.Err
+			}
+			r.refuse(index[j], prefixParam(res.Err, fmt.Sprintf("usage[%d]", index[j])))
+		}
+	}
+	r.sortRefused()
+	return r.p.Usage[end-1].N, nil
 }
 
-// encodeReceipts keeps the newest receipts within maxReceipts and
-// maxReceiptBytes; the newest one always stays.
-func encodeReceipts(receipts []receipt) ([]byte, error) {
-	if len(receipts) > maxReceipts {
-		receipts = receipts[len(receipts)-maxReceipts:]
-	}
-	for {
-		if len(receipts) == 0 {
-			return []byte("[]"), nil
+// attemptedSince is the earliest any attempt of the new items first to end
+// could have reached the store: after the stream last settled further and
+// after the earliest of them occurred, less clockSkew.
+// An item that names no instant occurred at intake; none counts as later
+// than the real clock.
+func (r *syncRun) attemptedSince(first, end int) time.Time {
+	earliest := time.Now() //openrails:clock compared with the store's stamps, which are real time
+	for i := first; i < end; i++ {
+		if at := r.p.Usage[i].OccurredAt; !at.IsZero() && at.Before(earliest) {
+			earliest = at
 		}
-		encoded, err := json.Marshal(receipts)
-		if err != nil || len(encoded) <= maxReceiptBytes || len(receipts) == 1 {
-			return encoded, err
-		}
-		receipts = receipts[1:]
 	}
+	since := r.stream.SettledAt
+	if earliest.After(since) {
+		since = earliest
+	}
+	return since.UTC().Add(-clockSkew)
+}
+
+// refuseWire answers an item refused without settling it.
+func (r *syncRun) refuseWire(n int64, err error) {
+	status, details := Details(err)
+	r.result.Usage.Refused = append(r.result.Usage.Refused, billing.UsageItemRefusal{N: n, Status: status, Error: &details})
+}
+
+// refuse answers a new item refused as it settled, and has the store keep it
+// with its code.
+func (r *syncRun) refuse(i int, err error) {
+	u := r.p.Usage[i]
+	r.refuseWire(u.N, err)
+	_, details := Details(err)
+	occurred := u.OccurredAt.UTC()
+	if occurred.IsZero() {
+		occurred = r.now
+	}
+	admitted := occurred
+	if u.AdmittedAt != nil {
+		admitted = u.AdmittedAt.UTC()
+	}
+	r.settled.Refuse(eventstore.UsageEvent{EventID: eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N),
+		CustomerID: u.CustomerID, Currency: money.NormalizeCurrency(string(u.Currency)), EventType: u.EventType, Invoker: u.Invoker,
+		InvokerType: string(u.InvokerType), Refusal: details.Code, Source: u.Source, SourceID: u.SourceID, StreamID: r.stream.ID, N: uint64(max(u.N, 0)),
+		OccurredAt: occurred, AdmittedAt: admitted})
+}
+
+func (r *syncRun) sortRefused() {
+	slices.SortFunc(r.result.Usage.Refused, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
+}
+
+// raiseExpired raises usage.batch_expired about the stream's items first to
+// end, refused as expired.
+func (r *syncRun) raiseExpired(first, end int) error {
+	from, to := r.p.Usage[first].N, r.p.Usage[end-1].N
+	stream := billing.UsageStreamID(r.stream.ID).String()
+	evidence, err := json.Marshal(map[string]any{"stream_id": stream, "first_n": from, "last_n": to, "items": end - first,
+		"settled_at": r.stream.SettledAt.UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		return err
+	}
+	_, err = incidents.Raise(r.ctx, r.q, incidents.Incident{Merchant: r.merchant, Type: incidents.UsageBatchExpired,
+		Subject: fmt.Sprintf("%s:%d-%d", stream, from, to), Evidence: evidence,
+		Action: fmt.Sprintf("Usage stream %s sent items %d-%d after not settling since %s, longer than the event store keeps raw usage: "+
+			"an earlier attempt of them may have been stored and dropped since, so they were refused as usage_expired and are not billed. "+
+			"Check the host's gate for an outage of that length.", stream, from, to, r.stream.SettledAt.UTC().Format(time.RFC3339))})
+	return err
+}
+
+// store has the event store take the sync's events, its last step before
+// it commits. An earlier attempt of this sync may have reached the store
+// before its commit failed: the events it holds (read in settle, from when
+// that attempt could have been: attemptedSince) are not taken again. Every
+// settled event's posting is queued, those too.
+func (r *syncRun) store() error {
+	events := r.settled.Events()
+	if len(events) == 0 {
+		return nil
+	}
+	store := r.DB.EventStore()
+	if store == nil {
+		return eventstore.Required("usage")
+	}
+	held := r.settled.Stored()
+	var queued, fresh []eventstore.UsageEvent
+	for _, e := range events {
+		if e.Outcome != eventstore.UsageRefused {
+			queued = append(queued, e)
+		}
+		if _, ok := held[e.EventID]; !ok {
+			fresh = append(fresh, e)
+		}
+	}
+	if err := r.money.QueueUsage(r.ctx, r.q, r.merchant, queued); err != nil {
+		return err
+	}
+	if err := store.InsertUsage(r.ctx, fresh); err != nil {
+		return err
+	}
+	return failpoint.Hit(r.ctx, failpoint.Site{Point: failpoint.AfterStore, Kind: FailpointKind, Operation: r.stream.ID})
 }
 
 // checkItem refuses an item no settlement takes.
@@ -704,22 +611,6 @@ func (r *syncRun) checkItem(u billing.UsageItem) error {
 		return invalid("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	}
 	return nil
-}
-
-// chunkEnd is where the chunk of the prefix from start ends: at most
-// UsageChunkItems items naming at most UsageChunkCustomers customers.
-func (r *syncRun) chunkEnd(start int) int {
-	seen := map[billing.CustomerID]bool{}
-	i := start
-	for ; i < r.prefix.end && i-start < UsageChunkItems; i++ {
-		if c := r.p.Usage[i].CustomerID; !seen[c] {
-			if len(seen) == UsageChunkCustomers {
-				break
-			}
-			seen[c] = true
-		}
-	}
-	return i
 }
 
 // usageItem is a stream's usage report as intake takes it, priced by the
@@ -773,15 +664,11 @@ func Details(err error) (int, billing.ErrorDetails) {
 	return http.StatusInternalServerError, billing.ErrorDetails{Type: api.TypeForCode(500, billing.CodeInternalError), Code: billing.CodeInternalError, Message: "settlement failed"}
 }
 
-// asCoded is a refusal in the wire's terms: an apperr, or a changed
-// payload's idempotency conflict.
+// asCoded is a refusal in the wire's terms.
 func asCoded(err error) (*apperr.Error, bool) {
 	var coded *apperr.Error
 	if errors.As(err, &coded) && coded.Status < 500 {
 		return coded, true
-	}
-	if errors.Is(err, money.ErrIdempotencyKeyReused) {
-		return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, err.Error()), true
 	}
 	return nil, false
 }
@@ -799,20 +686,6 @@ func prefixParam(err error, prefix string) error {
 		out.Param = prefix
 	}
 	return &out
-}
-
-// itemDigest names an item's terms: a resend under its number must repeat
-// them.
-func itemDigest(u billing.UsageItem) string {
-	u.OccurredAt = u.OccurredAt.UTC().Truncate(time.Microsecond)
-	if u.AdmittedAt != nil {
-		at := u.AdmittedAt.UTC().Truncate(time.Microsecond)
-		u.AdmittedAt = &at
-	}
-	u.Currency = catalog.Currency(money.NormalizeCurrency(string(u.Currency)))
-	raw, _ := json.Marshal(u)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
 }
 
 func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }

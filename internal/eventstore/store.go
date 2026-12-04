@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -108,6 +109,29 @@ type Store struct {
 	database   string
 	id         uuid.UUID
 	eventsKept int
+	down       atomic.Bool
+	downCh     chan struct{}
+}
+
+// Availability is the last health probe's view of the attached store.
+func (s *Store) Availability() error {
+	if s.down.Load() {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// DownSignal notifies a health monitor when a live store operation observes an
+// outage so recovery probing starts immediately.
+func (s *Store) DownSignal() <-chan struct{} { return s.downCh }
+
+func (s *Store) markDown() {
+	if !s.down.Swap(true) && s.downCh != nil {
+		select {
+		case s.downCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // DefaultEventsKeptDays is how long raw usage events are kept after
@@ -115,22 +139,26 @@ type Store struct {
 // (Config.ClickHouse.EventsKeptDays).
 const DefaultEventsKeptDays = 7
 
-// An insert is resent for at most ResendHorizon after its first send (a
-// delivery older than it is parked, never inserted), so every table the
-// store inserts into keeps the deduplication tokens of at least that long:
-// ClickHouse keeps a table's last N block hashes (a non-replicated table's
-// non_replicated_deduplication_window, a replicated one's
-// replicated_deduplication_window, which async inserts use too) and, when
-// replicated, none older than replicated_deduplication_window_seconds
-// counted from its newest. At InsertRate inserts a second, the most a table
-// takes, DedupWindow hashes span ResendHorizon; the migration keeps them
-// DedupSeconds. Open refuses a table that keeps fewer.
+// Usage is counted by ingest window: RollupWindow of the time the store took
+// each copy of an event (ingested_at, ClickHouse's clock). A window is rolled
+// up once IngestMargin has passed after its end, and checked again from raw
+// events once RecheckAfter has: a copy whose insert committed late is counted
+// then. Copies of one event are stored within IngestMargin of each other (a
+// sync checks for an earlier copy under its stream's lock, and an insert
+// attempt gives up well within it), so the job reaches that far back to find
+// the earliest. A window's own rows are kept LedgerKept: it can be rolled up
+// again, and is only changed by the difference, while they are.
 const (
-	ResendHorizon = time.Hour
-	InsertRate    = 100
-	DedupWindow   = InsertRate * uint64(ResendHorizon/time.Second)
-	DedupSeconds  = 7 * 24 * 60 * 60
+	RollupWindow  = time.Minute
+	IngestMargin  = time.Minute
+	RecheckAfter  = time.Hour
+	LedgerKept    = 2 * 24 * time.Hour
+	InsertTimeout = 20 * time.Second
 )
+
+// MinEventsKeptDays is the least raw retention: a window is rolled up again
+// only while every copy of its events is still kept.
+const MinEventsKeptDays = 3
 
 // Options is how Open prepares the database.
 type Options struct {
@@ -152,10 +180,10 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	if conn == nil {
 		return nil, errors.New("eventstore: a ClickHouse connection is required")
 	}
-	if opts.EventsKeptDays < 0 {
-		return nil, fmt.Errorf("eventstore: raw usage events must be kept at least a day, not %d", opts.EventsKeptDays)
+	if opts.EventsKeptDays != 0 && opts.EventsKeptDays < MinEventsKeptDays {
+		return nil, fmt.Errorf("eventstore: raw usage events must be kept at least %d days, not %d", MinEventsKeptDays, opts.EventsKeptDays)
 	}
-	s := &Store{conn: conn, database: database, eventsKept: cmp.Or(opts.EventsKeptDays, DefaultEventsKeptDays)}
+	s := &Store{conn: conn, database: database, eventsKept: cmp.Or(opts.EventsKeptDays, DefaultEventsKeptDays), downCh: make(chan struct{}, 1)}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -170,9 +198,6 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 		err = s.migrate(ctx, logger)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := s.deduplicates(ctx); err != nil {
 		return nil, err
 	}
 	if s.id, err = s.identity(ctx); err != nil {
@@ -366,77 +391,6 @@ func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("eventstore: keep raw usage events %d days: %w", s.eventsKept, err)
 	}
 	logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept)
-	return nil
-}
-
-// dedupWindow is a setting of a table's insert deduplication window, the
-// least it must be, and how a table's own value reads in its engine_full.
-type dedupWindow struct {
-	name       string
-	least      uint64
-	replicated bool
-	set        *regexp.Regexp
-}
-
-func window(name string, least uint64, replicated bool) dedupWindow {
-	return dedupWindow{name, least, replicated, regexp.MustCompile(`\b` + name + ` = (\d+)`)}
-}
-
-var dedupWindows = []dedupWindow{
-	window("non_replicated_deduplication_window", DedupWindow, false),
-	window("replicated_deduplication_window", DedupWindow, true),
-	window("replicated_deduplication_window_seconds", DedupSeconds, true),
-}
-
-// deduplicates refuses a store any of whose tables keeps less of a
-// deduplication window than DedupWindow: an insert retried there could count
-// twice in a rollup. A table's own setting wins over the server's default.
-func (s *Store) deduplicates(ctx context.Context) error {
-	defaults := map[string]uint64{}
-	err := s.query(ctx, "read deduplication defaults", "SELECT name, toUInt64(value) FROM system.merge_tree_settings WHERE name IN "+
-		"('non_replicated_deduplication_window', 'replicated_deduplication_window', 'replicated_deduplication_window_seconds')",
-		func(rows interface{ Scan(...any) error }) error {
-			var name string
-			var value uint64
-			if err := rows.Scan(&name, &value); err != nil {
-				return err
-			}
-			defaults[name] = value
-			return nil
-		})
-	if err != nil {
-		return err
-	}
-	type table struct{ name, engine, full string }
-	var tables []table
-	err = s.query(ctx, "read deduplication windows", "SELECT name, engine, engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
-		" AND engine LIKE '%MergeTree' AND name != 'schema_migrations' ORDER BY name", func(rows interface{ Scan(...any) error }) error {
-		var t table
-		if err := rows.Scan(&t.name, &t.engine, &t.full); err != nil {
-			return err
-		}
-		tables = append(tables, t)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, t := range tables {
-		replicated := strings.HasPrefix(t.engine, "Replicated") || strings.HasPrefix(t.engine, "Shared")
-		for _, w := range dedupWindows {
-			if w.replicated != replicated {
-				continue
-			}
-			value := defaults[w.name]
-			if m := w.set.FindStringSubmatch(t.full); m != nil {
-				value, _ = strconv.ParseUint(m[1], 10, 64)
-			}
-			if value < w.least {
-				return fmt.Errorf("eventstore: ClickHouse table %s.%s keeps %s = %d, at least %d is needed: a retried insert could count twice; "+
-					"ALTER TABLE %s.%s MODIFY SETTING %s = %d", s.database, t.name, w.name, value, w.least, s.database, t.name, w.name, w.least)
-			}
-		}
-	}
 	return nil
 }
 

@@ -1,14 +1,20 @@
 package eventstore
 
 import (
+	"context"
+	"errors"
 	"math"
 	"math/big"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
@@ -33,18 +39,10 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 			fields := strings.Fields(stmt)
 			if len(fields) > 5 && fields[0] == "CREATE" && fields[1] == "TABLE" {
 				created[fields[5]] = true
-				// Every table intake writes keeps the token window Open asks.
-				if strings.Contains(stmt, "MergeTree") {
-					for _, w := range dedupWindows {
-						if m := w.set.FindStringSubmatch(stmt); m == nil || m[1] != strconv.FormatUint(w.least, 10) {
-							t.Errorf("%s does not set %s = %d", fields[5], w.name, w.least)
-						}
-					}
-				}
 			}
 		}
 	}
-	for _, name := range []string{"{database}.usage_intake", "{database}.usage_events", "{database}.usage_periods", "{database}.limit_usage", "{database}.usage_history"} {
+	for _, name := range []string{"{database}.usage_events", "{database}.usage_periods", "{database}.limit_usage", "{database}.usage_history"} {
 		if !created[name] {
 			t.Errorf("no CREATE TABLE %s in %v", name, created)
 		}
@@ -94,4 +92,143 @@ func TestUnitSumsSaturateToInt64(t *testing.T) {
 			t.Errorf("saturate(%s) = %d, want %d", c.sum, got, c.want)
 		}
 	}
+}
+
+type fakeConn struct {
+	driver.Conn
+	id       uuid.UUID
+	pingErr  error
+	queryErr error
+	execErr  error
+	batchErr error
+	queries  int
+	execs    int
+	batches  int
+}
+
+func (c *fakeConn) Ping(context.Context) error { return c.pingErr }
+
+func (c *fakeConn) Query(context.Context, string, ...any) (driver.Rows, error) {
+	c.queries++
+	if c.queryErr != nil {
+		return nil, c.queryErr
+	}
+	return &emptyRows{}, nil
+}
+
+func (c *fakeConn) QueryRow(context.Context, string, ...any) driver.Row {
+	return idRow{id: c.id}
+}
+
+func (c *fakeConn) Exec(context.Context, string, ...any) error {
+	c.execs++
+	return c.execErr
+}
+
+func (c *fakeConn) PrepareBatch(context.Context, string, ...driver.PrepareBatchOption) (driver.Batch, error) {
+	c.batches++
+	if c.batchErr != nil {
+		return nil, c.batchErr
+	}
+	return &noopBatch{}, nil
+}
+
+type emptyRows struct{ driver.Rows }
+
+func (*emptyRows) Next() bool   { return false }
+func (*emptyRows) Err() error   { return nil }
+func (*emptyRows) Close() error { return nil }
+
+type idRow struct {
+	driver.Row
+	id uuid.UUID
+}
+
+func (r idRow) Scan(dest ...any) error {
+	*(dest[0].(*uuid.UUID)) = r.id
+	return nil
+}
+
+type noopBatch struct{ driver.Batch }
+
+func (*noopBatch) Append(...any) error { return nil }
+func (*noopBatch) Send() error         { return nil }
+func (*noopBatch) Abort() error        { return nil }
+
+func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
+	storeID := uuid.New()
+	mid := billing.MerchantID(uuid.New())
+	customer := billing.CustomerID(uuid.New())
+	ctx := merchant.WithID(t.Context(), mid)
+	transportErr := errors.New("connection refused")
+	sampleEvent := UsageEvent{EventID: uuid.New(), CustomerID: customer, Currency: "USD", EventType: "compute", Outcome: UsageSucceeded}
+
+	t.Run("InsertUsage marks down and gates subsequent calls", func(t *testing.T) {
+		conn := &fakeConn{id: storeID, batchErr: transportErr}
+		s := &Store{conn: conn, database: "billing", id: storeID, downCh: make(chan struct{}, 1)}
+
+		err := s.InsertUsage(ctx, []UsageEvent{sampleEvent})
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.ErrorIs(t, s.Availability(), ErrUnavailable)
+		select {
+		case <-s.DownSignal():
+		default:
+			t.Fatal("expected DownSignal to be notified on outage")
+		}
+
+		// Subsequent live calls fast-fail without hitting ClickHouse.
+		require.ErrorIs(t, s.InsertUsage(ctx, []UsageEvent{sampleEvent}), ErrUnavailable)
+		_, err = s.UsageExists(ctx, []string{"compute"})
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
+		require.Equal(t, 1, conn.batches)
+		require.Zero(t, conn.queries)
+		require.Zero(t, conn.execs)
+
+		// Recovery via ProbeAvailability verifies store identity and clears down.
+		conn.batchErr = nil
+		require.NoError(t, s.ProbeAvailability(t.Context()))
+		require.NoError(t, s.Availability())
+		require.NoError(t, s.InsertUsage(ctx, []UsageEvent{sampleEvent}))
+		require.Equal(t, 2, conn.batches)
+	})
+
+	t.Run("query marks down on transport outage but not on query exception or canceled context", func(t *testing.T) {
+		conn := &fakeConn{id: storeID, queryErr: &clickhouse.Exception{Code: 60, Message: "unknown table"}}
+		s := &Store{conn: conn, database: "billing", id: storeID, downCh: make(chan struct{}, 1)}
+
+		_, err := s.UsageExists(ctx, []string{"compute"})
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrUnavailable)
+		require.NoError(t, s.Availability())
+
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		conn.queryErr = transportErr
+		_, err = s.UsageExists(canceled, []string{"compute"})
+		require.Error(t, err)
+		require.NoError(t, s.Availability(), "canceled caller must not mark the store down")
+
+		_, err = s.UsageExists(ctx, []string{"compute"})
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.ErrorIs(t, s.Availability(), ErrUnavailable)
+	})
+
+	t.Run("EraseCustomer checks availability and marks down on outage", func(t *testing.T) {
+		conn := &fakeConn{id: storeID, execErr: transportErr}
+		s := &Store{conn: conn, database: "billing", id: storeID, downCh: make(chan struct{}, 1)}
+
+		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
+		require.ErrorIs(t, s.Availability(), ErrUnavailable)
+		require.Equal(t, 1, conn.execs)
+
+		// Already down: EraseCustomer fast-fails without touching ClickHouse.
+		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
+		require.Equal(t, 1, conn.execs)
+
+		conn.execErr = nil
+		require.NoError(t, s.ProbeAvailability(t.Context()))
+		require.NoError(t, s.EraseCustomer(ctx, customer))
+		require.Equal(t, 3, conn.execs)
+	})
 }

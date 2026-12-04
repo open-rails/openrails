@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -178,7 +179,11 @@ func (g *HostGate) Admit(ctx context.Context, key string, mid billing.MerchantID
 	}
 	if route.EventStore {
 		if err := g.env.Runtime.RequireEventStore(route.Key()); err != nil {
-			return ctx, route, api.Coded(billing.CodeEventStoreRequired, err.Error())
+			code := billing.CodeEventStoreRequired
+			if errors.Is(err, eventstore.ErrUnavailable) {
+				code = billing.CodeServiceUnavailable
+			}
+			return ctx, route, api.Coded(code, err.Error())
 		}
 	}
 	return ctx, route, nil

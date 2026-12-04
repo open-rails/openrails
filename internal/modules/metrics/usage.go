@@ -3,10 +3,12 @@ package metrics
 import (
 	"context"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -70,6 +72,15 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	var rows []eventstore.UsageBucket
 	var err error
 	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
+	filter := eventstore.HistoryFilter{From: plan.From, To: plan.To, Zone: plan.zone()}
+	if customers := plan.Filters["customer"]; len(customers) == 1 {
+		if id, parseErr := uuid.Parse(customers[0]); parseErr == nil {
+			filter.CustomerID = billing.CustomerID(id)
+		}
+	}
+	if currencies := plan.Filters["currency"]; len(currencies) == 1 {
+		filter.Currency = currencies[0]
+	}
 	if plan.byInvoker() {
 		// History names no invoker: raw events do, for as long as the store
 		// keeps them.
@@ -79,9 +90,9 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 				return err
 			}
 		}
-		rows, err = svc.UsageEvents(storeCtx, eventstore.HistoryFilter{From: plan.From, To: plan.To, Zone: plan.zone()})
+		rows, err = svc.UsageEvents(storeCtx, filter)
 	} else {
-		rows, err = svc.UsageHistory(storeCtx, eventstore.HistoryFilter{From: plan.From, To: plan.To})
+		rows, err = svc.UsageHistory(storeCtx, filter)
 	}
 	cancel()
 	if err != nil {
@@ -230,11 +241,27 @@ func (s *Service) depletionBurns(ctx context.Context, plan *Plan) ([]burn, error
 		from, to = earliest(from, e), latest(to, e)
 	}
 	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
-	rows, err := money.NewMoneyService(s.db).UsageHistory(storeCtx, eventstore.HistoryFilter{From: back(from), To: to})
+	filter := eventstore.HistoryFilter{From: back(from), To: to}
+	allDayStarts := true
+	for _, e := range edges {
+		if e.Equal(to) {
+			continue
+		}
+		l := e.In(plan.zone())
+		if !calendarutil.DayStart(l.Year(), l.Month(), l.Day(), plan.zone()).UTC().Equal(e.UTC()) {
+			allDayStarts = false
+			break
+		}
+	}
+	if allDayStarts {
+		filter.Zone = plan.zone()
+	}
+	rows, err := money.NewMoneyService(s.db).UsageHistory(storeCtx, filter)
 	cancel()
 	if err != nil {
 		return nil, err
 	}
+	slices.SortFunc(rows, func(a, b eventstore.UsageBucket) int { return a.BucketAt.Compare(b.BucketAt) })
 	type key struct {
 		edge     time.Time
 		customer uuid.UUID
@@ -243,9 +270,11 @@ func (s *Service) depletionBurns(ctx context.Context, plan *Plan) ([]burn, error
 	sums := map[key]int64{}
 	var order []key
 	for _, e := range edges {
-		for _, r := range rows {
-			if r.BucketAt.Before(back(e)) || !r.BucketAt.Before(e) {
-				continue
+		lo := back(e)
+		start := sort.Search(len(rows), func(i int) bool { return !rows[i].BucketAt.Before(lo) })
+		for _, r := range rows[start:] {
+			if !r.BucketAt.Before(e) {
+				break
 			}
 			k := key{e, r.CustomerID.UUID(), r.Currency}
 			if _, ok := sums[k]; !ok {

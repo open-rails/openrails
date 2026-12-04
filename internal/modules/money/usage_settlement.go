@@ -1,24 +1,24 @@
 package money
 
 import (
-	"context"
-
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/db/gen"
 
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
-// UsageSettlement collects accepted events and changed balances while the
-// stream settles. Its delivery commits with that settlement.
+// UsageSettlement collects a sync's events, settled and refused, and the
+// balances its failed items took from. The sync has the store take them
+// before it commits.
 type UsageSettlement struct {
 	store   *eventstore.Store
 	events  []eventstore.UsageEvent
 	changed []UsageAccount
+	// stored are the sync's events an earlier attempt already stored, as
+	// their copies hold them.
+	stored map[uuid.UUID]eventstore.UsageEvent
 }
 
-// NewUsageSettlement starts a transaction's usage intake into store.
+// NewUsageSettlement starts a sync's usage intake into store.
 func NewUsageSettlement(store *eventstore.Store) *UsageSettlement {
 	return &UsageSettlement{store: store}
 }
@@ -26,15 +26,20 @@ func NewUsageSettlement(store *eventstore.Store) *UsageSettlement {
 // Changed are the balances the settled usage took from.
 func (u *UsageSettlement) Changed() []UsageAccount { return u.changed }
 
-// Ping preserves the settlement's refusal when ClickHouse is unreachable.
-func (u *UsageSettlement) Ping(ctx context.Context) error {
-	if len(u.events) == 0 {
-		return nil
-	}
-	return u.store.Ping(ctx)
-}
+// Events are the settled and refused events, in the order they settled.
+func (u *UsageSettlement) Events() []eventstore.UsageEvent { return u.events }
 
-// Enqueue commits the prepared events with the stream and its receipts.
-func (u *UsageSettlement) Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID) error {
-	return usagedelivery.Enqueue(ctx, q, merchantID, streamID, u.events)
+// SetStored records the sync's events an earlier attempt already stored:
+// intake reckons a failed item's grace without them, and charges what their
+// copy says.
+func (u *UsageSettlement) SetStored(stored map[uuid.UUID]eventstore.UsageEvent) { u.stored = stored }
+
+// Stored are the sync's events an earlier attempt already stored.
+func (u *UsageSettlement) Stored() map[uuid.UUID]eventstore.UsageEvent { return u.stored }
+
+// Refuse records an item the sync refused: the store keeps it, with its
+// code, and counts it nowhere.
+func (u *UsageSettlement) Refuse(e eventstore.UsageEvent) {
+	e.Outcome = eventstore.UsageRefused
+	u.events = append(u.events, e)
 }

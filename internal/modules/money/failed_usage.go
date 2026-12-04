@@ -6,12 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Failed usage is work that cost the platform and did not deliver. A customer's
@@ -53,8 +50,7 @@ func (s *MoneyService) FailedUsageCutoffReached(ctx context.Context, customer bi
 	if s == nil || s.db == nil {
 		return false, "", fmt.Errorf("money service not initialized")
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return false, "", err
 	}
 	periods, err := failedUsagePeriods(windows, s.now())
@@ -64,9 +60,6 @@ func (s *MoneyService) FailedUsageCutoffReached(ctx context.Context, customer bi
 	store := s.db.EventStore()
 	if store == nil {
 		return false, "", eventstore.Required("a delegated invoker's cutoff")
-	}
-	if err := usagedelivery.RequireVisible(ctx, s.db.Gen(ctx), mid.UUID(), []uuid.UUID{customer.UUID()}); err != nil {
-		return false, "", err
 	}
 	cur := normalizeCurrency(currency)
 	for _, p := range periods {
