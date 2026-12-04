@@ -55,9 +55,11 @@ const Late = 24 * time.Hour
 // destination the customer's issuer picks: a document endpoint, the embedded
 // host's publisher, or direct (Direct). Nothing is told of a fact erased or
 // pruned, a customer erased, an event type the merchant does not tell
-// (Published), a fact on a PSP that moves no real money, a one-time fact
-// recorded or told while the merchant's writes are readonly, or a one-time
-// fact MaxWait old (a backlog's). A withdrawal is always handed on.
+// (Published), a one-time fact recorded or told while the merchant's writes
+// are readonly, or a one-time fact MaxWait old (a backlog's). A notice of a
+// fact on a PSP that moves no real money carries livemode false: the
+// destination decides, and direct sends none. A withdrawal is always handed
+// on.
 //
 // The publisher's failure is classified here: a refusal (notify.ErrInvalid,
 // notify.ErrConflict) cancels the job with notices.refused; a broken
@@ -121,7 +123,7 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Tim
 		MerchantID: args.MerchantID, PaymentID: optional(data.PaymentID.UUID()),
 		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
 	})
-	if err != nil || test {
+	if err != nil {
 		return err
 	}
 	posture, err := (controls.View{DB: s.DB}).Read(ctx, args.MerchantID)
@@ -132,7 +134,7 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Tim
 		return nil
 	}
 	delivery.Send = !notice.IsNoticeFact(fact.EventType) && !args.ReadOnly && Enabled(settings, fact.EventType, data)
-	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, &delivery)
+	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, !test, &delivery)
 	if err != nil || !ok {
 		return err
 	}
@@ -183,7 +185,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 // publication is the fact's notice of kind to customer, its id and sequence
 // unset; false when its merchant is gone. It notes in d the customer's
 // contact and the message's sender, for a direct send.
-func (s *Service) publication(ctx context.Context, kind string, data billing.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, d *notice.Delivery) (notify.Publication, bool, error) {
+func (s *Service) publication(ctx context.Context, kind string, data billing.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return notify.Publication{}, false, err
@@ -210,7 +212,7 @@ func (s *Service) publication(ctx context.Context, kind string, data billing.Not
 		return notify.Publication{}, false, err
 	}
 	d.From = m.From
-	raw, err := json.Marshal(contentOf(m, merchantRow.Slug))
+	raw, err := json.Marshal(contentOf(m, merchantRow.Slug, livemode))
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
@@ -289,13 +291,6 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 		return "", err
 	}
 	if publishes {
-		test, err := s.DB.Gen(ctx).CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
-			MerchantID: merchantID, PaymentID: optional(data.PaymentID.UUID()),
-			InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
-		})
-		if err != nil || test {
-			return skipTestEnvironment, err
-		}
 		return "", nil
 	}
 	if !Enabled(settings, eventType, data) {

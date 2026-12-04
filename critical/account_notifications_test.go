@@ -59,7 +59,6 @@ func heldInbox(t *testing.T, destination **notifypg.Store, held func(change) boo
 		*destination, err = notifypg.New(w.pool, notifypg.Config{Schema: schema, Scope: "accounts"})
 		require.NoError(t, err)
 		w.deps.Notifications = inboxChannels{store: *destination, held: held}
-		liveNotices(w)
 	}
 }
 
@@ -209,7 +208,6 @@ func httpInbox(t *testing.T, box **remoteInbox) func(*world) {
 		m.Notifications = &billing.NotificationsConfig{URL: server.URL, Producer: "billing", Secrets: billing.NotificationsSecrets{SigningSecret: secret}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		*box = b
-		liveNotices(w)
 	}
 }
 
@@ -344,8 +342,9 @@ type publishedNotice struct {
 		Label string `json:"label"`
 		URL   string `json:"url"`
 	} `json:"link"`
-	Locale string `json:"locale"`
-	Brand  string `json:"brand"`
+	Locale   string `json:"locale"`
+	Brand    string `json:"brand"`
+	Livemode bool   `json:"livemode"`
 }
 
 func noticeContent(t *testing.T, data json.RawMessage) publishedNotice {

@@ -76,7 +76,6 @@ func notificationsEndpoint(t *testing.T, ep **signedEndpoint) func(*world) {
 		m.Notifications = &billing.NotificationsConfig{URL: server.URL + "/inbox", Secrets: billing.NotificationsSecrets{SigningSecret: e.secret}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		*ep = e
-		liveNotices(w)
 	}
 }
 
@@ -311,6 +310,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.True(t, published[0].ActionRequested)
 		require.Equal(t, "Your payment to Alpha didn't go through", noticeContent(t, published[0].Data).Title)
 		require.Equal(t, "alpha", noticeContent(t, published[0].Data).Brand)
+		require.False(t, noticeContent(t, published[0].Data).Livemode, "a fact on a test PSP is published as not live")
 		failed := loggedFacts(t, a.world, "payment_method_failed")
 		require.Len(t, failed, 1)
 		require.Equal(t, failed[0].Sequence, published[0].Sequence, "the change carries its fact's sequence")
@@ -509,6 +509,34 @@ func TestNoticeDestinations(t *testing.T) {
 		noticesDelivered(t, a.world)
 		for _, job := range customerNoticeJobs(t, a.world) {
 			require.Equal(t, rivertype.JobStateCompleted, job.State, "no notice is given up: %v", job.Errors)
+		}
+	})
+
+	t.Run("OR-J39-S78/a-test-psp-fact-is-published-not-live-and-never-emailed-direct", func(t *testing.T) {
+		// An endpoint takes the notice of a fact on a test PSP, marked as
+		// Stripe marks a test event: its receiver decides.
+		var endpoint *signedEndpoint
+		a, p, sub := purchasedMembershipWith(t, 7*24, notificationsEndpoint(t, &endpoint))
+		fleet := startFleet(t, a.world)
+		key := failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
+		eventually(t, func() bool { return len(endpoint.changes(key)) == 1 }, 20*time.Second, 20*time.Millisecond, "the failure is published")
+		told := noticeContent(t, endpoint.changes(key)[0].Data)
+		require.False(t, told.Livemode, "its PSP moves no real money")
+		require.Equal(t, "Your payment to Alpha didn't go through", told.Title)
+
+		// A customer told direct is sent nothing of it, then or once the PSP
+		// is live: the notice was not.
+		mail := &alertMailbox{}
+		b, q, other := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		held, release := heldFleet(t, b.world)
+		failedRenewal(t, b, q, other, func() { runRegistered(t, held, "openrails.billing_pass", 2) })
+		release.send(t, held)
+		require.Empty(t, mail.all(), "a notice not in livemode is never emailed direct")
+		liveMoney(t, b.world)
+		release.send(t, held)
+		require.Empty(t, mail.all())
+		for _, job := range customerNoticeJobs(t, b.world) {
+			require.Equal(t, rivertype.JobStateCompleted, job.State, "its jobs complete: %v", job.Errors)
 		}
 	})
 }

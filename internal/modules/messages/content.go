@@ -15,6 +15,9 @@ type content struct {
 	// Brand is the merchant's slug: its key among the receiving host's
 	// email brands.
 	Brand string `json:"brand"`
+	// Livemode is false for a fact on a PSP that moves no real money, as
+	// Stripe marks a test event: the receiver decides whether to tell it.
+	Livemode bool `json:"livemode"`
 }
 
 // contentField is message.Field: type "data" is a fact a sender does not
@@ -31,8 +34,8 @@ type contentLink struct {
 	URL   string `json:"url"`
 }
 
-func contentOf(m message.Message, brand string) content {
-	c := content{Title: m.Title, Body: m.Body, Fields: make([]contentField, len(m.Fields)), Locale: m.Locale, Brand: brand}
+func contentOf(m message.Message, brand string, livemode bool) content {
+	c := content{Title: m.Title, Body: m.Body, Fields: make([]contentField, len(m.Fields)), Locale: m.Locale, Brand: brand, Livemode: livemode}
 	if m.Link != nil {
 		c.Link = &contentLink{Label: m.Link.Label, URL: m.Link.URL}
 	}

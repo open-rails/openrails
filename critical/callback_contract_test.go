@@ -50,8 +50,7 @@ func callback(t *testing.T, a *authorityWorld, account string, body []byte, sign
 	if signature != "" {
 		r.Header.Set("Stripe-Signature", signature)
 	}
-	var response *http.Response
-	a.world.asDeclared(func() { response, err = a.server.Client().Do(r) })
+	response, err := a.server.Client().Do(r)
 	require.NoError(t, err)
 	defer response.Body.Close()
 	raw, err := io.ReadAll(response.Body)

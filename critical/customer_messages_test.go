@@ -1233,7 +1233,7 @@ func clearOfCapWindowEdge(t *testing.T) {
 func heldFleet(t *testing.T, w *world) (*river.Client[pgx.Tx], *heldMessages) {
 	t.Helper()
 	held := &heldMessages{}
-	fleet := engineRiver(t, w.engine, append([]func(*river.Config){billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{held} }}, w.river...)...)
+	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{held} })
 	fleet.PeriodicJobs().Clear()
 	require.NoError(t, w.engine.Start(t.Context()))
 	return fleet, held

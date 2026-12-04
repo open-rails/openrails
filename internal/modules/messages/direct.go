@@ -19,8 +19,8 @@ import (
 // direct is the direct destination as a notify.Publisher: a notice's message
 // sent through Email to the customer's address. It sends a publication the
 // notice job says a message tells (notice.Delivery.Send), once: never an
-// update or a withdrawal, and nothing while the merchant's writes are
-// readonly. It holds the direct sends' own policies: a message MaxWait old
+// update or a withdrawal, nothing while the merchant's writes are readonly,
+// and nothing of a notice not in livemode (a fact on a test PSP). It holds the direct sends' own policies: a message MaxWait old
 // is dropped, a customer is sent at most RateCap a RateWindow (past it the
 // job waits for the next window, with the merchant's messages.rate_limited
 // incident), and a destination the sender refuses for good is not retried.
@@ -52,7 +52,11 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 		s.Log.WarnContext(ctx, "customer messages: too old to send", "merchant_id", mid, "event_id", del.EventID, "event_type", p.Kind)
 		return nil
 	}
-	if s.Email == nil {
+	c, err := contentFromData(p)
+	if err != nil {
+		return err
+	}
+	if !c.Livemode || s.Email == nil {
 		return nil
 	}
 	customer, err := uuid.Parse(p.RecipientID)
@@ -72,10 +76,7 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	if _, err := mail.ParseAddress(address); err != nil {
 		return nil
 	}
-	m, err := messageOf(p)
-	if err != nil {
-		return err
-	}
+	m := c.message(p.Kind)
 	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: address}, del.From
 	key := fmt.Sprintf("customer_message:%s:%s", mid, customer)
 	if sent, left := s.Abuse.Count(ctx, key, 1, RateWindow); sent > RateCap {
@@ -96,19 +97,23 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	return err
 }
 
-// messageOf is a publication's message: its data's words (content) under its
-// kind.
-func messageOf(p notify.Publication) (message.Message, error) {
+// contentFromData is a publication's data.
+func contentFromData(p notify.Publication) (content, error) {
 	var c content
 	if err := json.Unmarshal(p.Data, &c); err != nil {
-		return message.Message{}, fmt.Errorf("%w: notice %s: %v", notify.ErrInvalid, p.ID, err)
+		return content{}, fmt.Errorf("%w: notice %s: %v", notify.ErrInvalid, p.ID, err)
 	}
-	m := message.Message{Category: p.Kind, Title: c.Title, Body: c.Body, Locale: c.Locale, Fields: make([]message.Field, len(c.Fields))}
+	return c, nil
+}
+
+// message is c's words under kind: the message a direct send sends.
+func (c content) message(kind string) message.Message {
+	m := message.Message{Category: kind, Title: c.Title, Body: c.Body, Locale: c.Locale, Fields: make([]message.Field, len(c.Fields))}
 	for i, f := range c.Fields {
 		m.Fields[i] = message.Field{Key: f.Key, Label: f.Label, Value: f.Value, Type: f.Type}
 	}
 	if c.Link != nil {
 		m.Link = &message.Link{Label: c.Link.Label, URL: c.Link.URL}
 	}
-	return m, nil
+	return m
 }

@@ -17,7 +17,7 @@ import (
 // types, the action and the merchant's brand.
 func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	m := alpha(models.NotificationPaymentMethodFailed, billing.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
-	raw, err := json.Marshal(contentOf(m, "alpha"))
+	raw, err := json.Marshal(contentOf(m, "alpha", false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["title"] != m.Title || got["body"] != m.Body || got["locale"] != "en" || got["brand"] != "alpha" {
+	if got["title"] != m.Title || got["body"] != m.Body || got["locale"] != "en" || got["brand"] != "alpha" || got["livemode"] != false {
 		t.Errorf("words: %s", raw)
 	}
 	if link, _ := got["link"].(map[string]any); link["label"] != "Update your payment method" || link["url"] != "https://alpha.example/billing" {
@@ -80,14 +80,15 @@ func TestAPublishingDestinationTellsOngoingNoticesTheMessagesLeaveOut(t *testing
 // its words, fields and link survive the data.
 func TestADirectSendIsTheComposedMessage(t *testing.T) {
 	m := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Currency: "USD", Amount: amount(10_000_000), ProductName: "Pass", InvoiceNumber: 7})
-	raw, err := json.Marshal(contentOf(m, "alpha"))
+	raw, err := json.Marshal(contentOf(m, "alpha", true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := messageOf(notify.Publication{Kind: m.Category, Data: raw})
-	if err != nil {
-		t.Fatal(err)
+	c, err := contentFromData(notify.Publication{Kind: m.Category, Data: raw})
+	if err != nil || !c.Livemode {
+		t.Fatal(c.Livemode, err)
 	}
+	got := c.message(m.Category)
 	got.To, got.From, got.ID = m.To, m.From, m.ID
 	if !reflect.DeepEqual(got, m) {
 		t.Errorf("sent\n%+v\nwant\n%+v", got, m)
