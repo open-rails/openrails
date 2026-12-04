@@ -26,28 +26,26 @@ func TestUsageContracts(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
-		items := numbered(1, usageInput(customer, "stable-event", 2))
+		items := []billing.UsageEvent{usageInput(customer, "stable-event", 2)}
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
-		// A lost reply resends the item: it answers that it settled and
-		// settles nothing again.
-		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
-		require.EqualValues(t, 1, replay.Usage.ThroughN)
-		require.Empty(t, replay.Usage.Refused)
+		// A lost reply resends the event, marked so: its stored copy answers
+		// and nothing is taken again.
+		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: items, Resend: true})
+		require.Empty(t, replay.Refused)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
-		// A changed payload under the settled number is not compared: the
-		// first copy stands and nothing settles again.
-		for _, change := range []func(*billing.UsageItem){
-			func(u *billing.UsageItem) { u.Dimensions = map[string]int64{"units": 99} },
-			func(u *billing.UsageItem) { u.Outcome, u.Amount = billing.UsageFailed, ptr(int64(201)) },
+		// A changed payload under the same id is not compared: the first
+		// copy stands and nothing is taken again.
+		for _, change := range []func(*billing.UsageEvent){
+			func(u *billing.UsageEvent) { u.Properties = billing.UsageProperties{"units": 99} },
+			func(u *billing.UsageEvent) { u.Outcome, u.Amount = billing.UsageFailed, ptr(int64(201)) },
 		} {
 			changed := items[0]
 			change(&changed)
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}})
-			require.EqualValues(t, 1, out.Usage.ThroughN)
-			require.Empty(t, out.Usage.Refused)
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{changed}, Resend: true})
+			require.Empty(t, out.Refused)
 		}
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
@@ -73,37 +71,37 @@ func TestUsageContracts(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		_, params := usageMeter(t, w.alpha, 100)
 		stream := newStream()
-		original := numbered(1, usageInput(customer, "before-price-edit", 2))
+		original := []billing.UsageEvent{usageInput(customer, "before-price-edit", 2)}
 		settleUsage(t, w.alpha, stream, original...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		late := usageInput(customer, "late-after-price-edit", 2)
-		late.OccurredAt = w.clock.Now().Add(-time.Hour)
-		settleUsage(t, w.alpha, stream, numbered(2, late)...)
+		late.Timestamp = w.clock.Now().Add(-time.Hour)
+		settleUsage(t, w.alpha, stream, late)
 		balance(t, w.alpha, customer, 200, 800, 1000)
-		// The first item stays as it settled: its resend charges nothing.
-		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: original})
-		require.Empty(t, replay.Usage.Refused)
+		// The first event stays as it was taken: its resend charges nothing.
+		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: original, Resend: true})
+		require.Empty(t, replay.Refused)
 		balance(t, w.alpha, customer, 200, 800, 1000)
 		changed := billing.SetMeterParams{EventType: "compute", ValueProperty: "different-units", Aggregation: catalog.AggregationSum}
 		_, err = invoke[*billing.Meter](t.Context(), w.alpha, "SetMeter", "compute", changed)
 		require.ErrorIs(t, err, billing.ErrConflict, "settled usage pins the meter's reading")
-		var outside []billing.UsageItem
+		var outside []billing.UsageEvent
 		for i, at := range []time.Time{w.clock.Now().Add(-36 * 24 * time.Hour), w.clock.Now().Add(time.Hour)} {
 			invalid := usageInput(customer, fmt.Sprintf("outside-%d", i), 2)
-			invalid.OccurredAt = at
+			invalid.Timestamp = at
 			outside = append(outside, invalid)
 		}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(3, outside...)})
-		require.EqualValues(t, 4, out.Usage.ThroughN, "a refused item is settled as refused")
-		for _, n := range []int64{3, 4} {
-			refused := refusedItem(t, out, n)
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outside})
+		require.Len(t, out.Refused, 2, "a refused event is stored refused")
+		for i := range 2 {
+			refused := refusedItem(t, out, i)
 			require.Equal(t, http.StatusBadRequest, refused.Status)
 			require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
-			require.Equal(t, fmt.Sprintf("usage[%d].occurred_at", n-3), *refused.Error.Param)
-			require.Equal(t, "occurred_at must be within the last 35 days and not in the future", refused.Error.Message)
+			require.Equal(t, fmt.Sprintf("events[%d].timestamp", i), *refused.Error.Param)
+			require.Equal(t, "timestamp must be within the last 35 days and not in the future", refused.Error.Message)
 		}
 		balance(t, w.alpha, customer, 200, 800, 1000)
 	})
@@ -123,20 +121,18 @@ func TestUsageContracts(t *testing.T) {
 		require.Equal(t, billing.CodeInvalidParam, missing.Error.Code)
 		require.Equal(t, "currency", *missing.Error.Param)
 		stream := newStream()
-		items := numbered(1, usageInput(alice, "alice-good", 2), usageInput(billing.CustomerID{}, "invalid-customer", 5), usageInput(bob, "bob-good", 3))
-		out := syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Usage: items})
-		require.EqualValues(t, 3, out.Usage.ThroughN)
-		require.Len(t, out.Usage.Refused, 1)
-		refused := refusedItem(t, out, 2)
+		items := []billing.UsageEvent{usageInput(alice, "alice-good", 2), usageInput(billing.CustomerID{}, "invalid-customer", 5), usageInput(bob, "bob-good", 3)}
+		out := syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Events: items})
+		require.Len(t, out.Refused, 1)
+		refused := refusedItem(t, out, 1)
 		require.Equal(t, http.StatusBadRequest, refused.Status)
 		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
 
 		// Another merchant's credential names another stream under the same id:
-		// it sees none of the first merchant's settlements.
-		foreign := syncUsage(t, a.betaRemote, billing.SyncUsageParams{StreamID: stream, Usage: numbered(1, usageInput(billing.CustomerID(uuid.New()), "beta-own", 1))})
-		require.EqualValues(t, 1, foreign.Usage.ThroughN)
-		require.Empty(t, foreign.Usage.Refused)
-		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: stream, Usage: items})
+		// it sees none of the first merchant's events.
+		foreign := syncUsage(t, a.betaRemote, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{usageInput(billing.CustomerID(uuid.New()), "beta-own", 1)}})
+		require.Empty(t, foreign.Refused)
+		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 
 		report := func(token string) billing.Usage {
@@ -158,7 +154,7 @@ func TestUsageContracts(t *testing.T) {
 		a := newAuthorityWorld(t)
 		usageMeter(t, a.alphaRemote, 10)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		var items []billing.UsageItem
+		var items []billing.UsageEvent
 		for i, row := range []struct {
 			invoker string
 			units   int64
@@ -169,7 +165,7 @@ func TestUsageContracts(t *testing.T) {
 		}
 		foreign := usageInput(bob, "foreign-report", 90)
 		foreign.Invoker = "foreign"
-		settleUsage(t, a.alphaRemote, newStream(), numbered(1, append(items, foreign)...)...)
+		settleUsage(t, a.alphaRemote, newStream(), append(items, foreign)...)
 		q := url.Values{"currency": {"USD"}, "group_by": {"invoker"}, "from": {a.clock.Now().Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {a.clock.Now().Add(time.Hour).Format(time.RFC3339Nano)}, "limit": {"1"}}
 		var all []billing.UsageRow
 		var firstCursor string
@@ -213,8 +209,8 @@ func TestUsageContracts(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, "usage keeps no free-form resource to group by: %s", raw)
 	})
 
-	t.Run("OR-J24-S05/charged-failure-replayed-past-its-key-window-charges-once", func(t *testing.T) {
-		w := newWorld(t, func(w *world) {
+	t.Run("OR-J24-S05/charged-failure-replayed-past-raw-retention-is-refused-expired-and-charges-once", func(t *testing.T) {
+		w := newWorld(t, behindWall(36*24*time.Hour, "the event store keeps raw events, and dates a stream's stores, by real time"), func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.BillingPolicies = []billing.BillingPolicy{{Name: "grace", BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "grace"}}
@@ -225,14 +221,15 @@ func TestUsageContracts(t *testing.T) {
 			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
 			require.NoError(t, err)
 		}
-		failed := func(id string, amount int64) billing.UsageItem {
+		failed := func(id string, amount int64) billing.UsageEvent {
 			v := usageInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
 		grant("lot-a", 300)
 		stream := newStream()
-		first := numbered(1, failed("failed-once", 400))
+		first := []billing.UsageEvent{failed("failed-once", 400)}
+		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
 		// A charged failure posts its own legs at once: 300 past the 100 of grace.
 		balance(t, w.alpha, customer, 0, 0, 0)
@@ -240,21 +237,22 @@ func TestUsageContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
 
-		// Past the old key window lot A is empty and lot B funds the customer;
-		// the stream still knows what it settled.
+		// Past raw retention lot A is empty and lot B funds the customer. The
+		// gate's resend, marked so, could repeat a copy the store has dropped:
+		// it is refused usage_expired, changed or not, and charges nothing.
 		w.clock.Advance(36 * 24 * time.Hour)
+		storedAgo(t, w, stream, 36*24*time.Hour)
 		grant("lot-b", 1000)
 		changed := first[0]
 		changed.Amount = ptr(int64(500))
-		require.Empty(t, syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}}).Usage.Refused,
-			"a changed payload under the settled number is not compared")
-		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: first})
-		require.Empty(t, replay.Usage.Refused)
-		require.EqualValues(t, 1, replay.Usage.ThroughN)
+		for _, resend := range [][]billing.UsageEvent{{changed}, first} {
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: resend, Resend: true})
+			require.Equal(t, billing.CodeUsageExpired, refusedItem(t, out, 0).Error.Code)
+		}
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// The resend counted nothing toward this window's grace.
-		settleUsage(t, w.alpha, stream, numbered(2, failed("failed-next", 100))...)
+		settleUsage(t, w.alpha, stream, failed("failed-next", 100))
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
@@ -299,7 +297,7 @@ func TestUsageContracts(t *testing.T) {
 			AND classid::bigint = (hashtextextended($1, 0) >> 32) & 4294967295 AND objid::bigint = hashtextextended($1, 0) & 4294967295`, fence).Scan(&correction))
 		settled := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(own, "alpha-during-correction", 2))})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(own, "alpha-during-correction", 2)}})
 			settled <- err
 		}()
 		eventually(t, func() bool {
@@ -315,10 +313,9 @@ func TestUsageContracts(t *testing.T) {
 		// Beta settles usage while alpha's correction is open.
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		out, err := invoke[*billing.SyncUsageResult](ctx, w.beta, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(customer, "beta-during-correction", 2))})
+		out, err := invoke[*billing.SyncUsageResult](ctx, w.beta, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "beta-during-correction", 2)}})
 		require.NoError(t, err, "another merchant's settlement waits for nothing")
-		require.Empty(t, out.Usage.Refused)
-		require.EqualValues(t, 1, out.Usage.ThroughN)
+		require.Empty(t, out.Refused)
 		balance(t, w.beta, customer, 800, 200, 1000)
 		open.Do(func() { close(release) })
 		require.NoError(t, <-corrected)

@@ -42,11 +42,10 @@ func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.
 	return product, price
 }
 
-// usageInput is one compute report of units for a customer; its number is
-// given when it is sent.
-func usageInput(customer billing.CustomerID, id string, units int64) billing.UsageItem {
-	return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "compute",
-		Dimensions: map[string]int64{"units": units}, Source: "critical", SourceID: id, Metadata: map[string]any{"source": "host work receipt"}}
+// usageInput is one compute event of units for a customer.
+func usageInput(customer billing.CustomerID, id string, units int64) billing.UsageEvent {
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "compute",
+		Properties: billing.UsageProperties{"units": units, "source": "host work receipt"}, Source: "critical", ID: id}
 }
 
 // newStream is a fresh stream id, as a gate or a batch job picks one: a UUIDv7
@@ -63,17 +62,6 @@ func streamMintedAt(at time.Time) billing.UsageStreamID {
 	return billing.UsageStreamID(id)
 }
 
-// numbered numbers items from first on, in order. An item that names no
-// time occurred when it settles.
-func numbered(first int64, items ...billing.UsageItem) []billing.UsageItem {
-	out := make([]billing.UsageItem, len(items))
-	for i, item := range items {
-		item.N = first + int64(i)
-		out[i] = item
-	}
-	return out
-}
-
 // syncUsage is one usage sync that must succeed as a call.
 func syncUsage(t *testing.T, client *openrails.Client, params billing.SyncUsageParams) *billing.SyncUsageResult {
 	t.Helper()
@@ -83,49 +71,54 @@ func syncUsage(t *testing.T, client *openrails.Client, params billing.SyncUsageP
 	return out
 }
 
-// settleUsage sends numbered items on a stream and requires that it settled every
+// settleUsage sends events on a stream and requires that it stored every
 // one.
-func settleUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageItem) *billing.SyncUsageResult {
+func settleUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageEvent) *billing.SyncUsageResult {
 	t.Helper()
-	return settled(t, items, syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Usage: items}))
+	return settled(t, items, syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Events: items}))
 }
 
 // resendUsage is settleUsage of a batch an earlier attempt sent with no
 // answer, marked a resend as a gate marks it.
-func resendUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageItem) *billing.SyncUsageResult {
+func resendUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageEvent) *billing.SyncUsageResult {
 	t.Helper()
-	return settled(t, items, syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Usage: items, Resend: true}))
+	return settled(t, items, syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Events: items, Resend: true}))
 }
 
-// settled requires that out settled every item, none refused.
-func settled(t *testing.T, items []billing.UsageItem, out *billing.SyncUsageResult) *billing.SyncUsageResult {
+// settled requires that out refused none of its events.
+func settled(t *testing.T, _ []billing.UsageEvent, out *billing.SyncUsageResult) *billing.SyncUsageResult {
 	t.Helper()
-	for _, r := range out.Usage.Refused {
-		require.Failf(t, "usage refused", "item %d: %d %+v", r.N, r.Status, r.Error)
+	for _, r := range out.Refused {
+		require.Failf(t, "usage refused", "event %d (%s): %d %+v", r.Index, r.ID, r.Status, r.Error)
 	}
-	require.Equal(t, items[len(items)-1].N, out.Usage.ThroughN)
 	return out
 }
 
 // oneUsage settles one report on a stream of its own.
-func oneUsage(t *testing.T, client *openrails.Client, input billing.UsageItem) billing.UsageStreamID {
+func oneUsage(t *testing.T, client *openrails.Client, input billing.UsageEvent) billing.UsageStreamID {
 	t.Helper()
 	stream := newStream()
-	settleUsage(t, client, stream, numbered(1, input)...)
+	settleUsage(t, client, stream, input)
 	return stream
 }
 
-// refusedItem is the refusal of item n.
-func refusedItem(t *testing.T, out *billing.SyncUsageResult, n int64) billing.UsageItemRefusal {
+// refusedItem is the refusal of the event at index i.
+func refusedItem(t *testing.T, out *billing.SyncUsageResult, i int) billing.UsageEventRefusal {
 	t.Helper()
-	for _, r := range out.Usage.Refused {
-		if r.N == n {
+	return refusedAt(t, out.Refused, i)
+}
+
+// refusedAt is the refusal of the event at index i among refused.
+func refusedAt(t *testing.T, refused []billing.UsageEventRefusal, i int) billing.UsageEventRefusal {
+	t.Helper()
+	for _, r := range refused {
+		if r.Index == i {
 			require.NotNil(t, r.Error)
 			return r
 		}
 	}
-	require.Failf(t, "item not refused", "item %d settled: %+v", n, out.Usage.Refused)
-	return billing.UsageItemRefusal{}
+	require.Failf(t, "event not refused", "event %d stored: %+v", i, refused)
+	return billing.UsageEventRefusal{}
 }
 
 // calendarMonths prices alpha's usage by calendar month: nextMonth ends a

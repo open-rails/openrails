@@ -1,0 +1,103 @@
+# Sending usage events
+
+Usage reaches OpenRails as events, in the shape Stripe meters, OpenMeter, Lago and Orb take: an id, a customer, an event type, a time and properties. Meters aggregate them (`sum` or `count`) and metered prices price the meters ([the Go client](client.md#usage-and-running-charges)). A [gate](client.md#limits-and-the-gate) sends one event per captured request for you; send the rest in batches.
+
+```http
+POST /v1/app/usage/events
+Authorization: Bearer <application credential with merchant:usage:manage>
+
+{"events": [{
+  "id": "req_7f3a",
+  "source": "api-gateway",
+  "customer_id": "0190d1c2-5b7e-7c1a-9f00-2b6f3e1d4a77",
+  "event_type": "chat",
+  "timestamp": "2026-12-04T10:00:00Z",
+  "properties": {"tokens": 1200, "model": "gpt-x"}
+}]}
+```
+
+In Go, `Usage().Create`:
+
+```go guide:usage-events
+events := make([]billing.UsageEvent, 0, len(calls))
+for _, c := range calls {
+	events = append(events, billing.UsageEvent{
+		ID:          c.ID,          // with Source, the identity: sent again, it counts once
+		Source:      "api-gateway", // optional
+		CustomerKey: customerKey,   // your own key for the customer, or CustomerID
+		EventType:   "chat",        // the meters' event_type
+		Timestamp:   c.At,          // optional: receipt when zero
+		Properties:  billing.UsageProperties{"tokens": c.Tokens, "model": c.Model},
+	})
+}
+res, err := shop.Usage().Create(ctx, billing.CreateUsageEventsParams{Events: events})
+if err != nil {
+	return err // nothing was stored: send the same batch again
+}
+for _, r := range res.Refused { // kept with their codes: sent again, they answer the same
+	refused(r)
+}
+```
+
+## The event
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | no | With `source`, the event's identity. Up to 255 bytes. When absent OpenRails gives it a UUIDv7, and a retry then counts again. |
+| `source` | no | The id's namespace, as in CloudEvents and OpenMeter. Up to 255 bytes. |
+| `customer_id` or `customer_key` | one of them | The customer's id, or your own key for it (`Customers.Update`). |
+| `event_type` | yes | What the meters of that `event_type` read. |
+| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period. |
+| `properties` | no | Strings, numbers (or numeric strings), booleans and objects of them, at most 4 KiB as compact JSON. A meter reads its value and dimensions here. |
+| `currency` | no | The currency the event type is priced in when absent; required when it is priced in more than one. |
+| `outcome` | no | `succeeded`, or `failed` with its cost in `amount`. |
+| `amount` | no | The cost a dynamic price charges, or a failed event's. A decimal string of the currency's native units. |
+| `invoker`, `invoker_type` | no | Who acted: `customer` (the default) or `delegated`. |
+
+A batch is 1 to 10,000 events in at most 4 MiB, taken all or none. The answer is `{"refused": [{"index", "id", "status", "error"}]}`: every event not listed is stored, and a refused event is kept with its code. While the event store is out of reach the call answers `503 service_unavailable` and stores nothing; send the same batch again.
+
+## Ids and retries
+
+- An event is (`source`, `id`) within the merchant. Sent again, by this route or a gate, it counts once while the deployment keeps raw events (`ClickHouseConfig.EventsKeptDays`, 7 days by default), and is answered as its first copy was: stored, or refused with that copy's code. Within one batch the first copy wins.
+- A changed payload under the same id is not compared: the first copy stands.
+- Retry a batch whose answer you did not get with the same ids. Give an id to every event you may retry.
+- A gate's capture is its request id from `admit`; `Gate.Record` gives an event with no id a UUIDv7 before it is queued, so the gate's resends count once.
+
+## One event per action, or totals
+
+A sum meter bills the same for one event per action and for one event holding a window's total; a count meter counts events, so it needs one per action (or a `sum` over a `requests` property). Give a total a stable id per window, such as `<app>:<meter>:<window start>`, date it inside the window, and keep windows to an hour or less.
+
+## Switching from Stripe meters
+
+| Stripe | OpenRails |
+|---|---|
+| Meter events, one form-encoded event a call; or the v2 meter event stream's `{"events": [...]}` with a session token | `POST /v1/app/usage/events` with JSON `{"events": [...]}`, no session |
+| `identifier` | `id` |
+| `event_name` | `event_type` |
+| `payload` | `properties` |
+| `payload.stripe_customer_id` (`cus_…`) | `customer_id` (your customer's id) or `customer_key` |
+| `timestamp`, Unix seconds in v1 | `timestamp`, RFC 3339 |
+| `payload.value` | `properties.value`: a meter reads `value` by default |
+
+Each meter: `event_name` is `event_type`; `default_aggregation.formula` is `aggregation`; `value_settings.event_payload_key` is `value_property`, dropped when it was `value`; `customer_mapping` goes; `display_name` becomes the meter's key.
+
+## Switching from OpenMeter
+
+| OpenMeter | OpenRails |
+|---|---|
+| Its events endpoint, one CloudEvent or an array | `POST /v1/app/usage/events` with `{"events": [...]}` |
+| `id`, `source` | `id`, `source`, deduplicated the same way |
+| `type` | `event_type` |
+| `subject` | `customer_id`, or `customer_key` for your own subject key |
+| `time` | `timestamp` |
+| `data` | `properties` |
+| `specversion`, `datacontenttype` | dropped |
+
+Meters keep OpenMeter v3's fields: `key`, `event_type`, `aggregation`, `value_property` and `dimensions`, JSONPath included (`$.usage.tokens`). From v1, camelCase becomes snake_case, `groupBy` becomes `dimensions` and `SUM` becomes `sum`; a feature's meter filters become the metered price's `filter`.
+
+## Not offered
+
+- Negative values: a total below what posted never credits.
+- Cancelling or amending an event.
+- `max`, `unique_count` and `latest` as billed aggregations; `avg`.
+- Listing raw events: read usage reports (`GET /v1/admin/customers/{customer_id}/usage`).

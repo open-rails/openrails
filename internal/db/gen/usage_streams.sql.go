@@ -24,7 +24,8 @@ type CloseUsageStreamParams struct {
 	ID         uuid.UUID
 }
 
-// A sync with close ends the stream once; usage against it still settles.
+// A sync with close ends the stream once; events sent on it are still
+// stored.
 func (q *Queries) CloseUsageStream(ctx context.Context, arg CloseUsageStreamParams) error {
 	_, err := q.db.Exec(ctx, closeUsageStream, arg.ClosedAt, arg.MerchantID, arg.ID)
 	return err
@@ -49,43 +50,23 @@ func (q *Queries) CountLiveUsageStreams(ctx context.Context, arg CountLiveUsageS
 	return live, err
 }
 
-const getUsageStreamSettled = `-- name: GetUsageStreamSettled :one
-SELECT settled_through_n FROM billing.usage_streams
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetUsageStreamSettledParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A stream's settled number, read without its lock: a sync deciding which
-// accounts to open ahead of its own transaction.
-func (q *Queries) GetUsageStreamSettled(ctx context.Context, arg GetUsageStreamSettledParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getUsageStreamSettled, arg.MerchantID, arg.ID)
-	var settled_through_n int64
-	err := row.Scan(&settled_through_n)
-	return settled_through_n, err
-}
-
 const insertUsageStream = `-- name: InsertUsageStream :one
-INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at)
+INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, stored_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
-    $4::bigint, LEAST(now(), $5::timestamptz))
+    LEAST(now(), $4::timestamptz))
 ON CONFLICT (merchant_id, id) DO NOTHING
-RETURNING merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at, closed_at
+RETURNING merchant_id, id, created_at, last_sync_at, stored_at, closed_at
 `
 
 type InsertUsageStreamParams struct {
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-	Now             time.Time
-	SettledThroughN int64
-	MintedAt        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	Now        time.Time
+	MintedAt   time.Time
 }
 
 // The first sync under a stream id creates it; a concurrent first sync
-// inserts nothing and locks the row the other made. It settled when its id
+// inserts nothing and locks the row the other made. It stored when its id
 // was minted, or now if that is later: a first sync whose commit failed
 // left no row, and its attempt came after the id.
 func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamParams) (BillingUsageStream, error) {
@@ -93,7 +74,6 @@ func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamPa
 		arg.MerchantID,
 		arg.ID,
 		arg.Now,
-		arg.SettledThroughN,
 		arg.MintedAt,
 	)
 	var i BillingUsageStream
@@ -102,8 +82,7 @@ func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamPa
 		&i.ID,
 		&i.CreatedAt,
 		&i.LastSyncAt,
-		&i.SettledThroughN,
-		&i.SettledAt,
+		&i.StoredAt,
 		&i.ClosedAt,
 	)
 	return i, err
@@ -149,7 +128,7 @@ func (q *Queries) ListRunningRatesOf(ctx context.Context, arg ListRunningRatesOf
 
 const lockUsageStream = `-- name: LockUsageStream :one
 
-SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at, closed_at FROM billing.usage_streams
+SELECT merchant_id, id, created_at, last_sync_at, stored_at, closed_at FROM billing.usage_streams
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -159,7 +138,7 @@ type LockUsageStreamParams struct {
 	ID         uuid.UUID
 }
 
-// A reporter's usage stream. Every statement names the merchant.
+// A gate's usage stream, its session. Every statement names the merchant.
 func (q *Queries) LockUsageStream(ctx context.Context, arg LockUsageStreamParams) (BillingUsageStream, error) {
 	row := q.db.QueryRow(ctx, lockUsageStream, arg.MerchantID, arg.ID)
 	var i BillingUsageStream
@@ -168,11 +147,28 @@ func (q *Queries) LockUsageStream(ctx context.Context, arg LockUsageStreamParams
 		&i.ID,
 		&i.CreatedAt,
 		&i.LastSyncAt,
-		&i.SettledThroughN,
-		&i.SettledAt,
+		&i.StoredAt,
 		&i.ClosedAt,
 	)
 	return i, err
+}
+
+const markUsageStreamStored = `-- name: MarkUsageStreamStored :exec
+UPDATE billing.usage_streams
+SET stored_at = GREATEST(stored_at, now())
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type MarkUsageStreamStoredParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A committing first send that stored events records when, by the
+// database's clock: the event store's stamps are compared with it.
+func (q *Queries) MarkUsageStreamStored(ctx context.Context, arg MarkUsageStreamStoredParams) error {
+	_, err := q.db.Exec(ctx, markUsageStreamStored, arg.MerchantID, arg.ID)
+	return err
 }
 
 const renewUsageStream = `-- name: RenewUsageStream :exec
@@ -190,27 +186,6 @@ type RenewUsageStreamParams struct {
 // A sync makes its stream live again, unless it was closed.
 func (q *Queries) RenewUsageStream(ctx context.Context, arg RenewUsageStreamParams) error {
 	_, err := q.db.Exec(ctx, renewUsageStream, arg.Now, arg.MerchantID, arg.ID)
-	return err
-}
-
-const settleUsageStream = `-- name: SettleUsageStream :exec
-UPDATE billing.usage_streams
-SET settled_at = CASE WHEN $1::bigint > settled_through_n THEN GREATEST(settled_at, now()) ELSE settled_at END,
-    settled_through_n = $1::bigint
-WHERE merchant_id = $2::uuid AND id = $3::uuid
-`
-
-type SettleUsageStreamParams struct {
-	SettledThroughN int64
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-}
-
-// A committing sync records how far the stream settled and, when it moved,
-// when, by the database's clock: the event store's stamps are compared with
-// it.
-func (q *Queries) SettleUsageStream(ctx context.Context, arg SettleUsageStreamParams) error {
-	_, err := q.db.Exec(ctx, settleUsageStream, arg.SettledThroughN, arg.MerchantID, arg.ID)
 	return err
 }
 

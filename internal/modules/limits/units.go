@@ -40,11 +40,12 @@ func Meters(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (map[stri
 	return out, nil
 }
 
-// Usage is what a limit's counts read of one request or event.
+// Usage is what a limit's counts read of one request or event. An Estimate
+// is an admission's: a value it leaves out counts as none.
 type Usage struct {
 	EventType  string
-	Dimensions map[string]int64
-	Metadata   map[string]any
+	Properties map[string]any
+	Estimate   bool
 }
 
 // MeterUnits is what usage counts on meter m: 1 for a count meter, its value
@@ -79,7 +80,7 @@ func quantity(m Meter, u Usage) (int64, error) {
 }
 
 func (u Usage) event() catalogrules.Event {
-	return catalogrules.Event{Dimensions: u.Dimensions, Metadata: u.Metadata}
+	return catalogrules.Event{Properties: u.Properties, Estimate: u.Estimate}
 }
 
 // underUsage names a refused value's field as a request's usage holds it.

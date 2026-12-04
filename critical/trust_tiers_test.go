@@ -327,13 +327,13 @@ func TestTrustTiers(t *testing.T) {
 		require.Equal(t, billing.CodeTrustTierPending, out.RefusedViews[0].Error.Code)
 		// One batch of both customers' usage, a failed request of Bob's among
 		// it, settles all of it: Bob's counts in the default tier.
-		usage := func(c billing.CustomerID, id string) billing.UsageItem {
-			return billing.UsageItem{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-				EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(1_000_000)), Source: "critical", SourceID: id}
+		usage := func(c billing.CustomerID, id string) billing.UsageEvent {
+			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1_000_000)), Source: "critical", ID: id}
 		}
 		failed := usage(bob(s), "bob-failed-work")
 		failed.Outcome = billing.UsageFailed
-		settleUsage(t, s.a.alpha, newStream(), numbered(1, usage(alice(s), "alice-work"), usage(bob(s), "bob-work"), failed)...)
+		settleUsage(t, s.a.alpha, newStream(), usage(alice(s), "alice-work"), usage(bob(s), "bob-work"), failed)
 
 		// A replica serving the active rules takes the refresh at once.
 		startReplicaFleet(t, s.a.world, replica)

@@ -469,18 +469,18 @@ func imageMeter(t *testing.T, a *authorityWorld) billing.ProductID {
 func admitImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) decided {
 	t.Helper()
 	return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
-		Usage: &billing.UsageEstimate{EventType: "image", Dimensions: map[string]int64{"images": n}}})
+		Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": n}}})
 }
 
 func imageUse(n int64) billing.CaptureUsage {
-	return billing.CaptureUsage{Dimensions: map[string]int64{"images": n}}
+	return billing.CaptureUsage{Properties: billing.UsageProperties{"images": n}}
 }
 
 // useImages settles n images of customer's usage through a stream of its own.
 func useImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) {
 	t.Helper()
-	settleUsage(t, a.alpha, newStream(), numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
-		Currency: "GOLD", EventType: "image", Dimensions: map[string]int64{"images": n}, Source: "critical", SourceID: id})...)
+	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": n}, Source: "critical", ID: id})
 }
 
 func unitUsage(t *testing.T) {
@@ -507,23 +507,23 @@ func unitUsage(t *testing.T) {
 		{CustomerID: customer, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "credits"},
 	})
 	require.NoError(t, err)
-	admit := func(id, event string, dims map[string]int64) decided {
+	admit := func(id, event string, properties billing.UsageProperties) decided {
 		return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
-			Currency: map[string]catalog.Currency{"image": "GOLD", "completion": "CREDITS"}[event], Usage: &billing.UsageEstimate{EventType: event, Dimensions: dims}})
+			Currency: map[string]catalog.Currency{"image": "GOLD", "completion": "CREDITS"}[event], Usage: &billing.UsageEstimate{EventType: event, Properties: properties}})
 	}
 	_, err = newGate(t, a.alpha, openrails.GateDeps{}).Admit(t.Context(), billing.AdmitParams{RequestID: "pings", CustomerID: customer, Invoker: customer.String(),
-		InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", Usage: &billing.UsageEstimate{EventType: "ping", Dimensions: map[string]int64{"n": 3}}})
+		InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", Usage: &billing.UsageEstimate{EventType: "ping", Properties: billing.UsageProperties{"n": 3}}})
 	requireCode(t, err, billing.CodeUsageNotPriced)
 	// An open ticket holds nothing on the server; captured usage is pending.
-	three := admit("three-images", "image", map[string]int64{"images": 3})
+	three := admit("three-images", "image", billing.UsageProperties{"images": 3})
 	require.True(t, three.Allowed(), "%+v", three.Refusal())
 	unitBalance(t, a.alpha, customer, "GOLD", 110, 0, 110)
 	three.capture(t, imageUse(3))
 	unitBalance(t, a.alpha, customer, "GOLD", 98, 12, 110)
-	completion := admit("tokens", "completion", map[string]int64{"tokens": 2500})
+	completion := admit("tokens", "completion", billing.UsageProperties{"tokens": 2500})
 	require.True(t, completion.Allowed(), "%+v", completion.Refusal())
 	unitBalance(t, a.alpha, customer, "CREDITS", 500, 0, 500)
-	completion.capture(t, billing.CaptureUsage{Dimensions: map[string]int64{"tokens": 2500}})
+	completion.capture(t, billing.CaptureUsage{Properties: billing.UsageProperties{"tokens": 2500}})
 	unitBalance(t, a.alpha, customer, "CREDITS", 250, 250, 500)
 	// Admitted usage the units cannot cover is pending past them.
 	thin := billing.CustomerID(uuid.New())
@@ -576,7 +576,7 @@ func unitOverrun(t *testing.T) {
 	g := newGate(t, a.alpha, openrails.GateDeps{})
 	images := func(id, invoker string, n int64) decided {
 		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
-			Usage: &billing.UsageEstimate{EventType: "image", Dimensions: map[string]int64{"images": n}}})
+			Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": n}}})
 		require.NoError(t, err)
 		return decided{g, ticket}
 	}
@@ -585,7 +585,7 @@ func unitOverrun(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
 	requireDenied(t, images("beyond", s.alice.String(), 3), billing.DenyInsufficientBalance)
 	delegated := admitOne(t, a.alpha, billing.AdmitParams{RequestID: "agent", CustomerID: s.alice, Invoker: "agent-1", InvokerType: billing.InvokerTypeDelegated, Currency: "GOLD",
-		Usage: &billing.UsageEstimate{EventType: "image", Dimensions: map[string]int64{"images": 1}}})
+		Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": 1}}})
 	// Nothing grants a delegated invoker spend; its failed-usage gate, which
 	// runs first, neither converts the dollar limit into GOLD (no rate
 	// does) nor cuts it off.
@@ -937,8 +937,8 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	// A sixth of the same day, reported late, brings the period's price to
 	// 6: it billed 20. Its marginal price is never below zero.
-	settleUsage(t, a.alpha, newStream(), numbered(1, billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
-		Currency: "GOLD", EventType: "image", Dimensions: map[string]int64{"images": 1}, Source: "critical", SourceID: "sixth", OccurredAt: day.Add(time.Hour)})...)
+	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "sixth", Timestamp: day.Add(time.Hour)})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	nextMonth(a.world)
 	postDays(t, fleet)
@@ -969,11 +969,11 @@ func unitLeaseUsage(t *testing.T) {
 	imageMeter(t, a)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
-	item := billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
-		Dimensions: map[string]int64{"images": 1}, Source: "critical", SourceID: "gate"}
+	item := billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
+		Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "gate"}
 	undeclared := item
-	undeclared.Currency, undeclared.SourceID = "SILVER", "undeclared"
-	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item, undeclared)})
+	undeclared.Currency, undeclared.ID = "SILVER", "undeclared"
+	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item, undeclared}})
 	require.Equal(t, billing.CodeCurrencyUnsupported, refusedItem(t, out, 2).Error.Code, "a unit the merchant does not declare is refused")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 16, 4, 20)
 }
