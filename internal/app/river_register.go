@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -100,10 +101,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.UsageErasureWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage erasure worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.BalanceDeadlineWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
+	if err := addWorker(workers, &riverjobs.BalanceDeadlineWorker{DB: r.DB, Ledger: r.LedgerService}); err != nil {
 		return fmt.Errorf("add balance deadline worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.UsageBalancesWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
+	if err := addWorker(workers, &riverjobs.UsageBalancesWorker{DB: r.DB, Ledger: r.LedgerService}); err != nil {
 		return fmt.Errorf("add usage balances worker: %w", err)
 	}
 	// A customer's convergence, queued by each mutation that changed it.
@@ -218,7 +219,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// A merchant's settings change, followed into its work in flight; the
 	// change's history entry queued it.
-	if err := addWorker(workers, &riverjobs.SettingsFollowWorker{DB: r.DB, Money: r.MoneyService, Clock: clock, Reload: r.reloadMerchantConfig}); err != nil {
+	if err := addWorker(workers, &riverjobs.SettingsFollowWorker{DB: r.DB, Ledger: r.LedgerService, Clock: clock, Reload: r.reloadMerchantConfig}); err != nil {
 		return fmt.Errorf("add settings follow worker: %w", err)
 	}
 	// Customer notices: each fact's job, queued with it, told through the
@@ -238,7 +239,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Usage invoices: due accounts billed, due collections queued as
 	// operations; a full page continues in its own job.
-	usage := &riverjobs.UsageInvoiceWorker{DB: r.DB, Money: r.MoneyService, Config: r.Config, Clock: clock, Log: r.Log}
+	usage := &riverjobs.UsageInvoiceWorker{DB: r.DB, Ledger: r.LedgerService, Money: r.MoneyService, Config: r.Config, Clock: clock, Log: r.Log}
 	if err := addWorker(workers, usage); err != nil {
 		return fmt.Errorf("add usage invoice worker: %w", err)
 	}
@@ -258,11 +259,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.OrphanPlaceWorker{DB: r.DB, Replay: r.WebhookDispatcher.Replay, PlaceTransactions: r.Verifier.PlaceTransactions, Clock: clock, Log: r.Log}); err != nil {
 		return fmt.Errorf("add orphan place worker: %w", err)
 	}
-	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
+	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Ledger: r.LedgerService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.CollectionService, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Tokens: r.CollectionResolver, Log: r.Log}
-	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
+	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Ledger: r.LedgerService, Log: r.Log}
 	scans := []riverjobs.Scan{
 		// A day's usage posts once its day ends, before anything bills it.
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
@@ -279,7 +280,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindPriceMigrationPushes, Run: r.PriceMigrationService.ScanPushes},
 	}
 	scans = append(scans,
-		riverjobs.Scan{Kind: money.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},
+		riverjobs.Scan{Kind: ledger.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},
 		riverjobs.Scan{Kind: riverjobs.KindStoredCardRefreshDue, Run: storedCards.Pass},
 		riverjobs.Scan{Kind: riverjobs.KindOperationWakes, Run: (&riverjobs.OperationWakes{DB: r.DB, Clock: clock, Log: r.Log}).Pass},
 	)

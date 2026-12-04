@@ -11,8 +11,8 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/admission"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
 )
 
 // BillingPolicy declares one named billing policy. Window entries
@@ -59,7 +59,7 @@ func (s *Service) invokerWastedSpendPolicy(ctx context.Context) ([]abuse.WastedW
 // bound billing policy's bad_spend windows at the customer's current tier;
 // a window that names no currency is in the policy's policy_currency.
 func (s *Service) customerWastedWindows(ctx context.Context, customer billing.CustomerID, currency string) ([]abuse.WastedWindow, error) {
-	level, err := s.moneyService().TrustLevel(ctx, customer, currency)
+	level, err := s.ledgerService().TrustLevel(ctx, customer, currency)
 	if errors.Is(err, merchantconfig.ErrTierPending) {
 		// Usage of a customer never evaluated counts in the default tier.
 		level.TrustLevel, err = merchantconfig.DefaultTrustLevel, nil
@@ -86,7 +86,7 @@ func (s *Service) customerWastedWindows(ctx context.Context, customer billing.Cu
 // DefaultInvokerWastedWindows), else the customer's grace (its billing policy's
 // bad_spend_windows at its trust level). Limits in another currency are
 // converted to the usage currency.
-func (s *Service) failedUsageWindows(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error) {
+func (s *Service) failedUsageWindows(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]ledger.FailedUsageWindow, error) {
 	var windows []abuse.WastedWindow
 	var err error
 	if invokerType == billing.InvokerTypeDelegated {
@@ -97,16 +97,16 @@ func (s *Service) failedUsageWindows(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	out := make([]money.FailedUsageWindow, 0, len(windows))
-	unit := money.IsMerchantUnit(currency)
+	out := make([]ledger.FailedUsageWindow, 0, len(windows))
+	unit := ledger.IsMerchantUnit(currency)
 	for _, w := range windows {
 		if w.Limit <= 0 || w.Window < time.Second {
 			continue
 		}
 		limit := w.Limit
-		wc := money.NormalizeCurrency(w.Currency)
+		wc := ledger.NormalizeCurrency(w.Currency)
 		// No rate converts money into a merchant's unit, and a limit naming no
-		// currency (the defaults among them) is money.
+		// currency (the defaults among them) is ledger.
 		if unit && wc != currency {
 			continue
 		}
@@ -115,7 +115,7 @@ func (s *Service) failedUsageWindows(ctx context.Context, customer billing.Custo
 				return nil, err
 			}
 		}
-		out = append(out, money.FailedUsageWindow{Key: w.Key, Duration: w.Window, Limit: limit})
+		out = append(out, ledger.FailedUsageWindow{Key: w.Key, Duration: w.Window, Limit: limit})
 	}
 	return out, nil
 }
@@ -128,6 +128,6 @@ func (c failedUsageCutoff) CutoffReached(ctx context.Context, customer billing.C
 	if err != nil || len(windows) == 0 {
 		return false, err
 	}
-	reached, _, err := c.s.moneyService().FailedUsageCutoffReached(ctx, customer, invoker, currency, windows)
+	reached, _, err := c.s.ledgerService().FailedUsageCutoffReached(ctx, customer, invoker, currency, windows)
 	return reached, err
 }

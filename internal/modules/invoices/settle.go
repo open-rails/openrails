@@ -20,8 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/money/revenue"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	paycharge "github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -270,7 +270,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if err != nil {
 		return "", err
 	}
-	services := map[uuid.UUID]revenue.Service{}
+	services := map[uuid.UUID]ledger.ServicePeriod{}
 	for _, line := range invoice.Lines {
 		if slices.ContainsFunc(owned, func(o intents.OwnedLine) bool { return o.Position == line.Position }) {
 			continue
@@ -421,7 +421,7 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 // credit lot for a credit product, product access otherwise. A subscription's
 // first period is the service its line's revenue is recognised over; own: it
 // keeps the charge's card as its own (adoptCard).
-func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]revenue.Service, now time.Time) error {
+func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {
 	q := d.Gen(ctx)
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil:
@@ -486,9 +486,9 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 				return err
 			}
 		}
-		services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
+		services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
 		if line.BillingIntervalMonths != nil {
-			services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
+			services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
 			return err

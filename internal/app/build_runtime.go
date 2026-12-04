@@ -52,6 +52,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
@@ -322,8 +323,8 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if err := runtime.initServices(collectionResolver, solanaRPCResolver, customers); err != nil {
 		return nil, err
 	}
-	database.SetUsageLedger(runtime.MoneyService)
-	runtime.MoneyService.SetAdmission(admission)
+	database.SetUsageLedger(runtime.LedgerService)
+	runtime.LedgerService.SetAdmission(admission)
 	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
 	// minutes): in Redis while it answers, in process memory otherwise.
 	runtime.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil })
@@ -523,7 +524,9 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 	paymentService := payments.NewPaymentService(database, clock)
 	entitlementService := entitlements.NewEntitlementService(database, clock)
 	productAccessService := productaccess.NewService(database, clock)
+	ledgerService := ledger.NewService(database, clock)
 	moneyService := money.NewMoneyService(database, clock)
+	ledgerService.SetUsageCollectibility(moneyService.CanCollectUsage)
 	if cfg.HyperSwitch != (billing.HyperSwitchConfig{}) {
 		if err := moneyService.SetHyperSwitchDeployment(cfg.HyperSwitch.APIBaseURL); err != nil {
 			rt.Refuse("hyperswitch", fmt.Errorf("%w; HyperSwitch collection is off", err))
@@ -659,6 +662,7 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 	rt.PurchaseService = purchaseService
 	rt.CollectionService = collectionService
 	rt.Idempotency = idempotencyService
+	rt.LedgerService = ledgerService
 	rt.MoneyService = moneyService
 	rt.MetricsService = metricsService
 	rt.DashboardService = dashboardService

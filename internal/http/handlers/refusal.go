@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/service"
@@ -81,13 +81,13 @@ func Refusal(err error) *api.APIError {
 		return railPaymentRefusalError(refused.Rail, strings.TrimSpace(refused.LocalizationID), refused.Reason)
 	case errors.Is(err, payment.ErrPaymentMethodStale):
 		return paymentMethodStale()
-	case errors.Is(err, money.ErrIdempotencyKeyReused):
+	case errors.Is(err, ledger.ErrIdempotencyKeyReused):
 		return api.Coded(billing.CodeIdempotencyKeyReused, err.Error())
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
 		return api.Coded(billing.CodeIdempotencyKeyReused, "")
 	case errors.Is(err, billing.ErrInsufficientCredits):
 		return api.Coded(billing.CodeInsufficientCredits, err.Error())
-	case errors.Is(err, money.ErrCreditGrantNotFound):
+	case errors.Is(err, ledger.ErrCreditGrantNotFound):
 		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
 	case errors.Is(err, payment.ErrCollectionValidation):
 		return api.Coded(billing.CodeInvalidParam, err.Error())

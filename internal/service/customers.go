@@ -49,11 +49,11 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	if err != nil {
 		return nil, err
 	}
-	money, err := s.moneyService().CustomersMoney(ctx, ids)
+	money, err := s.ledgerService().CustomersMoney(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	trust, err := s.moneyService().CustomersTrustLevels(ctx, ids)
+	trust, err := s.ledgerService().CustomersTrustLevels(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +228,7 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 		return nil, err
 	}
 	defer release()
-	money, err := s.moneyService().CustomersMoney(ctx, []uuid.UUID{customer.UUID()})
+	money, err := s.ledgerService().CustomersMoney(ctx, []uuid.UUID{customer.UUID()})
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +240,7 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 	for _, b := range m.Balances {
 		currencies = append(currencies, string(b.Currency))
 	}
-	lines, err := s.moneyService().LowBalanceLines(ctx, customer, currencies)
+	lines, err := s.ledgerService().LowBalanceLines(ctx, customer, currencies)
 	if err != nil {
 		return nil, err
 	}

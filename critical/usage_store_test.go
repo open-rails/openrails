@@ -29,7 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -63,7 +63,7 @@ func storeExec(t *testing.T, w *world, stmt string) {
 // handed its replica: they run after the syncs answer.
 func balancesChecked(t *testing.T, w *world) {
 	t.Helper()
-	money := engine.Graph(w.engine).Runtime.MoneyService
+	money := engine.Graph(w.engine).Runtime.LedgerService
 	eventually(t, money.BalanceChecksIdle, 15*time.Second, 5*time.Millisecond, "the replica checked the balances its syncs moved")
 }
 
@@ -576,7 +576,7 @@ func TestUsageStore(t *testing.T) {
 		// The account stays queued, marked checked, until a check a read lag
 		// later finds nothing either: a lagging read cannot dequeue usage.
 		require.Equal(t, 1, queued())
-		w.clock.Advance(money.UsageReadLag)
+		w.clock.Advance(ledger.UsageReadLag)
 		postDays(t, fleet)
 		require.Zero(t, queued(), "nothing is left to post")
 

@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
@@ -167,7 +167,7 @@ func TestUsageReceivable(t *testing.T) {
 			require.EqualValues(t, 500_000, reopened.Total, "the reopened debt is billed without usage terms")
 			require.Equal(t, billing.InvoiceOpen, reopened.Status)
 			require.Len(t, usageInvoices(t, a.alpha, customer), 2)
-			billed, err := money.NewMoneyService(configuredDB(t, w), w.clock).BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
+			billed, err := ledger.NewService(configuredDB(t, w), w.clock).BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
 			require.NoError(t, err)
 			require.False(t, billed, "nothing is left to bill")
 		})

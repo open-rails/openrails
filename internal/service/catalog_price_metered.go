@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -64,7 +64,7 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 
 func catalogMeteredPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, chain []billing.Price, byID map[string]billing.Price) (*billing.Price, billing.CreatePriceParams, error) {
 	req := billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceMetered,
-		Currency: catalogwire.Currency(money.NormalizeCurrency(string(decl.Currency.Value))), Metered: decl.Metered, Archived: decl.Archived.Value}
+		Currency: catalogwire.Currency(ledger.NormalizeCurrency(string(decl.Currency.Value))), Metered: decl.Metered, Archived: decl.Archived.Value}
 	terms, err := meteredTerms(req)
 	if err != nil {
 		return nil, req, err

@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -253,7 +253,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 				return err
 			}
 			minor, convertErr := moneyutil.NativeToRailMinor(invoice.Currency, -paid.Owed)
-			if paid.InvoiceID == nil || *paid.InvoiceID != invoiceID || paid.CustomerID != invoice.CustomerID || paid.Currency != invoice.Currency || paid.Operation != string(balance.OpInvoicePayment) || paid.Owed >= 0 || convertErr != nil || minor != facts.Sale.Amount {
+			if paid.InvoiceID == nil || *paid.InvoiceID != invoiceID || paid.CustomerID != invoice.CustomerID || paid.Currency != invoice.Currency || paid.Operation != string(ledger.OpInvoicePayment) || paid.Owed >= 0 || convertErr != nil || minor != facts.Sale.Amount {
 				return fmt.Errorf("%w: the invoice's receipt balance binding conflicts", ErrUsageRecoveryHeld)
 			}
 			result = &invoice
@@ -278,7 +278,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if err := paymentlog.Inserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
-		paid, err := s.balances(q, mid.UUID()).Pay(ctx, invoice.CustomerID, invoice.Currency, due, balance.Coord{Operation: balance.OpInvoicePayment, Source: "observed_invoice_payment", SourceID: key}, &invoiceID, &paymentID)
+		paid, err := ledger.NewBook(q, mid.UUID(), s.now).Pay(ctx, invoice.CustomerID, invoice.Currency, due, ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "observed_invoice_payment", SourceID: key}, &invoiceID, &paymentID)
 		if err != nil {
 			return err
 		}
@@ -289,8 +289,8 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			customer := billing.CustomerID(invoice.CustomerID)
 			roundingKey := "invoice-observed-rounding:" + key
 			description := "Rounding credit from recovered invoice " + billing.InvoiceID(invoiceID).String()
-			if _, err = s.depositTx(ctx, s.db.NewWithPgxTx(tx), DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,
-				Source: "invoice_rounding_purchase", SourceID: &roundingKey, Description: &description, Funding: balance.Purchase}); err != nil {
+			if _, err = ledger.NewService(s.db, s.clock).DepositTx(ctx, s.db.NewWithPgxTx(tx), ledger.DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,
+				Source: "invoice_rounding_purchase", SourceID: &roundingKey, Description: &description, Funding: ledger.Purchase}); err != nil {
 				return err
 			}
 		}

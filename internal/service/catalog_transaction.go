@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -64,7 +64,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		}
 		// A settings edit removing a unit takes it too: neither sees the other
 		// half done.
-		if err := q.LockCatalogKey(ctx, balance.UnitsLock(mid.UUID())); err != nil {
+		if err := q.LockCatalogKey(ctx, ledger.UnitsLock(mid.UUID())); err != nil {
 			return err
 		}
 		scoped := *s

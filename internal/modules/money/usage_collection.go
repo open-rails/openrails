@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -98,6 +99,24 @@ func readCollection(ctx context.Context, q *gen.Queries, merchantID, customer uu
 // charge fiat only, so a crypto or merchant-unit account has no default card.
 func cardCurrency(currency string) bool {
 	return moneyutil.RequireFiatCurrency(currency) == nil
+}
+
+// CanCollectUsage reports whether a customer's default card can collect usage
+// off-session in currency through one PSP under a live unscheduled mandate.
+func (s *MoneyService) CanCollectUsage(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, defaultCard *uuid.UUID) (bool, error) {
+	if defaultCard == nil || !cardCurrency(currency) {
+		return false, nil
+	}
+	method, err := s.collectionMethodFor(ctx, q, merchantID, customerID, currency, usageCollectionEnqueue{
+		paymentMethodID: defaultCard, initiator: charge.InitiatorMerchant, read: true,
+	})
+	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, charge.ErrAgreementRequired) || errors.Is(err, charge.ErrNoRoute) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return method != nil, nil
 }
 
 // CollectDueUsageInvoice queues the scheduled collection of a usage invoice whose
@@ -184,7 +203,7 @@ func collectible(invoice gen.BillingInvoice) int64 {
 }
 
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod != CollectionChargeAutomatically ||
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod != ledger.CollectionChargeAutomatically ||
 		collectible(invoice) <= 0 {
 		return false
 	}

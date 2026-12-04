@@ -70,7 +70,7 @@ Checks:
 - `usage_price_test.go` prices a period's total, a new price version and a volume crossing; `usage_posting_test.go` a period's total less what posted, a posting holding both signs and forgiveness by line; OR-J24-S49 posts them, OR-J24-S57 reads them by local day and OR-J24-S81 shows a volume fall as the discount.
 - `bill` fails if the balance already holds the posting's key; `invoices_usage_draft_key` keeps one draft per customer and currency, `invoice_lines_metered_key` one line per period, version and cell.
 - Every leg of a posting names its usage invoice (`balance_transactions.invoice_id`), and the invoice's total less what it has due is what the balance paid (OR-J24-S100).
-- No `fx` import in `internal/modules/money/usage_intake.go`, `usage_price.go` or `usage_posting.go`.
+- No `fx` import in `internal/modules/ledger/usage_intake.go`, `usage_price.go` or `usage_posting.go`.
 - Resends post once: OR-J24-S01, OR-J24-S06 to S08, OR-J24-S47, OR-J24-S73, OR-J24-S74, OR-J23-S21.
 
 ### 4. Access control and tenant isolation
@@ -128,7 +128,7 @@ Critical journeys, over real PostgreSQL, Redis and Vault:
 - **J26**, usage billing and delinquency: OR-J26-S01 to S04, S30, S40, S50 to S58, S65, S67 to S69, S82 (collection per method), S84 (a threshold crossing within ten seconds of the usage), S85 (an anchor moved again and again ends its period within 62 days).
 - **J40**, the usage receivable: OR-J40-S20 to S22, S27 to S29, S67 (invoice lines are the owed log), S68 (owed stored after its window's invoice is billed by the next, once).
 
-Other tests: `internal/modules/money/rating_test.go` prices every accepted model; `usage_price_test.go` a period's total and a zone's days; `usage_posting_test.go` a period's total less what posted and a posting of both signs; `internal/modules/limits/window_test.go` a rate level from buckets.
+Other tests: `internal/modules/ledger/rating_test.go` prices every accepted model; `usage_price_test.go` a period's total and a zone's days; `usage_posting_test.go` a period's total less what posted and a posting of both signs; `internal/modules/limits/window_test.go` a rate level from buckets.
 
 Gaps:
 - A backdated price version (a version whose start is before usage already stamped) is not supported: the catalog dates no version, so usage is stamped with the version in force when it is taken.

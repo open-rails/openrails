@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 
 	"github.com/open-rails/openrails/billing"
@@ -421,7 +421,7 @@ func priceEditPlan(id billing.PriceID, req UpdatePriceRequest) catalogClassifica
 
 func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
-		req.Currency = catalogwire.Currency(money.NormalizeCurrency(string(req.Currency)))
+		req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
 		if err := validateCatalogPriceTerms(req); err != nil {
 			return nil, err
 		}

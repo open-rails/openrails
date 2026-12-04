@@ -20,5 +20,5 @@ func (s *Service) SyncUsage(ctx context.Context, params billing.SyncUsageParams,
 	adm := admission.NewAdmitter().
 		WithFailedUsageCutoff(failedUsageCutoff{s}).
 		WithDelinquency(s.delinquencyService())
-	return usagestreams.Syncer{DB: s.rt.DB, Money: s.moneyService(), Admitter: adm, FX: s.rt.FXProvider, FailedWindows: s.failedUsageWindows, Allows: allows, Now: s.now}.Sync(ctx, params)
+	return usagestreams.Syncer{DB: s.rt.DB, Ledger: s.ledgerService(), Admitter: adm, FX: s.rt.FXProvider, FailedWindows: s.failedUsageWindows, Allows: allows, Now: s.now}.Sync(ctx, params)
 }

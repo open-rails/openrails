@@ -1,0 +1,81 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+)
+
+// PricingPeriod is the billing period instant at falls in, as usage invoices
+// close it, read without writing. A currency's period is its usage-billing
+// anniversary, or the merchant's boundary anchored on the customer's first
+// activity in it; with no currency, or no activity yet, the boundary is
+// anchored on the customer's creation.
+func (s *Service) PricingPeriod(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, at time.Time) (time.Time, time.Time, error) {
+	at = at.UTC()
+	if currency != "" {
+		cfg, cur, err := s.usageBillingConfig(ctx, currency)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		if cur != nil {
+			row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return time.Time{}, time.Time{}, err
+			}
+			return usageScheduleOf(ctx, q, row, cfg).period(at)
+		}
+	}
+	boundary, err := s.billingPeriodBoundary(ctx)
+	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
+		return time.Time{}, time.Time{}, err
+	}
+	var anchor time.Time
+	if boundary == BillingBoundaryAnniversary {
+		if anchor, err = s.periodAnchor(ctx, q, merchantID, customerID, currency); err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+	}
+	start, err := CurrentBillingPeriodStart(at, anchor, boundary)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	switch boundary {
+	case BillingBoundaryCalendarMonth:
+		return start, start.AddDate(0, 1, 0), nil
+	case BillingBoundaryAnniversary:
+		if anchor.IsZero() {
+			anchor = time.Unix(0, 0).UTC()
+		}
+		return start, NextUsageBillingDate(at, anchor), nil
+	case BillingBoundaryFixedInterval:
+		return start, start.Add(fixedBillingInterval), nil
+	}
+	return time.Time{}, time.Time{}, fmt.Errorf("invalid billing_period_boundary %q", boundary)
+}
+
+// periodAnchor is what an anniversary period is anchored on: when the
+// customer's balance in the currency opened, else its creation.
+func (s *Service) periodAnchor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) (time.Time, error) {
+	if currency != "" {
+		row, found, err := s.balances(q, merchantID).Get(ctx, customerID, currency)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if found {
+			return *row.BalanceOpenedAt, nil
+		}
+	}
+	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return customer.CreatedAt, err
+}
