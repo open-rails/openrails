@@ -136,4 +136,25 @@ func TestCustomerErasure(t *testing.T) {
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "the customer's notification facts are gone; its erasure is told")
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})
+
+	t.Run("OR-J07-S29/an-erasure-scrubs-the-import-records-naming-the-email-the-hosts-directory-holds", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		alice := customerOf(a.alice)
+		_, err := a.alpha.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		require.NotContains(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), alice.UUID(), "OpenRails keeps no contact of hers")
+		read, err := a.alpha.Customers().Get(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, read.Contact)
+		require.Equal(t, a.alice.Email, deref(read.Contact.Email), "her email is the host directory's")
+
+		// A PSP import holds records naming her email, in another case, one
+		// of them matched to no customer.
+		linked, unmatched, other := importedCopies(t, a.world, alice.UUID(), strings.ToUpper(a.alice.Email))
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), alice))
+		requireRefsOnly(t, a.world, linked, unmatched)
+		facts, data := importedCopy(t, a.world, other)
+		require.Contains(t, facts, "name", "another person's record keeps its facts")
+		require.Contains(t, data, "evidence")
+	})
 }
