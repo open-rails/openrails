@@ -1568,7 +1568,7 @@ func TestGateCapturePreservesCaptureUsageResource(t *testing.T) {
 // An evicted view's pricing goes with it: a gate keeps no customer's
 // pricing past its view.
 func TestGateEvictDropsAViewsPricing(t *testing.T) {
-	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	g := newTestGate(t, f, GateDeps{})
 	defer closeGate(t, g)
