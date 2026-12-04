@@ -178,10 +178,10 @@ func (p *pricing) moneyCost(r request) (int64, error) {
 			}
 		} else {
 			b, ok := p.bounds[boundKey{mc.card.Meter, cell}]
-			if !ok || b.DivideBy <= 0 {
+			if !ok || b.DivideBy <= 0 || b.PackageSize <= 0 {
 				return 0, errUnpriced
 			}
-			if c, err = ceilMulDiv(q, b.UnitAmount, b.DivideBy); err != nil {
+			if c, err = boundCost(q, b); err != nil {
 				return 0, err
 			}
 		}
@@ -205,8 +205,20 @@ func satAdd(a, b int64) int64 {
 	return a + b
 }
 
+// boundCost is the most q micro-units cost at bound b: q rounded up to
+// whole packages, priced at the bound and rounded up.
+func boundCost(q int64, b billing.PriceBound) (int64, error) {
+	packages := new(big.Int).Add(big.NewInt(q), big.NewInt(b.PackageSize-1))
+	packages.Quo(packages, big.NewInt(b.PackageSize))
+	return ceilMulDivBig(packages.Mul(packages, big.NewInt(b.PackageSize)), b.UnitAmount, b.DivideBy)
+}
+
 func ceilMulDiv(q, unit, divide int64) (int64, error) {
-	n := new(big.Int).Mul(big.NewInt(q), big.NewInt(unit))
+	return ceilMulDivBig(big.NewInt(q), unit, divide)
+}
+
+func ceilMulDivBig(q *big.Int, unit, divide int64) (int64, error) {
+	n := new(big.Int).Mul(q, big.NewInt(unit))
 	d := big.NewInt(divide)
 	quo, rem := new(big.Int).QuoRem(n, d, new(big.Int))
 	if rem.Sign() > 0 {

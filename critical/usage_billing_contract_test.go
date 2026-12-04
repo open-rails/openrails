@@ -863,7 +863,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.False(t, owedAccruedAt(t, a.world, second.ID).Before(first.Usage.PeriodEndsAt), "late usage is owed after the invoice that billed its day")
 		require.True(t, second.Usage.PeriodEndsAt.After(first.Usage.PeriodEndsAt))
 		require.True(t, second.Usage.PeriodStartsAt.Equal(first.Usage.PeriodEndsAt), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 30_000_000}}, periodless(t, late.Timestamp, &second), "its line's period covers it")
+		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 30_000_000}}, periodless(t, late.Timestamp, &second), "its line's period covers it")
 	})
 	t.Run("OR-J26-S57/a-period-that-ends-within-a-day-bills-that-days-usage-in-it", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)

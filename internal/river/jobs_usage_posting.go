@@ -53,6 +53,15 @@ func (w UsagePostingWorker) Pass(ctx context.Context) error {
 				_, err := w.Ledger.PostDueUsage(ctx, row.CustomerID, row.Currency, now)
 				return err
 			})
+			// An overflowed total blocks its own account, reported by its
+			// incident; the pass goes on and does not fail for it.
+			var over *ledger.UsageTotalOverflow
+			if errors.As(err, &over) {
+				if w.Log != nil {
+					w.Log.WarnContext(ctx, "usage posting refused: total overflow", "merchant", row.MerchantID, "customer", row.CustomerID, "currency", row.Currency, "error", err)
+				}
+				err = nil
+			}
 			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)
 			if ctx.Err() != nil {
 				return errors.Join(failed.Err(), ctx.Err())

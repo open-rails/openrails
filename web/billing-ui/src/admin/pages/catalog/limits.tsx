@@ -5,6 +5,7 @@ import { useAdminServices } from "#orck/admin/context"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 import { Button } from "#orck/admin/components/ui/button"
 import { Input } from "#orck/admin/components/ui/input"
+import { formatQuantity, quantityFromInput, quantityToInput } from "#orck/admin/lib/format"
 import { useAdminUI } from "#orck/admin/ui-context"
 import type { Limit, LimitReset, ListPage, SetLimitParams } from "#orck/client/generated/wire"
 
@@ -33,6 +34,26 @@ const newLimit: LimitDraft = {
 
 const ratedSpendMeter = "rated-spend"
 
+// A named meter's capacity is micro-units on the wire, written in the unit; a
+// rated-spend limit's is native units of its currency.
+const quantityPattern = "[0-9]+(\\.[0-9]{1,6})?"
+
+function capacityToInput(meter: string, value?: string | null): string {
+  if (value === undefined || value === null) return ""
+  return meter === ratedSpendMeter ? value : quantityToInput(value)
+}
+
+function capacityFromInput(meter: string, value: string, label: string): string {
+  if (meter === ratedSpendMeter) return value
+  const micro = quantityFromInput(value)
+  if (micro === null) throw new Error(`${label} must be a number with at most 6 decimal places.`)
+  return micro
+}
+
+function formatCapacity(meter: string, value?: string | null): string {
+  return meter === ratedSpendMeter ? (value ?? "—") : formatQuantity(value)
+}
+
 const selectClass = "h-9 w-full rounded-md border bg-background px-2 text-sm"
 
 export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
@@ -52,11 +73,11 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
       const body: SetLimitParams = {
         meter: value.meter,
         unit: value.unit || undefined,
-        capacity: value.capacity,
+        capacity: capacityFromInput(value.meter, value.capacity, "Capacity"),
         reset: value.reset,
         overrun: value.overrun,
         rollover: value.rollover || undefined,
-        max_balance: value.rollover ? value.maxBalance : undefined,
+        max_balance: value.rollover ? capacityFromInput(value.meter, value.maxBalance, "Most it holds") : undefined,
         expected_revision: value.revision,
       }
       return api<Limit>(`/catalog/limits/${encodeURIComponent(value.key)}`, { method: "PUT", body })
@@ -72,12 +93,12 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
       key: limit.key,
       meter: limit.meter,
       unit: limit.unit,
-      capacity: limit.capacity,
+      capacity: capacityToInput(limit.meter, limit.capacity),
       reset: limit.reset,
       revision: limit.revision,
       overrun: limit.overrun,
       rollover: limit.rollover,
-      maxBalance: limit.max_balance ?? "",
+      maxBalance: capacityToInput(limit.meter, limit.max_balance),
     } : newLimit)
   }
 
@@ -95,7 +116,7 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
           <div>
             <div className="font-medium">{limit.key}</div>
             <div className="text-sm text-muted-foreground">
-              {limit.capacity} {limit.unit} · {limit.reset.kind}{limit.rollover && ` · ${text("rolls over to")} ${limit.max_balance}`} · {limit.meter}
+              {formatCapacity(limit.meter, limit.capacity)} {limit.unit} · {limit.reset.kind}{limit.rollover && ` · ${text("rolls over to")} ${formatCapacity(limit.meter, limit.max_balance)}`} · {limit.meter}
             </div>
           </div>
           {writesAllowed && <Button variant="ghost" onClick={() => edit(limit)}>{text("Edit")}</Button>}
@@ -124,7 +145,7 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
           </label>
           <label className="grid gap-1 text-sm">
             {text("Capacity")}
-            <Input required pattern="[0-9]+" inputMode="numeric" value={draft.capacity} onChange={(e) => setDraft({ ...draft, capacity: e.target.value })} />
+            <Input required pattern={draft.meter === ratedSpendMeter ? "[0-9]+" : quantityPattern} inputMode={draft.meter === ratedSpendMeter ? "numeric" : "decimal"} value={draft.capacity} onChange={(e) => setDraft({ ...draft, capacity: e.target.value })} />
           </label>
           <label className="grid gap-1 text-sm">
             {text("Window")}
@@ -143,7 +164,7 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
           {draft.rollover && (
             <label className="grid gap-1 text-sm">
               {text("Most it holds")}
-              <Input required pattern="[0-9]+" inputMode="numeric" value={draft.maxBalance} onChange={(e) => setDraft({ ...draft, maxBalance: e.target.value })} />
+              <Input required pattern={quantityPattern} inputMode="decimal" value={draft.maxBalance} onChange={(e) => setDraft({ ...draft, maxBalance: e.target.value })} />
             </label>
           )}
           {save.error && <p className="text-destructive sm:col-span-2" role="alert">{save.error.message}</p>}

@@ -147,11 +147,13 @@ func boolInt(b bool) int {
 	return 0
 }
 
+// cost is what units cost on a limit: money at 1,000 a unit on balance,
+// micro-units on a named limit.
 func (f *fakeViews) cost(limit string, units int64) int64 {
 	if limit == catalog.BalanceLimit {
 		return units * 1000
 	}
-	return units
+	return units * catalog.Unit
 }
 
 func (f *fakeViews) window(limit string, at time.Time) (int64, *time.Time, *time.Time) {
@@ -186,7 +188,7 @@ func (f *fakeViews) capacity(limit string) int64 {
 	if limit == catalog.BalanceLimit {
 		return f.balance
 	}
-	return f.limits[limit].capacity
+	return f.limits[limit].capacity * catalog.Unit
 }
 
 func (f *fakeViews) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +320,7 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 				_, start, end := f.window(k, now)
 				nextEnd := end.Add(def.window)
 				line.WindowStartsAt, line.WindowEndsAt = start, end
-				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: def.capacity}
+				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: def.capacity * catalog.Unit}
 			}
 			line.Reset = &reset
 		}
@@ -346,7 +348,7 @@ func (f *fakeViews) pricing(customer billing.CustomerID, eventType string) billi
 	if f.money {
 		p.MeteredPrices = append(p.MeteredPrices, billing.ViewMeteredPrice{Currency: "USD", Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
 			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1000, DivideBy: 1}}})
-		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: 1})
+		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: catalog.Unit, PackageSize: 1})
 	}
 	return p
 }
@@ -506,18 +508,18 @@ func TestGateCapturesInPlaceOfItsTake(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if lines[0].Remaining != 59 {
-			t.Fatalf("remaining with 40 open = %d, want 59", lines[0].Remaining)
+		if lines[0].Remaining != 59*catalog.Unit {
+			t.Fatalf("remaining with 40 open = %d, want 59 units", lines[0].Remaining)
 		}
 		if err := tk.Capture(t.Context(), new(capture(30))); err != nil {
 			t.Fatal(err)
 		}
 		lines, _ = g.Limits(t.Context(), customer)
-		if lines[0].Remaining != 69 {
-			t.Fatalf("remaining after capturing 30 = %d, want 69", lines[0].Remaining)
+		if lines[0].Remaining != 69*catalog.Unit {
+			t.Fatalf("remaining after capturing 30 = %d, want 69 units", lines[0].Remaining)
 		}
 		flush(t, g)
-		if got := f.settledOf(customer, "quota"); got != 31 {
+		if got := f.settledOf(customer, "quota"); got != 31*catalog.Unit {
 			t.Fatalf("settled %d, want 31", got)
 		}
 	})
@@ -538,12 +540,12 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 		}
 		time.Sleep(3 * time.Second)
 		flush(t, g)
-		if got := f.settledOf(customer, "quota"); got != 6 {
+		if got := f.settledOf(customer, "quota"); got != 6*catalog.Unit {
 			t.Fatalf("settled %d after a lost reply, want 6", got)
 		}
 		lines, _ := g.Limits(t.Context(), customer)
-		if lines[0].Remaining != 994 {
-			t.Fatalf("remaining %d, want 994: settled usage counted once", lines[0].Remaining)
+		if lines[0].Remaining != 994*catalog.Unit {
+			t.Fatalf("remaining %d, want 994 units: settled usage counted once", lines[0].Remaining)
 		}
 	})
 }
@@ -568,8 +570,8 @@ func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 			held += l
 		}
 		f.mu.Unlock()
-		if held != 7 {
-			t.Fatalf("held %d, want the long ticket's 7 only", held)
+		if held != 7*catalog.Unit {
+			t.Fatalf("held %d, want the long ticket's 7 units only", held)
 		}
 		if err := long.Release(t.Context()); err != nil {
 			t.Fatal(err)
@@ -770,7 +772,7 @@ func TestGateOutboxResendsAfterRestart(t *testing.T) {
 		warm(t, restarted, customer)
 		time.Sleep(3 * time.Second)
 		flush(t, restarted)
-		if got := f.settledOf(customer, "quota"); got != 1+2+3+1 {
+		if got := f.settledOf(customer, "quota"); got != (1+2+3+1)*catalog.Unit {
 			t.Fatalf("settled %d, want 7: each event once", got)
 		}
 		f.mu.Lock()
@@ -872,7 +874,7 @@ func TestGateRefusesARequestItCannotViewAlone(t *testing.T) {
 		}
 		// The rest of the gate goes on: usage settles and the gate goes idle.
 		warm(t, g, ok)
-		if got := f.settledOf(ok, "quota"); got != 2 {
+		if got := f.settledOf(ok, "quota"); got != 2*catalog.Unit {
 			t.Fatalf("settled %d, want 2", got)
 		}
 		time.Sleep(5 * time.Second)
@@ -935,7 +937,7 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 		if n := len(syncs[first].Events); n > 0 {
 			t.Errorf("the sync answering views requests were about to wait for carried %d usage events", n)
 		}
-		if got := f.settledOf(busy, "quota"); got != 2 {
+		if got := f.settledOf(busy, "quota"); got != 2*catalog.Unit {
 			t.Errorf("settled %d, want 2", got)
 		}
 		// The busy customer's wait was answered with no request on it.
@@ -1037,7 +1039,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 
 		long := mustAdmit(t, g, work(customer, "long", 7))
 		time.Sleep(3500 * time.Millisecond)
-		if got := heldOf(f, g.g.stream); got != 7 {
+		if got := heldOf(f, g.g.stream); got != 7*catalog.Unit {
 			t.Fatalf("held %d, want the open ticket's 7", got)
 		}
 		if err := long.Capture(t.Context(), new(capture(7))); err != nil {
@@ -1059,7 +1061,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		flush(t, g)
 		carriedNotHeld("resent")
-		if got := f.settledOf(customer, "quota"); got != 13 {
+		if got := f.settledOf(customer, "quota"); got != 13*catalog.Unit {
 			t.Fatalf("settled %d, want 13: each item once", got)
 		}
 	})
@@ -1158,7 +1160,7 @@ func TestGateCloseRidesOutTransientFailures(t *testing.T) {
 		if err := g.Close(ctx); err != nil {
 			t.Fatalf("Close through a brief outage: %v", err)
 		}
-		if got := f.settledOf(customer, "quota"); got != 11 {
+		if got := f.settledOf(customer, "quota"); got != 11*catalog.Unit {
 			t.Fatalf("%d units settled, want 11: Close dropped captured usage", got)
 		}
 
@@ -1210,7 +1212,7 @@ func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 		if err := <-flushed; err != nil {
 			t.Fatalf("Flush after OpenRails came back: %v", err)
 		}
-		if got := f.settledOf(customer, "quota"); got != 3 {
+		if got := f.settledOf(customer, "quota"); got != 3*catalog.Unit {
 			t.Fatalf("%d units settled, want 3", got)
 		}
 	})
@@ -1308,8 +1310,8 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if lines[0].Remaining != 10_000-1500-1 {
-			t.Fatalf("the first view shows %d remaining, want %d: the earlier process's usage first", lines[0].Remaining, 10_000-1500-1)
+		if lines[0].Remaining != (10_000-1500-1)*catalog.Unit {
+			t.Fatalf("the first view shows %d remaining, want %d units: the earlier process's usage first", lines[0].Remaining, 10_000-1500-1)
 		}
 	})
 }
@@ -1474,8 +1476,8 @@ func TestGateAnswersAFirstViewInASyncWithoutUsage(t *testing.T) {
 				units += v
 			}
 		}
-		if units != 4 {
-			t.Fatalf("settled %d units of the busy customer, want 4 once", units)
+		if units != 4*catalog.Unit {
+			t.Fatalf("settled %d micro-units of the busy customer, want 4 units once", units)
 		}
 	})
 }

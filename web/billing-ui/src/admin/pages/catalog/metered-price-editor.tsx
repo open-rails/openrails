@@ -18,6 +18,7 @@ import * as React from "react"
 import { Link } from "#orck/admin/router"
 
 import { useConfirm } from "#orck/admin/lib/confirm"
+import { formatQuantity } from "#orck/admin/lib/format"
 import { Button } from "#orck/admin/components/ui/button"
 import {
   Dialog,
@@ -747,7 +748,7 @@ function TieredFields({ form }: { form: MeteringForm }) {
                   onChange={(value) =>
                     form.setFieldValue(`tiers[${index}].upTo`, value)
                   }
-                  inputMode="numeric"
+                  inputMode="decimal"
                   placeholder={
                     index === field.state.value.length - 1
                       ? "No limit"
@@ -811,7 +812,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
             label={adminText("Units per package")}
             value={field.state.value}
             onChange={field.handleChange}
-            inputMode="numeric"
+            inputMode="decimal"
             placeholder="1000"
           />
         )}
@@ -823,7 +824,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
             label={adminText("Free units")}
             value={field.state.value}
             onChange={field.handleChange}
-            inputMode="numeric"
+            inputMode="decimal"
             placeholder="0"
           />
         )}
@@ -979,7 +980,7 @@ function AllowanceFields({ form }: { form: MeteringForm }) {
                   label={adminText("Included units per period")}
                   value={field.state.value}
                   onChange={field.handleChange}
-                  inputMode="numeric"
+                  inputMode="decimal"
                   placeholder="1000"
                 />
               )}
@@ -1004,7 +1005,7 @@ function RateSummary({ values }: { values: EditorValues }) {
       units
     )
     if (request.terms.included !== undefined) {
-      summary += ` · ${request.terms.included.toLocaleString()} included`
+      summary += ` · ${formatQuantity(request.terms.included)} included`
     }
   } catch {
     // Incomplete form state is expected while editing.

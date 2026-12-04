@@ -133,8 +133,10 @@ type ApplyLimit struct {
 	MaxBalance Field[Capacity]   `json:"max_balance,omitzero"`
 }
 
-// Capacity is a limit's units in one window, in the limit's unit (native
-// units of a currency limit). It travels as a decimal string.
+// Capacity is a limit's quantity in one window: micro-units (Unit) of a
+// named meter's unit, native units of a currency limit's. It travels as a
+// decimal string; a document writes a named unit's in the unit ("2.5") and a
+// currency's with it ("5 USD").
 type Capacity int64
 
 // MarshalJSON writes the capacity as a decimal string.
@@ -205,7 +207,7 @@ func (l ApplyLimit) validate() error {
 
 // UnmarshalJSON reads a limit as a document writes it: a currency limit's
 // capacity and max_balance written with its currency ("5 USD"), which its
-// unit takes when it names none; a named unit's are counts.
+// unit takes when it names none; a named unit's are decimals in the unit.
 func (l *ApplyLimit) UnmarshalJSON(raw []byte) error {
 	type limit ApplyLimit
 	var decoded struct {
@@ -239,11 +241,17 @@ func (l *ApplyLimit) UnmarshalJSON(raw []byte) error {
 			}
 			*f.into = Value(Capacity(n))
 		default:
-			var c Capacity
-			if err := json.Unmarshal(f.raw, &c); err != nil {
+			text := string(bytes.TrimSpace(f.raw))
+			if text[0] == '"' {
+				if err := json.Unmarshal(f.raw, &text); err != nil {
+					return fmt.Errorf("%s: %w", f.name, err)
+				}
+			}
+			n, err := ParseQuantity(text)
+			if err != nil {
 				return fmt.Errorf("%s: %w", f.name, err)
 			}
-			*f.into = Value(c)
+			*f.into = Value(Capacity(n))
 		}
 	}
 	if money && !decoded.Unit.Set && unit.Set {
@@ -268,7 +276,7 @@ func (l ApplyLimit) MarshalJSON() ([]byte, error) {
 		if !f.from.Set || f.from.Null {
 			continue
 		}
-		text := strconv.FormatInt(int64(f.from.Value), 10)
+		text := FormatQuantity(int64(f.from.Value))
 		if l.Meter.Value == RatedSpendMeter {
 			var err error
 			if text, err = written(int64(f.from.Value), Currency(l.Unit.Value)); err != nil {

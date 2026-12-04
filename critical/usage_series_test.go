@@ -316,7 +316,7 @@ func TestUsageSeries(t *testing.T) {
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
+		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000 * catalog.Unit,
 			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
 		require.NoError(t, err)
 		grantTierKeys(t, w.alpha, "free", "weekly")
@@ -339,7 +339,7 @@ func TestUsageSeries(t *testing.T) {
 		// Usage admitted now is taken from the week it is in; neither leaves
 		// limit units in the store.
 		settleUsage(t, w.alpha, newStream(), usageInput(customer, "now", 1))
-		require.EqualValues(t, 1, customerLimit(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, catalog.Unit, customerLimit(t, w.alpha, customer, "weekly").Used)
 		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})

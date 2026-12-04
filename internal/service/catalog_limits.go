@@ -68,8 +68,10 @@ func validateLimit(d limits.Definition) error {
 		return apperr.Invalidf("limit %q: rollover and max_balance are declared together", d.Key).WithParam("max_balance")
 	case d.Rollover && !d.Allowance():
 		return apperr.Invalidf("limit %q: only a metered entitlement (a named meter with neither a rolling nor a rate reset) rolls over", d.Key).WithParam("rollover")
-	case d.Rollover && (d.MaxBalance < d.Capacity || d.MaxBalance > limits.MaxUnits):
-		return apperr.Invalidf("limit %q: max_balance must be from capacity to %d", d.Key, limits.MaxUnits).WithParam("max_balance")
+	case !d.Restriction() && d.Capacity > billing.MaxUsageValue:
+		return apperr.Invalidf("limit %q: capacity must be at most %s", d.Key, catalogwire.FormatQuantity(billing.MaxUsageValue)).WithParam("capacity")
+	case d.Rollover && (d.MaxBalance < d.Capacity || d.MaxBalance > billing.MaxUsageValue):
+		return apperr.Invalidf("limit %q: max_balance must be from capacity to %s", d.Key, catalogwire.FormatQuantity(billing.MaxUsageValue)).WithParam("max_balance")
 	}
 	return nil
 }

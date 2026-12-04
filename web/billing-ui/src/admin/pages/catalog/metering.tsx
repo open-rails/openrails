@@ -31,7 +31,7 @@ import {
 } from "#orck/admin/components/ui/table"
 import { ApiError } from "#orck/admin/lib/api/client"
 import type { Meter, Price } from "#orck/client/generated/wire"
-import { formatDate } from "#orck/admin/lib/format"
+import { formatDate, formatQuantity } from "#orck/admin/lib/format"
 
 import { useCatalogWrites } from "#orck/admin/lib/capabilities"
 
@@ -539,7 +539,7 @@ function DefaultRateSection({
             label={adminText("Allowance")}
             value={
               card.included !== undefined
-                ? `${card.included.toLocaleString()} included`
+                ? `${formatQuantity(card.included)} included`
                 : "None"
             }
           />

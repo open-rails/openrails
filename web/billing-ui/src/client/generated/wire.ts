@@ -1237,7 +1237,7 @@ export type InvoiceLine = {
 export type InvoiceLineUsage = {
   meter_key: string | null
   cell: string | null
-  quantity: number | null
+  quantity: string | null
   forgiven: string
   running_charge_id: string | null
   period_starts_at: string
@@ -1481,14 +1481,14 @@ export type Meter = {
 export type MeteredPrice = {
   meter: string
   filter?: Record<string, string[]>
-  included?: number
+  included?: string
   pricing: RatePrice
 }
 
 export type MeteredPriceDocument = {
   meter: string
   filter?: Record<string, string[]>
-  included?: number
+  included?: string
   pricing: RatePriceDocument
 }
 
@@ -1829,14 +1829,14 @@ export type PSPRoutingRule = {
 
 export type PackagePrice = {
   amount?: string
-  package_size?: number
-  free_units?: number
+  package_size?: string
+  free_units?: string
 }
 
 export type PackagePriceDocument = {
   amount?: string
-  package_size?: number
-  free_units?: number
+  package_size?: string
+  free_units?: string
 }
 
 export type PayParams = {
@@ -2071,6 +2071,7 @@ export type PriceBound = {
   cell: string | null
   unit_amount: string
   divide_by: string
+  package_size: string
 }
 
 export type PriceKeyMovement = {
@@ -2309,13 +2310,13 @@ export type RatePriceDocument = {
 }
 
 export type RateTier = {
-  up_to: number | null
+  up_to: string | null
   unit_amount?: string
   flat_amount?: string
 }
 
 export type RateTierDocument = {
-  up_to: number | null
+  up_to: string | null
   unit_amount?: string
   flat_amount?: string
 }
@@ -2993,7 +2994,7 @@ export type UsageRow = {
   cell: string | null
   event_count: number
   amount: string
-  quantity: number | null
+  quantity: string | null
 }
 
 export type UsageSeries = {
@@ -3053,7 +3054,7 @@ export type ViewMeteredPrice = {
   aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
   dimensions: Record<string, string> | null
   filter: Record<string, string[]> | null
-  included: number
+  included: string
   price: RatePrice
 }
 

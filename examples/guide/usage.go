@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // RentMachine bills a customer by the hour while a machine runs.
@@ -95,7 +96,7 @@ func CastVote(ctx context.Context, gate *openrails.Gate, requestID string, custo
 	}
 	for _, line := range lines { // the customer's line on the meter, after this vote
 		if line.Meter == "translation-votes" {
-			showVotesLeft(line.Remaining, line.ResetsAt)
+			showVotesLeft(line.Remaining/catalog.Unit, line.ResetsAt) // lines count micro-units: whole votes
 		}
 	}
 	return nil

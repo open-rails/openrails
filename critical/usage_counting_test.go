@@ -193,7 +193,7 @@ func TestUsageCounting(t *testing.T) {
 		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's transaction")
 		let()
 		require.NoError(t, <-done)
-		require.Equal(t, billedUsage{Requests: 3, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
+		require.Equal(t, billedUsage{Requests: 3, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
 	})
 
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
@@ -415,7 +415,7 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, -300, deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's own invoice: %s", invoice.Usage.PeriodEndsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, day, invoice))
+		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 300}}, periodless(t, day, invoice))
 		balance(t, w.alpha, customer, 700, 0, 700)
 	})
 

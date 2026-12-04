@@ -240,6 +240,7 @@ With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that ever
 - Released migrations never change: a database that applied a migration whose
   file differs from the build's by even a byte is refused, and nothing is applied.
 - Only OpenRails' objects may live in its schemas. Before v1 the schema is one baseline migration that a release may change, so a database an earlier release built is refused: rebuild it (drop, migrate fresh, import its data again).
+- 0.290 counts usage quantities in micro-units, and its schema change is in comments only, so the migration accepts a database an earlier build wrote in whole units and reads it a million times too small: rebuild the `billing` schema and the ClickHouse database together before upgrading ([standalone](standalone.md#upgrades-and-migrations)).
 
 ## River
 

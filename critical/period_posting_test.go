@@ -209,7 +209,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "%s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	require.Equal(t, 200+charged, invoice.Total)
-	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2, amount: 200}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2 * catalog.Unit, amount: 200}}, meteredLines(t, invoice))
 	lines := chargeLines(invoice)
 	require.Len(t, lines, 1)
 	require.Equal(t, charge.ID, *lines[0].Usage.RunningChargeID)

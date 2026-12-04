@@ -48,8 +48,8 @@ type Usage struct {
 	Estimate   bool
 }
 
-// MeterUnits is what usage counts on meter m: 1 for a count meter, its value
-// property for a sum meter.
+// MeterUnits is what usage counts on meter m, in micro-units: catalog.Unit
+// for a count meter, its value property for a sum meter.
 func MeterUnits(m Meter, u Usage) (int64, error) { return quantity(m, u) }
 
 // Counts reports whether the limit's meter reads this event type.
@@ -75,7 +75,7 @@ func quantity(m Meter, u Usage) (int64, error) {
 	default:
 		return 0, fmt.Errorf("meter %q: aggregation %q cannot count toward a limit", m.Key, m.Aggregation)
 	}
-	n, err := m.Quantity(u.event(), MaxUnits)
+	n, err := m.Quantity(u.event())
 	return n, underUsage(err)
 }
 

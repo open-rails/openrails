@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,7 +110,7 @@ func TestMeters(t *testing.T) {
 			balance(t, w.alpha, customer, 700, 0, 700)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
-			same(t, []meteredLine{{meter: "tokens", quantity: 100, amount: 300}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+			same(t, []meteredLine{{meter: "tokens", quantity: 100 * catalog.Unit, amount: 300}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		}
 	})
 
