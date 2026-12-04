@@ -349,7 +349,10 @@ func (s *Store) restoredBefore(ctx context.Context) (time.Time, error) {
 			latest = at
 		}
 	}
-	w := windowOf(latest)
+	w, err := windowOf(latest)
+	if err != nil {
+		return time.Time{}, err
+	}
 	for _, r := range unmarked {
 		mark := fmt.Sprintf("INSERT INTO {database}.%s (ingest_window, %s, rolled_through, checked_through) SELECT toUInt32(0), %s, toUInt32(%d), toUInt32(%d)",
 			r.table, strings.Join(r.columns(), ", "), r.mark, w, w)

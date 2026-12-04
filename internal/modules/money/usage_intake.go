@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	safecast "github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
@@ -1114,8 +1115,12 @@ func (s *MoneyService) StoredUsage(ctx context.Context, q *gen.Queries, settled 
 			continue
 		}
 		if e.Outcome == eventstore.UsageFailed && e.Charged > 0 {
+			n, err := safecast.Convert[int64](e.N)
+			if err != nil {
+				return nil, fmt.Errorf("stored usage %s: n out of range: %w", e.EventID, err)
+			}
 			charges = append(charges, FailedCharge{Customer: e.CustomerID, Currency: e.Currency, Invoker: e.Invoker, EventType: e.EventType,
-				StreamID: e.StreamID, N: int64(e.N), Amount: e.Charged})
+				StreamID: e.StreamID, N: n, Amount: e.Charged})
 		}
 		if len(e.Charges) == 0 {
 			continue

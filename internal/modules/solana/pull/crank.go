@@ -281,17 +281,17 @@ func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscriptio
 		if gate := destructive.New(h.DB).Check(ctx, row.MerchantID); !gate.Allowed {
 			blocked = gate.Reason
 		}
+		cycleHours, err := safecast.Convert[int](plan.periodHours)
+		if err != nil {
+			return crankOutcome{}, fmt.Errorf("solana crank: period hours out of range: %w", err)
+		}
 		start := plan.periodEnd.UTC()
 		accepted := &subscriptions.RenewalTerms{Rail: models.RailSolana, PSPID: row.PspID, SubscriptionID: row.SubscriptionID,
 			CustomerID: plan.customerID, FromPriceID: plan.priceID, FromProductID: plan.productID, PriceID: plan.priceID,
 			ProductID: plan.productID, ProductName: plan.description, Amount: plan.fiatAmount, Currency: plan.currency,
-			Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(plan.periodHours) * time.Hour)}
+			Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(cycleHours) * time.Hour)}
 		// The declined period's renewal invoice carries the dunning case;
 		// a later pull of it settles that invoice.
-		cycleHours, err := safecast.Convert[int](plan.periodHours)
-		if err != nil {
-			return crankOutcome{}, fmt.Errorf("solana crank: period hours overflow: %w", err)
-		}
 		if _, err := invoices.OpenRenewal(ctx, h.DB.Gen(ctx), row.MerchantID, invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
 			PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
 			PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}, h.now()); err != nil {
