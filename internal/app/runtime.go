@@ -412,6 +412,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
+	if r.MoneyService != nil {
+		r.MoneyService.CloseViews()
+	}
 	if r.meterRegistration != nil {
 		_ = r.meterRegistration.Unregister()
 	}
