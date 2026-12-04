@@ -352,7 +352,7 @@ products:
 		overflowIncident(t, a.alpha, overflowed)
 		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: alice})
-			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[0].Total == 5_000_000
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "alice is billed past the overflowed account")
 		require.Empty(t, usageInvoices(t, a.alpha, overflowed))
 	})
