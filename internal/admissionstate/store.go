@@ -113,8 +113,9 @@ type Take struct {
 // Take takes every take at now, all or none, in one step: refused is the
 // index of the first that does not fit (nothing taken), or -1. Takes that
 // share a counter (one meter, shape and window) are each checked and counted
-// once. The step is recorded under id while its counters last: a retry with
-// id answers the first result and takes nothing again.
+// once. The step is recorded under id while its counters last, with the
+// counters it took: a retry with id answers the first result and takes
+// nothing again.
 func (s *Store) Take(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (refused int, err error) {
 	if len(takes) == 0 {
 		return -1, nil
@@ -125,17 +126,37 @@ func (s *Store) Take(ctx context.Context, merchant, customer uuid.UUID, now time
 	return s.redisTake(ctx, merchant, customer, now, id, takes)
 }
 
-// Release gives back what the take recorded under id took, at the instant
-// it took it, once: gave is false for a refused, released or lapsed take,
-// which gives nothing.
-func (s *Store) Release(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (gave bool, err error) {
-	if len(takes) == 0 {
-		return false, nil
-	}
+// Release gives back, once, what the take recorded under id took of each
+// counter it recorded, at the instant it took it: of a fixed window only
+// while that window lasts, and with fixedOnly of fixed windows alone (a
+// rate counter drains by itself). gave names the meters it gave back to;
+// none for a refused, released, lapsed or unrecorded take.
+func (s *Store) Release(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, fixedOnly bool) (gave []string, err error) {
 	if s.rdb == nil {
-		return s.mem.release(merchant, customer, now, id, takes), nil
+		return s.mem.release(merchant, customer, now, id, fixedOnly, true), nil
 	}
-	return s.redisRelease(ctx, merchant, customer, now, id, takes)
+	return s.redisRelease(ctx, merchant, customer, now, id, fixedOnly, true)
+}
+
+// Releasable is what Release would give back now, giving nothing.
+func (s *Store) Releasable(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, fixedOnly bool) (gave []string, err error) {
+	if s.rdb == nil {
+		return s.mem.release(merchant, customer, now, id, fixedOnly, false), nil
+	}
+	return s.redisRelease(ctx, merchant, customer, now, id, fixedOnly, false)
+}
+
+// givesBack reports whether a release at now gives a counter's units taken
+// at at back: never a rate counter with fixedOnly, a fixed window only while
+// it lasts.
+func givesBack(t Throttle, at, now time.Time, fixedOnly bool) bool {
+	switch {
+	case fixedOnly && !t.Fixed:
+		return false
+	case t.Fixed:
+		return bucketOf(t, at) == bucketOf(t, now)
+	}
+	return true
 }
 
 // keepTake is how long a take is recorded: past its longest counter.

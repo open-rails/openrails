@@ -50,7 +50,7 @@ var allowancesRoutes = []Route{
 		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced, billing.CodeServiceUnavailable), Handler: h(handlers.Consume)},
 	{Method: POST, Path: "/v1/app/consumptions/{id}/reverse", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReverseConsumption",
 		Doc: "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back " +
-			"to each balance whose window they were taken in still lasts, and to each counter whose take is still recorded. Reversing it again answers it reversed. " +
+			"to each balance whose window they were taken in still lasts, and, once it commits, to each fixed-window counter the take recorded while that window lasts. Reversing it again answers it reversed. " +
 			"The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
 		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReverseConsumption)},
 	{Method: POST, Path: "/v1/app/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",

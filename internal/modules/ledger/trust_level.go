@@ -52,26 +52,8 @@ func (s *Service) effectiveTier(ctx context.Context, assigned, earned *string, p
 	return settings.EffectiveTier(assigned, earned, pending)
 }
 
-// QualifyingTiers are the trust tiers an allowance's tier level reads of a
-// customer in one currency: its effective tier and, beside one staff
-// assigned, the tier it earns, so an assignment never lowers it.
-func QualifyingTiers(settings merchantconfig.Settings, assigned, earned *string, pending bool) ([]string, error) {
-	tier, _, err := settings.EffectiveTier(assigned, earned, pending)
-	if errors.Is(err, merchantconfig.ErrTierPending) {
-		tier, err = merchantconfig.DefaultTrustLevel, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	tiers := []string{tier}
-	if earned != nil && *earned != tier {
-		tiers = append(tiers, *earned)
-	}
-	return tiers, nil
-}
-
-// CustomersQualifyingTiers are QualifyingTiers of each customer, by
-// currency.
+// CustomersQualifyingTiers are the tiers each customer qualifies on, by
+// currency (merchantconfig.Settings.QualifyingTiers).
 func (s *Service) CustomersQualifyingTiers(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]map[string][]string, error) {
 	out := make(map[uuid.UUID]map[string][]string, len(customers))
 	for _, id := range customers {
@@ -94,7 +76,7 @@ func (s *Service) CustomersQualifyingTiers(ctx context.Context, customers []uuid
 		return nil, err
 	}
 	for _, r := range rows {
-		tiers, err := QualifyingTiers(settings, r.AssignedTier, r.EarnedTier, r.TierWaiting)
+		tiers, err := settings.QualifyingTiers(r.AssignedTier, r.EarnedTier, r.TierWaiting)
 		if err != nil {
 			return nil, err
 		}

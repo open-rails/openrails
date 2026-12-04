@@ -150,9 +150,9 @@ type Consumed struct {
 // amount is 0 for the customer, is refused allowance_not_granted; a line its
 // meter's units do not fit allowance_exhausted. Counters decide in the
 // admission store, in one step that takes from every counter or none less
-// live holds, before the transaction commits; a rollback gives the take
-// back, and a store that cannot answer refuses (ErrAdmissionUnavailable). A
-// reversal leaves a counter's count to its window.
+// live holds, recorded under id, before the transaction commits; a rollback
+// gives the take back, and a store that cannot answer refuses
+// (ErrAdmissionUnavailable). Every meter taken is logged.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
@@ -208,6 +208,9 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, line)}, nil
 	}
 	if len(takes) > 0 && c.Admission != nil {
+		// Registered first: a take whose answer was lost is given back too.
+		store, merchant, customer, now, takeID := c.Admission, c.MerchantID, c.CustomerID, c.Now, id.String()
+		db.AfterRollback(c.Q, func(ctx context.Context) { _, _ = store.Release(ctx, merchant, customer, now, takeID, false) })
 		refused, err := c.Admission.Take(ctx, c.MerchantID, c.CustomerID, c.Now, id.String(), takes)
 		if err != nil {
 			return Consumed{}, fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
@@ -215,8 +218,6 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		if refused >= 0 {
 			return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
 		}
-		store, merchant, customer, now, takeID := c.Admission, c.MerchantID, c.CustomerID, c.Now, id.String()
-		db.AfterRollback(c.Q, func(ctx context.Context) { _, _ = store.Release(ctx, merchant, customer, now, takeID, takes) })
 	}
 	// One log row per meter, a balance's key where it has one: a replay, a
 	// read and a reversal find counters' takes by it too.
@@ -268,8 +269,9 @@ type Taken struct {
 // Reverse gives back a consumption's units, logged under its id: each
 // meter's units return to the balance they were taken from while its window
 // lasts, never past what a refill leaves it, and none once it has refilled
-// since. The caller holds the
-// customer's lock and has found no reversal yet.
+// since; and to each fixed-window counter the take recorded while that
+// window lasts, once the reversal commits. The caller holds the customer's
+// lock and has found no reversal yet.
 func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, taken []Taken) error {
 	c.Now = c.Now.UTC()
 	stored, err := c.balances(ctx)
@@ -284,25 +286,22 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 	if err != nil {
 		return err
 	}
-	// Counters give their take back while it is recorded, once.
+	// A fixed window's counter gets its take back, as the take recorded it,
+	// while the window lasts, once the reversal commits; a rate counter
+	// drains by itself.
 	released := map[string]bool{}
 	if c.Admission != nil {
-		var takes []admissionstate.Take
-		for _, t := range taken {
-			for _, def := range defs {
-				if def.Throttle() && def.Meter == t.Meter {
-					takes = append(takes, admissionstate.Take{Throttle: Counter(def.Meter, def.UsagePeriod), Allowance: def.Key, Capacity: def.Amount, Units: t.Units})
-				}
-			}
+		store, merchant, customer, now, takeID := c.Admission, c.MerchantID, c.CustomerID, c.Now, id.String()
+		gave, err := store.Releasable(ctx, merchant, customer, now, takeID, true)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
 		}
-		if len(takes) > 0 {
-			gave, err := c.Admission.Release(ctx, c.MerchantID, c.CustomerID, c.Now, id.String(), takes)
-			if err != nil {
-				return fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
-			}
-			for _, t := range taken {
-				released[t.Meter] = gave
-			}
+		for _, meter := range gave {
+			released[meter] = true
+		}
+		release := func(ctx context.Context) { _, _ = store.Release(ctx, merchant, customer, now, takeID, true) }
+		if len(gave) > 0 && !db.AfterCommit(c.Q, release) {
+			release(ctx)
 		}
 	}
 	var saved []Saved

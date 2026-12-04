@@ -8912,7 +8912,7 @@
           "app"
         ],
         "operationId": "ReverseConsumption",
-        "description": "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back to each balance whose window they were taken in still lasts, and to each counter whose take is still recorded. Reversing it again answers it reversed. The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
+        "description": "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back to each balance whose window they were taken in still lasts, and, once it commits, to each fixed-window counter the take recorded while that window lasts. Reversing it again answers it reversed. The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
         "parameters": [
           {
             "name": "id",

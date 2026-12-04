@@ -223,13 +223,16 @@ func (s *EntitlementService) grantedKeys(ctx context.Context, q *gen.Queries, me
 			return nil, err
 		}
 		for _, r := range rows {
-			tier, _, err := settings.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
-			switch {
-			case errors.Is(err, merchantconfig.ErrTierPending):
-			case err != nil:
+			// The tiers allowance levels qualify on: an assigned tier never
+			// hides the one earned.
+			qualifying, err := settings.QualifyingTiers(r.AssignedTier, r.EarnedTier, r.TierWaiting)
+			if err != nil {
 				return nil, err
-			case !slices.Contains(tiers[r.CustomerID], tier):
-				tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
+			}
+			for _, tier := range qualifying {
+				if !slices.Contains(tiers[r.CustomerID], tier) {
+					tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
+				}
 			}
 		}
 	}

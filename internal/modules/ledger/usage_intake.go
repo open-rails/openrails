@@ -343,7 +343,7 @@ func (b *UsageIntake) reader(q *gen.Queries, customer uuid.UUID, at time.Time) a
 
 // readAllowanceTiers reads the batch's customers' trust tiers in every
 // currency once, when an allowance has levels: a tier level reads the tiers
-// it qualifies on (QualifyingTiers), an entitlement level what each tier's
+// it qualifies on (Settings.QualifyingTiers), an entitlement level what each tier's
 // list grants. A customer whose first tier is pending counts in the default
 // tier, as admission refused it until then.
 func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, defs []allowances.Definition, customers []uuid.UUID,
@@ -363,7 +363,7 @@ func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, de
 		return err
 	}
 	for _, row := range rows {
-		tiers, err := QualifyingTiers(read, row.AssignedTier, row.EarnedTier, row.TierWaiting)
+		tiers, err := read.QualifyingTiers(row.AssignedTier, row.EarnedTier, row.TierWaiting)
 		if err != nil {
 			return err
 		}

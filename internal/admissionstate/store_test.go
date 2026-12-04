@@ -101,16 +101,38 @@ func takeCase(t *testing.T, s *Store) {
 		t.Fatalf("a take once the hold lapsed refused at %d", got)
 	}
 	// A release gives a take back once; a refused take gives nothing.
-	for range 2 {
-		if _, err := s.Release(ctx, m, c, t0.Add(Lease), "d", []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: 1}}); err != nil {
-			t.Fatal(err)
+	for i := range 2 {
+		if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "d", true)); (len(gave) == 1) != (i == 0) {
+			t.Fatalf("release %d gave back to %v", i, gave)
 		}
 	}
-	if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "c", []Take{{Throttle: daily, Allowance: "votes", Capacity: 3, Units: 1}})); gave {
+	if gave := must(s.Release(ctx, m, c, t0.Add(Lease), "c", true)); len(gave) != 0 {
 		t.Fatal("a refused take gave units back")
 	}
 	if got := used(t0.Add(Lease)); got != 2 {
 		t.Fatalf("after releases = %d", got)
+	}
+	// A fixed window that has turned gives nothing back.
+	if got := take(t0.Add(Lease), "f", 1); got != -1 {
+		t.Fatalf("take f refused at %d", got)
+	}
+	if gave := must(s.Releasable(ctx, m, c, t0.Add(24*time.Hour), "f", true)); len(gave) != 0 {
+		t.Fatalf("a turned window would give back to %v", gave)
+	}
+	// A reversal gives a rate counter nothing back: it drains by itself.
+	pace := Throttle{Meter: "pace", Rate: true, WindowSeconds: 60}
+	if got := must(s.Take(ctx, m, c, t0, "g", []Take{{Throttle: pace, Allowance: "pace", Capacity: 10, Units: 10}})); got != -1 {
+		t.Fatalf("take g refused at %d", got)
+	}
+	if gave := must(s.Release(ctx, m, c, t0.Add(time.Second), "g", true)); len(gave) != 0 {
+		t.Fatalf("a reversal gave a rate counter back: %v", gave)
+	}
+	steady := Throttle{Meter: "steady", Rate: true, WindowSeconds: 60}
+	if got := must(s.Take(ctx, m, c, t0, "h", []Take{{Throttle: steady, Allowance: "steady", Capacity: 10, Units: 10}})); got != -1 {
+		t.Fatalf("take h refused at %d", got)
+	}
+	if gave := must(s.Release(ctx, m, c, t0, "h", false)); len(gave) != 1 {
+		t.Fatalf("a rollback gave a rate counter back to %v", gave)
 	}
 	// Two allowances on one counter: each checked, counted once.
 	minute := Throttle{Meter: "calls", Fixed: true, WindowSeconds: 60}

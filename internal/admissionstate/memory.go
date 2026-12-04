@@ -28,11 +28,13 @@ type memCustomer struct {
 	written time.Time
 }
 
-// memTake is a recorded take: its result and instant, until it lapses.
+// memTake is a recorded take: its result, instant and the counters it
+// took, until it lapses.
 type memTake struct {
 	refused int
 	at      time.Time
 	lapses  time.Time
+	took    []Count
 }
 
 // memRate is a rate counter: its level in units at At (Unix ms).
@@ -212,27 +214,44 @@ func (m *memory) take(merchant, customer uuid.UUID, now time.Time, id string, ta
 			break
 		}
 	}
+	rec := memTake{refused: refused, at: now, lapses: now.Add(keepTake(takes))}
 	if refused < 0 {
-		m.countLocked(merchant, customer, now, distinct(takes, now, 1))
+		rec.took = distinct(takes, now, 1)
+		m.countLocked(merchant, customer, now, rec.took)
 	}
-	c.takes[id] = memTake{refused: refused, at: now, lapses: now.Add(keepTake(takes))}
+	c.takes[id] = rec
 	return refused
 }
 
-func (m *memory) release(merchant, customer uuid.UUID, now time.Time, id string, takes []Take) bool {
+func (m *memory) release(merchant, customer uuid.UUID, now time.Time, id string, fixedOnly, apply bool) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.customer(merchant, customer, now, false)
 	if c == nil {
-		return false
+		return nil
 	}
 	rec, ok := c.takes[id]
-	delete(c.takes, id)
 	if !ok || rec.refused >= 0 || !now.Before(rec.lapses) {
-		return false
+		if apply {
+			delete(c.takes, id)
+		}
+		return nil
 	}
-	m.countLocked(merchant, customer, now, distinct(takes, rec.at, -1))
-	return true
+	var gave []string
+	var back []Count
+	for _, n := range rec.took {
+		if givesBack(n.Throttle, rec.at, now, fixedOnly) {
+			back = append(back, Count{Throttle: n.Throttle, Capacity: n.Capacity, At: rec.at, Units: -n.Units})
+			if !slices.Contains(gave, n.Meter) {
+				gave = append(gave, n.Meter)
+			}
+		}
+	}
+	if apply {
+		delete(c.takes, id)
+		m.countLocked(merchant, customer, now, back)
+	}
+	return gave
 }
 
 // distinct are takes as counts at at, one per counter, sign their direction.

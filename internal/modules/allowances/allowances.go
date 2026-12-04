@@ -189,7 +189,7 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // (Holds, when set, already read), and its rated spend priced by Spend.
 // ExceptStream leaves one stream's holds out of what it reads as held. Tiers
 // are the trust tiers the customer's levels qualify on in every currency
-// (ledger.QualifyingTiers), the default always; CurrencyTiers each
+// (merchantconfig.Settings.QualifyingTiers), the default always; CurrencyTiers each
 // currency's; TierOrder the merchant's declared trust tiers, lowest first.
 type Customer struct {
 	Q             *gen.Queries
