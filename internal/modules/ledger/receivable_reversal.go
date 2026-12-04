@@ -28,12 +28,13 @@ import (
 // refunds already gave back: the usage was delivered and the network took
 // the cash back, so the debt stands again, billed at once on a usage invoice
 // of its own (invoices.reopens_payment_id) whatever its minimum. Its won
-// dispute resolves that invoice: what is still due is voided (the network
-// paid it back), and what the customer paid on it in cash, the customer has
-// paid twice, so it is refunded through that payment's rail, up to what the
-// dispute recovered of the debt (never a wallet's credit or a void). A win
-// while its collection is in flight is resolved when the collection ends
-// (ResolveWonReopened). What the merchant keeps is its recovery. Each reversal
+// dispute resolves that invoice: what is still due is written down first
+// (the network paid it back), and what it recovered beyond that the
+// customer has paid twice in cash, so it is refunded through that payment's
+// rail (never a wallet's credit or a void). A win while its collection is in
+// flight is resolved when the collection ends (ResolveWonReopened). What the
+// merchant keeps is its recovery, but what a chargeback of the debt's own
+// payment took back is held for staff. Each reversal
 // records what it moved (payments.receivable_change), once: that is the
 // guard every replay meets. A merchant's refund reopens nothing. A payment
 // that settled nothing due has nothing to sync.
@@ -135,10 +136,10 @@ func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed
 }
 
 // recovery resolves the reopened debt of chargeback that won dispute r
-// recovered up to claim: it refunds what the customer paid on it in cash and
-// voids what is still due. A win while its collection is in flight stays
-// unresolved until the collection ends (ResolveWonReopened). Nothing it does
-// moves what is owed but the void.
+// recovered up to claim: it takes off what is still due, then refunds what
+// the customer paid on it in cash beyond that. A win while its collection is
+// in flight stays unresolved until the collection ends (ResolveWonReopened).
+// Nothing it does moves what is owed but the write-down.
 func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, chargeback uuid.UUID, claim int64) error {
 	invoice, err := s.q.GetReopenedInvoice(ctx, gen.GetReopenedInvoiceParams{MerchantID: s.merchant, ChargebackID: chargeback})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -156,19 +157,35 @@ func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, charge
 }
 
 // resolveReopened applies claim, what a win recovered of a chargeback's
-// reopened debt, to its invoice: it refunds what the customer paid on it in
-// cash (each payment's settlement less what was returned or reversed of it
-// already) through that payment's rail, then takes the rest off what the
-// invoice still has due, and returns that. A win voids only what it
-// covered: what it did not stays due.
+// reopened debt, to its invoice: it takes it off what the invoice still has
+// due, then refunds what it recovered beyond that to the payments that paid
+// the debt in cash (each one's settlement less what was returned or
+// reversed of it already) through their rails, and returns what it took
+// off. What is left the customer has back already: a staff void or a
+// support refund leaves it the merchant's recovery, and only what a
+// chargeback of the debt's own payment took is held.
 func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoice gen.BillingInvoice, recovery uuid.UUID, claim int64, now time.Time, clock clockwork.Clock) (int64, error) {
+	var off int64
+	if invoice.Status == string(billing.InvoiceOpen) || invoice.Status == string(billing.InvoiceUncollectible) {
+		off = max(min(usage.Due(invoice), claim), 0)
+	}
+	if off > 0 {
+		if _, err := usage.WriteDownReopened(ctx, d, invoice, off, now); err != nil {
+			return 0, err
+		}
+	}
+	left := claim - off
+	if left <= 0 {
+		return off, nil
+	}
 	q := d.Gen(ctx)
 	paid, err := q.ListInvoiceCashSettlements(ctx, gen.ListInvoiceCashSettlementsParams{MerchantID: merchantID, InvoiceID: invoice.ID})
 	if err != nil {
 		return 0, err
 	}
-	left := claim
+	var chargedBack int64
 	for _, p := range paid {
+		chargedBack += p.ChargedBack
 		// What support already refunded, or a chargeback took, is the
 		// customer's again: never refunded twice.
 		refund := min(max(p.Settled-p.Returned-p.Reversed, 0), left)
@@ -183,34 +200,25 @@ func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoic
 		}
 		left -= refund
 	}
-	off := min(usage.Due(invoice), left)
-	if invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
-		off = 0
-	}
-	if off > 0 {
-		if _, err := usage.WriteDownReopened(ctx, d, invoice, off, now); err != nil {
-			return 0, err
-		}
-	}
-	if left -= off; left > 0 {
-		if err := holdRecovery(ctx, q, merchantID, invoice, recovery, left, paid); err != nil {
+	if held := min(left, chargedBack); held > 0 {
+		if err := holdRecovery(ctx, q, merchantID, invoice, recovery, held, paid); err != nil {
 			return 0, err
 		}
 	}
 	return off, nil
 }
 
-// holdRecovery holds what a win recovered that neither a refund nor a
-// write-down took: a cash payment of the reopened debt was itself reversed
-// (a serial chargeback). Staff resolve it from the win's incident item; it
-// is no revenue meanwhile.
+// holdRecovery holds what a win recovered that neither a write-down nor a
+// refund took because a cash payment of the reopened debt was itself charged
+// back (a serial chargeback). Staff resolve it from the win's incident item;
+// it is no revenue meanwhile.
 func holdRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice gen.BillingInvoice, recovery uuid.UUID, held int64, paid []gen.ListInvoiceCashSettlementsRow) error {
 	if err := q.HoldRecovery(ctx, gen.HoldRecoveryParams{MerchantID: merchantID, ID: recovery, Held: held}); err != nil {
 		return err
 	}
 	var reversed []string
 	for _, p := range paid {
-		if p.Reversed > 0 {
+		if p.ChargedBack > 0 {
 			reversed = append(reversed, p.ID.String())
 		}
 	}
@@ -223,7 +231,7 @@ func holdRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, inv
 		return err
 	}
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ChargeUnexpected, Subject: incidents.ChargeRecoveryHeld, Severity: incidents.High,
-		Action:   "A won dispute recovered held_amount of a reopened debt whose payment was itself reversed (reversed_payment_ids): refund it to the customer if that reversal stands, or keep it if it is won, and dismiss the item saying which.",
+		Action:   "A won dispute recovered held_amount of a reopened debt whose payment was itself charged back (reversed_payment_ids): refund it to the customer if that chargeback stands, or keep it if it is won, and dismiss the item saying which.",
 		Evidence: raw}, incidents.Item{Key: recovery.String(), Body: raw})
 	return err
 }

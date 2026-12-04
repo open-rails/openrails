@@ -1233,7 +1233,11 @@ SELECT p.id, (-p.receivable_change)::bigint AS settled,
        GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
          WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason IS DISTINCT FROM 'overpayment'
            AND o.reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')
-           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed,
+       GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id
+           AND o.reversal_kind IN ('chargeback', 'dispute_reversal')
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS charged_back
 FROM billing.payments p
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
@@ -1246,17 +1250,19 @@ type ListInvoiceCashSettlementsParams struct {
 }
 
 type ListInvoiceCashSettlementsRow struct {
-	ID       uuid.UUID
-	Settled  int64
-	Returned int64
-	Reversed int64
+	ID          uuid.UUID
+	Settled     int64
+	Returned    int64
+	Reversed    int64
+	ChargedBack int64
 }
 
 // The payments that settled an invoice in cash (a card, a remittance, a
 // payment observed at its provider; never a wallet's credit), in order,
 // with what each settled, what won disputes' refunds already returned of it
-// (its own overpayment's refund returned cash it never settled), and what
-// its other refunds and chargebacks, net of their won disputes, took back.
+// (its own overpayment's refund returned cash it never settled), what its
+// other refunds and chargebacks, net of their won disputes, took back, and
+// of that what its chargebacks alone took.
 func (q *Queries) ListInvoiceCashSettlements(ctx context.Context, arg ListInvoiceCashSettlementsParams) ([]ListInvoiceCashSettlementsRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCashSettlements, arg.MerchantID, arg.InvoiceID)
 	if err != nil {
@@ -1271,6 +1277,7 @@ func (q *Queries) ListInvoiceCashSettlements(ctx context.Context, arg ListInvoic
 			&i.Settled,
 			&i.Returned,
 			&i.Reversed,
+			&i.ChargedBack,
 		); err != nil {
 			return nil, err
 		}

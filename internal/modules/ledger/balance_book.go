@@ -306,4 +306,3 @@ func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (ro
 	}
 	return row, row.OpenedAt != nil, nil
 }
-

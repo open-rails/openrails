@@ -480,8 +480,9 @@ FOR UPDATE;
 -- The payments that settled an invoice in cash (a card, a remittance, a
 -- payment observed at its provider; never a wallet's credit), in order,
 -- with what each settled, what won disputes' refunds already returned of it
--- (its own overpayment's refund returned cash it never settled), and what
--- its other refunds and chargebacks, net of their won disputes, took back.
+-- (its own overpayment's refund returned cash it never settled), what its
+-- other refunds and chargebacks, net of their won disputes, took back, and
+-- of that what its chargebacks alone took.
 SELECT p.id, (-p.receivable_change)::bigint AS settled,
        COALESCE((SELECT sum((o.metadata ->> 'overpayment_excess')::bigint) FROM billing.payments o
          WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason = 'overpayment'
@@ -490,7 +491,11 @@ SELECT p.id, (-p.receivable_change)::bigint AS settled,
        GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
          WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason IS DISTINCT FROM 'overpayment'
            AND o.reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')
-           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed,
+       GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id
+           AND o.reversal_kind IN ('chargeback', 'dispute_reversal')
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS charged_back
 FROM billing.payments p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid
   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
