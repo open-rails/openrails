@@ -663,6 +663,69 @@ limits:
 		}
 	})
 
+	t.Run("OR-J38-S162/console-incident-record-partly-done-names-what-did-not-succeed-and-is-dismissed", func(t *testing.T) {
+		w := newDupWorld(t)
+		armDestructive(t, w.a, true)
+		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
+		found, records := w.duplicates(t, "")
+		require.Len(t, records, 1)
+		approve := func() billing.IncidentActionDone {
+			t.Helper()
+			res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund,
+				billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "billed twice"})
+			require.NoError(t, err)
+			require.Len(t, res.Done, 1)
+			return res.Done[0]
+		}
+		ops := approve().Operations
+		require.Len(t, ops, len(w.secondSales)+1, "each refund and the delete")
+		ids := make([]uuid.UUID, len(ops))
+		for i, op := range ops {
+			ids[i] = op.UUID()
+		}
+		// One refund never goes out: a person cancels it while it waits. The
+		// delete and the other refund run.
+		var undone billing.ProviderIntentID
+		require.NoError(t, w.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = ANY($2) AND intent_type = 'refund' ORDER BY id LIMIT 1", w.a.alpha.MerchantID().UUID(), ids).Scan(&undone))
+		status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+			billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{undone}, Reason: "refunded by hand"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
+		eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			refunded := refundedCents(w.p.core, w.secondSales)
+			return !w.p.core.ScheduleLive(w.second) && refunded[0]+refunded[1] == 1000
+		}, time.Minute, 200*time.Millisecond, "NMI deletes the schedule and refunds one charge")
+		settleOperations(t, w.fleet)
+
+		// Its work ended with a refund undone: the record says so and names
+		// it, is not approved again, and waits for a person through a
+		// converge.
+		w.converge(t)
+		_, items := w.duplicates(t, "")
+		require.Len(t, items, 1)
+		require.True(t, items[0].ActionFailed)
+		require.Equal(t, []billing.ProviderIntentID{undone}, items[0].FailedOperations)
+		require.Empty(t, items[0].Actions, "a partly done approval is not retried")
+		require.Nil(t, items[0].ClearedAt)
+		again := approve()
+		require.Equal(t, billing.IncidentActionSkipped, again.Outcome, "approved again it sends nothing")
+		require.NotNil(t, again.Detail)
+		require.Contains(t, *again.Detail, undone.String())
+		refunded := refundedCents(w.p.core, w.secondSales)
+		require.Equal(t, int64(1000), refunded[0]+refunded[1], "nothing more is refunded")
+
+		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
+			"incident": found[0].ID.String(), "record": records[0].Key, "failed": undone.String()},
+			nil, "console-incident-record-partly-done-names-what-did-not-succeed-and-is-dismissed")
+		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"])
+		resolved, items := w.duplicates(t, billing.IncidentResolved)
+		require.Len(t, resolved, 1, "its one record dismissed, it resolved")
+		require.NotNil(t, resolved[0].ResolvedBy, "as the person's")
+		require.NotNil(t, items[0].DismissedAt)
+	})
+
 	t.Run("OR-J38-S123/console-incident-record-actions-need-their-own-permission", func(t *testing.T) {
 		w := newDupWorld(t)
 		found, records := w.duplicates(t, "")

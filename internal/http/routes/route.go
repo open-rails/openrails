@@ -433,7 +433,7 @@ func TierErrors(tier Tier) []billing.ErrorCode {
 	var own []billing.ErrorCode
 	switch tier {
 	case AuthCustomer:
-		own = append([]billing.ErrorCode{billing.CodeInvokerScopedPrincipal, billing.CodeCustomerIssuerMismatch, billing.CodeCustomerTenantMismatch}, authenticated...)
+		own = append([]billing.ErrorCode{billing.CodeInvokerScopedPrincipal, billing.CodeCustomerIssuerMismatch}, authenticated...)
 	case AuthMerchant:
 		own = append(staff, authenticated...)
 	case AuthSignedIn:

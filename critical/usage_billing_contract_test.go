@@ -96,6 +96,26 @@ func usageBillingAccountAt(t *testing.T, manual bool, hour time.Duration, config
 	return a, p, customer
 }
 
+// vaultUsageBillingAccount is usageBillingAccount on a merchant whose
+// configuration Vault holds, which an operator command reads too: alice's
+// default card on its NMI PSP, a $30 USD credit line under the usage terms,
+// usage at $10 a unit. configure runs as the world is built.
+func vaultUsageBillingAccount(t *testing.T, configure ...func(*world)) (*authorityWorld, billing.CustomerID) {
+	t.Helper()
+	a, p := vaultNMIWorld(t, configure...)
+	psp := takingPSP(t, a.alphaRemote, nmiAccount("nmi", "critical-gateway"))
+	_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"), MerchantSettings: &billing.MerchantSettings{
+		UsageBilling: &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}}})
+	require.NoError(t, err)
+	usageMeter(t, a.alpha, 10_000_000)
+	status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.Tokenize(nmimock.Card{Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var saved billing.PaymentMethod
+	require.NoError(t, json.Unmarshal(raw, &saved))
+	setDefaultCard(t, a, a.aliceToken, saved.ID)
+	return a, billing.CustomerID(uuid.MustParse(a.alice.ID))
+}
+
 // dayOfMonth is the first day-th of a month, 00:00 UTC, at or after at.
 func dayOfMonth(at time.Time, day int) time.Time {
 	at = at.UTC()

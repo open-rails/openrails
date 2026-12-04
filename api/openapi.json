@@ -20089,7 +20089,6 @@
               "customer_not_found",
               "customer_payment_unsupported",
               "customer_session_required",
-              "customer_tenant_mismatch",
               "dashboard_invalid",
               "database_busy",
               "default_payment_method_invalid",
@@ -21192,6 +21191,12 @@
           "action_failed": {
             "type": "boolean"
           },
+          "failed_operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "actions": {
             "type": "array",
             "items": {
@@ -21212,6 +21217,7 @@
           "acted_at",
           "operation_ids",
           "action_failed",
+          "failed_operation_ids",
           "actions"
         ]
       },
@@ -31042,7 +31048,6 @@
       "credential_expired",
       "credential_revoked",
       "customer_issuer_mismatch",
-      "customer_tenant_mismatch",
       "database_busy",
       "internal_error",
       "invalid_param",
@@ -31331,11 +31336,6 @@
       "status": 403,
       "type": "authorization_error",
       "meaning": "The operation needs the customer's interactive session."
-    },
-    "customer_tenant_mismatch": {
-      "status": 403,
-      "type": "authorization_error",
-      "meaning": "The signed-in account does not belong to this merchant's tenant."
     },
     "dashboard_invalid": {
       "status": 400,

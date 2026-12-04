@@ -44,7 +44,8 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 		cancel()
 		return nil, nil, nil, err
 	}
-	rt := &app.Runtime{DB: database, Config: cfg, EventStore: opts.EventStore, ProductService: catalogmodule.NewProductService(database), PriceService: catalogmodule.NewPriceService(database), LedgerService: ledger.NewService(database), MoneyService: checkout.NewMoneyService(database), EntitlementService: entitlements.NewEntitlementService(database), Log: logger}
+	money := checkout.NewMoneyService(database)
+	rt := &app.Runtime{DB: database, Config: cfg, EventStore: opts.EventStore, ProductService: catalogmodule.NewProductService(database), PriceService: catalogmodule.NewPriceService(database), LedgerService: ledger.NewService(database, money.CanCollectUsage), MoneyService: money, EntitlementService: entitlements.NewEntitlementService(database), Log: logger}
 	rt.StripeClients = stripeapi.NewFactory(nil, controls.View{DB: database})
 	cleanup := func() {
 		cancel()

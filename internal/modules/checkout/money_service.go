@@ -2,7 +2,6 @@ package checkout
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/jonboulle/clockwork"
@@ -10,20 +9,9 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
-
-func normalizeCurrency(code string) string { return ledger.NormalizeCurrency(code) }
-
-func optionalString(s string) *string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	return &s
-}
 
 func derefStr(s *string) string {
 	if s == nil {

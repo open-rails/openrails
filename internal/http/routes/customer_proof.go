@@ -58,9 +58,6 @@ func ResolveExistingCustomer(ctx context.Context, logger *slog.Logger, rt *app.R
 	if !owner.self {
 		return refused(billingauth.Refusal(billing.CodePermissionRequired))
 	}
-	if err := requireCustomerTenantFor(ctx, rt, target.MerchantID, customer, verified); err != nil {
-		return refused(err)
-	}
 	issuer, err := db.ExistingCustomer(ctx, rt.DB.GenDirectory(), target.MerchantID.UUID(), customer.UUID(), owner.issuer)
 	if err != nil {
 		switch {
@@ -80,9 +77,6 @@ func ResolveExistingCustomer(ctx context.Context, logger *slog.Logger, rt *app.R
 	}
 	if current.MerchantID != target.MerchantID {
 		return refused(billingauth.Refusal(billing.CodeMerchantUnresolved))
-	}
-	if err := requireCustomerTenantFor(ctx, rt, target.MerchantID, customer, verified); err != nil {
-		return refused(err)
 	}
 	if err := checkCustomerCredential(ctx, verified); err != nil {
 		return refused(err)
