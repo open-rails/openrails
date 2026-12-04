@@ -43,6 +43,7 @@ export type OpenRailsErrorCode =
   | "customer_action_required"
   | "customer_email_required"
   | "customer_issuer_mismatch"
+  | "customer_key_taken"
   | "customer_not_found"
   | "customer_payment_unsupported"
   | "customer_session_required"
@@ -247,6 +248,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   customer_action_required: { status: 403, type: "authorization_error", meaning: "Only the customer may take this action, through their own step." },
   customer_email_required: { status: 400, type: "invalid_request_error", meaning: "The rail needs the customer's verified email and username." },
   customer_issuer_mismatch: { status: 403, type: "authorization_error", meaning: "The customer belongs to another issuer's user with the same subject." },
+  customer_key_taken: { status: 409, type: "invalid_request_error", meaning: "Another customer of the merchant holds the key." },
   customer_not_found: { status: 404, type: "invalid_request_error", meaning: "The customer does not exist." },
   customer_payment_unsupported: { status: 400, type: "invalid_request_error", meaning: "Customer-present payment is unsupported for this rail or method." },
   customer_session_required: { status: 403, type: "authorization_error", meaning: "The operation needs the customer's interactive session." },

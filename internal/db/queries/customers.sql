@@ -33,6 +33,18 @@ ON CONFLICT (merchant_id, id) DO NOTHING;
 SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 
+-- name: SetCustomerKey :exec
+-- The merchant's own key for the customer; NULL clears it. A key another
+-- customer of the merchant holds violates customers_key_key.
+UPDATE billing.customers SET key = sqlc.narg(key)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+  AND key IS DISTINCT FROM sqlc.narg(key)::text;
+
+-- name: ListCustomerIDsByKey :many
+-- The customers of the merchant holding keys; a key none holds is absent.
+SELECT c.key::text AS key, c.id FROM billing.customers c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.key = ANY(sqlc.arg(keys)::text[]);
+
 -- name: ListCustomersByIDs :many
 SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])

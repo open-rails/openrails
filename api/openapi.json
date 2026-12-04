@@ -6832,7 +6832,7 @@
           "admin"
         ],
         "operationId": "GetCustomer",
-        "description": "GetCustomer reads one customer: its contact, its settings, its default card, and per currency its balance and its effective trust tier.",
+        "description": "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its balance and its effective trust tier.",
         "parameters": [
           {
             "name": "customer_id",
@@ -6892,7 +6892,7 @@
           "admin"
         ],
         "operationId": "UpdateCustomer",
-        "description": "UpdateCustomer changes one customer's settings, only the fields params names, and returns its ID and saved settings; a customer not billed yet is created. Its authority is the route's permission; no recent sign-in is asked for.",
+        "description": "UpdateCustomer changes one customer's key and settings, only the fields params names, and returns its ID, key and saved settings; a customer not billed yet is created. Its authority is the route's permission; no recent sign-in is asked for.",
         "parameters": [
           {
             "name": "customer_id",
@@ -6950,6 +6950,7 @@
         "x-openrails-errors": [
           "billing_policy_not_found",
           "currency_unsupported",
+          "customer_key_taken",
           "invalid_customer_id",
           "invalid_param",
           "limit_not_found",
@@ -6966,7 +6967,7 @@
           "admin"
         ],
         "operationId": "DeleteCustomer",
-        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
+        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, its key, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7914,7 +7915,7 @@
           "admin"
         ],
         "operationId": "GetUsage",
-        "description": "GetUsage reads a page of a customer's usage report in params.Currency: its groups over the days of params.Timezone (the merchant's accounting zone when empty) overlapping [From, To), as the customer reads it.",
+        "description": "GetUsage reads a page of a customer's usage report in params.Currency: its groups over the days of params.Timezone (the merchant's accounting zone when empty) overlapping [From, To), as the customer reads it. The path names the customer by its id or by the merchant's key for it: a UUID is an id, anything else a key.",
         "parameters": [
           {
             "name": "customer_id",
@@ -8018,6 +8019,7 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
+          "customer_not_found",
           "invalid_cursor",
           "invalid_customer_id",
           "service_credential_customer_scope_denied"
@@ -8035,7 +8037,7 @@
           "admin"
         ],
         "operationId": "GetUsageSeries",
-        "description": "GetUsageSeries reads a customer's usage over time in params.Currency, as the customer reads it: one bucket per params.Interval on params.Timezone's calendar overlapping [From, To). More than billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets).",
+        "description": "GetUsageSeries reads a customer's usage over time in params.Currency, as the customer reads it: one bucket per params.Interval on params.Timezone's calendar overlapping [From, To). More than billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets). The path names the customer by its id or by the merchant's key for it, as GetUsage's does.",
         "parameters": [
           {
             "name": "customer_id",
@@ -8138,6 +8140,7 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
+          "customer_not_found",
           "invalid_customer_id",
           "service_credential_customer_scope_denied",
           "too_many_buckets"
@@ -18418,6 +18421,16 @@
           "id": {
             "type": "string"
           },
+          "key": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "contact": {
             "oneOf": [
               {
@@ -18460,6 +18473,7 @@
         },
         "required": [
           "id",
+          "key",
           "contact",
           "created_at",
           "settings",
@@ -18793,12 +18807,23 @@
           "id": {
             "type": "string"
           },
+          "key": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "settings": {
             "$ref": "#/components/schemas/CustomerSettings"
           }
         },
         "required": [
           "id",
+          "key",
           "settings"
         ]
       },
@@ -20048,6 +20073,7 @@
               "customer_action_required",
               "customer_email_required",
               "customer_issuer_mismatch",
+              "customer_key_taken",
               "customer_not_found",
               "customer_payment_unsupported",
               "customer_session_required",
@@ -29518,6 +29544,16 @@
       "UpdateCustomerParams": {
         "type": "object",
         "properties": {
+          "key": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "usage_billing": {
             "type": "array",
             "items": {
@@ -30198,6 +30234,9 @@
             "type": "integer"
           },
           "customer_id": {
+            "type": "string"
+          },
+          "customer_key": {
             "type": "string"
           },
           "invoker": {
@@ -31248,6 +31287,11 @@
       "status": 403,
       "type": "authorization_error",
       "meaning": "The customer belongs to another issuer's user with the same subject."
+    },
+    "customer_key_taken": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "Another customer of the merchant holds the key."
     },
     "customer_not_found": {
       "status": 404,

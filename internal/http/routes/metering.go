@@ -17,13 +17,15 @@ var meteringRoutes = []Route{
 		Query: billing.GetUsageSeriesParams{}, Responses: []Reply{{200, billing.UsageSeries{}}}, Errors: codes("currency_unsupported", "too_many_buckets"), Handler: h(handlers.GetMyUsageSeries)},
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/usage", EventStore: true, Group: Admin, Auth: AuthMerchant, Name: "GetUsage", Level: LevelRead,
 		Doc: "GetUsage reads a page of a customer's usage report in params.Currency: its groups over the days of " +
-			"params.Timezone (the merchant's accounting zone when empty) overlapping [From, To), as the customer reads it.",
-		Query: billing.GetUsageParams{}, Responses: []Reply{{200, billing.Usage{}}}, Errors: withCustomer("currency_unsupported", "invalid_cursor"), Handler: h(handlers.GetUsage)},
+			"params.Timezone (the merchant's accounting zone when empty) overlapping [From, To), as the customer reads it. " +
+			"The path names the customer by its id or by the merchant's key for it: a UUID is an id, anything else a key.",
+		Query: billing.GetUsageParams{}, Responses: []Reply{{200, billing.Usage{}}}, Errors: withCustomer("currency_unsupported", "customer_not_found", "invalid_cursor"), Handler: h(handlers.GetUsage)},
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/usage/series", EventStore: true, Group: Admin, Auth: AuthMerchant, Name: "GetUsageSeries", Level: LevelRead,
 		Doc: "GetUsageSeries reads a customer's usage over time in params.Currency, as the customer reads it: one " +
 			"bucket per params.Interval on params.Timezone's calendar overlapping [From, To). More than " +
-			"billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets).",
-		Query: billing.GetUsageSeriesParams{}, Responses: []Reply{{200, billing.UsageSeries{}}}, Errors: withCustomer("currency_unsupported", "too_many_buckets"), Handler: h(handlers.GetUsageSeries)},
+			"billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets). The path names the customer " +
+			"by its id or by the merchant's key for it, as GetUsage's does.",
+		Query: billing.GetUsageSeriesParams{}, Responses: []Reply{{200, billing.UsageSeries{}}}, Errors: withCustomer("currency_unsupported", "customer_not_found", "too_many_buckets"), Handler: h(handlers.GetUsageSeries)},
 	{Method: POST, Path: "/v1/app/running-charges", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartRunningCharge",
 		Doc: "StartRunningCharge starts charging a customer at a rate per hour, or answers the charge " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +

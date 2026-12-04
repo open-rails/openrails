@@ -557,6 +557,7 @@ CREATE TABLE billing.customers (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     issuer text CHECK (issuer = btrim(issuer) AND issuer <> ''),
+    key text CHECK (key = btrim(key) AND key <> '' AND octet_length(key) <= 255),
     created_at timestamptz NOT NULL DEFAULT now(),
     billing_policy text CHECK (billing_policy <> ''),
     signed_in_at timestamptz,
@@ -570,6 +571,7 @@ CREATE TABLE billing.customers (
     default_payment_method_id uuid,
     collection_revoked_at timestamptz,
     PRIMARY KEY (merchant_id, id),
+    CONSTRAINT customers_key_key UNIQUE (merchant_id, key),
     CONSTRAINT customers_invoice_profile_check CHECK (
         (invoice_collection_method IS NULL) = (invoice_net_terms_days IS NULL)
         AND (invoice_collection_method IS NOT NULL
@@ -583,6 +585,7 @@ CREATE TABLE billing.customers (
 );
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
 COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject id, fixed at creation; NULL for the host''s own users.';
+COMMENT ON COLUMN billing.customers.key IS 'The merchant''s own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.';
 COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';

@@ -357,6 +357,7 @@ pkg openrails/billing, const CodeCustodianCaptureUnavailable ErrorCode = "custod
 pkg openrails/billing, const CodeCustomerActionRequired ErrorCode = "customer_action_required"
 pkg openrails/billing, const CodeCustomerEmailRequired ErrorCode = "customer_email_required"
 pkg openrails/billing, const CodeCustomerIssuerMismatch ErrorCode = "customer_issuer_mismatch"
+pkg openrails/billing, const CodeCustomerKeyTaken ErrorCode = "customer_key_taken"
 pkg openrails/billing, const CodeCustomerNotFound ErrorCode = "customer_not_found"
 pkg openrails/billing, const CodeCustomerPaymentUnsupported ErrorCode = "customer_payment_unsupported"
 pkg openrails/billing, const CodeCustomerSessionRequired ErrorCode = "customer_session_required"
@@ -766,6 +767,7 @@ pkg openrails/billing, const MandateRequiresReconsent MandateStatus = "requires_
 pkg openrails/billing, const MandateRevoked MandateStatus = "revoked"
 pkg openrails/billing, const MandateUnscheduled MandateKind = "unscheduled"
 pkg openrails/billing, const MaxBatchItems untyped int = 100
+pkg openrails/billing, const MaxCustomerKeyBytes untyped int = 255
 pkg openrails/billing, const MaxEntitlementChecks untyped int = 100
 pkg openrails/billing, const MaxEntitlementPrefixes untyped int = 10
 pkg openrails/billing, const MaxHeldEntitlements untyped int = 10000
@@ -1794,6 +1796,7 @@ pkg openrails/billing, type Customer struct, Contact *CustomerContact `json:"con
 pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Customer struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type Customer struct, ID CustomerID `json:"id"`
+pkg openrails/billing, type Customer struct, Key *string `json:"key"`
 pkg openrails/billing, type Customer struct, Settings CustomerSettings `json:"settings"`
 pkg openrails/billing, type Customer struct, TrustLevels []EffectiveTrustLevel `json:"trust_levels"`
 pkg openrails/billing, type CustomerAccount struct
@@ -1846,6 +1849,7 @@ pkg openrails/billing, type CustomerSettings struct, TrustLevels []TrustLevel `j
 pkg openrails/billing, type CustomerSettings struct, UsageBilling []UsageBillingAccount `json:"usage_billing,omitempty"`
 pkg openrails/billing, type CustomerSettingsResult struct
 pkg openrails/billing, type CustomerSettingsResult struct, ID CustomerID `json:"id"`
+pkg openrails/billing, type CustomerSettingsResult struct, Key *string `json:"key"`
 pkg openrails/billing, type CustomerSettingsResult struct, Settings CustomerSettings `json:"settings"`
 pkg openrails/billing, type CustomerToken struct
 pkg openrails/billing, type CustomerToken struct, AccessToken string
@@ -4027,6 +4031,7 @@ pkg openrails/billing, type UpdateCustomerParams struct
 pkg openrails/billing, type UpdateCustomerParams struct, BillingPolicy catalog.Field[string] `json:"billing_policy,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, CreditLimits []CreditLimit `json:"credit_limits,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, InvoiceProfile catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
+pkg openrails/billing, type UpdateCustomerParams struct, Key catalog.Field[string] `json:"key,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, LowBalanceLines []LowBalanceLine `json:"low_balance_lines,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, TrustLevels []TrustLevel `json:"trust_levels,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageBilling []UsageBillingAccountUpdate `json:"usage_billing,omitempty"`
@@ -4127,6 +4132,7 @@ pkg openrails/billing, type UsageItem struct, AdmittedAt *time.Time `json:"admit
 pkg openrails/billing, type UsageItem struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type UsageItem struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type UsageItem struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type UsageItem struct, CustomerKey string `json:"customer_key,omitempty"`
 pkg openrails/billing, type UsageItem struct, Dimensions map[string]int64 `json:"dimensions"`
 pkg openrails/billing, type UsageItem struct, EventType string `json:"event_type"`
 pkg openrails/billing, type UsageItem struct, Invoker string `json:"invoker"`
