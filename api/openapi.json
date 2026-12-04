@@ -8759,7 +8759,7 @@
           "catalog"
         ],
         "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter and usage period, a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
+        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
         "parameters": [
           {
             "name": "key",

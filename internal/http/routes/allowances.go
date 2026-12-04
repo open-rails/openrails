@@ -23,8 +23,8 @@ var allowancesRoutes = []Route{
 		Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(billing.CodeAllowanceNotFound), Handler: h(handlers.GetAllowance)},
 	{Method: PUT, Path: "/v1/catalog/allowances/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetAllowance", Level: LevelUpdate,
 		Doc: "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances " +
-			"on one meter each bind at their own bound; one with balances keeps its meter and usage period, " +
-			"a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. " +
+			"on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, " +
+			"a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. " +
 			"A credit allowance names a unit the merchant declares (currency_unsupported).",
 		Request: billing.SetAllowanceParams{}, Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(allowanceErrors...), Handler: h(handlers.SetAllowance)},
 

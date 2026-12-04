@@ -90,34 +90,6 @@ func (q *Queries) DeleteAllowanceLogBefore(ctx context.Context, arg DeleteAllowa
 	return result.RowsAffected(), nil
 }
 
-const deleteAllowanceWindowsBefore = `-- name: DeleteAllowanceWindowsBefore :execrows
-DELETE FROM billing.allowance_windows w
-WHERE (w.merchant_id, w.customer_id, w.allowance_key, w.starts_at) IN (
-    SELECT e.merchant_id, e.customer_id, e.allowance_key, e.starts_at
-    FROM billing.allowance_windows e
-    WHERE e.merchant_id = $1::uuid AND e.ends_at < $2::timestamptz
-    ORDER BY e.ends_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteAllowanceWindowsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A closed first-use window once no period it holds usage of is read
-// (retention.ChargedUsage after its end).
-func (q *Queries) DeleteAllowanceWindowsBefore(ctx context.Context, arg DeleteAllowanceWindowsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteAllowanceWindowsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
@@ -408,13 +380,9 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < $13::timestamptz
     )
-    OR EXISTS (
-        SELECT 1 FROM billing.allowance_windows aw
-        WHERE aw.merchant_id = m.id AND aw.ends_at < $14::timestamptz
-    )
   )
 ORDER BY m.id
-LIMIT $15::int
+LIMIT $14::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
@@ -431,7 +399,6 @@ type ListRetentionWorkMerchantsParams struct {
 	AllowanceLogCutoff        time.Time
 	ReplayCutoff              time.Time
 	UsageTotalsCutoff         time.Time
-	AllowanceWindowsCutoff    time.Time
 	MerchantLimit             int32
 }
 
@@ -455,7 +422,6 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.AllowanceLogCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,
-		arg.AllowanceWindowsCutoff,
 		arg.MerchantLimit,
 	)
 	if err != nil {

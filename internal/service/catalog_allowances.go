@@ -189,16 +189,18 @@ func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID
 	if current != nil && bytes.Equal(catalogJSON(catalogAllowanceValues(*current, units)), catalogJSON(catalogAllowanceValues(next, units))) {
 		return nil
 	}
-	// A balance that counted usage keeps its measurement and window; a
-	// first-use window may change its length.
-	resized := current != nil && current.UsagePeriod.FirstUse() && next.UsagePeriod.FirstUse()
-	if current != nil && current.Balanced() && (current.Meter != next.Meter || current.Currency != next.Currency || current.UsagePeriod != next.UsagePeriod && !resized) {
+	// A balance that counted usage keeps its measurement, window and
+	// overage: billing would judge that usage again under them. A refuse
+	// allowance's first-use window may change its length.
+	resized := current != nil && !current.Charge() && !next.Charge() && current.UsagePeriod.FirstUse() && next.UsagePeriod.FirstUse()
+	if current != nil && current.Balanced() && (current.Meter != next.Meter || current.Currency != next.Currency || current.Overage != next.Overage ||
+		current.UsagePeriod != next.UsagePeriod && !resized) {
 		used, err := s.allowanceUsed(ctx, q, merchantID, current.Key)
 		if err != nil {
 			return err
 		}
 		if used {
-			return apperr.Conflictf("allowance %q already counts usage and keeps its measurement and window", next.Key).WithParam("key")
+			return apperr.Conflictf("allowance %q already counts usage and keeps its measurement, window and overage: declare a new allowance", next.Key).WithParam("key")
 		}
 	}
 	granted, err := q.EntitlementKeyGranted(ctx, gen.EntitlementKeyGrantedParams{MerchantID: merchantID, Key: next.Key})
