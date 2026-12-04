@@ -216,7 +216,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   proxied NMI sale too; an NMI refund does not (v5's refund takes no
   merchant-defined fields).
 
-Other tables: `psp_sync_state`, `webhook_health_daily`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`), a credited transfer is its payment, and money not credited an item of `ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
+Other tables: `psp_sync_state`, `webhook_health_daily`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`); past its end, a watch no read can finish (no RPC armed, a node without the history, or reads failing for a day) stops as an `operation.unsettled` item and settles or expires nothing, a credited transfer is its payment, and money not credited an item of `ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
 
 ## Interfaces
 

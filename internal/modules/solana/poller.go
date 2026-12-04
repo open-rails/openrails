@@ -2,6 +2,7 @@ package solana
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/incidents"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -327,7 +329,7 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 			return err
 		}
 		if rpc == nil {
-			return errors.New("solana: merchant RPC not armed")
+			return errRPCNotArmed
 		}
 		if w.Kind == ReferencePurchase {
 			return p.settlePurchase(ctx, rpc, w, session)
@@ -362,7 +364,60 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 	if end {
 		return 0, true, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now)
 	}
+	if why := unreadable(w, now, readErr); why != "" {
+		if err := p.abandon(ctx, mid, w, session.PspID, why, now); err != nil {
+			return 0, false, errors.Join(readErr, err)
+		}
+		return 0, true, nil
+	}
 	return next, false, readErr
+}
+
+// watchReadGrace is how long past its end a watch whose reads keep failing
+// is read again: a failure that passes may still show its transfer.
+const watchReadGrace = 24 * time.Hour
+
+// unreadable is why a watch past its end stops though its last read failed:
+// no RPC armed for the merchant or a node without the reference's history,
+// which no retry mends, or a failure lasting watchReadGrace. "" reads again.
+func unreadable(w Watch, now time.Time, readErr error) string {
+	switch {
+	case readErr == nil || w.EndsAt.IsZero() || now.Before(w.EndsAt):
+		return ""
+	case errors.Is(readErr, errRPCNotArmed):
+		return "rpc_not_armed"
+	case errors.Is(readErr, errHistoryGap):
+		return "history_gap"
+	case !now.Before(w.EndsAt.Add(watchReadGrace)):
+		return "read_failing"
+	}
+	return ""
+}
+
+// abandon ends a watch no read can finish and raises it for a person to read
+// the chain. No evidence, no action: the collection is neither settled nor
+// expired by it.
+func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w Watch, psp uuid.UUID, why string, now time.Time) error {
+	body, err := json.Marshal(map[string]any{"operation_id": billing.ProviderIntentID(w.ID).String(), "reference": w.Reference,
+		"watch_ended_at": w.EndsAt.UTC().Format(time.RFC3339), "reason": why})
+	if err != nil {
+		return err
+	}
+	var pspID *uuid.UUID
+	if psp != uuid.Nil {
+		pspID = &psp
+	}
+	action := fmt.Sprintf("OpenRails stopped reading Solana Pay reference %s (operation %s) past its watch's end: its chain reads fail (%s). Read the reference on chain: a transfer to it paid this collection and is not yet credited; none leaves nothing owed.",
+		w.Reference, billing.ProviderIntentID(w.ID), why)
+	return p.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if err := EndWatch(ctx, q, mid.UUID(), w.ID, now); err != nil {
+			return err
+		}
+		_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: pspID, Type: incidents.OperationUnsettled, Subject: incidents.OperationUnwatched,
+			Action: action, Evidence: body}, incidents.Item{Key: w.ID.String(), Body: body})
+		return err
+	})
 }
 
 // watchStep is when a watch is read next, or that it ends: a paid subscribe
@@ -384,6 +439,9 @@ func watchStep(w Watch, now time.Time, readErr error) (time.Duration, bool) {
 	}
 	return watchInterval(now.Sub(w.CreatedAt)), false
 }
+
+// errRPCNotArmed: the merchant has no Solana RPC to read with.
+var errRPCNotArmed = errors.New("solana: merchant RPC not armed")
 
 // errAwaitingFinality: a subscribe's first payment landed and is not final.
 var errAwaitingFinality = errors.New("solana: first payment awaits finality")
