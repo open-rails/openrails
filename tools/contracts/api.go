@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/merchantarchive"
@@ -160,68 +159,75 @@ func schema(ctx context.Context, root *os.Root, dsn string, write bool) error {
 }
 
 var (
-	schemaTable  = regexp.MustCompile(`(?m)^table billing\.(\w+)`)
-	schemaColumn = regexp.MustCompile(`^  column ("(?:[^"]|"")+"|\S+) (.+)$`)
+	schemaTable      = regexp.MustCompile(`(?m)^table billing\.(\w+)$`)
+	schemaColumn     = regexp.MustCompile(`^  column ("(?:[^"]|"")+"|\S+) (.+)$`)
+	schemaForeignKey = regexp.MustCompile(`^  constraint \S+ FOREIGN KEY \(([^)]+)\) REFERENCES billing\.(\w+)\([^)]+\)(.*)$`)
 )
 
-// archiveInventory requires the merchant archive's table inventory to name exactly
-// the schema list's tables, and its column decisions to match their columns:
-// the archive judges only its inventory, so a table or column a schema change
-// adds without a decision would otherwise refuse every export and restore.
+// archiveInventory checks the schema snapshot against the merchant archive's
+// exclusion, omission, and DAG invariants in internal/merchantarchive/schema.go.
 func archiveInventory(schema []byte) error {
-	var tables []string
-	for _, m := range schemaTable.FindAllSubmatch(schema, -1) {
-		tables = append(tables, string(m[1]))
-	}
-	owned := merchantarchive.OwnedTables()
-	for _, name := range tables {
-		if !slices.Contains(owned, name) {
-			return fmt.Errorf("%s lists billing.%s, which the merchant archive inventory does not name: decide whether the archive carries it", schemasnapshot.File, name)
-		}
-	}
-	for _, name := range owned {
-		if !slices.Contains(tables, name) {
-			return fmt.Errorf("the merchant archive inventory names %s, which %s does not list", name, schemasnapshot.File)
-		}
-		if !slices.Contains(merchantarchive.ColumnTables(), name) {
-			return fmt.Errorf("the merchant archive has no column decisions for billing.%s", name)
-		}
-	}
-	columns := schemaColumns(schema)
-	for _, table := range merchantarchive.ColumnTables() {
-		if err := merchantarchive.CheckColumns(table, columns[table]); err != nil {
-			return fmt.Errorf("%s: billing.%s: %w (decide it in internal/merchantarchive)", schemasnapshot.File, table, errors.Unwrap(err))
-		}
+	if err := merchantarchive.CheckSchemaSnapshot(schemaSnapshot(schema)); err != nil {
+		return fmt.Errorf("%s: %w", schemasnapshot.File, err)
 	}
 	return nil
 }
 
-// schemaColumns reads each billing table's columns from the schema list.
-func schemaColumns(schema []byte) map[string][]merchantarchive.SchemaColumn {
-	out := map[string][]merchantarchive.SchemaColumn{}
-	table := ""
+// schemaSnapshot parses each billing table's columns and foreign keys from
+// api/schema.txt.
+func schemaSnapshot(schema []byte) []merchantarchive.SnapshotTable {
+	var out []merchantarchive.SnapshotTable
+	var cur *merchantarchive.SnapshotTable
 	for line := range strings.SplitSeq(string(schema), "\n") {
 		if m := schemaTable.FindStringSubmatch(line); m != nil {
-			table = m[1]
+			out = append(out, merchantarchive.SnapshotTable{Name: m[1]})
+			cur = &out[len(out)-1]
 			continue
 		}
-		m := schemaColumn.FindStringSubmatch(line)
 		if !strings.HasPrefix(line, "  ") {
-			table = ""
-		}
-		if table == "" || m == nil {
+			cur = nil
 			continue
 		}
-		name, rest := m[1], m[2]
-		if strings.HasPrefix(name, `"`) {
-			name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
+		if cur == nil {
+			continue
 		}
-		typ := rest
-		for _, marker := range []string{" COLLATE ", " NOT NULL", " GENERATED ", " DEFAULT "} {
-			typ, _, _ = strings.Cut(typ, marker)
+		if m := schemaColumn.FindStringSubmatch(line); m != nil {
+			name, rest := unquoteIdent(m[1]), m[2]
+			typ := rest
+			for _, marker := range []string{" COLLATE ", " NOT NULL", " GENERATED ", " DEFAULT "} {
+				typ, _, _ = strings.Cut(typ, marker)
+			}
+			isIdentity := strings.Contains(rest, " AS IDENTITY")
+			isGenerated := strings.Contains(rest, " GENERATED ") && !isIdentity
+			cur.Columns = append(cur.Columns, merchantarchive.SnapshotColumn{
+				Name:      name,
+				Type:      typ,
+				NotNull:   strings.Contains(rest, " NOT NULL"),
+				HasDef:    strings.Contains(rest, " DEFAULT "),
+				Generated: isGenerated,
+				Identity:  isIdentity,
+			})
+			continue
 		}
-		required := strings.Contains(rest, " NOT NULL") && !strings.Contains(rest, " DEFAULT ") && !strings.Contains(rest, " GENERATED ")
-		out[table] = append(out[table], merchantarchive.SchemaColumn{Name: name, Type: typ, Required: required})
+		if m := schemaForeignKey.FindStringSubmatch(line); m != nil {
+			rawCols := strings.Split(m[1], ",")
+			cols := make([]string, len(rawCols))
+			for i, c := range rawCols {
+				cols[i] = unquoteIdent(strings.TrimSpace(c))
+			}
+			cur.ForeignKeys = append(cur.ForeignKeys, merchantarchive.SnapshotForeignKey{
+				Columns:    cols,
+				RefTable:   m[2],
+				Deferrable: strings.Contains(m[3], "DEFERRABLE"),
+			})
+		}
 	}
 	return out
+}
+
+func unquoteIdent(ident string) string {
+	if strings.HasPrefix(ident, `"`) && strings.HasSuffix(ident, `"`) && len(ident) >= 2 {
+		return strings.ReplaceAll(ident[1:len(ident)-1], `""`, `"`)
+	}
+	return ident
 }

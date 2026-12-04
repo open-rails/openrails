@@ -72,3 +72,10 @@ func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) erro
 	}
 	return nil
 }
+
+// DecodeNMIRecurringConfirmation reads a confirmation's accepted terms
+// whatever became of it: one that expired or was set aside keeps only those.
+func DecodeNMIRecurringConfirmation(in gen.BillingProviderIntent) error {
+	_, err := decodeConfirmation(in)
+	return err
+}

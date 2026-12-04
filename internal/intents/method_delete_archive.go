@@ -97,3 +97,21 @@ func deletedMethodActorMatches(in gen.BillingProviderIntent, customer uuid.UUID)
 		return false
 	}
 }
+
+// DecodeMethodDeleteRequest reads a payment-method removal's accepted request
+// whatever became of it: a removal that never ran, expired or was set aside
+// keeps only that.
+func DecodeMethodDeleteRequest(in gen.BillingProviderIntent) error {
+	var err error
+	switch in.IntentType {
+	case TypePlatformMethodDelete:
+		_, err = DecodePlatformMethodDelete(in)
+	case TypeHyperSwitchMethodDelete:
+		_, err = DecodeHyperSwitchMethodDelete(in)
+	case TypeNMIPaymentMethodDelete:
+		_, err = decodeNMIVaultDeletePayload(in)
+	default:
+		err = errors.New("not a payment-method removal")
+	}
+	return err
+}

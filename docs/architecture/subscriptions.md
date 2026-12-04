@@ -151,7 +151,7 @@ State: `subscriptions`, `psp_reads`. Permanent: `mandates`; cancel decisions are
 
 Checks:
 - Table comments carry the `Retention:` rule in `internal/retention/tables.go`.
-- Each table is in `internal/merchantarchive/owned_tables.go`.
+- Each table is covered by `internal/merchantarchive/schema.go`.
 
 ### 7. Work scales with activity
 
