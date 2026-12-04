@@ -290,7 +290,14 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	}
 	mid, _ := merchant.Require(ctx)
 	target := rails.PSPTarget{MerchantID: mid, ID: db.PSPIDFromContext(ctx), Rail: models.RailStripe}
-	opID, _ := uuid.Parse(strings.TrimSpace(params.OperationID))
+	var opID uuid.UUID
+	if raw := strings.TrimSpace(params.OperationID); raw != "" {
+		if parsed, err := billing.ParseProviderIntentID(raw); err == nil {
+			opID = parsed.UUID()
+		} else if parsedUUID, err := uuid.Parse(raw); err == nil {
+			opID = parsedUUID
+		}
+	}
 	res, err := hosted.CreateHostedCheckout(ctx, target, rails.HostedCheckoutRequest{
 		OperationID:    opID,
 		MerchantID:     mid.UUID(),
