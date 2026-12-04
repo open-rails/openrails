@@ -58,7 +58,8 @@ revocations queue the customer's convergence in the same transaction
 `premium_ended` in that transaction. The convergence NOTIFY pass sends notices
 for grant and purchase ends and payment-reversal revokes; it files
 `notify.access_ended.missing` only when a subscription or grace end's notice is
-missing.
+missing. It passes over a customer whose `customer.erased` fact is on the log:
+the erasure erased the facts that told its ends (OR-J29-S303).
 
 **Product keys.** `PATCH /v1/catalog/products/{id}` and catalog applications set a product's keys;
 an application's `entitlement_replacements` moves a key across every product in

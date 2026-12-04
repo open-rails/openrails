@@ -743,6 +743,13 @@ WHERE e.merchant_id = $1::uuid
         AND nw.deleted_at IS NULL AND nw.revoked_at IS NULL
         AND (nw.ends_at IS NULL OR nw.ends_at > $4::timestamptz)
   ))
+  -- An erased customer's ends are told no more: its erasure (customer.erased
+  -- on the log) erased the facts that told them.
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.eventlog_events erased
+      WHERE erased.merchant_id = e.merchant_id AND erased.subject_id = e.customer_id::text
+        AND erased.event_type = 'customer.erased' AND erased.source = 'host' AND erased.subject_type = 'customer'
+  )
 ORDER BY e.customer_id, e.product_id,
          LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) DESC
 `
@@ -769,7 +776,8 @@ type ListRecentlyClosedLastAccessWindowsRow struct {
 // notify.access_ended: customers whose last window of a product closed
 // (LEAST(ends_at, revoked_at)) in (closed_after, now] with no other live window
 // of it. One row per customer and product (latest close): one notice per
-// product, whatever ended the access. NULL customer_id = merchant-wide.
+// product, whatever ended the access; none of a customer its erasure erased.
+// NULL customer_id = merchant-wide.
 func (q *Queries) ListRecentlyClosedLastAccessWindows(ctx context.Context, arg ListRecentlyClosedLastAccessWindowsParams) ([]ListRecentlyClosedLastAccessWindowsRow, error) {
 	rows, err := q.db.Query(ctx, listRecentlyClosedLastAccessWindows,
 		arg.MerchantID,
