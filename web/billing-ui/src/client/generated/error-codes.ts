@@ -400,7 +400,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   usage_expired: { status: 422, type: "invalid_request_error", meaning: "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed." },
   usage_meter_invalid: { status: 400, type: "invalid_request_error", meaning: "The meter definition is invalid." },
   usage_meter_not_found: { status: 404, type: "invalid_request_error", meaning: "The usage meter does not exist." },
-  usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field." },
+  usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field." },
   usage_out_of_order: { status: 409, type: "invalid_request_error", meaning: "A usage item skips a number its stream has not settled; send the items in order." },
   usage_stream_not_found: { status: 404, type: "invalid_request_error", meaning: "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },

@@ -143,10 +143,12 @@ func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 }
 
 // meterPrices are the prices a customer's usage of eventType at at rates
-// at, one per meter: the price of the highest-ranked plan it held then that
-// prices the meter, else the meter's default. A meter with neither costs the
-// customer nothing.
-func (p *usagePricing) meterPrices(customer uuid.UUID, eventType string, at time.Time) []ratingCard {
+// at, one per priced meter: the price of the highest-ranked plan it held
+// then that prices the meter, else the meter's default. A meter only plans
+// price refuses a customer that held none of them (usage_not_priced), as an
+// event type no meter reads is refused; a meter no price prices costs
+// nothing.
+func (p *usagePricing) meterPrices(customer uuid.UUID, eventType string, at time.Time) ([]ratingCard, error) {
 	var out []ratingCard
 	cards := p.cards[eventType]
 	for i := 0; i < len(cards); {
@@ -166,12 +168,13 @@ func (p *usagePricing) meterPrices(customer uuid.UUID, eventType string, at time
 		if plan == nil {
 			plan = fallback
 		}
-		if plan != nil {
-			out = append(out, plan.ratingCard)
+		if plan == nil {
+			return nil, usageNotPriced("customer_id", "meter %q is priced only by plans the customer did not hold at %s", cards[i].MeterKey, at.UTC().Format(time.RFC3339))
 		}
+		out = append(out, plan.ratingCard)
 		i = j
 	}
-	return out
+	return out, nil
 }
 
 func (p *usagePricing) holds(customer, product uuid.UUID, at time.Time) bool {
@@ -186,7 +189,10 @@ func (p *usagePricing) holds(customer, product uuid.UUID, at time.Time) bool {
 // naming no currency is money: it never prices a merchant's unit. Usage
 // whose meters' prices are all in other currencies is not priced at all.
 func (p *usagePricing) cardsFor(customer uuid.UUID, eventType, currency string, at time.Time) ([]ratingCard, error) {
-	chosen := p.meterPrices(customer, eventType, at)
+	chosen, err := p.meterPrices(customer, eventType, at)
+	if err != nil {
+		return nil, err
+	}
 	priced := chosen[:0:0]
 	for _, card := range chosen {
 		if c := strings.ToUpper(strings.TrimSpace(string(card.Currency))); c == currency || c == "" && !IsMerchantUnit(currency) {

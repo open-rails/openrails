@@ -7,8 +7,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // Every usage price the catalog accepts prices: each model, a dynamic card at
@@ -44,8 +46,9 @@ func TestSettlementPricesEveryAcceptedUsageModel(t *testing.T) {
 }
 
 // A customer's usage rates at the highest-ranked plan it held when the usage
-// occurred that prices the meter, else at the meter's default; a meter with
-// neither is free, and one priced only in another currency refuses it.
+// occurred that prices the meter, else at the meter's default. A meter only
+// plans price refuses a customer holding none of them, and one priced only
+// in another currency refuses its usage; a meter no price prices is free.
 func TestUsageRatesAtThePlanHeldWhenItOccurred(t *testing.T) {
 	at := func(hour int) time.Time { return time.Date(2026, 12, 4, hour, 0, 0, 0, time.UTC) }
 	basic, pro, payg, euro := uuid.New(), uuid.New(), uuid.New(), uuid.New()
@@ -54,10 +57,10 @@ func TestUsageRatesAtThePlanHeldWhenItOccurred(t *testing.T) {
 		return pricedCard{ratingCard: ratingCard{Version: uuid.New(), MeterKey: meter, Currency: currency}, product: product, plan: plan, rank: rank}
 	}
 	tokensBasic, tokensPro, tokensDefault := card("tokens", basic, true, 1, "USD"), card("tokens", pro, true, 2, "USD"), card("tokens", payg, false, 0, "USD")
-	imagesPro, imagesEuro := card("images", pro, true, 2, "USD"), card("images", euro, true, 3, "EUR")
+	imagesPro, imagesEuro, imagesDefault := card("images", pro, true, 2, "USD"), card("images", euro, true, 3, "EUR"), card("images", payg, false, 0, "USD")
 	until := at(12)
 	p := &usagePricing{
-		cards: map[string][]pricedCard{"chat": {imagesPro, imagesEuro, tokensBasic, tokensPro, tokensDefault}},
+		cards: map[string][]pricedCard{"chat": {imagesPro, imagesEuro, imagesDefault, tokensBasic, tokensPro, tokensDefault}},
 		held: map[uuid.UUID][]heldWindow{
 			// Alice upgraded from Basic to Pro at 10:00.
 			alice: {{product: basic, from: at(8), until: &until}, {product: pro, from: at(10)}},
@@ -79,15 +82,17 @@ func TestUsageRatesAtThePlanHeldWhenItOccurred(t *testing.T) {
 		at       time.Time
 		want     []uuid.UUID
 	}{
-		"before the upgrade, Basic":           {alice, at(9), []uuid.UUID{tokensBasic.Version}},
+		"before the upgrade, Basic":           {alice, at(9), []uuid.UUID{imagesDefault.Version, tokensBasic.Version}},
 		"after it, Pro outranks Basic":        {alice, at(11), []uuid.UUID{imagesPro.Version, tokensPro.Version}},
 		"after Basic ended, Pro":              {alice, at(13), []uuid.UUID{imagesPro.Version, tokensPro.Version}},
-		"no plan price: the default":          {bob, at(11), []uuid.UUID{tokensDefault.Version}},
-		"before holding anything: default":    {alice, at(7), []uuid.UUID{tokensDefault.Version}},
+		"no plan price: the default":          {bob, at(11), []uuid.UUID{imagesDefault.Version, tokensDefault.Version}},
+		"before holding anything: default":    {alice, at(7), []uuid.UUID{imagesDefault.Version, tokensDefault.Version}},
 		"each meter its own plan and default": {carol, at(11), []uuid.UUID{imagesEuro.Version, tokensDefault.Version}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, test.want, versions(p.meterPrices(test.customer, "chat", test.at)))
+			chosen, err := p.meterPrices(test.customer, "chat", test.at)
+			require.NoError(t, err)
+			require.Equal(t, test.want, versions(chosen))
 		})
 	}
 	usd, err := p.cardsFor(carol, "chat", "USD", at(11))
@@ -99,7 +104,8 @@ func TestUsageRatesAtThePlanHeldWhenItOccurred(t *testing.T) {
 	p.cards["eur-only"] = []pricedCard{card("credits", euro, true, 3, "EUR")}
 	_, err = p.cardsFor(carol, "eur-only", "USD", at(11))
 	require.ErrorContains(t, err, "no metered price prices USD usage")
-	free, err := p.cardsFor(alice, "eur-only", "USD", at(11))
-	require.NoError(t, err)
-	require.Empty(t, free, "a customer no plan prices it for, with no default, uses it free")
+	_, err = p.cardsFor(alice, "eur-only", "USD", at(11))
+	var refused *apperr.Error
+	require.ErrorAs(t, err, &refused, "a meter only plans price, with no default, refuses a customer holding none")
+	require.Equal(t, billing.CodeUsageNotPriced, refused.Code)
 }

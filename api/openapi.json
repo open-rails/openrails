@@ -32069,7 +32069,7 @@
     "usage_not_priced": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."
+      "meaning": "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."
     },
     "usage_out_of_order": {
       "status": 409,

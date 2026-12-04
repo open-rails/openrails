@@ -86,25 +86,26 @@ func (s *MoneyService) PricesInForce(ctx context.Context, q *gen.Queries, custom
 
 // Cards are the rate cards in force for the customer's usage of eventType in
 // currency, nil when none prices it, and whether that usage is unpriced: a
-// declared meter reads the event type and no metered price rates it for the
-// customer in any currency, so it costs nothing. An event type no meter
-// reads is not: a gate refuses it (usage_not_priced), so a mistyped event
-// type is never free.
+// declared meter reads the event type and no metered price prices it in any
+// currency, so it costs nothing. Usage the customer's prices refuse (a meter
+// only plans it does not hold price, or prices only in other currencies) is
+// neither priced nor unpriced: a gate refuses it (usage_not_priced), as it
+// refuses an event type no meter reads.
 func (p *PricesInForce) Cards(customer uuid.UUID, eventType, currency string) (cards []byte, unpriced bool, err error) {
 	eventType = strings.TrimSpace(eventType)
-	unpriced = p.metered[eventType] && len(p.pricing.meterPrices(customer, eventType, p.at)) == 0
 	priced, err := p.pricing.cardsFor(customer, eventType, normalizeCurrency(currency), p.at)
 	var coded *apperr.Error
 	switch {
 	case errors.As(err, &coded):
-		return nil, unpriced, nil
+		return nil, false, nil
 	case err != nil:
 		return nil, false, err
 	case len(priced) == 0:
-		return nil, unpriced, nil
+		// No meter of the event type is priced.
+		return nil, p.metered[eventType], nil
 	}
 	cards, err = json.Marshal(priced)
-	return cards, unpriced, err
+	return cards, false, err
 }
 
 // loadVersions reads the terms of price versions.
