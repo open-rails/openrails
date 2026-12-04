@@ -326,7 +326,7 @@ func (a Application) Validate() error {
 				return fmt.Errorf("price %q: kind must be fixed or metered", priceKey)
 			}
 			if price.ApplyFixedPrice == nil || !price.Currency.Set || !price.UnitAmount.Set {
-				return fmt.Errorf("price %q: a fixed price declares its currency and amount", priceKey)
+				return fmt.Errorf("price %q: a fixed price declares its amount, as in \"9.99 USD\"", priceKey)
 			}
 			if err := validateApplicationFields(*price.ApplyFixedPrice); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)

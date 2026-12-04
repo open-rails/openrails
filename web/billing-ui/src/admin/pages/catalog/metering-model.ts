@@ -199,6 +199,12 @@ export function buildMeteredPriceRequest(
       `Use a supported currency: ${supportedCurrencies.join(", ")}.`
     )
   }
+  if (!currency && values.model !== "dynamic") {
+    meteredPriceError(
+      "rate-currency",
+      "Name the price's currency: only a dynamic price charges each event in its own."
+    )
+  }
 
   const price = buildPrice(values, currency)
   const included =

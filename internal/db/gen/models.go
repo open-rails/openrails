@@ -1055,7 +1055,7 @@ type BillingPrice struct {
 	ProductID uuid.UUID
 	Kind      string
 	Amount    *int64
-	// Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.
+	// The price's currency. Only a dynamic metered price names none: it charges each cash usage's stated amount in that usage's currency.
 	Currency   *string
 	Archived   bool
 	CreatedAt  time.Time

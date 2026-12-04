@@ -26,10 +26,10 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '100'
+              unit_amount: 0.0001 USD # a unit of work
   credits-10:
     display_name: $10 of usage
-    credit_grant: {currency: USD, amount: "10000000"} # a balance usage draws down; expires after 365 days
+    credit_grant: {amount: 10 USD} # a balance usage draws down; expires after 365 days
     prices:
       purchase:
         kind: fixed

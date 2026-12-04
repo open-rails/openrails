@@ -58,8 +58,8 @@ The credit expiry pass selects due lots by their own expiry times and posts the 
   `GET /v1/admin/credit-grants/{id}` (`merchant:customer:read`); the customer's
   `GET /v1/me/balance/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
   `POST /v1/app/usage/sync` (`merchant:usage:manage`).
-- Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: `currency`,
-  `amount` or `from_payment`, `expires_after_days`); a price's `customer_amount`.
+- Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: its `amount` written with
+  its currency, or `currency` and `from_payment`; `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`).
 - Error codes: `credit_grant_not_found`, `currency_unsupported`, `idempotency_key_reused`,
   `invalid_param`.

@@ -74,6 +74,10 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 	case name == "billing.UpdateMerchantConfigurationParams":
 		// Its codec only enforces strictness; the members are the wire.
 		return t, true
+	case name == "catalog.ApplyProduct", name == "catalog.ApplyPrice", name == "catalog.ApplyProviderPrice", name == "catalog.ApplyLimit":
+		// A catalog document's declarations: their codecs write each amount
+		// as a string with its currency ("9.99 USD"); the members are the wire.
+		return t, true
 	case strings.HasPrefix(name, "catalog.Field["):
 		// A declared, omitted or null value: T on the wire, an int64 (money)
 		// as a decimal string.

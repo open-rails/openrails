@@ -205,8 +205,8 @@ func TestMerchantCurrencies(t *testing.T) {
 		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gold: {kind: fixed, fixed: {amount: 50 GOLD}}}}\n"))
 		require.ErrorContains(t, err, "GOLD is a merchant's unit", "a unit's scale is its merchant's: the amount shorthand cannot read it")
 		for param, document := range map[string]string{
-			"products.sword.prices.gems.currency":    "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {kind: fixed, currency: GEMS, fixed: {unit_amount: \"50\"}}}}\n",
-			"products.pack.credit_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {currency: GEMS, amount: \"400\"}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
+			"products.sword.prices.gems.currency":    "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {kind: fixed, currency: GEMS, fixed: {amount: 50 GEMS}}}}\n",
+			"products.pack.credit_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {amount: 400 GEMS}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
 			"products.metered.prices.calls.currency": "schema_version: 1\nmeters:\n  calls: {event_type: calls, value_property: n, aggregation: sum}\nproducts:\n  metered: {display_name: Metered, prices: {calls: {kind: metered, currency: GEMS, metered: {meter: calls, pricing: {model: dynamic}}}}}\n",
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))

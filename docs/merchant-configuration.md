@@ -130,4 +130,4 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
     requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
 ```
 
-For a $100 monthly cap on the free tier, declare a limit with `meter: rated-spend`, `unit: USD`, `capacity: "100000000"` and `reset: {kind: month}`, and grant its key in `tier_entitlements: {free: [...]}`.
+For a $100 monthly cap on the free tier, declare a limit with `meter: rated-spend`, `capacity: "100 USD"` and `reset: {kind: month}`, and grant its key in `tier_entitlements: {free: [...]}`.

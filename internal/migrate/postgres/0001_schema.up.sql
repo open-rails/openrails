@@ -782,7 +782,7 @@ COMMENT ON COLUMN billing.prices.provider_snapshot IS 'The provider object and c
 COMMENT ON COLUMN billing.prices.provider_access_default IS 'Access ends at the verified provider service-period end, not after access_duration_hours.';
 COMMENT ON COLUMN billing.prices.sell_via IS 'Methods our price sells through; NULL: every method the merchant has. Not a term.';
 
-COMMENT ON COLUMN billing.prices.currency IS 'Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.';
+COMMENT ON COLUMN billing.prices.currency IS 'The price''s currency. Only a dynamic metered price names none: it charges each cash usage''s stated amount in that usage''s currency.';
 COMMENT ON COLUMN billing.prices.metered_terms IS 'Metered pricing, allowance and filter, as accepted in this price version.';
 COMMENT ON COLUMN billing.prices.meter_key IS 'The meter a metered price rates: for the holders of its product when the product is in a tier group, else for every other customer (the meter''s default). One live price per product and meter.';
 

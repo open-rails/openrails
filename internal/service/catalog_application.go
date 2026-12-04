@@ -80,6 +80,9 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	if err != nil {
 		return nil, err
 	}
+	if err := s.documentUnits(ctx, &params, true); err != nil {
+		return nil, err
+	}
 	id := fmt.Sprintf("sha256:%x", digest)
 	applier := *s
 	applier.catalog.applying = true

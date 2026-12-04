@@ -278,7 +278,7 @@ export function MeteredPriceEditor({
                         <p className="text-xs text-muted-foreground">
                           <AdminMessage
                             id={
-                              "Leave blank to use the event currency. Enter amounts in native units when the scale is unspecified."
+                              "A dynamic price may leave it blank to charge each event in its own currency. Enter amounts in major units."
                             }
                           />
                         </p>

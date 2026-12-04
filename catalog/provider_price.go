@@ -57,7 +57,8 @@ func (p ApplyProviderPrice) DeclaresTerms() bool {
 	return p.UnitAmount != nil || p.BillingIntervalHours != nil
 }
 
-// UnmarshalJSON accepts the readable money and duration aliases prices take.
+// UnmarshalJSON reads a provider price as a document writes it: declared
+// terms' amount written with its currency, readable durations.
 func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 	type provider ApplyProviderPrice
 	var decoded struct {
@@ -72,22 +73,20 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
-	// Money reads as a number or a decimal string.
-	if decoded.UnitAmount.Null {
-		return fmt.Errorf("money cannot be null")
+	in := Field[Currency]{}
+	if decoded.Currency != "" {
+		in = Value(decoded.Currency)
 	}
 	if decoded.UnitAmount.Set {
-		decoded.provider.UnitAmount = new(decoded.UnitAmount.Value)
+		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", fmt.Sprint(decoded.UnitAmount.Value))), &in)
+		return fmt.Errorf("a document writes a provider price's amount, not its unit_amount: %w", err)
 	}
 	if decoded.Amount != nil {
-		if decoded.provider.UnitAmount != nil || decoded.Currency != "" {
-			return fmt.Errorf("amount cannot be combined with unit_amount or currency")
-		}
-		amount, code, err := parseAmount(*decoded.Amount)
+		amount, err := readWritten("amount", "price", json.RawMessage(fmt.Sprintf("%q", *decoded.Amount)), &in)
 		if err != nil {
-			return fmt.Errorf("amount: %w", err)
+			return err
 		}
-		decoded.provider.UnitAmount, decoded.Currency = &amount, code
+		decoded.provider.UnitAmount, decoded.Currency = &amount, in.Value
 	}
 	if decoded.BillingInterval != nil {
 		if decoded.BillingIntervalHours != nil {
@@ -111,6 +110,29 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 	}
 	*p = ApplyProviderPrice(decoded.provider)
 	return nil
+}
+
+// MarshalJSON writes the provider price as a document does: its declared
+// terms' amount written with its currency.
+func (p ApplyProviderPrice) MarshalJSON() ([]byte, error) {
+	type provider ApplyProviderPrice
+	out := struct {
+		provider
+		UnitAmount *int64 `json:"unit_amount,omitempty"`
+		Amount     string `json:"amount,omitempty"`
+	}{provider: provider(p)}
+	if p.UnitAmount != nil {
+		cur := p.Currency
+		if cur == "" {
+			cur = "USD"
+		}
+		amount, err := written(*p.UnitAmount, cur)
+		if err != nil {
+			return nil, err
+		}
+		out.Amount, out.provider.Currency = amount, ""
+	}
+	return json.Marshal(out)
 }
 
 // Validate checks the declaration's syntax; which references and terms its
