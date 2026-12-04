@@ -28,13 +28,22 @@ type eventStoreTable struct {
 	text    map[int]string // the text the screen reads; an event is application metadata
 }
 
-// eventStoreTables lists the ClickHouse archive tables in wire order.
-var eventStoreTables = []eventStoreTable{
-	{name: eventStorePrefix + eventstore.ArchiveEvents, columns: 2},
-	{name: eventStorePrefix + eventstore.ArchivePeriods, columns: 11, text: map[int]string{2: "currency", 4: "meter", 5: "cell"}},
-	{name: eventStorePrefix + eventstore.ArchiveHistory, columns: 15, text: map[int]string{3: "currency", 4: "event_type", 5: "meter", 6: "cell"}},
-	{name: eventStorePrefix + eventstore.ArchiveLimits, columns: 6, text: map[int]string{2: "limit_key"}},
-}
+// eventStoreTables lists the ClickHouse archive tables in wire order, with
+// the columns the store archives.
+var eventStoreTables = func() []eventStoreTable {
+	out := make([]eventStoreTable, 0, len(eventstore.ArchiveTables))
+	for _, table := range eventstore.ArchiveTables {
+		names, text := eventstore.ArchiveColumns(table)
+		t := eventStoreTable{name: eventStorePrefix + table, columns: 1 + len(names), text: map[int]string{}}
+		for i, name := range names {
+			if text[i] {
+				t.text[1+i] = name
+			}
+		}
+		out = append(out, t)
+	}
+	return out
+}()
 
 // inspect screens one row of t as inspect screens a table's.
 func (t eventStoreTable) inspect(values []*string) error {

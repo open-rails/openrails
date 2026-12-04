@@ -32,6 +32,28 @@ const (
 	ArchiveLimits  = "limit_usage"
 )
 
+// ArchiveTables are the archive tables in archive order.
+var ArchiveTables = []string{ArchiveEvents, ArchivePeriods, ArchiveHistory, ArchiveLimits}
+
+// ArchiveColumns are an archive table's columns after merchant_id, and
+// whether each holds text: usage_events carries each event as one JSON
+// value. Nil for a table the archive has none of.
+func ArchiveColumns(table string) (names []string, text []bool) {
+	if table == ArchiveEvents {
+		return []string{"event"}, []bool{false}
+	}
+	for _, r := range archivedRollups {
+		if r.table == table {
+			text = make([]bool, len(r.kinds))
+			for i, k := range r.kinds {
+				text[i] = k == kindText
+			}
+			return r.columns, text
+		}
+	}
+	return nil, nil
+}
+
 // archiveTime is PostgreSQL's text form of a UTC instant, as the archive
 // carries every instant.
 const archiveTime = "2006-01-02 15:04:05.999999-07"
