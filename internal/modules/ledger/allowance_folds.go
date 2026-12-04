@@ -97,7 +97,7 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 		if err := q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: merchantID, CustomerIds: customers}); err != nil {
 			return err
 		}
-		levels, err := s.CustomersTrustLevels(ctx, customers)
+		currencyTiers, err := s.CustomersQualifyingTiers(ctx, customers)
 		if err != nil {
 			return err
 		}
@@ -106,14 +106,14 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			return err
 		}
 		tiers := make(map[uuid.UUID][]string, len(customers))
-		currencyTiers := make(map[uuid.UUID]map[string]string, len(customers))
 		for _, c := range customers {
-			tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string]string{}
-			for _, l := range levels[c] {
-				if !slices.Contains(tiers[c], l.TrustLevel) {
-					tiers[c] = append(tiers[c], l.TrustLevel)
+			tiers[c] = []string{merchantconfig.DefaultTrustLevel}
+			for _, set := range currencyTiers[c] {
+				for _, tier := range set {
+					if !slices.Contains(tiers[c], tier) {
+						tiers[c] = append(tiers[c], tier)
+					}
 				}
-				currencyTiers[c][string(l.Currency)] = l.TrustLevel
 			}
 		}
 		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, tiers)

@@ -145,7 +145,7 @@ type UsageResult struct {
 // UsageIntake is a prepared batch of usage, ready to commit.
 type UsageIntake struct {
 	settled *UsageSettlement
-	tiers   map[uuid.UUID]map[string]string
+	tiers   map[uuid.UUID]map[string][]string
 	// tierOrder is the merchant's declared trust tiers, lowest first.
 	tierOrder []string
 	merchant  uuid.UUID
@@ -254,7 +254,7 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 		if meters, err = allowances.Meters(ctx, q, merchantID); err != nil {
 			return nil, err
 		}
-		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.effectiveTier, s.merchantSettings); err != nil {
+		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.merchantSettings); err != nil {
 			return nil, err
 		}
 	}
@@ -318,9 +318,12 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at time.Time) allowances.Customer {
 	currencyTiers := b.tiers[customer]
 	if currencyTiers == nil {
-		currencyTiers = map[string]string{}
+		currencyTiers = map[string][]string{}
 	}
-	tiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
+	tiers := []string{merchantconfig.DefaultTrustLevel}
+	for _, set := range currencyTiers {
+		tiers = append(tiers, set...)
+	}
 	var entitled *allowances.Entitled
 	if e, ok := b.grants[customer]; ok {
 		entitled = &e
@@ -336,12 +339,13 @@ func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at 
 }
 
 // readAllowanceTiers reads the batch's customers' trust tiers in every
-// currency once, when an allowance has levels: a tier level reads the
-// highest, an entitlement level what each tier's list grants.
+// currency once, when an allowance has levels: a tier level reads the tiers
+// it qualifies on (Settings.QualifyingTiers), an entitlement level what each tier's
+// list grants. A customer whose first tier is pending counts in the default
+// tier, as admission refused it until then.
 func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, defs []allowances.Definition, customers []uuid.UUID,
-	effective func(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error),
 	settings func(ctx context.Context) (merchantconfig.Settings, error)) error {
-	b.tiers = map[uuid.UUID]map[string]string{}
+	b.tiers = map[uuid.UUID]map[string][]string{}
 	if len(customers) == 0 || !allowances.Leveled(defs) {
 		return nil
 	}
@@ -356,20 +360,14 @@ func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, de
 		return err
 	}
 	for _, row := range rows {
-		tier, _, err := effective(ctx, row.AssignedTier, row.EarnedTier, row.TierWaiting)
-		if errors.Is(err, merchantconfig.ErrTierPending) {
-			// Admission refuses a customer whose first tier is pending, so
-			// what it reports was admitted under the default tier: it
-			// counts there, and the rest of the batch settles.
-			continue
-		}
+		tiers, err := read.QualifyingTiers(row.AssignedTier, row.EarnedTier, row.TierWaiting)
 		if err != nil {
 			return err
 		}
 		if b.tiers[row.CustomerID] == nil {
-			b.tiers[row.CustomerID] = map[string]string{}
+			b.tiers[row.CustomerID] = map[string][]string{}
 		}
-		b.tiers[row.CustomerID][row.Currency] = tier
+		b.tiers[row.CustomerID][row.Currency] = tiers
 	}
 	return nil
 }

@@ -132,6 +132,7 @@ func (t schemaTx) Commit(ctx context.Context) error {
 		return err
 	}
 	if err := t.Tx.Commit(ctx); err != nil {
+		// An ambiguous failure may have committed: undoing then is lenient.
 		t.work.discard(context.WithoutCancel(ctx))
 		return err
 	}

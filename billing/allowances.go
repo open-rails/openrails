@@ -56,8 +56,8 @@ type CustomerAllowanceListParams struct {
 }
 
 // CustomerAllowance is where one customer stands on one allowance in its
-// current window, at the amount its levels give it (an allowance whose
-// amount is 0 for it is not listed), and its balance in each currency. For
+// current window, at the amount its levels give it (one at 0 is listed: it
+// refuses what it counts), and its balance in each currency. For
 // a balance that refills, Capacity is the most a refill leaves it and
 // Remaining its balance less Held; for a counter or rated-spend allowance,
 // Capacity is the amount (for balance, the balance plus any credit line)

@@ -188,15 +188,15 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // PostgreSQL, its counters and its streams' holds in the admission store
 // (Holds, when set, already read), and its rated spend priced by Spend.
 // ExceptStream leaves one stream's holds out of what it reads as held. Tiers
-// are the customer's trust tiers in every currency, the default always;
-// CurrencyTiers each currency's; TierOrder the merchant's declared trust
-// tiers, lowest first.
+// are the trust tiers the customer's levels qualify on in every currency
+// (merchantconfig.Settings.QualifyingTiers), the default always; CurrencyTiers each
+// currency's; TierOrder the merchant's declared trust tiers, lowest first.
 type Customer struct {
 	Q             *gen.Queries
 	MerchantID    uuid.UUID
 	CustomerID    uuid.UUID
 	Tiers         []string
-	CurrencyTiers map[string]string
+	CurrencyTiers map[string][]string
 	TierOrder     []string
 	Period        PeriodFunc
 	Now           time.Time
@@ -372,15 +372,18 @@ func (c Customer) resolve(def Definition, e Entitled) Definition {
 
 // qualifies reports a level of def the customer meets: the entitlement
 // held, or a trust tier at or above the level's in the merchant's order
-// (for rated spend its tier in the allowance's currency, else any of its
-// tiers). A tier the merchant does not declare meets only a level naming it.
+// (for rated spend its tiers in the allowance's currency, else any of its
+// tiers; an assigned tier and the one it earns both count). A tier the
+// merchant does not declare meets only a level naming it.
 func (c Customer) qualifies(def Definition, lv Level, e Entitled) bool {
 	if lv.Entitlement != "" {
 		return e.Entitlements[lv.Entitlement]
 	}
 	tiers := c.Tiers
 	if def.Restriction() {
-		tiers = []string{cmp.Or(c.CurrencyTiers[def.Currency], merchantconfig.DefaultTrustLevel)}
+		if tiers = c.CurrencyTiers[def.Currency]; len(tiers) == 0 {
+			tiers = []string{merchantconfig.DefaultTrustLevel}
+		}
 	}
 	want := slices.Index(c.TierOrder, lv.Tier)
 	return slices.ContainsFunc(tiers, func(t string) bool {

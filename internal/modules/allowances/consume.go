@@ -317,10 +317,10 @@ type Consumed struct {
 // the meters, or one whose amount is 0 for the customer, is refused
 // allowance_not_granted; a line its meter's units do not fit
 // allowance_exhausted. Counters decide in the admission store, in one step
-// that takes from every counter or none less live holds, before the
-// transaction commits; a rollback gives the take back, and a store that
-// cannot answer refuses (ErrAdmissionUnavailable). A reversal leaves a
-// counter's count to its window.
+// that takes from every counter or none less live holds, recorded under id,
+// before the transaction commits; a rollback gives the take back, and a
+// store that cannot answer refuses (ErrAdmissionUnavailable). Every grant
+// taken from, and every meter only counters count, is logged.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
@@ -376,22 +376,36 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, line)}, nil
 	}
 	if len(takes) > 0 && c.Admission != nil {
-		refused, err := c.Admission.Take(ctx, c.MerchantID, c.CustomerID, c.Now, takes)
+		// Registered first: a take whose answer was lost is given back too.
+		store, merchant, customer, now, takeID := c.Admission, c.MerchantID, c.CustomerID, c.Now, id.String()
+		db.AfterRollback(c.Q, func(ctx context.Context) { _, _ = store.Release(ctx, merchant, customer, now, takeID, false) })
+		refused, err := c.Admission.Take(ctx, c.MerchantID, c.CustomerID, c.Now, id.String(), takes)
 		if err != nil {
 			return Consumed{}, fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
 		}
 		if refused >= 0 {
 			return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
 		}
-		store, merchant, customer, now := c.Admission, c.MerchantID, c.CustomerID, c.Now
-		db.AfterRollback(c.Q, func(ctx context.Context) { _ = store.Release(ctx, merchant, customer, now, takes) })
 	}
 	var saved []Saved
 	var folds []Folded
 	log := gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "consume", IdempotencyKey: &idempotencyKey, CreatedAt: c.Now}
+	// One log row per grant, and one per meter only counters count: a
+	// replay, a read and a reversal find counters' takes by it too.
+	balancedMeter := map[string]bool{}
+	for _, line := range lines {
+		if line.Def.Balanced() {
+			balancedMeter[line.Def.Meter] = true
+		}
+	}
+	countedMeter := map[string]bool{}
 	for _, line := range lines {
 		def, n := line.Def, units[line.Def.Meter]
 		if def.Throttle() {
+			if !balancedMeter[def.Meter] && !countedMeter[def.Meter] {
+				countedMeter[def.Meter] = true
+				log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.AllowanceKeys, def.Key), append(log.Units, -n)
+			}
 			continue
 		}
 		var prior *Stored
@@ -441,9 +455,11 @@ type Taken struct {
 // Reverse gives back a consumption's units, logged under its id: each
 // allowance's units return to the stored grant they were taken from while
 // its window lasts, never past the most a reset leaves it, and none once it
-// has reset since. It reads no usage, so it needs no event store: the bound
-// counts only the stored grant, which is never less than the balance. The
-// caller holds the customer's lock and has found no reversal yet.
+// has reset since; and to each fixed-window counter the take recorded while
+// that window lasts, once the reversal commits. A grant's give-back reads no
+// usage: the bound counts only the stored grant, which is never less than
+// the balance. The caller holds the customer's lock and has found no
+// reversal yet.
 func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, taken []Taken) error {
 	c.Now = c.Now.UTC()
 	stored, err := c.balances(ctx)
@@ -455,20 +471,42 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 	if err != nil {
 		return err
 	}
+	// A fixed window's counter gets its take back, as the take recorded it,
+	// while the window lasts, once the reversal commits; a rate counter
+	// drains by itself.
+	released := map[string]bool{}
+	if c.Admission != nil {
+		store, merchant, customer, now, takeID := c.Admission, c.MerchantID, c.CustomerID, c.Now, id.String()
+		gave, err := store.Releasable(ctx, merchant, customer, now, takeID, true)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
+		}
+		for _, meter := range gave {
+			released[meter] = true
+		}
+		release := func(ctx context.Context) { _, _ = store.Release(ctx, merchant, customer, now, takeID, true) }
+		if len(gave) > 0 && !db.AfterCommit(c.Q, release) {
+			release(ctx)
+		}
+	}
 	var saved []Saved
 	log := gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "reversal", CreatedAt: c.Now}
 	for _, t := range taken {
-		prior, ok := stored[t.Key]
-		if !ok {
-			continue
-		}
 		back := int64(0)
-		w := prior.Window
-		lasts := w.Open && !c.Now.Before(w.StartsAt) && (w.EndsAt == nil || c.Now.Before(*w.EndsAt))
-		if def, applies := applying[t.Key]; applies && lasts && !t.At.Before(w.StartsAt) {
-			back = min(t.Units, max(subSat(def.Most(), prior.Balance), 0))
-			prior.Balance = addSat(prior.Balance, back)
-			saved = append(saved, Saved{Customer: c.CustomerID, Meter: t.Meter, Stored: prior})
+		if prior, ok := stored[t.Key]; ok {
+			w := prior.Window
+			lasts := w.Open && !c.Now.Before(w.StartsAt) && (w.EndsAt == nil || c.Now.Before(*w.EndsAt))
+			if def, applies := applying[t.Key]; applies && lasts && !t.At.Before(w.StartsAt) {
+				back = min(t.Units, max(subSat(def.Most(), prior.Balance), 0))
+				prior.Balance = addSat(prior.Balance, back)
+				saved = append(saved, Saved{Customer: c.CustomerID, Meter: t.Meter, Stored: prior})
+			}
+		} else if slices.ContainsFunc(defs, func(d Definition) bool { return d.Throttle() && d.Meter == t.Meter }) {
+			if released[t.Meter] {
+				back = t.Units
+			}
+		} else {
+			continue
 		}
 		log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, t.Meter), append(log.AllowanceKeys, t.Key), append(log.Units, back)
 	}

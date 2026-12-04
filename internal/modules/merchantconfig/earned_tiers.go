@@ -60,6 +60,25 @@ func (s Settings) EffectiveTier(assigned, earned *string, pending bool) (string,
 	return tier, billing.TrustLevelRule, nil
 }
 
+// QualifyingTiers are the trust tiers a customer qualifies on in one
+// currency, for an allowance's tier level and a tier's entitlement list: its
+// effective tier and, beside one staff assigned, the tier it earns, so an
+// assignment never lowers it. A first tier still pending is the default.
+func (s Settings) QualifyingTiers(assigned, earned *string, pending bool) ([]string, error) {
+	tier, _, err := s.EffectiveTier(assigned, earned, pending)
+	if errors.Is(err, ErrTierPending) {
+		tier, err = DefaultTrustLevel, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	tiers := []string{tier}
+	if earned != nil && *earned != tier {
+		tiers = append(tiers, *earned)
+	}
+	return tiers, nil
+}
+
 func (s Settings) earnedTier(currency string, paid int64, first *time.Time, now time.Time) (string, *time.Time) {
 	var next *time.Time
 	for _, rule := range s.TrustRules[currency] {

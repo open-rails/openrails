@@ -156,6 +156,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err := s.refuseAssignedPolicyRemoval(ctx, mid, settings); err != nil {
 			return nil, err
 		}
+		if err := s.refuseLevelTierRemoval(ctx, mid, settings); err != nil {
+			return nil, err
+		}
 		if usage := settings.Config.UsageBilling; usage != nil {
 			for _, cur := range usage.Currencies {
 				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -234,6 +237,18 @@ func (s *Service) refuseAssignedPolicyRemoval(ctx context.Context, mid billing.M
 			return err
 		}
 		return apperr.Invalidf("billing policy %q is assigned to customers; reassign them first", missing).WithParam("settings.billing_policies")
+	})
+}
+
+// refuseLevelTierRemoval refuses settings that no longer declare a trust
+// tier an allowance's level names.
+func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
+	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), settings.TierOrder)
+		if err != nil || why == "" {
+			return err
+		}
+		return apperr.Invalidf("%s", why).WithParam("settings.trust_tiers")
 	})
 }
 
