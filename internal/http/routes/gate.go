@@ -306,7 +306,7 @@ func (e *Env) boundMerchant(ctx context.Context, a any, v billingauth.Verified, 
 			return billingauth.Target{}, unresolved
 		}
 		id = parsed
-	} else if declared, ok := e.Runtime.IssuerMerchant(c.Issuer); ok {
+	} else if declared, ok := e.Runtime.IssuerMerchant(c.Issuer, c.TenantID); ok {
 		id = declared
 	} else if named, ok := billingauth.NamedMerchant(v); ok {
 		id = named.MerchantID

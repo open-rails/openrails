@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 
 	"github.com/goccy/go-yaml"
+	"github.com/google/uuid"
 
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
@@ -294,12 +295,72 @@ func RefuseDeclarationBesideVault(cfg *billing.Config, slug string, m billing.Me
 	return nil
 }
 
+// ValidateIssuers refuses a declaration set whose issuers do not pick one
+// merchant each: a tenant that is not a canonical UUID or names no Issuer,
+// one issuer and tenant two merchants name, or an issuer several merchants
+// declare where one names no Tenants (it would take every tenant's users).
+// It reads every entry, so one refused for another reason never leaves its
+// tenants' users to another merchant.
+func ValidateIssuers(merchants []billing.MerchantDeclaration) error {
+	name := func(i int) string {
+		if slug := billing.NormalizeMerchantSlug(merchants[i].Slug); slug != "" {
+			return "merchants." + slug
+		}
+		return fmt.Sprintf("merchants[%d]", i)
+	}
+	byIssuer := map[string][]int{}
+	everyTenant := map[string]int{}
+	byTenant := map[[2]string]int{}
+	for i, m := range merchants {
+		issuer, tenants := strings.TrimSpace(m.Issuer), declaredTenants(m.Tenants)
+		for _, tenant := range tenants {
+			if issuer == "" {
+				return fmt.Errorf("openrails: %s names tenant %q without an issuer", name(i), tenant)
+			}
+			if id, err := uuid.Parse(tenant); err != nil || id == uuid.Nil || id.String() != tenant {
+				return fmt.Errorf("openrails: %s: tenant %q is not a canonical UUID", name(i), tenant)
+			}
+			if other, taken := byTenant[[2]string{issuer, tenant}]; taken {
+				return fmt.Errorf("openrails: %s and %s both name tenant %s of issuer %q", name(other), name(i), tenant, issuer)
+			}
+			byTenant[[2]string{issuer, tenant}] = i
+		}
+		if issuer == "" {
+			continue
+		}
+		byIssuer[issuer] = append(byIssuer[issuer], i)
+		if len(tenants) == 0 {
+			everyTenant[issuer] = i
+		}
+	}
+	for _, issuer := range slices.Sorted(maps.Keys(everyTenant)) {
+		if all := byIssuer[issuer]; len(all) > 1 {
+			names := make([]string, len(all))
+			for k, i := range all {
+				names[k] = name(i)
+			}
+			return fmt.Errorf("openrails: %s declare issuer %q and %s names no tenants, so it would take every tenant's users: merchants sharing an issuer each name their own", strings.Join(names, ", "), issuer, name(everyTenant[issuer]))
+		}
+	}
+	return nil
+}
+
+// declaredTenants are tenants trimmed, sorted and each once.
+func declaredTenants(tenants []string) []string {
+	out := make([]string, 0, len(tenants))
+	for _, t := range tenants {
+		out = append(out, strings.TrimSpace(t))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // DeclaredMerchants is cfg.Merchants in slug order, after the checks that
-// need no database. One entry's mistake refuses that entry alone, reported in
-// refused: a slug that is not one refuses the merchant, and a slug declared
-// twice refuses every entry declaring it; an Issuer that is not an absolute
-// https URL (http on a loopback host), or that another entry declares too, is
-// bound to no merchant. Each PSP is checked as its merchant is provisioned.
+// need no database and ValidateIssuers. One entry's mistake refuses that
+// entry alone, reported in refused: a slug that is not one refuses the
+// merchant, and a slug declared twice refuses every entry declaring it; an
+// Issuer that is not an absolute https URL (http on a loopback host) is bound
+// to no merchant. Each PSP is checked as its merchant is provisioned.
 func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, refused []Degradation) {
 	bySlug := map[string][]int{}
 	for i, m := range cfg.Merchants {
@@ -310,7 +371,6 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 		slug := billing.NormalizeMerchantSlug(m.Slug)
 		bySlug[slug] = append(bySlug[slug], i)
 	}
-	byIssuer := map[string][]string{}
 	for _, slug := range slices.Sorted(maps.Keys(bySlug)) {
 		if entries := bySlug[slug]; len(entries) > 1 {
 			names := make([]string, len(entries))
@@ -321,17 +381,12 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 			continue
 		}
 		m := cfg.Merchants[bySlug[slug][0]]
-		if m.Binding != nil {
-			binding := *m.Binding
-			m.Binding = &binding
-		}
 		m.Slug = slug
-		if m.Issuer = strings.TrimSpace(m.Issuer); m.Issuer != "" {
+		m.Issuer, m.Tenants = strings.TrimSpace(m.Issuer), declaredTenants(m.Tenants)
+		if m.Issuer != "" {
 			if err := validateIssuer(m.Issuer); err != nil {
 				refused = append(refused, Degradation{Field: "merchants." + slug + ".issuer", Err: fmt.Errorf("%w; no credential is bound to the merchant by issuer", err)})
-				m.Issuer = ""
-			} else {
-				byIssuer[m.Issuer] = append(byIssuer[m.Issuer], slug)
+				m.Issuer, m.Tenants = "", nil
 			}
 		}
 		// A PSP's omitted environment is its rail's real-money one. One that
@@ -348,12 +403,6 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 			m.PSPs = psps
 		}
 		out = append(out, m)
-	}
-	for i, m := range out {
-		if others := byIssuer[m.Issuer]; len(others) > 1 {
-			refused = append(refused, Degradation{Field: "merchants." + m.Slug + ".issuer", Err: fmt.Errorf("%q is declared by %s: an issuer binds its credentials to one merchant, so it binds none", m.Issuer, strings.Join(others, ", "))})
-			out[i].Issuer = ""
-		}
 	}
 	return out, refused
 }

@@ -6,6 +6,7 @@ version: 2
 project_name: openrails
 
 # Module tags share the root release commit; the release is the root's tag.
+# adapters/authkit/* tags end at v0.288.0, when that module was deleted.
 git:
   ignore_tags:
     - "server/*"

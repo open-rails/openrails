@@ -283,7 +283,8 @@ func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (bil
 // calls it with the control plane's merchant already registered; embedded
 // calls it with Insert, registering an ownerless merchant row.
 type ProvisionMerchantParams struct {
-	// MerchantID is an already resolved, explicit host binding.
+	// MerchantID is the merchant the standalone control plane resolved; zero
+	// finds it by slug.
 	MerchantID billing.MerchantID
 	Config     *billing.Config
 	Database   *db.DB
@@ -341,7 +342,7 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (_ *mer
 		return nil, nil, fmt.Errorf("merchant bootstrap: lookup %q: %w", slug, err)
 	}
 	if req.Insert && req.MerchantID.IsZero() && tn.PermissionGroupID != "" {
-		return nil, nil, fmt.Errorf("merchant bootstrap: %q is group-bound; an explicit verified binding is required", slug)
+		return nil, nil, fmt.Errorf("merchant bootstrap: %q belongs to a control plane's permission group; a declaration does not adopt it", slug)
 	}
 	if refused, err = PutDeclaration(ctx, req, tn.ID, mt); err != nil {
 		return nil, nil, fmt.Errorf("merchant bootstrap: configure %q: %w", slug, err)

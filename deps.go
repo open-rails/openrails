@@ -40,10 +40,6 @@ type Deps struct {
 	// DefaultQueryExecMode must then be cache_describe, exec or
 	// simple_protocol. Nil dials them with Postgres's configuration.
 	PostgresSession *pgxpool.Config
-	// MerchantGroups reads live ownership metadata for explicit bound merchant
-	// declarations. It authenticates no request and is never closed by the engine.
-	// Required only when a declaration supplies Binding.
-	MerchantGroups billing.MerchantGroupReader
 	// Redis is optional shared storage for rate limits and abuse statistics:
 	// a single-node, failover (Sentinel) or cluster client. The host owns it;
 	// OpenRails never closes it.
@@ -231,7 +227,6 @@ func engineDeps(deps Deps) engine.Deps {
 			Email:                deps.Email,
 			Meter:                deps.Meter,
 		},
-		MerchantGroups: deps.MerchantGroups,
 		CheckoutAssets: deps.CheckoutAssets,
 	}
 	if deps.Notifications != nil {

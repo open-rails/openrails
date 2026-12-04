@@ -120,7 +120,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, older)
 		require.NoError(t, err, "customer proof does not manufacture or require recent sign-in")
 	})
-	t.Run("OR-J01-S13/customer-proof-preserves-issuer-tenant-and-credential-boundaries", func(t *testing.T) {
+	t.Run("OR-J01-S13/customer-proof-preserves-issuer-and-credential-boundaries", func(t *testing.T) {
 		a := newAuthorityWorldWithAuth(t, personalAccessTokens)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
@@ -160,14 +160,6 @@ func TestCustomerProofResolution(t *testing.T) {
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, verified)
 		requireProofCode(t, err, billing.CodeCustomerIssuerMismatch)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+customers+" SET issuer=NULL WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), customer.UUID())
-		require.NoError(t, err)
-		_, err = a.beta.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
-		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+merchants+" SET permission_group_id=id::text,tenant_id=$1 WHERE id=$2", uuid.New(), a.beta.MerchantID().UUID())
-		require.NoError(t, err)
-		_, err = a.engine.ResolveCustomer(t.Context(), provider, bound)
-		requireProofCode(t, err, billing.CodeCustomerTenantMismatch)
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+merchants+" SET permission_group_id=id::text,tenant_id=$1 WHERE id=$2", a.tenant.String(), a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, verified)
 		require.NoError(t, err)
