@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,6 +54,11 @@ type world struct {
 	// limits changes the destructive-action limits of every engine the world
 	// starts, so a scenario trips or clears a hold in a few actions.
 	limits func(*destructive.Limits)
+	// river adjusts every fleet the world starts (hostFleet, heldFleet).
+	river []func(*river.Config)
+	// money makes alpha's PSPs live while customer notice jobs run
+	// (liveNotices).
+	money *noticeMoney
 }
 
 // criticalSchema is a fresh schema name short enough for its River schema,

@@ -492,13 +492,13 @@ func TestCustomerMessages(t *testing.T) {
 			paidExternally(t, a, alice, messageSale(t, a), "outage-receipt")
 			args, service := messageJob(t, a)
 			for range 3 {
-				err := service.Deliver(t.Context(), args)
+				err := service.Deliver(t.Context(), args, time.Time{})
 				require.Error(t, err, "the job fails, to be retried with River's backoff")
 				var snooze *rivertype.JobSnoozeError
 				require.False(t, errors.As(err, &snooze))
 			}
 			server.Outage("")
-			require.NoError(t, service.Deliver(t.Context(), args))
+			require.NoError(t, service.Deliver(t.Context(), args, time.Time{}))
 			sent := server.Messages()
 			require.Len(t, sent, 1)
 			require.Equal(t, []string{a.alice.Email}, sent[0].To)
@@ -509,7 +509,7 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = nil })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "no-sender-receipt")
 			args, service := messageJob(t, a)
-			require.NoError(t, service.Deliver(t.Context(), args), "nothing to send through: the job completes")
+			require.NoError(t, service.Deliver(t.Context(), args, time.Time{}), "nothing to send through: the job completes")
 		})
 	})
 	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
@@ -618,11 +618,11 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "outage-expires")
 			args, service := messageJob(t, a)
-			require.Error(t, service.Deliver(t.Context(), args))
+			require.Error(t, service.Deliver(t.Context(), args, time.Time{}))
 			// The fact's age is read on the database's clock, which ran on
 			// while the scenario's stood still.
 			a.clock.Advance(messages.MaxWait + time.Hour)
-			require.NoError(t, service.Deliver(t.Context(), args), "too old to retry, it is dropped and its job completes")
+			require.NoError(t, service.Deliver(t.Context(), args, time.Time{}), "too old to retry, it is dropped and its job completes")
 			server.Outage("")
 			require.Empty(t, server.Messages())
 		})
@@ -639,13 +639,13 @@ func TestCustomerMessages(t *testing.T) {
 			require.Len(t, all, 11)
 			service := embedded.Graph(a.engine).Runtime.Messages
 			for _, args := range all[:10] {
-				require.NoError(t, service.Deliver(t.Context(), args))
+				require.NoError(t, service.Deliver(t.Context(), args, time.Time{}))
 			}
 			var snooze *rivertype.JobSnoozeError
-			require.ErrorAs(t, service.Deliver(t.Context(), all[10]), &snooze, "past the cap it waits")
+			require.ErrorAs(t, service.Deliver(t.Context(), all[10], time.Time{}), &snooze, "past the cap it waits")
 			require.LessOrEqual(t, snooze.Duration, messages.RateWindow)
 			a.clock.Advance(messages.MaxWait + time.Hour)
-			require.NoError(t, service.Deliver(t.Context(), all[10]), "past the cap and too old to wait, it is dropped")
+			require.NoError(t, service.Deliver(t.Context(), all[10], time.Time{}), "past the cap and too old to wait, it is dropped")
 			require.Len(t, mail.to(a.alice.Email), 10)
 		})
 	})
@@ -1073,7 +1073,7 @@ func TestCustomerMessages(t *testing.T) {
 		// The erased fact's job, queued before the erasure, sends nothing.
 		require.Len(t, messageArgs(t, a.world), 2, "and queues no notice")
 		service := embedded.Graph(a.engine).Runtime.Messages
-		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}))
+		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}, time.Time{}))
 		require.Empty(t, mail.to("erased-facts@directory.invalid"))
 	})
 }
@@ -1233,7 +1233,7 @@ func clearOfCapWindowEdge(t *testing.T) {
 func heldFleet(t *testing.T, w *world) (*river.Client[pgx.Tx], *heldMessages) {
 	t.Helper()
 	held := &heldMessages{}
-	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{held} })
+	fleet := engineRiver(t, w.engine, append([]func(*river.Config){billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{held} }}, w.river...)...)
 	fleet.PeriodicJobs().Clear()
 	require.NoError(t, w.engine.Start(t.Context()))
 	return fleet, held

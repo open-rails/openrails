@@ -2,8 +2,11 @@ package messages
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/open-rails/helpers/notify"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -70,5 +73,23 @@ func TestAPublishingDestinationTellsOngoingNoticesTheMessagesLeaveOut(t *testing
 	settings := billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_ended": {Enabled: &off}}}
 	if Published(settings, "premium_ended", chargeback, true) {
 		t.Error("a type the merchant turned off is not published")
+	}
+}
+
+// The direct destination sends a published notice's message as composed:
+// its words, fields and link survive the data.
+func TestADirectSendIsTheComposedMessage(t *testing.T) {
+	m := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Currency: "USD", Amount: amount(10_000_000), ProductName: "Pass", InvoiceNumber: 7})
+	raw, err := json.Marshal(contentOf(m, "alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := messageOf(notify.Publication{Kind: m.Category, Data: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.To, got.From, got.ID = m.To, m.From, m.ID
+	if !reflect.DeepEqual(got, m) {
+		t.Errorf("sent\n%+v\nwant\n%+v", got, m)
 	}
 }

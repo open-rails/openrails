@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	customernotice "github.com/open-rails/openrails/internal/notice"
 )
 
 // NoticeKind is the job that tells an incident's audience of it.
@@ -53,6 +54,11 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 	if before.State == StateOpen && after.State != StateOpen {
 		if t, _ := Lookup(after.Type); t.Hold != "" {
 			if err := release(ctx, q, after.ID); err != nil {
+				return err
+			}
+		}
+		if after.Type == NoticesEndpoint && after.MerchantID != nil {
+			if err := WakeCustomerNotices(ctx, q, *after.MerchantID); err != nil {
 				return err
 			}
 		}
@@ -99,4 +105,17 @@ func HostEvent(f gen.BillingIncident) billing.IncidentHostEvent {
 		e.PSPID = &psp
 	}
 	return e
+}
+
+// WakeCustomerNotices makes the merchant's waiting customer notice jobs run
+// now: a destination that took none may take them again. A process with no
+// River producer leaves them to their snooze.
+func WakeCustomerNotices(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
+	params := river.NewJobListParams().Kinds(customernotice.JobKind).States(rivertype.JobStateScheduled).
+		Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchant.String()})
+	err := db.WakeRiverJobsWith(ctx, q, params, func(*rivertype.JobRow) error { return nil })
+	if err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+		return fmt.Errorf("wake the customer notices of %s: %w", merchant, err)
+	}
+	return nil
 }

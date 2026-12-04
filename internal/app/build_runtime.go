@@ -204,6 +204,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		hostNotices, deployment = overrides.Notifications, overrides.Deployment
 	}
 	noticeChannels := notificationinbox.NewChannels(hostNotices, deployment, database.MerchantConfig)
+	database.SetNoticeDestinations(noticeChannels)
 
 	if overrides != nil && !nilRedis(overrides.Redis) {
 		redisClient = overrides.Redis

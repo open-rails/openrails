@@ -18,6 +18,9 @@ import (
 // Category is the message category of a fact of eventType.
 func Category(eventType string) string { return "openrails." + eventType }
 
+// factKind is the event type of a category.
+func factKind(category string) string { return strings.TrimPrefix(category, "openrails.") }
+
 // fact is what a message is about and who it is to.
 type fact struct {
 	EventType  string

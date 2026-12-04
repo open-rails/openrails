@@ -6,8 +6,11 @@ package notificationinbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -20,21 +23,28 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 )
 
-// Channels are each merchant's publishing destination: the endpoint its
-// merchant document names (billing.NotificationsConfig), reached over HTTP
-// and addressing every customer, else the embedded host's channel. A
-// merchant with neither is sent direct.
+// Channels are each merchant's publishing destinations: the endpoint its
+// merchant document names for the customer's issuer, else its default
+// endpoint (billing.NotificationsConfig), reached over HTTP and addressing
+// every customer; else the embedded host's channel when it addresses the
+// customer. A customer with neither is sent direct.
 type Channels struct {
 	host       config.NotificationChannels
 	deployment *config.NotificationChannel
 	config     func() db.MerchantConfig
+	client     *http.Client
 
 	mu     sync.Mutex
-	remote map[billing.MerchantID]remote
+	remote map[remoteKey]remote
+}
+
+type remoteKey struct {
+	merchant billing.MerchantID
+	endpoint string
 }
 
 type remote struct {
-	config    billing.NotificationsConfig
+	digest    string
 	publisher notify.Publisher
 }
 
@@ -42,50 +52,121 @@ type remote struct {
 // configuration bound at the time of each call; deployment is where the
 // deployment's own incidents go (nil: nowhere).
 func NewChannels(host config.NotificationChannels, deployment *config.NotificationChannel, merchantConfig func() db.MerchantConfig) *Channels {
-	return &Channels{host: host, deployment: deployment, config: merchantConfig, remote: map[billing.MerchantID]remote{}}
+	return &Channels{host: host, deployment: deployment, config: merchantConfig, client: endpointClient(), remote: map[remoteKey]remote{}}
 }
 
 // DefaultProducer is OpenRails' producer name at an endpoint whose document
 // names none.
 const DefaultProducer = "openrails"
 
-// Channel is merchant's publishing destination; nil when it has none.
-func (c *Channels) Channel(ctx context.Context, merchant billing.MerchantID) (*config.NotificationChannel, error) {
+// HostEndpoint names the host's channel among a merchant's destinations.
+const HostEndpoint = "host"
+
+// ErrBroken is an endpoint that takes no notice until a person fixes it: its
+// configuration is invalid, it answers OpenRails' credential or route with
+// an HTTP 4xx (but a refusal of the notice itself, 408 or 429) or a
+// misconfigured receiver's 500, or it resolves to an address an endpoint may
+// not reach.
+var ErrBroken = errors.New("notice endpoint broken")
+
+// Channel is the destination of merchant's customers of issuer ("" for the
+// host's own users); nil when it has none. A document endpoint that cannot
+// be used is ErrBroken.
+func (c *Channels) Channel(ctx context.Context, merchant billing.MerchantID, issuer string) (*config.NotificationChannel, error) {
 	n, err := c.destination(ctx, merchant)
 	if err != nil {
 		return nil, err
 	}
+	if e, ok := endpointOf(n, issuer); ok {
+		return c.endpoint(merchant, e, n.Operators)
+	}
+	if h := c.hosted(merchant); h != nil && h.Addresses(issuer) {
+		return h, nil
+	}
+	return nil, nil
+}
+
+// Publishes reports whether merchant's customers of issuer have a publishing
+// destination (db.NoticeDestinations), without reaching it.
+func (c *Channels) Publishes(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error) {
+	n, err := c.destination(ctx, merchant)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := endpointOf(n, issuer); ok {
+		return true, nil
+	}
+	h := c.hosted(merchant)
+	return h != nil && h.Addresses(issuer), nil
+}
+
+// endpointEntry is one endpoint of a merchant document.
+type endpointEntry struct {
+	name                  string
+	url, producer, secret string
+}
+
+// endpointOf is the endpoint n names for issuer's customers: its own, else
+// the default.
+func endpointOf(n *billing.NotificationsConfig, issuer string) (endpointEntry, bool) {
 	if n == nil {
-		return c.hosted(merchant), nil
+		return endpointEntry{}, false
+	}
+	for _, e := range n.Issuers {
+		if e.Issuer == issuer && issuer != "" {
+			return endpointEntry{name: "issuer:" + e.Issuer, url: e.URL, producer: e.Producer, secret: e.Secrets.SigningSecret}, true
+		}
+	}
+	if n.URL == "" {
+		return endpointEntry{}, false
+	}
+	return endpointEntry{name: "default", url: n.URL, producer: n.Producer, secret: n.Secrets.SigningSecret}, true
+}
+
+func (e endpointEntry) digest() string {
+	sum := sha256.Sum256([]byte(e.url + "\x00" + e.producer + "\x00" + e.secret))
+	return hex.EncodeToString(sum[:8])
+}
+
+// endpoint is e's channel, its publisher built once per configuration.
+func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operators []string) (*config.NotificationChannel, error) {
+	ch := &config.NotificationChannel{Addresses: func(string) bool { return true }, Endpoint: e.name, Digest: e.digest()}
+	if e.name == "default" {
+		ch.Operators = slices.Clone(operators)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	r, ok := c.remote[merchant]
-	if !ok || !sameDestination(r.config, *n) {
-		if err := config.ValidateNotifications(n); err != nil {
-			return nil, err
+	key := remoteKey{merchant, e.name}
+	r, ok := c.remote[key]
+	if !ok || r.digest != ch.Digest {
+		if err := config.ValidateNotifications(&billing.NotificationsConfig{URL: e.url, Producer: e.producer,
+			Secrets: billing.NotificationsSecrets{SigningSecret: e.secret}}); err != nil {
+			return ch, fmt.Errorf("%w: %w", ErrBroken, err)
 		}
-		producer := n.Producer
+		producer := e.producer
 		if producer == "" {
 			producer = DefaultProducer
 		}
-		p, err := webhook.NewPublisher(webhook.Config{BaseURL: n.URL, Producer: producer, Secret: n.Secrets.SigningSecret})
+		p, err := webhook.NewPublisher(webhook.Config{BaseURL: e.url, Producer: producer, Secret: e.secret, HTTPClient: c.client})
 		if err != nil {
-			return nil, err
+			return ch, fmt.Errorf("%w: %w", ErrBroken, err)
 		}
-		r = remote{config: *n, publisher: p}
-		c.remote[merchant] = r
+		r = remote{digest: ch.Digest, publisher: classified{p}}
+		c.remote[key] = r
 	}
-	return &config.NotificationChannel{Publisher: r.publisher, Addresses: func(string) bool { return true }, Operators: slices.Clone(n.Operators)}, nil
+	ch.Publisher = r.publisher
+	return ch, nil
 }
 
-// Operators is where incident notices go: merchant's channel and its
-// operators, or with merchant nil the deployment's (incidents.Audience).
+// Operators is where incident notices go: the destination merchant's own
+// users would take (Channel with no issuer: the document's default endpoint
+// and its operators, else the host's channel and its), or with merchant nil
+// the deployment's (incidents.Audience).
 func (c *Channels) Operators(ctx context.Context, merchant *billing.MerchantID) (incidents.Inbox, []string, error) {
 	ch := c.deploymentChannel()
 	if merchant != nil {
 		var err error
-		if ch, err = c.Channel(ctx, *merchant); err != nil {
+		if ch, err = c.Channel(ctx, *merchant, ""); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -136,11 +217,6 @@ func batches[T any](all []T, send func([]T) error) error {
 	return nil
 }
 
-// sameDestination reports a and b the same destination and audience.
-func sameDestination(a, b billing.NotificationsConfig) bool {
-	return a.URL == b.URL && a.Producer == b.Producer && a.Secrets == b.Secrets && slices.Equal(a.Operators, b.Operators)
-}
-
 func (c *Channels) hosted(merchant billing.MerchantID) *config.NotificationChannel {
 	if c == nil || c.host == nil {
 		return nil
@@ -164,7 +240,7 @@ func (c *Channels) destination(ctx context.Context, merchant billing.MerchantID)
 // operators are told of its incidents.
 func HostChannel(publisher notify.Publisher, issuers, operators []string) *config.NotificationChannel {
 	allowed := slices.Clone(issuers)
-	return &config.NotificationChannel{Publisher: publisher, Operators: slices.Clone(operators), Addresses: func(issuer string) bool {
+	return &config.NotificationChannel{Publisher: publisher, Operators: slices.Clone(operators), Endpoint: HostEndpoint, Addresses: func(issuer string) bool {
 		return issuer == "" || slices.Contains(allowed, issuer)
 	}}
 }

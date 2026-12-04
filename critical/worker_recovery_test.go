@@ -21,7 +21,7 @@ func hostFleet(t *testing.T, w *world, concurrency ...int) *river.Client[pgx.Tx]
 	if len(concurrency) > 0 {
 		workers = concurrency[0]
 	}
-	return engineRiver(t, w.engine, billingWorkers(workers))
+	return engineRiver(t, w.engine, append([]func(*river.Config){billingWorkers(workers)}, w.river...)...)
 }
 
 func TestProviderRecovery(t *testing.T) {

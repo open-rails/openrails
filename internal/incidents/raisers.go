@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -231,6 +234,60 @@ func RecordNoticeRefused(ctx context.Context, database *db.DB, now time.Time, r 
 		return fmt.Errorf("notice refused: %w", err)
 	}
 	return nil
+}
+
+// NoticeEndpoint is a merchant's notice destination that takes no notice:
+// Endpoint names it among the merchant's ("default", "issuer:<issuer>",
+// "host"), Digest its configuration.
+type NoticeEndpoint struct {
+	Endpoint, Digest string
+	// Broken: a person must fix it; else it has failed for a day.
+	Broken bool
+	Err    error
+}
+
+// RecordNoticeEndpoint raises the destination as an item of the merchant's
+// notices.endpoint incident.
+func RecordNoticeEndpoint(ctx context.Context, database *db.DB, now time.Time, e NoticeEndpoint) error {
+	if database == nil {
+		return fmt.Errorf("notice endpoint: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"endpoint": e.Endpoint, "digest": e.Digest, "broken": e.Broken,
+		"error": fmt.Sprint(e.Err), "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	why := "still fails a day after a notice was queued for it"
+	if e.Broken {
+		why = "cannot take notices until it is fixed"
+	}
+	err = RaiseOn(ctx, database, Incident{Type: NoticesEndpoint, Evidence: raw,
+		Action: fmt.Sprintf("The %s notice destination %s: %v. Its notices wait; fix it, and they are tried again.", e.Endpoint, why, e.Err)},
+		Item{Key: e.Endpoint, Body: raw})
+	if err != nil {
+		return fmt.Errorf("notice endpoint: %w", err)
+	}
+	return nil
+}
+
+// NoticeEndpointWaits reports whether the merchant's destination endpoint,
+// at configuration digest, is an open item of its notices.endpoint incident
+// as broken: its notices wait without calling it until its configuration
+// changes or the incident closes.
+func NoticeEndpointWaits(ctx context.Context, q *gen.Queries, merchant uuid.UUID, endpoint, digest string) (bool, error) {
+	item, err := q.GetIncidentItemOfType(ctx, gen.GetIncidentItemOfTypeParams{MerchantID: merchant, Type: NoticesEndpoint, Key: endpoint})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && item.ClearedAt != nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var body struct {
+		Digest string `json:"digest"`
+		Broken bool   `json:"broken"`
+	}
+	_ = json.Unmarshal(item.Body, &body)
+	return body.Broken && body.Digest == digest, nil
 }
 
 // WebhookReplay is a signed provider delivery refused as a replay.

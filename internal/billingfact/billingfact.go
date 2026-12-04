@@ -1,18 +1,23 @@
 // Package billingfact records a billing fact about a customer on its
-// merchant's event log, with its notice job in the caller's transaction: one
-// openrails.customer_notice job per fact, which tells the customer through the
-// merchant's notice destination, so the job exists exactly when the fact
-// commits. It sits below the modules that write facts and the packages that
-// deliver them.
+// merchant's event log, with its notice job in the caller's transaction: at
+// most one openrails.customer_notice job per fact, which tells the customer
+// through the merchant's notice destination, so the job exists exactly when
+// the fact commits. It sits below the modules that write facts and the
+// packages that deliver them.
 package billingfact
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventlog"
@@ -33,11 +38,16 @@ type Fact struct {
 }
 
 // Record writes f once by its id in q's transaction: the fact on its
-// merchant's event log and its notice job (notice.Args), which decides what,
-// if anything, the fact tells. It returns when f happened; zero, writing
-// nothing, when the log holds f already (erased or not). Without a River
-// producer bound to q's transaction it is refused with db.ErrNoRiverProducer:
-// a fact never commits without its job.
+// merchant's event log and its notice job (notice.Args), with whether the
+// merchant's writes are readonly now, which the job honours. A fact that can
+// tell nothing queues none: a one-time fact while the writes are readonly (a
+// readonly merchant tells nothing new, then or later), and one only a
+// publishing destination takes (a notice's update or resolution, or an
+// ongoing notice's fact while readonly) for a customer known to have none.
+// It returns when f happened; zero, writing nothing, when the log holds f
+// already (erased or not). Without a River producer bound to q's transaction
+// it is refused with db.ErrNoRiverProducer: a fact never commits without its
+// job.
 func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	eventID := EventID(f.ID)
 	exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{MerchantID: f.MerchantID, ID: eventID})
@@ -56,10 +66,52 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	if err := appendEvent(ctx, q, f, at); err != nil {
 		return time.Time{}, err
 	}
-	if _, err := db.InsertRiverJobWith(ctx, q, notice.Args{MerchantID: f.MerchantID, EventID: eventID}, nil); err != nil {
+	args, queue, err := job(ctx, q, f, eventID)
+	if err != nil || !queue {
+		return at, err
+	}
+	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
 		return time.Time{}, fmt.Errorf("queue the notice of %s: %w", f.EventType, err)
 	}
 	return at, nil
+}
+
+// job is f's notice job, and whether it can tell anything. A destination it
+// cannot look up now (an operator command's process binds none, or its
+// configuration is unreachable) queues it for the job to resolve.
+func job(ctx context.Context, q *gen.Queries, f Fact, eventID string) (notice.Args, bool, error) {
+	var data billing.NotificationData
+	if len(f.Data) > 0 {
+		if err := json.Unmarshal(f.Data, &data); err != nil {
+			return notice.Args{}, false, fmt.Errorf("the notice of %s: %w", f.EventType, err)
+		}
+	}
+	c, err := controls.Load(ctx, q, f.MerchantID)
+	if err != nil {
+		return notice.Args{}, false, err
+	}
+	args := notice.Args{MerchantID: f.MerchantID, EventID: eventID, ReadOnly: c.Posture().ReadOnly()}
+	_, changesNotice := notice.Of(f.EventType, data, eventID)
+	if notice.OneTimeFact(f.EventType, changesNotice) {
+		return args, !args.ReadOnly, nil
+	}
+	if !notice.IsNoticeFact(f.EventType) && !args.ReadOnly {
+		return args, true, nil
+	}
+	destinations := db.NoticeDestinationsOf(q)
+	if destinations == nil {
+		return args, true, nil
+	}
+	issuer := ""
+	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: f.MerchantID, ID: f.CustomerID})
+	switch {
+	case err == nil && customer.Issuer != nil:
+		issuer = *customer.Issuer
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return notice.Args{}, false, err
+	}
+	publishes, err := destinations.Publishes(ctx, billing.MerchantID(f.MerchantID), issuer)
+	return args, err != nil || publishes, nil
 }
 
 // appendEvent publishes a new fact on its merchant's event log, with an

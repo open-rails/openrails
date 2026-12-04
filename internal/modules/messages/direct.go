@@ -1,0 +1,114 @@
+package messages
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/mail"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/helpers/notify"
+
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/notice"
+)
+
+// direct is the direct destination as a notify.Publisher: a notice's message
+// sent through Email to the customer's address. It sends a publication the
+// notice job says a message tells (notice.Delivery.Send), once: never an
+// update or a withdrawal, and nothing while the merchant's writes are
+// readonly. It holds the direct sends' own policies: a message MaxWait old
+// is dropped, a customer is sent at most RateCap a RateWindow (past it the
+// job waits for the next window, with the merchant's messages.rate_limited
+// incident), and a destination the sender refuses for good is not retried.
+type direct struct{ s *Service }
+
+// Direct is s's direct destination.
+func (s *Service) Direct() notify.Publisher { return direct{s} }
+
+func (d direct) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
+
+func (d direct) Publish(ctx context.Context, batch []notify.Publication, _ ...pgx.Tx) error {
+	for _, p := range batch {
+		if err := d.send(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d direct) send(ctx context.Context, p notify.Publication) error {
+	s := d.s
+	del, ok := notice.DeliveryOf(ctx)
+	if !ok || !del.Send || del.ReadOnly {
+		return nil
+	}
+	mid, _ := merchant.Require(ctx)
+	expired := s.Clock.Now().Sub(del.RecordedAt) >= MaxWait
+	if expired {
+		s.Log.WarnContext(ctx, "customer messages: too old to send", "merchant_id", mid, "event_id", del.EventID, "event_type", p.Kind)
+		return nil
+	}
+	if s.Email == nil {
+		return nil
+	}
+	customer, err := uuid.Parse(p.RecipientID)
+	if err != nil {
+		return fmt.Errorf("%w: recipient %q", notify.ErrInvalid, p.RecipientID)
+	}
+	address := ""
+	if del.Contact != nil {
+		address = del.Contact.Email
+	} else {
+		found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
+		if err != nil {
+			return err
+		}
+		address = found[customer].Email
+	}
+	if _, err := mail.ParseAddress(address); err != nil {
+		return nil
+	}
+	m, err := messageOf(p)
+	if err != nil {
+		return err
+	}
+	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: address}, del.From
+	key := fmt.Sprintf("customer_message:%s:%s", mid, customer)
+	if sent, left := s.Abuse.Count(ctx, key, 1, RateWindow); sent > RateCap {
+		s.Abuse.Count(ctx, key, -1, RateWindow)
+		return s.capped(ctx, customer, factKind(p.Kind), del.EventID, false, left)
+	}
+	err = s.Email.Send(ctx, m)
+	if err == nil {
+		return nil
+	}
+	s.Abuse.Count(ctx, key, -1, RateWindow)
+	if message.IsRefused(err) || errors.Is(err, message.ErrNoAddress) || s.Clock.Now().Sub(del.RecordedAt) >= MaxWait {
+		// The sender's error can quote the address: it is not logged.
+		s.Log.WarnContext(ctx, "customer messages: not sent", "merchant_id", mid, "event_id", del.EventID,
+			"event_type", p.Kind, "refused", message.IsRefused(err))
+		return nil
+	}
+	return err
+}
+
+// messageOf is a publication's message: its data's words (content) under its
+// kind.
+func messageOf(p notify.Publication) (message.Message, error) {
+	var c content
+	if err := json.Unmarshal(p.Data, &c); err != nil {
+		return message.Message{}, fmt.Errorf("%w: notice %s: %v", notify.ErrInvalid, p.ID, err)
+	}
+	m := message.Message{Category: p.Kind, Title: c.Title, Body: c.Body, Locale: c.Locale, Fields: make([]message.Field, len(c.Fields))}
+	for i, f := range c.Fields {
+		m.Fields[i] = message.Field{Key: f.Key, Label: f.Label, Value: f.Value, Type: f.Type}
+	}
+	if c.Link != nil {
+		m.Link = &message.Link{Label: c.Link.Label, URL: c.Link.URL}
+	}
+	return m, nil
+}

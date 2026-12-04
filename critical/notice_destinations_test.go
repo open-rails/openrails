@@ -3,19 +3,24 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
 	uinotify "github.com/open-rails/user-intelligence/notify"
@@ -31,9 +36,12 @@ import (
 type signedEndpoint struct {
 	secret string
 
-	mu       sync.Mutex
-	failing  map[string]int
-	refuse   bool
+	mu      sync.Mutex
+	failing map[string]int
+	refuse  bool
+	// deny answers every post with this status: a credential or route the
+	// receiver refuses.
+	deny     int
 	unsigned int
 	tries    map[string][]string // origin id → each post's webhook-id
 	kept     []endpointChange
@@ -68,6 +76,7 @@ func notificationsEndpoint(t *testing.T, ep **signedEndpoint) func(*world) {
 		m.Notifications = &billing.NotificationsConfig{URL: server.URL + "/inbox", Secrets: billing.NotificationsSecrets{SigningSecret: e.secret}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		*ep = e
+		liveNotices(w)
 	}
 }
 
@@ -106,6 +115,8 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case e.deny != 0:
+		http.Error(rw, "refused", e.deny)
 	case failing:
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 	case e.refuse:
@@ -116,6 +127,57 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		e.kept = append(e.kept, batch.Mutations...)
 		rw.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// issuerEndpoint is a signedEndpoint named in alpha's merchant document for
+// the customers of issuer.
+func issuerEndpoint(t *testing.T, w *world, issuer string) *signedEndpoint {
+	t.Helper()
+	e := &signedEndpoint{secret: webhook.NewSecret(), tries: map[string][]string{}, failing: map[string]int{}}
+	server := httptest.NewServer(e)
+	t.Cleanup(server.Close)
+	m := cfgMerchant(w.cfg, "alpha")
+	if m.Notifications == nil {
+		m.Notifications = &billing.NotificationsConfig{}
+	}
+	m.Notifications.Issuers = append(m.Notifications.Issuers, billing.NotificationsIssuer{Issuer: issuer, URL: server.URL + "/inbox",
+		Secrets: billing.NotificationsSecrets{SigningSecret: e.secret}})
+	setCfgMerchant(&w.cfg, "alpha", m)
+	return e
+}
+
+// hostIssuers are a host's in-process channels: its own users and issuers'
+// customers into publisher.
+type hostIssuers struct {
+	publisher notify.Publisher
+	issuers   []string
+}
+
+func (h hostIssuers) Channel(merchant billing.MerchantID) *openrails.NotificationChannel {
+	return openrails.Notifications(h.publisher, merchant, h.issuers...)
+}
+
+// strayPublisher is a host's publisher no notice should reach.
+type strayPublisher struct{ told atomic.Int64 }
+
+func (p *strayPublisher) Publish(_ context.Context, batch []notify.Publication, _ ...pgx.Tx) error {
+	p.told.Add(int64(len(batch)))
+	return nil
+}
+
+func (p *strayPublisher) Withdraw(_ context.Context, batch []notify.Withdrawal, _ ...pgx.Tx) error {
+	p.told.Add(int64(len(batch)))
+	return nil
+}
+
+// issuedCustomer is a customer of issuer with a contact on file.
+func issuedCustomer(t *testing.T, a *authorityWorld, name, issuer string) billing.CustomerID {
+	t.Helper()
+	id := keptCustomer(t, a, name)
+	_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" SET issuer = $3 WHERE merchant_id = $1 AND id = $2",
+		a.alpha.MerchantID().UUID(), id.UUID(), issuer)
+	require.NoError(t, err)
+	return id
 }
 
 // changes are the kept mutations of the notice keyed id, in arrival order.
@@ -156,6 +218,17 @@ func (e *signedEndpoint) attempts(id string) []string {
 	return append([]string(nil), e.tries[id]...)
 }
 
+// keys are the notice ids the endpoint was posted.
+func (e *signedEndpoint) keys() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, 0, len(e.tries))
+	for id := range e.tries {
+		out = append(out, id)
+	}
+	return out
+}
+
 func (e *signedEndpoint) unverified() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -184,7 +257,6 @@ func TestNoticeDestinations(t *testing.T) {
 		mail := &alertMailbox{}
 		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox), func(w *world) { w.deps.Email = mail; alphaProfile(w) })
 		fleet, held := heldFleet(t, a.world)
-		liveMoney(t, a.world)
 		held.send(t, fleet)
 
 		// The purchase's confirmation is told once, under its fact's key.
@@ -338,5 +410,105 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Equal(t, args[0].EventID, refused[0].ItemKey, "the refused notice is its item")
 		require.True(t, refused[0].NeedsPerson)
 		require.Len(t, endpoint.attempts(noticeOf(a.alpha, "event:"+strings.TrimPrefix(args[0].EventID, "ntf_"))), 1, "a refusal is not tried again")
+	})
+
+	t.Run("OR-J39-S76/a-merchant-two-hosts-share-tells-each-customer-at-its-issuers-endpoint-whichever-engine-runs-it", func(t *testing.T) {
+		const one, two, three = "https://one.example", "https://two.example", "https://three.example"
+		mail := &alertMailbox{}
+		stray := &strayPublisher{}
+		var atOne, atTwo *signedEndpoint
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.deps.Email = mail
+			atOne, atTwo = issuerEndpoint(t, w, one), issuerEndpoint(t, w, two)
+			// The first host's own channel takes its users and the first
+			// issuer's; the document's endpoints come before it.
+			w.deps.Notifications = hostIssuers{publisher: stray, issuers: []string{one}}
+		})
+		// The second host runs an engine on the same merchant and queue, its
+		// channel taking the second issuer's customers.
+		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) {
+			deps.Notifications = hostIssuers{publisher: stray, issuers: []string{two}}
+		})
+		customers := map[string]billing.CustomerID{one: issuedCustomer(t, a, "issuer-one", one), two: issuedCustomer(t, a, "issuer-two", two),
+			three: issuedCustomer(t, a, "issuer-three", three)}
+		lines := messageSale(t, a)
+		receipts := func(round string) {
+			for issuer, customer := range customers {
+				paidExternally(t, a, customer, lines, round+"-"+strings.TrimPrefix(issuer, "https://"))
+			}
+		}
+		told := func(n int) {
+			t.Helper()
+			eventually(t, func() bool {
+				return len(atOne.to(customers[one].String())) == n && len(atTwo.to(customers[two].String())) == n &&
+					len(mail.to("issuer-three@directory.invalid")) == n
+			}, 30*time.Second, 20*time.Millisecond, "each customer is told %d receipts at its issuer's destination", n)
+			noticesDelivered(t, a.world)
+			require.Empty(t, atOne.to(customers[two].String()), "one issuer's endpoint hears nothing of another's customers")
+			require.Empty(t, atTwo.to(customers[one].String()))
+			require.Empty(t, atOne.to(customers[three].String()), "a customer no endpoint names is not published")
+			require.Empty(t, atTwo.to(customers[three].String()))
+			require.Zero(t, stray.told.Load(), "no host's own channel takes a customer the document's endpoints take, nor one it does not address")
+			require.Zero(t, atOne.unverified()+atTwo.unverified())
+		}
+
+		// Only the second host's engine runs: each customer is told where its
+		// issuer says, and the third issuer's customer, whom no destination
+		// addresses, is emailed.
+		receipts("first")
+		second := set.replicas[1]
+		second.river = engineRiver(t, second.engine, billingWorkers(2))
+		second.river.PeriodicJobs().Clear()
+		require.NoError(t, second.engine.Start(t.Context()))
+		told(1)
+
+		// Both engines run: whichever takes a job tells its customer alike.
+		quietFleet(t, a.world)
+		receipts("second")
+		told(2)
+	})
+
+	t.Run("OR-J39-S77/a-broken-endpoint-raises-an-incident-at-once-and-its-notices-wait-until-it-is-fixed", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
+		endpoint.set(func(e *signedEndpoint) { e.deny = http.StatusUnauthorized })
+		alice := customerOf(a.alice)
+		lines := messageSale(t, a)
+		paidExternally(t, a, alice, lines, "broken-one")
+		paidExternally(t, a, alice, lines, "broken-two")
+		fleet := startFleet(t, a.world)
+		var broken []billing.Incident
+		eventually(t, func() bool {
+			broken = incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
+			return len(broken) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the refusal raises the destination's incident at once")
+		require.True(t, broken[0].NeedsPerson)
+		require.Equal(t, "default", broken[0].ItemKey)
+		var parked []*rivertype.JobRow
+		eventually(t, func() bool {
+			parked = customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)
+			return len(parked) == 2
+		}, 20*time.Second, 20*time.Millisecond, "both notices wait")
+		for _, job := range parked {
+			require.Greater(t, job.ScheduledAt.Sub(riverNow(fleet)), 24*time.Hour, "a waiting notice does not poll its broken destination")
+		}
+		tries := 0
+		for _, id := range endpoint.keys() {
+			tries += len(endpoint.attempts(id))
+		}
+		require.LessOrEqual(t, tries, 2, "once broken, a destination is not called again")
+		require.Empty(t, endpoint.to(alice.String()))
+
+		// The receiver is fixed and the incident resolved: its notices go.
+		endpoint.set(func(e *signedEndpoint) { e.deny = 0 })
+		_, err := invoke[*billing.Incident](t.Context(), a.alphaRemote, "ResolveIncident", broken[0].ID, billing.ResolveIncidentParams{Reason: "receiver fixed"})
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 2 }, 20*time.Second, 20*time.Millisecond,
+			"resolving the incident wakes its notices")
+		noticesDelivered(t, a.world)
+		for _, job := range customerNoticeJobs(t, a.world) {
+			require.Equal(t, rivertype.JobStateCompleted, job.State, "no notice is given up: %v", job.Errors)
+		}
 	})
 }

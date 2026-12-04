@@ -23,6 +23,10 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 	if n := m.Notifications; n != nil {
 		merchant.Notifications = &billing.NotificationsConfig{URL: strings.TrimSpace(n.URL), Producer: strings.TrimSpace(n.Producer),
 			Secrets: billing.NotificationsSecrets{SigningSecret: strings.TrimSpace(n.Secrets.SigningSecret)}}
+		for _, e := range n.Issuers {
+			merchant.Notifications.Issuers = append(merchant.Notifications.Issuers, billing.NotificationsIssuer{Issuer: strings.TrimSpace(e.Issuer),
+				URL: strings.TrimSpace(e.URL), Producer: strings.TrimSpace(e.Producer), Secrets: billing.NotificationsSecrets{SigningSecret: strings.TrimSpace(e.Secrets.SigningSecret)}})
+		}
 		for _, op := range n.Operators {
 			merchant.Notifications.Operators = append(merchant.Notifications.Operators, strings.TrimSpace(op))
 		}

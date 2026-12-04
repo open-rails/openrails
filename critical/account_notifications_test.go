@@ -56,6 +56,7 @@ func heldInbox(t *testing.T, destination **notifypg.Store, held func(change) boo
 		*destination, err = notifypg.New(w.pool, notifypg.Config{Schema: schema, Scope: "accounts"})
 		require.NoError(t, err)
 		w.deps.Notifications = inboxChannels{store: *destination, held: held}
+		liveNotices(w)
 	}
 }
 
@@ -205,6 +206,7 @@ func httpInbox(t *testing.T, box **remoteInbox) func(*world) {
 		m.Notifications = &billing.NotificationsConfig{URL: server.URL, Producer: "billing", Secrets: billing.NotificationsSecrets{SigningSecret: secret}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		*box = b
+		liveNotices(w)
 	}
 }
 
@@ -1079,9 +1081,9 @@ func TestNoticesFollowState(t *testing.T) {
 		for _, args := range messageArgs(t, a.world) {
 			queued[args.EventID] = true
 		}
-		require.True(t, queued[updated.Events[0].ID], "an update queues its notice job, as every fact does")
+		require.False(t, queued[updated.Events[0].ID], "with no publishing destination an update queues no notice job")
 		for _, e := range resolved.Events {
-			require.True(t, queued[e.ID], "a resolution queues its notice job, as every fact does")
+			require.False(t, queued[e.ID], "with no publishing destination a resolution queues no notice job")
 		}
 	})
 

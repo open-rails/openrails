@@ -155,7 +155,8 @@ func ccbillNoticeTo(t *testing.T, a *authorityWorld, accnum, subacc, eventType s
 	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/webhooks/ccbill/"+accnum+"-"+subacc+"?eventType="+eventType, bytes.NewReader(raw))
 	require.NoError(t, err)
 	r.Header.Set("Content-Type", "application/json")
-	response, err := a.server.Client().Do(r)
+	var response *http.Response
+	a.world.asDeclared(func() { response, err = a.server.Client().Do(r) })
 	require.NoError(t, err)
 	defer response.Body.Close()
 	out, err := io.ReadAll(response.Body)

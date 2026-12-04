@@ -37,8 +37,43 @@ type runtimeBinding struct {
 	inserter RiverJobInserter
 	config   MerchantConfig
 	now      func() time.Time
+	notices  NoticeDestinations
 	events   *eventstore.Store
 	usage    UsageLedger
+}
+
+// NoticeDestinations say whether a merchant's customers of an issuer have a
+// publishing destination: a fact only such a destination takes queues its
+// notice job only then.
+type NoticeDestinations interface {
+	Publishes(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error)
+}
+
+// SetNoticeDestinations binds the merchants' notice destinations before
+// serving. Every transaction-scoped DB inherits the binding.
+func (d *DB) SetNoticeDestinations(destinations NoticeDestinations) {
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.notices = destinations
+}
+
+// NoticeDestinationsOf is the notice destinations bound to the DB whose
+// transaction q runs in; nil outside one, or when none is bound (an operator
+// command).
+func NoticeDestinationsOf(q *gen.Queries) NoticeDestinations {
+	if q == nil {
+		return nil
+	}
+	tx, ok := q.DBTX().(schemaTx)
+	if !ok || tx.river == nil {
+		return nil
+	}
+	tx.river.mu.RLock()
+	defer tx.river.mu.RUnlock()
+	return tx.river.notices
 }
 
 // SetBusinessClock makes the owning runtime's clock available to ledger writers.

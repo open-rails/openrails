@@ -8,10 +8,13 @@
 package notice
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/helpers/message"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -31,20 +34,32 @@ func IsNoticeFact(eventType string) bool { return eventType == Updated || eventT
 // JobKind delivers one fact to its merchant's notice destination.
 const JobKind = "openrails.customer_notice"
 
+// Attempts bounds the tries a notice's job spends: a direct send's, and a
+// destination's lookup. A destination that does not take a notice waits
+// without spending them.
+const Attempts = 10
+
 // Args is one fact's delivery, one per fact: its event id in its merchant's
-// log.
+// log, and whether the merchant's writes were readonly when it was recorded.
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	EventID    string    `json:"event_id"`
+	ReadOnly   bool      `json:"readonly,omitempty"`
 }
 
 func (Args) Kind() string { return JobKind }
 
 // InsertOpts makes one job per fact, completed ones included.
 func (Args) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+	return river.InsertOpts{Queue: "billing", MaxAttempts: Attempts, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+}
+
+// OneTimeFact reports whether a fact of eventType that changes no ongoing
+// notice (Of) tells once: every fact but a notice's update or resolution.
+func OneTimeFact(eventType string, changesNotice bool) bool {
+	return !changesNotice && !IsNoticeFact(eventType)
 }
 
 // Change is what one fact does to one notice.
@@ -181,4 +196,47 @@ func (r Ref) Key() string {
 // Data is what a notice_resolved fact of r carries.
 func (r Ref) Data() billing.NotificationData {
 	return billing.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+}
+
+// Delivery is what the notice job knows of the notice it hands its
+// merchant's publisher, beyond the notice itself: what a publisher that
+// sends messages direct needs, and the readonly posture a publisher that
+// keeps the notice's state holds it for.
+type Delivery struct {
+	// EventID is the fact's (ntf_<id>), a direct message's id.
+	EventID string
+	// RecordedAt is when the fact was recorded, a direct message's age.
+	RecordedAt time.Time
+	// Send: a direct message tells this notice: its case's first fact, of
+	// an event type the merchant sends, recorded while its writes were not
+	// readonly. An update, a resolution or a publication only an inbox
+	// shows is not sent.
+	Send bool
+	// ReadOnly: the merchant's writes are readonly now; a publisher that
+	// keeps the notice's state holds it, a direct one sends nothing.
+	ReadOnly bool
+	// From is a direct message's sender: the merchant profile's from_email.
+	From *message.Address
+	// Issuer is the customer's issuer, "" for the host's own users.
+	Issuer string
+	// Contact is the customer as the directory had them, when looked up.
+	Contact *Contact
+}
+
+// Contact is a customer's name and address, as the directory has them.
+type Contact struct {
+	Name, Email string
+}
+
+type deliveryKey struct{}
+
+// WithDelivery carries d to the publisher ctx is given to.
+func WithDelivery(ctx context.Context, d Delivery) context.Context {
+	return context.WithValue(ctx, deliveryKey{}, d)
+}
+
+// DeliveryOf is what the notice job carried on ctx; false outside one.
+func DeliveryOf(ctx context.Context) (Delivery, bool) {
+	d, ok := ctx.Value(deliveryKey{}).(Delivery)
+	return d, ok
 }

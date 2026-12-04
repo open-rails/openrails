@@ -26,11 +26,12 @@ type MerchantDocument struct {
 	// its customers a message. A document naming an unknown event type is
 	// refused alone. Nil sends the defaults.
 	Messages *MessageSettings `yaml:"messages,omitempty"`
-	// Notifications is the merchant's notice endpoint: User Intelligence's
-	// producer route in the merchant's own application, where its customers'
-	// notices are published over HTTP, in every mode. Nil tells them through
-	// the embedded host's Deps.Notifications for the merchant, else direct
-	// through Deps.Email.
+	// Notifications are the merchant's notice endpoints: User Intelligence's
+	// producer routes in the merchant's own applications, where its
+	// customers' notices are published over HTTP, in every mode, by the
+	// customer's issuer. A customer no endpoint takes is told through the
+	// embedded host's Deps.Notifications when it addresses the customer,
+	// else direct through Deps.Email.
 	Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 	// EventNotices is where the merchant's host is told its event log has new
 	// facts. Nil tells no one; the host polls.
@@ -62,24 +63,44 @@ type MerchantDeclaration struct {
 	Binding *MerchantBinding `yaml:"-"`
 }
 
-// NotificationsConfig is a merchant's notice endpoint: a User Intelligence
-// inbox's producer route (POST {url}/notifications/{producer}), each batch
-// signed per Standard Webhooks with its signing secret. Every customer of the
-// merchant is addressed by its customer ID; the receiver delivers to the
-// users it knows, by its own rules. Operators are the inbox users told of the
-// merchant's incidents.
+// NotificationsConfig is a merchant's notice endpoints: User Intelligence
+// producer routes (POST {url}/notifications/{producer}), each batch signed
+// per Standard Webhooks with its signing secret. A customer of an issuer
+// Issuers names is published to that entry; any other customer to URL, the
+// default, when set. A customer is addressed by its customer ID; the
+// receiver delivers to the users it knows, by its own rules. A merchant
+// several hosts share names each host's receiver by its issuer here.
+// Operators are the inbox users told of the merchant's incidents, through
+// the default endpoint.
 type NotificationsConfig struct {
-	// URL is where the receiving host mounts its inbox handler: https, or
-	// http on a loopback host.
+	// URL is the default endpoint, where the receiving host mounts its inbox
+	// handler: https, or http on a loopback host. Empty is none.
 	URL string `yaml:"url" json:"url"`
 	// Producer is OpenRails' producer name in that inbox; empty is
 	// "openrails".
 	Producer string `yaml:"producer" json:"producer"`
-	// Secrets are the destination's credentials.
+	// Secrets are the default endpoint's credentials.
 	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
+	// Issuers are the endpoints of one issuer's customers each, matched
+	// exactly against the customer's issuer.
+	Issuers []NotificationsIssuer `yaml:"issuers,omitempty" json:"issuers,omitempty"`
 	// Operators are the inbox user IDs (UUIDs) told of the merchant's
 	// incidents; none tells no one.
 	Operators []string `yaml:"operators,omitempty" json:"operators,omitempty"`
+}
+
+// NotificationsIssuer is the notice endpoint of one issuer's customers.
+type NotificationsIssuer struct {
+	// Issuer is the customers' issuer, as their tokens carry it.
+	Issuer string `yaml:"issuer" json:"issuer"`
+	// URL is where that host mounts its inbox handler: https, or http on a
+	// loopback host.
+	URL string `yaml:"url" json:"url"`
+	// Producer is OpenRails' producer name in that inbox; empty is
+	// "openrails".
+	Producer string `yaml:"producer" json:"producer"`
+	// Secrets are the endpoint's credentials.
+	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
 }
 
 // NotificationsSecrets are a notice destination's credentials.

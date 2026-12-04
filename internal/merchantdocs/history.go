@@ -50,7 +50,16 @@ func DocumentOf(name string, value any, revision int64) Document {
 	switch v := value.(type) {
 	case Merchant:
 		if n := v.Notifications; n != nil {
-			d.Fields["notifications"] = jsonValue(map[string]any{"url": n.URL, "producer": n.Producer, "operators": n.Operators})
+			issuers := make([]map[string]any, len(n.Issuers))
+			for i, e := range n.Issuers {
+				issuers[i] = map[string]any{"issuer": e.Issuer, "url": e.URL, "producer": e.Producer}
+				d.Secrets["notifications.issuers."+e.Issuer+".secrets.signing_secret"] = e.Secrets.SigningSecret
+			}
+			fields := map[string]any{"url": n.URL, "producer": n.Producer, "operators": n.Operators}
+			if len(issuers) > 0 {
+				fields["issuers"] = issuers
+			}
+			d.Fields["notifications"] = jsonValue(fields)
 			d.Secrets["notifications.secrets.signing_secret"] = n.Secrets.SigningSecret
 		}
 		if n := v.EventNotices; n != nil {
