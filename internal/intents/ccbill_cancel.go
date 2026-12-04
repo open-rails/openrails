@@ -28,14 +28,9 @@ const ccbillDenialMaxAttempts = 3
 
 func ccbillDenialExhausted(attempts int32) bool { return attempts >= ccbillDenialMaxAttempts }
 
-// TypeCCBillCancelSubscription is the merchant-initiated CCBill cancel intent:
-// stop future rebills via DataLink's SMS cancelSubscription. CCBill keeps the
-// subscriber's access through the paid period, and the local cancel (recorded
-// in the same tx as this enqueue) already closes the paid runway.
-const TypeCCBillCancelSubscription = "ccbill_cancel_subscription"
-
-// CCBillCancelPayload is the stored payload. The rail subscription id is
-// re-read from the subscription row at execution time; the copy is evidence.
+// CCBillCancelPayload is the stored payload for a CCBill provider_cancel
+// intent. The rail subscription id is re-read from the subscription row at
+// execution time; the copy is evidence.
 type CCBillCancelPayload struct {
 	UserID             string `json:"user_id"`
 	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
@@ -44,11 +39,12 @@ type CCBillCancelPayload struct {
 // CCBillCancelIdempotencyKey: the logical identity of "the remote cancel of
 // this subscription" — repeated cancels refresh the one pending intent.
 func CCBillCancelIdempotencyKey(subscriptionID uuid.UUID) string {
-	return TypeCCBillCancelSubscription + ":" + subscriptionID.String()
+	return "ccbill_cancel_subscription:" + subscriptionID.String()
 }
 
-// CCBillCancelHandler implements verify-then-execute cancellation of a CCBill
-// subscription through the DataLink SMS choke point:
+// CCBillCancelAdapter implements verify-then-execute cancellation of a CCBill
+// subscription through the DataLink SMS choke point behind
+// ProviderCancelHandler:
 //
 //   - relevance: applies while the local subscription is still canceled; a
 //     reactivation (CCBill UserReactivation, admin repair) supersedes it.
@@ -57,7 +53,7 @@ func CCBillCancelIdempotencyKey(subscriptionID uuid.UUID) string {
 //     after the send is ambiguous: the verifier re-reads.
 //   - mode: the runner's origin x mode gate parks first; the client's ReadOnly
 //     transport gate is the backstop (parked, never failed).
-type CCBillCancelHandler struct {
+type CCBillCancelAdapter struct {
 	DB *db.DB
 	// Rails arms the intent merchant's DataLink client from the armed rail
 	// state at drain time.
@@ -65,22 +61,25 @@ type CCBillCancelHandler struct {
 	// DataLinkBaseURL overrides the DataLink endpoint (test seam).
 	DataLinkBaseURL string
 	Clock           clockwork.Clock
-	Policy          BackoffPolicy
 	Log             *slog.Logger
 }
 
-func NewCCBillCancelHandler(d *db.DB, rails railresolve.Source, clock clockwork.Clock) *CCBillCancelHandler {
-	return &CCBillCancelHandler{DB: d, Rails: rails, Clock: clock, Policy: DefaultBackoff, Log: d.Log}
+func NewCCBillCancelAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string) *CCBillCancelAdapter {
+	var log *slog.Logger
+	if d != nil {
+		log = d.Log
+	}
+	return &CCBillCancelAdapter{DB: d, Rails: rails, DataLinkBaseURL: dataLinkBaseURL, Clock: clock, Log: log}
 }
 
-func (h *CCBillCancelHandler) Type() string { return TypeCCBillCancelSubscription }
+var _ ProviderCancelAdapter = (*CCBillCancelAdapter)(nil)
 
-func (h *CCBillCancelHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
+func (*CCBillCancelAdapter) Rail() string { return string(models.RailCCBill) }
 
 // CheckRelevance: the remote cancel applies while the subscription is still
 // locally canceled. Re-checked at execution time so a reactivation between
 // enqueue and drain can never cancel a live subscription remotely.
-func (h *CCBillCancelHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -94,7 +93,7 @@ func (h *CCBillCancelHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return StillRelevant(), nil
 }
 
-func (h *CCBillCancelHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	client, err := ccbillDataLinkForMerchant(ctx, h.Log, controls.View{DB: h.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), h.Rails, h.DataLinkBaseURL)
 	if err != nil {
 		return parkedBeforeEffect("ccbill rail not armable (fail closed): " + err.Error())
@@ -153,7 +152,7 @@ func (h *CCBillCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 
 // stopped releases the slot the canceled subscription held while CCBill could
 // still rebill it.
-func (h *CCBillCancelHandler) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) Outcome {
+func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) Outcome {
 	if err := releaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
 		return Ambiguous("ccbill rebilling stopped, but local release failed: " + err.Error())
 	}
@@ -163,7 +162,7 @@ func (h *CCBillCancelHandler) stopped(ctx context.Context, intent gen.BillingPro
 // Verify resolves an ambiguous cancel by reading: not-rebilling means the
 // cancel (whenever it happened) is done; still-rebilling means it definitely
 // has not happened and the executor may retry.
-func (h *CCBillCancelHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	client, cerr := ccbillDataLinkForMerchant(ctx, h.Log, true, h.Rails, h.DataLinkBaseURL)
 	if cerr != nil {
 		return Ambiguous("ccbill rail not armable; cannot verify: " + cerr.Error())
@@ -188,7 +187,7 @@ func (h *CCBillCancelHandler) Verify(ctx context.Context, intent gen.BillingProv
 
 // rebilling reads the provider state. An unrecognized status value is an
 // error: undecidable, never guessed.
-func (h *CCBillCancelHandler) rebilling(ctx context.Context, client *ccbill.DataLinkClient, psid string) (bool, ccbill.SubscriptionStatusResult, error) {
+func (h *CCBillCancelAdapter) rebilling(ctx context.Context, client *ccbill.DataLinkClient, psid string) (bool, ccbill.SubscriptionStatusResult, error) {
 	status, err := client.ViewSubscriptionStatus(ctx, psid)
 	if err != nil {
 		return false, status, err
@@ -217,7 +216,7 @@ func verifiedEvidence(psid string, status ccbill.SubscriptionStatusResult, viaVe
 	return ev
 }
 
-func (h *CCBillCancelHandler) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (h *CCBillCancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
 	if intent.SubscriptionID == nil {
 		return nil, fmt.Errorf("intent has no subscription_id")
 	}

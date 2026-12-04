@@ -465,7 +465,7 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 	p.core.FailScheduleUpdates(1)
 	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": higher}, map[string]string{"Idempotency-Key": "c4-upgrade"})
 	require.Less(t, status, 300, string(raw))
-	upgrade := subscriptionOperation(t, a.world, "nmi_upgrade", sub.ID)
+	upgrade := subscriptionOperation(t, a.world, "tier_change", sub.ID)
 	waiting, err := runner.Store.Get(ctx, upgrade)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusFailedRetryable, waiting.Status, "the proration is paid; the schedule update waits")
@@ -514,7 +514,7 @@ func resumeWaitsOutDelete(t *testing.T) {
 	a.clock.Advance(24 * time.Hour)
 	status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
-	deletion := subscriptionOperation(t, a.world, intents.TypeNMIDeleteSubscription, sub.ID)
+	deletion := subscriptionOperation(t, a.world, intents.TypeProviderCancel, sub.ID)
 
 	held := p.core.Hold(func(r *http.Request) bool {
 		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/subscriptions/")

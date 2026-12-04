@@ -304,7 +304,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 
 	switch {
 	case rails.IsNMI(subscription.Rail):
-		// The NMI delete always rides the durable nmi_delete_subscription
+		// The NMI delete always rides the durable provider_cancel (rail=nmi)
 		// intent, committed with the cancellation, and is verified before it
 		// executes; destructive arming and the card-removal budget never
 		// hold a customer's own cancel. With an undo window it is due at
@@ -334,7 +334,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now)
 		}
 	case subscription.Rail == models.RailStripe:
-		// The durable stripe_cancel_subscription intent committed with the
+		// The durable Stripe provider_cancel intent committed with the
 		// cancel sets a paid-up subscription to cancel at period end, which a
 		// resume before then undoes; any other it ends at Stripe now, which
 		// stops the retries of its open invoice, so that cancel is final.

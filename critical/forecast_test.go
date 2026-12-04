@@ -151,7 +151,7 @@ func TestForecast(t *testing.T) {
 		subscriptionState(t, a, n.sub.ID, "past_due")
 		n.dunToEnd(t, fleet)
 		armDestructive(t, a, false)
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", "pending"), "the ended schedule's delete is queued")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", "pending"), "the ended schedule's delete is queued")
 
 		// Three OpenRails memberships on NMI: alice's card will be refused
 		// at her first one's renewal, bob's renewal declined.
@@ -201,7 +201,7 @@ func TestForecast(t *testing.T) {
 
 		var deletes []billing.ProviderIntentID
 		for _, item := range f.Items {
-			if item.Kind == "nmi_delete_subscription" && item.Intent != nil {
+			if item.Kind == "provider_cancel" && item.Intent != nil {
 				deletes = append(deletes, *item.Intent)
 			}
 		}
@@ -211,7 +211,7 @@ func TestForecast(t *testing.T) {
 			"charge/engine_renewal/" + renewal.ID.String(),
 			"charge/engine_retry/" + retry.ID.String(),
 			"end/awaiting_method_expired/" + wait.ID.String(),
-			"provider_write/nmi_delete_subscription/" + deleteID.String(),
+			"provider_write/provider_cancel/" + deleteID.String(),
 		}, unheld(f), "with its controls open, the merchant would charge two renewals, end the wait and delete the schedule: %+v", f.Items)
 		for _, sub := range []*billing.Subscription{renewal, retry} {
 			charge := forecastItem(t, f, billing.ForecastCharge, sub.ID)

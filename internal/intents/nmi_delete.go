@@ -22,12 +22,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// TypeNMIDeleteSubscription is the deferred NMI delete_subscription intent.
-const TypeNMIDeleteSubscription = "nmi_delete_subscription"
-
 var errNMIDeleteTargetChanged = errors.New("NMI delete target binding changed; historical target requires explicit resolution")
 
-// NMIDeletePayload is the stored payload for TypeNMIDeleteSubscription. The
+// NMIDeletePayload is the stored payload for an NMI provider_cancel intent. The
 // captured provider subscription reference is authoritative. The live binding
 // must still match before any new provider request; there is no current-row fallback.
 type NMIDeletePayload struct {
@@ -42,7 +39,7 @@ type NMIDeletePayload struct {
 // target reuses its operation; a replacement binding gets a different command.
 func NMIDeleteIdempotencyKey(subscriptionID, pspID uuid.UUID, reference string) string {
 	digest := sha256.Sum256([]byte(reference))
-	return fmt.Sprintf("%s:%s:%s:%x", TypeNMIDeleteSubscription, subscriptionID, pspID, digest)
+	return fmt.Sprintf("nmi_delete_subscription:%s:%s:%x", subscriptionID, pspID, digest)
 }
 
 func acceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, error) {
@@ -59,8 +56,8 @@ func acceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, er
 	return target, nil
 }
 
-// NMIDeleteHandler implements verify-then-execute deletion of an NMI
-// recurring subscription:
+// NMICancelAdapter implements verify-then-execute deletion of an NMI
+// recurring subscription behind ProviderCancelHandler:
 //
 //   - relevance: applies only while the subscription is canceled with its
 //     DeletionScheduledAt marker set; a resume or a finalized delete
@@ -70,30 +67,29 @@ func acceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, er
 //   - the kill switch and read-only clients park the intent, never fail it.
 //   - success clears the DeletionScheduledAt marker (the cancellation becomes
 //     final).
-type NMIDeleteHandler struct {
+type NMICancelAdapter struct {
 	DB *db.DB
 	// Resolver arms the intent merchant's NMI client from the armed rail
 	// state at drain time.
 	Resolver railresolve.NMIClientResolver
 	Clock    clockwork.Clock
-	Policy   BackoffPolicy
 }
 
-func NewNMIDeleteHandler(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIDeleteHandler {
-	return &NMIDeleteHandler{DB: d, Resolver: resolver, Clock: clock, Policy: DefaultBackoff}
+func NewNMICancelAdapter(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMICancelAdapter {
+	return &NMICancelAdapter{DB: d, Resolver: resolver, Clock: clock}
 }
 
-func (h *NMIDeleteHandler) Type() string { return TypeNMIDeleteSubscription }
+var _ ProviderCancelAdapter = (*NMICancelAdapter)(nil)
 
-func (h *NMIDeleteHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
+func (*NMICancelAdapter) Rail() string { return string(models.RailNMI) }
 
-func (h *NMIDeleteHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
+func (h *NMICancelAdapter) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 // CheckRelevance: the deferred delete applies while the subscription is still
 // canceled with a pending deferred delete. This execution-time re-check is the
 // authoritative resume guard: a missed advisory supersede cannot cause an
 // erroneous delete.
-func (h *NMIDeleteHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -107,7 +103,7 @@ func (h *NMIDeleteHandler) CheckRelevance(ctx context.Context, intent gen.Billin
 	return StillRelevant(), nil
 }
 
-func (h *NMIDeleteHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	if _, err := acceptedNMIDeleteTarget(intent); err != nil {
 		return parkedBeforeEffect(err.Error())
 	}
@@ -191,7 +187,7 @@ func (h *NMIDeleteHandler) Execute(ctx context.Context, intent gen.BillingProvid
 // Verify resolves an ambiguous delete by reading the provider: absent means
 // the delete (whenever it happened) is done; present means it definitely has
 // not happened and the executor may retry.
-func (h *NMIDeleteHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *NMICancelAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		return Ambiguous("load subscription: " + err.Error())
@@ -214,7 +210,7 @@ func (h *NMIDeleteHandler) Verify(ctx context.Context, intent gen.BillingProvide
 	return Retryable("subscription still present at provider; delete verified not executed")
 }
 
-func (h *NMIDeleteHandler) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (h *NMICancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
 	target, err := acceptedNMIDeleteTarget(intent)
 	if err != nil {
 		return nil, err
@@ -235,7 +231,7 @@ func (h *NMIDeleteHandler) loadSubscription(ctx context.Context, intent gen.Bill
 // finalize clears the DeletionScheduledAt read model: the cancellation is now
 // destructive (no longer resumable). Idempotent — a cleared marker is left
 // alone.
-func (h *NMIDeleteHandler) finalize(ctx context.Context, intent gen.BillingProviderIntent) error {
+func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingProviderIntent) error {
 	target, err := acceptedNMIDeleteTarget(intent)
 	if err != nil {
 		return err
@@ -249,7 +245,7 @@ func (h *NMIDeleteHandler) finalize(ctx context.Context, intent gen.BillingProvi
 // subscriptionPresent reads GET /v5/subscriptions/{id}. NMI drops deleted/
 // canceled subscriptions entirely (the v5 GET answers 404), so "not found"
 // means deleted.
-func (h *NMIDeleteHandler) subscriptionPresent(ctx context.Context, client *nmi.NMIClient, railSubscriptionID string) (bool, error) {
+func (h *NMICancelAdapter) subscriptionPresent(ctx context.Context, client *nmi.NMIClient, railSubscriptionID string) (bool, error) {
 	_, found, err := client.GetSubscription(ctx, railSubscriptionID)
 	if err != nil {
 		return false, err

@@ -105,7 +105,7 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        COALESCE(subscriptions.terms_source, '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
                WHERE ri.merchant_id = subscriptions.merchant_id AND ri.subscription_id = subscriptions.id
-                 AND ri.intent_type = 'nmi_upgrade'
+                 AND ri.intent_type = 'tier_change' AND ri.rail = 'nmi'
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id

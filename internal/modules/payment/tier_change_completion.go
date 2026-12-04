@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -46,10 +47,10 @@ func prepareTierCompletion(ctx context.Context, d *db.DB, in gen.BillingProvider
 	if err != nil {
 		return nil, err
 	}
-	switch current.IntentType {
-	case subscriptions.TypeNMIUpgrade:
+	switch {
+	case current.IntentType == subscriptions.TypeTierChange && current.Rail == string(models.RailNMI):
 		err = validateNMITierCompletion(current, expected, outcome.Class)
-	case TypeStripeTierChange:
+	case current.IntentType == subscriptions.TypeTierChange && current.Rail == string(models.RailStripe):
 		err = validateStripeTierCompletion(current, expected, outcome.Class)
 	default:
 		return nil, errors.New("unsupported tier completion kind")

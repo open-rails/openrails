@@ -51,14 +51,16 @@ func StripeResumeIdempotencyKey(subscriptionID uuid.UUID, canceledAt time.Time) 
 //     cancel_at_period_end is set false.
 //   - an uncertain write is resolved by the verifier's read, never resent blind.
 type StripeResumeHandler struct {
-	StripeCancelHandler
+	stripeSubClient
+	Policy BackoffPolicy
 }
 
 func NewStripeResumeHandler(d *db.DB, rails railresolve.Source, clients *stripeapi.Factory, clock clockwork.Clock) *StripeResumeHandler {
-	return &StripeResumeHandler{StripeCancelHandler{DB: d, Rails: rails, Clients: clients, Clock: clock, Policy: DefaultBackoff}}
+	return &StripeResumeHandler{stripeSubClient: stripeSubClient{DB: d, Rails: rails, Clients: clients, Clock: clock}, Policy: DefaultBackoff}
 }
 
-func (h *StripeResumeHandler) Type() string { return TypeStripeResumeSubscription }
+func (h *StripeResumeHandler) Type() string                         { return TypeStripeResumeSubscription }
+func (h *StripeResumeHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 
 func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)

@@ -278,7 +278,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.True(t, w.p.core.ScheduleLive(w.second), "no delete reaches NMI")
 		require.Zero(t, w.p.core.ScheduleDeletes(w.second))
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "no refund reaches NMI")
-		require.Equal(t, len(w.secondSales)+1, w.count(t, "provider_intents", "intent_type IN ('refund', 'nmi_delete_subscription') AND status <> 'succeeded'"),
+		require.Equal(t, len(w.secondSales)+1, w.count(t, "provider_intents", "intent_type IN ('refund', 'provider_cancel') AND status <> 'succeeded'"),
 			"each refund and the delete wait on the ledger")
 	})
 

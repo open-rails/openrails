@@ -112,7 +112,8 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	if p.OperationID != uuid.Nil {
 		return gen.BillingProviderIntent{}, errors.New("only a sale names its operation id")
 	}
-	if p.IntentType != "nmi_upgrade" && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
+	isNMITierChange := p.IntentType == TypeTierChange && p.Provider == string(models.RailNMI)
+	if !isNMITierChange && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
 		return s.enqueue(ctx, p)
 	}
 	if p.SubscriptionID == nil {
@@ -243,7 +244,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		} else if pushing {
 			return subscriptions.ErrRebillTermsCommitted
 		}
-		if p.IntentType == "nmi_upgrade" {
+		if isNMITierChange {
 			if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 				return err
 			}
@@ -270,7 +271,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 				return errors.New("engine admission contradicts locked subscription")
 			}
 		}
-		if err != nil || p.IntentType != subscriptions.TypeNMIUpgrade {
+		if err != nil || !isNMITierChange {
 			return err
 		}
 		// A different subscription can win the merchant-wide key while this
@@ -304,8 +305,8 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 
 // stripeScheduleWrite names the operations that set a Stripe subscription's
 // cancel_at_period_end, which run in the order they commit.
-func stripeScheduleWrite(intentType string) bool {
-	return intentType == TypeStripeCancelSubscription || intentType == TypeStripeResumeSubscription
+func stripeScheduleWrite(intentType, rail string) bool {
+	return (intentType == TypeProviderCancel && rail == string(models.RailStripe)) || intentType == TypeStripeResumeSubscription
 }
 
 func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
@@ -383,7 +384,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// A Stripe cancel or resume is inserted under its subscription's row
 		// lock, so its created_at orders it after every one committed before.
-		if stripeScheduleWrite(p.IntentType) && p.SubscriptionID != nil {
+		if stripeScheduleWrite(p.IntentType, p.Provider) && p.SubscriptionID != nil {
 			if _, err := subscriptions.NewSubscriptionRepo(s.db.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *p.SubscriptionID); err != nil {
 				return fmt.Errorf("intents: lock subscription for %s: %w", p.IntentType, err)
 			}

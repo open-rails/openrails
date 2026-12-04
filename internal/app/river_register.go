@@ -330,23 +330,29 @@ func (w jobLogged[T]) Work(ctx context.Context, job *river.Job[T]) error {
 func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// Every provider intent arms per merchant at drain time: NMI through
 	// CollectionResolver, CCBill and Stripe through RailConfigs.
-	ccbillCancel := intents.NewCCBillCancelHandler(r.DB, r.RailConfigs, clock) // an unarmed rail parks
-	ccbillCancel.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
+	cancels := intents.NewProviderCancelHandler(
+		intents.NewNMICancelAdapter(r.DB, r.CollectionResolver, clock),
+		intents.NewStripeCancelAdapter(r.DB, r.RailConfigs, r.StripeClients, clock),
+		intents.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL), // an unarmed rail parks
+	)
 	refunds := intents.NewRefundHandler(r.DB, clock,
 		intents.NewNMIRefundAdapter(r.DB, r.CollectionResolver, clock),
 		intents.NewStripeRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
 		intents.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
 	)
+	tierChanges := intents.NewTierChangeHandler(
+		payment.NewNMITierChangeAdapter(r.PurchaseService),
+		payment.NewStripeTierChangeAdapter(r.PurchaseService),
+		r.SolanaPlanChanges(clock),
+	)
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
 		intents.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
-		intents.NewNMIDeleteHandler(r.DB, r.CollectionResolver, clock),
+		cancels,
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
-		ccbillCancel,
 		refunds,
-		intents.NewStripeCancelHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		intents.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		intents.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
 		rebill,
@@ -359,8 +365,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// operation of an unregistered kind would never run.
 		payment.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
 		payment.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.CollectionResolver),
-		payment.NewNMIUpgradeIntentHandler(r.PurchaseService),
-		payment.NewStripeTierChangeIntentHandler(r.PurchaseService),
+		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules.
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
 		// Durable user-initiated vault writes; a handler with no rail client
@@ -386,8 +391,6 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		solanaPull.Chain = r.SolanaRPCResolver.ChainReader()
 	}
 	registry.Register(pull.NewHandler(solanaPull))
-	// A Solana plan change is found on chain by the reference it was prepared with.
-	registry.Register(r.SolanaPlanChanges(clock))
 	return registry
 }
 

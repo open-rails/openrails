@@ -296,7 +296,7 @@ type Runtime struct {
 	riverStarted           bool
 	workerConsumerRunning  atomic.Bool
 	// DeferredDeletes is the SYSTEM-origin deferred NMI-delete scheduler: it
-	// enqueues a durable nmi_delete_subscription intent, which its own River
+	// enqueues a durable provider_cancel intent, which its own River
 	// job runs. The dunning worker threads it into its per-run lifecycle so terminal
 	// cancellations schedule the rail-side delete through the ONE
 	// mechanism (no inline deletes). User-asked cancellations use a separate

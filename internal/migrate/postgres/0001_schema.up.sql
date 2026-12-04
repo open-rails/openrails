@@ -2295,9 +2295,7 @@ CREATE TABLE billing.provider_intents (
         intent_type IN (
             'method_delete',
             'nmi_vault_discard',
-            'nmi_delete_subscription',
-            'ccbill_cancel_subscription',
-            'stripe_cancel_subscription',
+            'provider_cancel',
             'refund'
         )
     ) STORED,
@@ -2446,12 +2444,12 @@ ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_operation
 CREATE UNIQUE INDEX provider_intents_subscription_id_open_manual_rebill_key ON billing.provider_intents (merchant_id, subscription_id)
     WHERE intent_type = 'manual_rebill' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_key ON billing.provider_intents (merchant_id, subscription_id)
-    WHERE intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'solana_tier_change', 'initial_membership') AND subscription_id IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
+    WHERE intent_type IN ('tier_change', 'initial_membership') AND subscription_id IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 -- What retention deletes: finished intents that only carried an instruction to
 -- a provider. Intents that moved or refused money, enrolled a membership or
 -- erased a card are the record of that and are not in this index.
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
-    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater');
+    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater');
 CREATE INDEX provider_intents_merchant_updated_at_idx ON billing.provider_intents (merchant_id, updated_at DESC);
 CREATE INDEX provider_intents_live_stuck_idx ON billing.provider_intents (merchant_id, (CASE WHEN status = 'pending' AND last_failure_reason IS NULL THEN next_attempt_at ELSE created_at END))
     WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify');

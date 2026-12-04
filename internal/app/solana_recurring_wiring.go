@@ -62,7 +62,7 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 }
 
 // SolanaPlanChanges records Solana plan changes from the chain: the
-// solana_tier_change operation, and what the change route records and hints
+// Solana tier_change operation, and what the change route records and hints
 // through. It needs no cranker; without a chain reader or lifecycle it parks.
 func (r *Runtime) SolanaPlanChanges(clock clockwork.Clock) *change.Handler {
 	h := &change.Handler{DB: r.DB, Clock: clock, Store: intents.NewStore(r.DB), Log: r.Log}

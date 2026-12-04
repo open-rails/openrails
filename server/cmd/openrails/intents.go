@@ -75,7 +75,7 @@ approved or canceled it and why, when it executed and the provider's answer.`,
 	}
 	cmd.Flags().StringVar(&status, "status", "active", "Status filter: active (the live working set: pending, in_flight, failed_retryable, unknown), pending, in_flight, succeeded, failed_retryable, failed (terminal), unknown, superseded, expired, all")
 	cmd.Flags().StringVar(&provider, "rail", "", "Rail filter (e.g. nmi, stripe)")
-	cmd.Flags().StringVar(&intentType, "type", "", "Intent type filter (e.g. nmi_delete_subscription, manual_rebill, refund)")
+	cmd.Flags().StringVar(&intentType, "type", "", "Intent type filter (e.g. provider_cancel, manual_rebill, refund)")
 	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().IntVar(&limit, "limit", 500, "Maximum rows to list")
@@ -135,7 +135,7 @@ again.
 	}
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().StringArrayVar(&ids, "intent", nil, "Intent id to cancel; repeat for several")
-	cmd.Flags().StringVar(&intentType, "type", "", "Intent type, e.g. nmi_delete_subscription")
+	cmd.Flags().StringVar(&intentType, "type", "", "Intent type, e.g. provider_cancel")
 	cmd.Flags().StringVar(&originReason, "origin-reason", "", "Origin reason, exactly as \"openrails intents --format json\" shows it")
 	cmd.Flags().StringVar(&by, "by", "", "Who cancels (required)")
 	cmd.Flags().StringVar(&reason, "reason", "", "Why (required)")
@@ -212,8 +212,8 @@ Stripe engine renewals refuse operator resolution. A submitted invoice
 collection, manual rebill or tier-change proration refuses --not-executed.
 An operation that never crossed its submission fence is released on that alone.
 
---step selects the step of a multi-step operation (nmi_upgrade: successor or
-proration; stripe_tier_change: update, schedule or phases). --actor and
+--step selects the step of a multi-step operation (tier_change on nmi:
+successor or proration; tier_change on stripe: update, schedule or phases). --actor and
 --reason are recorded on the operation and in the mutation log.
 
 An NMI refund accepts --not-executed when NMI's transaction report shows no
@@ -242,7 +242,7 @@ card; nothing is sent to NMI.`,
 	}
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().StringVar(&intentID, "intent", "", "Unknown operation id (required)")
-	cmd.Flags().StringVar(&step, "step", "", "Provider step of a multi-step operation (nmi_upgrade: successor or proration; stripe_tier_change: update, schedule or phases)")
+	cmd.Flags().StringVar(&step, "step", "", "Provider step of a multi-step operation (tier_change on nmi: successor or proration; tier_change on stripe: update, schedule or phases)")
 	cmd.Flags().StringVar(&reference, "receipt", "", "Exact provider object id: transaction, subscription, schedule, refund or (card removal) vault id")
 	cmd.Flags().BoolVar(&notExecuted, "not-executed", false, "Record non-execution or attest release of an empty NMI sale order or a refund with no unrecorded NMI refunds")
 	cmd.Flags().StringVar(&actor, "actor", cliActor(), "Operator recorded with the resolution")

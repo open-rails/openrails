@@ -248,14 +248,16 @@ func operationKey(r row, v string) string {
 		if err == nil && strings.HasPrefix(v, prefix) && sha256Hex(v[len(prefix):]) {
 			return prefix
 		}
-	case intents.TypeNMIDeleteSubscription:
-		// A delete's key digests the schedule it deletes
-		// (intents.NMIDeleteIdempotencyKey), perhaps for a destructive action.
-		subscription, _ := uuid.Parse(r.text("subscription_id"))
-		psp, _ := uuid.Parse(r.text("psp_id"))
-		key := intents.NMIDeleteIdempotencyKey(subscription, psp, r.jsonText("payload", "rail_subscription_id"))
-		if action, ok := strings.CutPrefix(v, key); ok && (action == "" || strings.HasPrefix(action, ":action:") && uuidPattern.MatchString(action[len(":action:"):])) {
-			return key[:len(key)-64] + action
+	case intents.TypeProviderCancel:
+		if r.text("rail") == string(models.RailNMI) {
+			// A delete's key digests the schedule it deletes
+			// (intents.NMIDeleteIdempotencyKey), perhaps for a destructive action.
+			subscription, _ := uuid.Parse(r.text("subscription_id"))
+			psp, _ := uuid.Parse(r.text("psp_id"))
+			key := intents.NMIDeleteIdempotencyKey(subscription, psp, r.jsonText("payload", "rail_subscription_id"))
+			if action, ok := strings.CutPrefix(v, key); ok && (action == "" || strings.HasPrefix(action, ":action:") && uuidPattern.MatchString(action[len(":action:"):])) {
+				return key[:len(key)-64] + action
+			}
 		}
 	}
 	customer, _ := uuid.Parse(r.text("customer_id"))

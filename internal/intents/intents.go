@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/psphold"
 )
@@ -251,15 +252,17 @@ func hasSubmissionEvidence(in gen.BillingProviderIntent) (bool, error) {
 		key = "sale_submitted"
 	case TypeRefund:
 		key = refundSentKey
-	case "nmi_upgrade":
-		// Tier changes fence their one-time proration inside the step. The
-		// remaining schedule update must not strand its charge behind a gate.
-		if raw := evidence["proration"]; len(raw) > 0 && string(raw) != "null" {
-			var step map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &step); err != nil {
-				return false, err
+	case TypeTierChange:
+		if in.Rail == string(models.RailNMI) {
+			// Tier changes fence their one-time proration inside the step. The
+			// remaining schedule update must not strand its charge behind a gate.
+			if raw := evidence["proration"]; len(raw) > 0 && string(raw) != "null" {
+				var step map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &step); err != nil {
+					return false, err
+				}
+				evidence = step
 			}
-			evidence = step
 		}
 	}
 	_, found := evidence[key]

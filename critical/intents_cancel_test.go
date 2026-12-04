@@ -46,7 +46,7 @@ func TestIntentsCancel(t *testing.T) {
 			var id uuid.UUID
 			require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+intents+
 				" (merchant_id, rail, intent_type, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, psp_id)"+
-				" VALUES ($1, 'nmi', 'nmi_delete_subscription', $2, $3, 0, now(), $4, 'admin', $5, $6) RETURNING id",
+				" VALUES ($1, 'nmi', 'provider_cancel', $2, $3, 0, now(), $4, 'admin', $5, $6) RETURNING id",
 				merchant.UUID(), "critical-"+uuid.NewString(), status, lease, reason, pspID).Scan(&id))
 			return id
 		}
@@ -119,7 +119,7 @@ func TestIntentsCancel(t *testing.T) {
 		require.Equal(t, billing.ProviderIntentPending, one.Canceled[0].WasStatus)
 		require.Equal(t, billing.ProviderIntentSuperseded, one.Canceled[0].Status)
 		require.True(t, strings.HasPrefix(one.Canceled[0].ID.String(), "pin_"))
-		require.Equal(t, "nmi_delete_subscription", one.Canceled[0].Type)
+		require.Equal(t, "provider_cancel", one.Canceled[0].Type)
 		require.NotNil(t, one.Canceled[0].OriginReason)
 		require.Equal(t, blind, *one.Canceled[0].OriginReason)
 
@@ -209,7 +209,7 @@ func TestIntentsCancel(t *testing.T) {
 		}
 		left := []billing.ProviderIntentID{
 			seed(intents.TypeRefund, map[string]any{"refund_sent_at": time.Now().UTC().Format(time.RFC3339Nano)}, false),
-			seed("stripe_tier_change", map[string]any{"update": map[string]any{"submitted_at": time.Now().UTC()}}, false),
+			seed("tier_change", map[string]any{"update": map[string]any{"submitted_at": time.Now().UTC()}}, false),
 			seed(intents.TypeInvoiceCollection, map[string]any{}, true),
 		}
 		canceled, err = invoke[*billing.ProviderIntentCancelResult](t.Context(), s.a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: left, Reason: "set aside"})
@@ -279,7 +279,7 @@ func TestIntentsCancel(t *testing.T) {
 		enqueue := func(schedule string) billing.ProviderIntentID {
 			t.Helper()
 			row, err := intents.NewStore(store).Enqueue(ctx, intents.EnqueueParams{MerchantID: a.alpha.MerchantID().UUID(), Provider: "nmi",
-				IntentType: "nmi_delete_subscription", PspID: page.Items[0].ID.UUID(), Payload: map[string]string{"rail_subscription_id": schedule},
+				IntentType: "provider_cancel", PspID: page.Items[0].ID.UUID(), Payload: map[string]string{"rail_subscription_id": schedule},
 				IdempotencyKey: key, NextAttemptAt: time.Now().UTC(), Origin: intents.OriginSystem, OriginReason: "critical converge"})
 			require.NoError(t, err)
 			return billing.ProviderIntentID(row.ID)

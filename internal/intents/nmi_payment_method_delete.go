@@ -39,7 +39,7 @@ import (
 // a stolen card or cancellation. The only producer is
 // PaymentMethodDeleteThrough, reached from the customer's or staff's
 // payment-method DELETE route after an ownership check. A dead subscription
-// wants TypeNMIDeleteSubscription, which cancels the rail schedule and leaves
+// wants TypeProviderCancel (rail=nmi), which cancels the rail schedule and leaves
 // the instrument alone.
 //
 // The only other remote-vault deletes remove a vault no card refers to: one
