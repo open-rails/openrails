@@ -13,6 +13,13 @@ func TestBalanceAllowanceIsReserved(t *testing.T) {
 	require.NoError(t, syntax.ValidateAllowanceKey("seats"))
 }
 
+// includedDocument is a metered price still declaring included, refused
+// with the allowance that replaces it (in divide_by units).
+const (
+	includedDocument = "products:\n  p: {display_name: P, prices: {u: {kind: metered, metered: {meter: votes, included: 5, pricing: {model: per_unit, per_unit: {unit_amount: 1 USD, divide_by: 1000}}}}}}\n"
+	includedRefusal  = `included is gone: declare an allowance on the meter with overage: charge and usage_period: {interval: billing_period}, amount: "5000"`
+)
+
 func TestDeclaredAllowance(t *testing.T) {
 	app, err := ParseApplicationYAML([]byte(`schema_version: 1
 meters:
@@ -52,14 +59,14 @@ allowances:
 		"allowances:\n  a: {amount: \"10\"}\n":                                                               "names a meter, or an amount in a declared unit",
 		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                           "names a real currency",
 		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                "overage must be refuse or charge",
-		"products:\n  p: {display_name: P, prices: {u: {kind: metered, metered: {meter: votes, included: 5, pricing: {model: per_unit, per_unit: {unit_amount: 1 USD, divide_by: 1000}}}}}}\n": `included is gone: declare an allowance on the meter with overage: charge and usage_period: {interval: billing_period}, amount: "5000"`,
-		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                                                                                         "exactly one of tier and entitlement",
-		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: t, amount: \"2\"}, {tier: t, amount: \"3\"}]}\n":                                                                      "repeats",
-		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                                                                                             "must take the form",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 month\", kind: rolling}}\n":                                                                              "minutes, hours, days or weeks",
-		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                                                                                                 "no list or product grants",
-		"tier_entitlements: {gold: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                                                                                            "no list or product grants",
-		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                                                                      "no list or product grants",
+		includedDocument: includedRefusal,
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                    "exactly one of tier and entitlement",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: t, amount: \"2\"}, {tier: t, amount: \"3\"}]}\n": "repeats",
+		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                        "must take the form",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 month\", kind: rolling}}\n":         "minutes, hours, days or weeks",
+		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                            "no list or product grants",
+		"tier_entitlements: {gold: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                       "no list or product grants",
+		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n": "no list or product grants",
 		"default_entitlements: null\n":          "default_entitlements must be a string list",
 		"tier_entitlements: {gold: [a, a]}\n":   "duplicate entitlement",
 		"tier_entitlements: {\" gold\": [a]}\n": "unpadded",
