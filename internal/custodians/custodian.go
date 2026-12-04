@@ -5,25 +5,26 @@ import "github.com/open-rails/openrails/internal/db/models"
 // DeleteMethod is the removal operation (provider_intents.intent_type), persisted.
 const DeleteMethod = "method_delete"
 
-// Protocol is how a charge presents a card its custodian holds.
-type Protocol string
+// CaptureMode describes how a browser captures a card into this custodian.
+type CaptureMode string
 
 const (
-	// ProtocolPSP: the PSP charges the credential its own vault stores.
-	ProtocolPSP Protocol = "psp"
-	// ProtocolBasisTheory: Basis Theory's proxy detokenizes the card into the
-	// gateway (a basis_theory or platform vault).
-	ProtocolBasisTheory Protocol = "basis_theory"
-	// ProtocolHyperSwitch: HyperSwitch charges its stored method through the
-	// gateway.
-	ProtocolHyperSwitch Protocol = "hyperswitch"
+	// CaptureNone: cards are captured through the PSP's native flow rather than
+	// a third-party custodian capture flow.
+	CaptureNone CaptureMode = ""
+	// CaptureTokenIntent: the browser tokenizes into a short-lived token intent
+	// which the server inspects, verifies, and converts into a durable token.
+	CaptureTokenIntent CaptureMode = "token_intent"
+	// CaptureSession: the server opens a stateful capture session and confirms
+	// the resulting payment method handle against that session.
+	CaptureSession CaptureMode = "session"
 )
 
 // Adapter is one kind of card vault: which PSPs may charge a card it holds,
-// how a charge presents it, which operation erases it, whether it must be
-// asked for reissues, and its full Descriptor. Concrete adapters under
-// internal/custodians/<kind> embed StaticAdapter and may implement additional
-// capabilities such as webhook ingestion.
+// which operation erases it, whether it must be asked for reissues, and its
+// full Descriptor. Concrete adapters under internal/custodians/<kind> embed
+// StaticAdapter and may implement additional capabilities such as webhook
+// ingestion, proxy charging, card capture, or account updating.
 type Adapter interface {
 	Kind() string
 	Descriptor() Descriptor
@@ -32,7 +33,6 @@ type Adapter interface {
 	Bound() bool
 	// Reaches reports whether a PSP on rail can charge a card it holds.
 	Reaches(rail models.Rail) bool
-	Protocol() Protocol
 	// DeleteOperation is the request-only operation that erases a card from
 	// it; "" where OpenRails erases none.
 	DeleteOperation() string
@@ -68,7 +68,6 @@ func (a StaticAdapter) Kind() string                  { return a.desc.Kind }
 func (a StaticAdapter) Descriptor() Descriptor        { return a.desc }
 func (a StaticAdapter) Bound() bool                   { return a.desc.Bound }
 func (a StaticAdapter) Reaches(rail models.Rail) bool { return a.desc.SupportsRail(rail) }
-func (a StaticAdapter) Protocol() Protocol            { return a.desc.Protocol }
 func (a StaticAdapter) DeleteOperation() string       { return a.desc.DeleteOperation }
 func (a StaticAdapter) AsksForUpdates() bool          { return a.desc.AsksForUpdates }
 
@@ -78,12 +77,4 @@ var _ Adapter = StaticAdapter{}
 // and neutral vaults).
 func Of(kind string) (Custodian, bool) {
 	return DefaultStatic().Lookup(kind)
-}
-
-// ProtocolOf is kind's protocol; "" for an unknown kind.
-func ProtocolOf(kind string) Protocol {
-	if c, ok := Of(kind); ok {
-		return c.Protocol()
-	}
-	return ""
 }

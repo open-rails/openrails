@@ -2,14 +2,15 @@ package intents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -31,9 +32,34 @@ type MethodDeleteAdapter interface {
 	CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error)
 	Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome
 	Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome
+	ValidateRequest(in gen.BillingProviderIntent) error
 	MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool
 	TargetCard(in gen.BillingProviderIntent) (paymentMethodID, customerID uuid.UUID, ok bool)
 	ValidateArchived(in gen.BillingProviderIntent) (paymentMethodID, customerID uuid.UUID, err error)
+}
+
+var (
+	methodDeleteCodecsMu sync.RWMutex
+	methodDeleteCodecs   = map[string]MethodDeleteAdapter{
+		string(models.RailNMI): (*nmiMethodDeleteAdapter)(nil),
+	}
+)
+
+// RegisterMethodDeleteCodec registers a stateless MethodDeleteAdapter for row
+// inspection (archive validation, authority checks, request decoding, card
+// matching) for each rail/custodian kind returned by adapter.Rails().
+func RegisterMethodDeleteCodec(adapter MethodDeleteAdapter) {
+	if adapter == nil {
+		return
+	}
+	methodDeleteCodecsMu.Lock()
+	defer methodDeleteCodecsMu.Unlock()
+	for _, r := range adapter.Rails() {
+		rail := strings.ToLower(strings.TrimSpace(r))
+		if rail != "" {
+			methodDeleteCodecs[rail] = adapter
+		}
+	}
 }
 
 // MethodDeleteHandler dispatches payment-method removals by custodian or rail.
@@ -42,13 +68,15 @@ type MethodDeleteHandler struct {
 	adapters map[string]MethodDeleteAdapter
 }
 
-func NewMethodDeleteHandler(d *db.DB, cfg *billing.Config, rails *payments.RailPaymentMethodService, clocks ...clockwork.Clock) *MethodDeleteHandler {
-	clock := timeutil.FirstClock(clocks...)
-	return newMethodDeleteHandler(DefaultBackoff,
-		newNMIMethodDeleteAdapter(d, rails, clock),
-		newHyperSwitchMethodDeleteAdapter(d, cfg, clock),
-		newPlatformMethodDeleteAdapter(d, rails, clock),
-	)
+// NewMethodDeleteHandler constructs the payment-method removal handler,
+// always wiring the built-in NMI native-vault adapter plus any custodian
+// method-delete adapters supplied by the composition root.
+func NewMethodDeleteHandler(d *db.DB, rails *payments.RailPaymentMethodService, clock clockwork.Clock, extra ...MethodDeleteAdapter) *MethodDeleteHandler {
+	clock = timeutil.FirstClock(clock)
+	adapters := make([]MethodDeleteAdapter, 0, 1+len(extra))
+	adapters = append(adapters, newNMIMethodDeleteAdapter(d, rails, clock))
+	adapters = append(adapters, extra...)
+	return newMethodDeleteHandler(DefaultBackoff, adapters...)
 }
 
 func newMethodDeleteHandler(policy BackoffPolicy, adapters ...MethodDeleteAdapter) *MethodDeleteHandler {
@@ -67,6 +95,7 @@ func newMethodDeleteHandler(policy BackoffPolicy, adapters ...MethodDeleteAdapte
 			}
 			byRail[rail] = a
 		}
+		RegisterMethodDeleteCodec(a)
 	}
 	return &MethodDeleteHandler{Policy: policy, adapters: byRail}
 }
@@ -178,14 +207,22 @@ func (h *MethodDeleteHandler) admit(ctx context.Context, store *Store, pm *model
 // methodDeleteCodec returns a stateless adapter for pure row inspection
 // (archive validation, authority checks, card matching) without a DB or handler.
 func methodDeleteCodec(rail string) (MethodDeleteAdapter, bool) {
-	switch strings.ToLower(strings.TrimSpace(rail)) {
-	case string(models.RailNMI):
-		return (*nmiMethodDeleteAdapter)(nil), true
-	case models.CustodianHyperSwitch:
-		return (*hyperswitchMethodDeleteAdapter)(nil), true
-	case models.CustodianPlatform, models.CustodianBasisTheory:
-		return (*platformMethodDeleteAdapter)(nil), true
-	default:
-		return nil, false
+	methodDeleteCodecsMu.RLock()
+	defer methodDeleteCodecsMu.RUnlock()
+	a, ok := methodDeleteCodecs[strings.ToLower(strings.TrimSpace(rail))]
+	return a, ok
+}
+
+// EnqueueCustodianMethodDelete records an already-admitted custodian
+// payment-method removal inside the caller's admission transaction.
+func (s *Store) EnqueueCustodianMethodDelete(ctx context.Context, txdb *db.DB, p EnqueueParams) (gen.BillingProviderIntent, error) {
+	if p.IntentType != TypeMethodDelete || p.CustodianID == uuid.Nil {
+		return gen.BillingProviderIntent{}, errors.New("custodian method delete enqueue requires custodian scope")
 	}
+	return s.withTxDB(txdb).enqueue(ctx, p)
+}
+
+// WithTxDB rebinds this Store onto a transaction-scoped DB.
+func (s *Store) WithTxDB(txdb *db.DB) *Store {
+	return s.withTxDB(txdb)
 }

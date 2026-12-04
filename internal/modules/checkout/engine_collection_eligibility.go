@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -100,8 +102,10 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 		return readFailure(err)
 	}
 	psp := sub.PspID
-	if method.Custodian == models.CustodianPlatform {
-		psp, err = platformRenewalAccount(ctx, q, configuration, method, agreement)
+	custDesc, _ := custodians.DescriptorOf(method.Custodian)
+	portable := custDesc.PortableAcrossPSPs
+	if portable {
+		psp, err = portableRenewalAccount(ctx, q, configuration, method, agreement)
 		if err != nil {
 			return unsupported(err)
 		}
@@ -113,13 +117,13 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 		return readFailure(err)
 	}
 	if ok && !account.Declared {
-		if method.Custodian == models.CustodianPlatform {
+		if portable {
 			return unsupported(account.ErrUndeclared())
 		}
 		return unusable(account.ErrUndeclared())
 	}
 	if !ok || account.Archived {
-		if method.Custodian == models.CustodianPlatform {
+		if portable {
 			return unsupported(errors.New("renewal account is unavailable"))
 		}
 		return unusable(errors.New("archived account cannot admit a new engine renewal"))
@@ -143,4 +147,33 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	}
 	instrument.Mandate = payments.MandateLineage(agreement)
 	return method, instrument, binding, nil
+}
+
+// portableRenewalAccount selects an account for a new attempt on a portable
+// custodian card, not a retry of an accepted operation: one the card's record
+// lets charge it (payments.MayCharge) that can use the recurring reference.
+func portableRenewalAccount(ctx context.Context, q *gen.Queries, configuration *merchants.Service, method gen.BillingPaymentMethod, agreement gen.BillingMandate) (uuid.UUID, error) {
+	mid := billing.MerchantID(method.MerchantID)
+	accounts, err := configuration.ActivePSPScopesForRail(ctx, mid, method.Rail)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	for _, account := range accounts {
+		if !account.Declared || account.DuplicateAccount {
+			continue
+		}
+		if err := payments.MayCharge(ctx, q, method, account.ID); errors.Is(err, payments.ErrPSPCannotCharge) {
+			continue
+		} else if err != nil {
+			return uuid.Nil, err
+		}
+		switch account.Rail {
+		case string(models.RailNMI):
+			if agreement.Rail != account.Rail || nmidirect.ValidateRecurringAccount(agreement.PspID, account.ID) != nil || account.Secret("security_key") == "" {
+				continue
+			}
+			return account.ID, nil
+		}
+	}
+	return uuid.Nil, fmt.Errorf("%w: no configured account can use the recurring reference from account %s", payments.ErrNoRoute, agreement.PspID)
 }

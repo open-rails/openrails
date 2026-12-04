@@ -223,7 +223,7 @@ func (s *Service) cardStorageOptions(j joined, p PSPScope) []string {
 	class := config.EnvironmentClass(p.Rail, p.Environment)
 	var platform *CustodianScope
 	for i, c := range j.custodians {
-		if c.Kind == models.CustodianPlatform {
+		if d, ok := custodians.DescriptorOf(c.Kind); ok && d.Hosted {
 			platform = &j.custodians[i]
 			continue
 		}
@@ -234,7 +234,7 @@ func (s *Service) cardStorageOptions(j joined, p PSPScope) []string {
 		out = append(out, c.Key)
 	}
 	slices.Sort(out[1:])
-	proxy, _ := custodians.Get(models.CustodianBasisTheory)
+	proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
 	if s.platformVault != nil && proxy.SupportsRail(models.Rail(p.Rail)) && (platform == nil || platform.Environment == class && !platform.Archived) {
 		out = append(out, billing.PlatformCustodian)
 	}

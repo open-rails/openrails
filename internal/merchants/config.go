@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -68,7 +69,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 			scope.Settings, scope.Archived, scope.Revision, scope.secrets = doc.Value.Settings, doc.Value.Archived, doc.Revision, doc.Value.Secrets
 			custodianIDs[strings.ToLower(scope.Key)] = row.ID
 		}
-		if row.Kind == models.CustodianPlatform && scope.Key == config.PlatformCustodianKey && s.platformVault != nil && scope.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
+		if desc, ok := custodians.DescriptorOf(row.Kind); ok && desc.Hosted && scope.Key == config.PlatformCustodianKey && s.platformVault != nil && scope.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
 			scope.Archived = false
 			custodianIDs[config.PlatformCustodianKey] = row.ID
 		}

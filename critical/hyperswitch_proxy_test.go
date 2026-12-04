@@ -18,10 +18,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	hscharge "github.com/open-rails/openrails/internal/custodians/hyperswitch/hsproxy"
 	"github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 )
 
 // hyperSwitchProxy is a HyperSwitch deployment holding one card, pm_critical

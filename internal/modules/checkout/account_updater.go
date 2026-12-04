@@ -100,14 +100,15 @@ func (b *MerchantCollectionAdapterBuilder) custodianCredentials(ctx context.Cont
 	}
 	readOnly := (controls.View{DB: b.DB}).Posture(ctx, m.MerchantID).ReadOnly()
 	creds := custodians.Credentials{
-		Kind:          custody.Custodian,
-		Environment:   custody.Environment,
-		AccountID:     custody.AccountID,
-		Secrets:       map[string]string{custodians.SecretAPIKey: custody.APIKey},
-		DeploymentURL: custody.APIBaseURL,
-		Container:     custody.Container,
-		Transport:     transport,
-		ReadOnly:      readOnly,
+		Kind:                    custody.Custodian,
+		Environment:             custody.Environment,
+		AccountID:               custody.AccountID,
+		Secrets:                 map[string]string{custodians.SecretAPIKey: custody.APIKey},
+		DeploymentURL:           custody.APIBaseURL,
+		Container:               custody.Container,
+		CollectionApplicationID: custody.CollectionApplicationID,
+		Transport:               transport,
+		ReadOnly:                readOnly,
 	}
 	return custody, creds, true, nil
 }
