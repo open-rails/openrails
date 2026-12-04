@@ -28,8 +28,8 @@ const DecisionProviderPaidThrough = "provider_paid_through"
 // states (stated: CCBill's expiry). A canceled subscription's book access ends
 // there, never before now, and so does the subscription itself (never before
 // its cancel decision), its MRR history and churn written again from the new
-// end; a live one's access keeps the renewal grace its policy gives on top,
-// open-ended unless held renewals suspend access. Never before what the
+// end; a live one's access keeps the renewal grace pushRenewalGrace gives on
+// top, open-ended for a subscription its provider bills. Never before what the
 // provider shows paid. A subscription the read cannot date keeps what the
 // book gave. It settles provisional imported data with provider evidence, so
 // it is no destructive action. The caller owns the transaction and the
@@ -67,7 +67,7 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 		if err != nil {
 			return nil, through, err
 		}
-		if !policy.SuspendWhenHeld {
+		if !policy.SuspendWhenHeld || sub.CollectionPolicy != models.CollectionPolicyEngine {
 			return nil, through, nil
 		}
 		if span <= 0 {
