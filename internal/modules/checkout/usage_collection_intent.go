@@ -564,7 +564,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			key := "invoice-rounding:" + intent.ID.String()
 			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
 			// Change the card paid beyond the invoice is credit bought at face.
-			if _, err := ledger.NewService(h.DB, h.Clock).DepositTx(ctx, h.DB.NewWithPgxTx(tx), ledger.DepositParams{
+			if _, err := ledger.NewService(h.DB, NewMoneyService(h.DB, h.Clock).CanCollectUsage, h.Clock).DepositTx(ctx, h.DB.NewWithPgxTx(tx), ledger.DepositParams{
 				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
 				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: ledger.Purchase,
 			}); err != nil {

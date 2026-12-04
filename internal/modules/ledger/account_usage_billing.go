@@ -491,7 +491,10 @@ func ReadCustomerCollection(ctx context.Context, q *gen.Queries, merchantID, cus
 // default card is chargeable, through one PSP, under a live unscheduled
 // mandate.
 func (s *Service) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, c CustomerCollection) (bool, error) {
-	if c.Revoked || c.Card == nil || moneyutil.RequireFiatCurrency(row.Currency) != nil || s.usageCollectible == nil {
+	if s.usageCollectible == nil {
+		return false, errNoUsageCollectibility
+	}
+	if c.Revoked || c.Card == nil || moneyutil.RequireFiatCurrency(row.Currency) != nil {
 		return false, nil
 	}
 	return s.usageCollectible(ctx, q, row.MerchantID, row.CustomerID, row.Currency, c.Card)
