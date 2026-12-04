@@ -71,6 +71,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   const { queryRoot } = client
   const {
     getCatalogDocument,
+    listUnits,
     getCustomer,
     getMerchantConfiguration,
     getMerchantControls,
@@ -422,6 +423,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             signal
           ),
         meta: queryErrorMeta(options.errorAction),
+      }),
+    units: () =>
+      queryOptions({
+        queryKey: [...queryKeys.catalog(), "units"],
+        queryFn: ({ signal }) => listUnits(signal).then((page) => page.data),
+        meta: { errorAction: "Load the merchant's units" },
       }),
     catalogDocument: () =>
       queryOptions({

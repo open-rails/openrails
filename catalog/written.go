@@ -83,8 +83,11 @@ func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, err
 			if err != nil {
 				return nil, err
 			}
+			// Native units of a price naming no currency, as an earlier build
+			// stored and writes them: read so the catalog decodes, refused by
+			// Application.Validate.
 			if text := strings.Trim(string(raw), `"`); digits(text) && (!in.Set || in.Null || in.Value == "") {
-				return nil, fmt.Errorf("%s %q: a metered price with amounts names its currency: declare the price's currency and write its amounts in it, as in \"0.001 USD\"", path, text)
+				return text, nil
 			}
 			n, err := readWritten(path, "price", raw, in)
 			return json.Number(fmt.Sprint(n)).String(), err
@@ -107,7 +110,8 @@ func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, err
 
 // encodeMetered writes a metered price as a document does. One with amounts
 // and no currency, which only an earlier build could store, keeps its native
-// integers, which applying refuses naming the fix.
+// integers, which decode and which Application.Validate refuses naming the
+// fix.
 func encodeMetered(m MeteredPrice, cur Currency) (json.RawMessage, error) {
 	native, err := json.Marshal(m)
 	if err != nil {

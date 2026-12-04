@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/open-rails/openrails/internal/currency"
 )
 
 // CreditGrantSpec describes the prepaid balance delivered by a successful
@@ -92,6 +94,9 @@ type creditGrantDocument struct {
 	ExpiresAfterDays *int            `json:"expires_after_days,omitempty"`
 }
 
+// spec reads the grant as written. What a document may not declare (a grant
+// in a currency, which only an earlier build or the API made) still reads, so
+// a written catalog always decodes; validate refuses it, naming the fix.
 func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 	cur := d.Currency
 	spec := CreditGrantSpec{FromPayment: d.FromPayment, ExpiresAfterDays: d.ExpiresAfterDays}
@@ -103,20 +108,13 @@ func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 		if err != nil {
 			return spec, fmt.Errorf("%w, with no separate currency", err)
 		}
-		written := Amount{Value: amount, Currency: cur.Value}
-		if _, registered := cur.Value.Units(); registered {
-			return spec, fmt.Errorf("credit_grant.amount %q: credits are the merchant's own unit, never a currency: declare one in the merchant configuration's currencies and write its amount in it, as in \"%s CREDITS\"", written.String(), strings.TrimSuffix(written.String(), " "+string(cur.Value)))
-		}
 		if d.Currency.Set {
-			return spec, fmt.Errorf("credit_grant takes its currency from its amount: write amount: %q, with no separate currency", written.String())
+			return spec, fmt.Errorf("credit_grant takes its currency from its amount: write amount: %q, with no separate currency", Amount{Value: amount, Currency: cur.Value}.String())
 		}
 		spec.Amount = &amount
 	}
 	spec.Currency = cur.Value
 	if present(d.UnitPrice) {
-		if !d.FromPayment {
-			return spec, fmt.Errorf("credit_grant.unit_price: only a from_payment grant takes one: it prices the units a payment buys")
-		}
 		var text string
 		if err := json.Unmarshal(d.UnitPrice, &text); err != nil {
 			return spec, fmt.Errorf("credit_grant.unit_price must be written with its currency, as in \"1 USD\"")
@@ -125,18 +123,41 @@ func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 		if err != nil {
 			return spec, fmt.Errorf("credit_grant.unit_price: %w", err)
 		}
-		if _, registered := price.Currency.Units(); !registered {
-			return spec, fmt.Errorf("credit_grant.unit_price %q is in a currency, never a merchant's unit, as in \"1 USD\"", text)
-		}
-		if price.Value <= 0 {
-			return spec, fmt.Errorf("credit_grant.unit_price must be positive")
-		}
-		if _, registered := spec.Currency.Units(); registered || spec.Currency == "" {
-			return spec, fmt.Errorf("credit_grant.unit_price prices a merchant's unit: the grant's currency is one")
-		}
 		spec.UnitPrice = &UnitPrice{Amount: price.Value, Currency: price.Currency}
 	}
 	return spec, nil
+}
+
+// validate refuses what a document may not declare: credits are the
+// merchant's own unit, never a currency, and a grant of what was paid names
+// what one unit costs, in a currency a price may be in.
+func (c CreditGrantSpec) validate() error {
+	if _, registered := c.Currency.Units(); registered {
+		if c.Amount != nil {
+			written := Amount{Value: *c.Amount, Currency: c.Currency}.String()
+			return fmt.Errorf("credit_grant.amount %q: credits are the merchant's own unit, never a currency: declare one in the merchant configuration's currencies and write its amount in it, as in \"%s CREDITS\"", written, strings.TrimSuffix(written, " "+string(c.Currency)))
+		}
+		return fmt.Errorf("credit_grant: credits are the merchant's own unit, never a currency (%s): declare one in the merchant configuration's currencies and grant it, as in {currency: CREDITS, from_payment: true, unit_price: \"1 %s\"}", c.Currency, c.Currency)
+	}
+	if p := c.UnitPrice; p != nil {
+		if !c.FromPayment {
+			return fmt.Errorf("credit_grant.unit_price: only a from_payment grant takes one: it prices the units a payment buys")
+		}
+		written := Amount{Value: p.Amount, Currency: p.Currency}.String()
+		if currency.IsUnitCode(string(p.Currency)) {
+			return fmt.Errorf("credit_grant.unit_price %q is in a currency, never a merchant's unit, as in \"1 USD\"", written)
+		}
+		if _, err := currency.ForPrice(string(p.Currency)); err != nil {
+			return fmt.Errorf("credit_grant.unit_price %q: %w", written, err)
+		}
+		if p.Amount <= 0 {
+			return fmt.Errorf("credit_grant.unit_price must be positive")
+		}
+	}
+	if c.FromPayment && c.UnitPrice == nil {
+		return fmt.Errorf("credit_grant: a from_payment grant names what one unit costs, as in unit_price: \"1 USD\"")
+	}
+	return nil
 }
 
 // UnmarshalJSON reads a product as a document writes it: its credit grant

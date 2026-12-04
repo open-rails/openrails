@@ -152,7 +152,7 @@ func TestDocumentAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
 		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`):                                                       `unit_amount "1000" needs a currency: write "0.001 USD"`,
 		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 1000}}}}`):                                                         `unit_amount "1000" needs a currency: write "0.001 USD"`,
-		price(`{kind: metered, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`):                                                                      `product "api": price "p": metered: pricing.per_unit.unit_amount "1000": a metered price with amounts names its currency`,
+		price(`{kind: metered, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`):                                                                      `product "api": price "p": a metered price with amounts names its currency: declare the price's currency`,
 		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 0.001 EUR}}}}`):                                                    `"0.001 EUR" is in EUR, but its price is in USD`,
 		price(`{kind: metered, metered: {meter: calls, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: 10, unit_amount: 1 USD}, {up_to: null, unit_amount: 1 EUR}]}}}}`): "is in EUR, but its price is in USD",
 		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 0.0000001 USD}}}}`):                                                "at most 6 decimal places",
@@ -166,7 +166,9 @@ func TestDocumentAmountRefusals(t *testing.T) {
 		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n":                                                                `only a from_payment grant takes one`,
 		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 GOLD}}\n":                                           `is in a currency, never a merchant's unit`,
 		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 0 USD}}\n":                                            `unit_price must be positive`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n":                                                `prices a merchant's unit: the grant's currency is one`,
+		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n":                                                `credits are the merchant's own unit, never a currency (USD)`,
+		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true}}\n":                                                               `a from_payment grant names what one unit costs`,
+		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USDC}}\n":                                           `is a stablecoin`,
 		"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: \"5000000\", reset: {kind: month}}\n":                                                               `capacity "5000000" needs a currency: write "5 USD"`,
 		"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: 5 EUR, reset: {kind: month}}\n":                                                                     `"5 EUR" is in EUR, but its limit is in USD`,
 	} {
@@ -210,11 +212,32 @@ func TestIntegerFormHintsAndCurrencylessExport(t *testing.T) {
 	require.NoError(t, err, "exporting it does not fail")
 	require.Contains(t, string(raw), `"unit_amount":"1000"`)
 	var back ApplyPrice
-	require.ErrorContains(t, json.Unmarshal(raw, &back), "a metered price with amounts names its currency")
+	require.NoError(t, json.Unmarshal(raw, &back), "it decodes, as the Go client reads a catalog")
+	require.Equal(t, stored, back)
+	app := Application{SchemaVersion: ApplicationSchemaVersion, Meters: map[string]ApplyMeter{"calls": {EventType: Value("call"), Aggregation: Value(AggregationCount)}},
+		Products: map[string]ApplyProduct{"api": {DisplayName: Value("API"), Prices: map[string]ApplyPrice{"p": back}}}}
+	require.ErrorContains(t, app.Validate(), `product "api": price "p": a metered price with amounts names its currency: declare the price's currency`)
 }
 
-// Every money field of a fixed price, a credit grant and a currency limit
-// (each int64 of them, found by reflection) is written with its currency.
+// A credit pack in a currency, which the API made, writes and decodes as
+// any catalog does; applying it is refused naming the fix.
+func TestCurrencyCreditPackDecodesAndIsRefused(t *testing.T) {
+	for _, grant := range []CreditGrantSpec{{Currency: "USD", Amount: ptr(int64(25_000_000))}, {Currency: "USD", FromPayment: true}} {
+		product := ApplyProduct{DisplayName: Value("Pack"), CreditGrant: Value(grant)}
+		raw, err := json.Marshal(product)
+		require.NoError(t, err)
+		var back ApplyProduct
+		require.NoError(t, json.Unmarshal(raw, &back), string(raw))
+		require.Equal(t, grant, back.CreditGrant.Value)
+		app := Application{SchemaVersion: ApplicationSchemaVersion, Products: map[string]ApplyProduct{"pack": back}}
+		require.ErrorContains(t, app.Validate(), `product "pack": credit_grant`, string(raw))
+		require.ErrorContains(t, app.Validate(), "credits are the merchant's own unit, never a currency", string(raw))
+	}
+}
+
+// Every money field of a fixed price, a credit grant, a provider price and a
+// currency limit (each int64 of them, found by reflection) is written with
+// its currency.
 func TestDocumentWritesEveryAmount(t *testing.T) {
 	const sentinel = 7_000_000
 	var fill func(reflect.Value)
@@ -250,10 +273,14 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 	fill(reflect.ValueOf(&limit).Elem())
 	limit.Meter, limit.Unit = Value(RatedSpendMeter), Value("USD")
 	limit.Reset, limit.Overrun, limit.Rollover = Field[LimitReset]{}, Field[Overrun]{}, Field[bool]{}
+	var provider ApplyProviderPrice
+	fill(reflect.ValueOf(&provider).Elem())
+	provider.PSP, provider.PlanID, provider.Currency, provider.AccessDurationHours = "nmi", "plan", "USD", Field[int]{}
 	for name, doc := range map[string]any{
-		"fixed price":  ApplyPrice{Kind: PriceFixed, Currency: Value(Currency("USD")), ApplyFixedPrice: &fixed},
-		"credit grant": ApplyProduct{DisplayName: Value("Pack"), CreditGrant: Value(grant)},
-		"limit":        limit,
+		"provider price": provider,
+		"fixed price":    ApplyPrice{Kind: PriceFixed, Currency: Value(Currency("USD")), ApplyFixedPrice: &fixed},
+		"credit grant":   ApplyProduct{DisplayName: Value("Pack"), CreditGrant: Value(grant)},
+		"limit":          limit,
 	} {
 		raw, err := json.Marshal(doc)
 		require.NoError(t, err, name)
@@ -261,3 +288,5 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 		require.Contains(t, string(raw), "7 ", "%s: %s", name, raw)
 	}
 }
+
+func ptr[T any](v T) *T { return &v }

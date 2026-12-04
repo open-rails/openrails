@@ -1,8 +1,9 @@
 package catalog
 
 import (
+	"io/fs"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,20 +13,25 @@ import (
 
 // Every catalog document the repository ships parses.
 func TestExampleDocumentsParse(t *testing.T) {
-	out, err := exec.Command("git", "ls-files", "--full-name", ":/*.yaml", ":/*.yml").Output()
-	require.NoError(t, err)
-	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
-	require.NoError(t, err)
+	document := regexp.MustCompile(`(?m)^schema_version: 1\b`)
 	var parsed int
-	for _, name := range strings.Fields(string(out)) {
-		raw, err := os.ReadFile(strings.TrimSpace(string(root)) + "/" + name)
-		require.NoError(t, err)
-		if !regexp.MustCompile(`(?m)^schema_version: 1\b`).Match(raw) {
-			continue
+	require.NoError(t, filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && (strings.HasPrefix(d.Name(), ".") && path != ".." || d.Name() == "node_modules" || d.Name() == "testdata"):
+			return filepath.SkipDir
+		case d.IsDir() || !strings.HasSuffix(path, ".yaml") && !strings.HasSuffix(path, ".yml"):
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || !document.Match(raw) {
+			return err
 		}
 		_, err = ParseApplicationYAML(raw)
-		require.NoError(t, err, name)
+		require.NoError(t, err, path)
 		parsed++
-	}
+		return nil
+	}))
 	require.GreaterOrEqual(t, parsed, 8, "the example catalogs")
 }

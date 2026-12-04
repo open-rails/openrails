@@ -115,7 +115,7 @@ export type ApplyPrice = {
   currency?: string | null
   archived?: boolean | null
   fixed?: ApplyFixedPrice
-  metered?: MeteredPrice
+  metered?: MeteredPriceDocument
 }
 
 export type ApplyProduct = {
@@ -1426,6 +1426,16 @@ export type MatrixCell = {
   maximum_amount?: string
 }
 
+export type MatrixCellDocument = {
+  unit_amount: string
+  maximum_amount?: string
+}
+
+export type MatrixDocument = {
+  dimension: string
+  cells: Record<string, MatrixCellDocument> | null
+}
+
 export type MerchantCheckoutSettings = {
   embed_origins?: string[]
   billing_fields?: BillingFieldSettings
@@ -1507,6 +1517,13 @@ export type MeteredPrice = {
   filter?: Record<string, string[]>
   included?: number
   pricing: RatePrice
+}
+
+export type MeteredPriceDocument = {
+  meter: string
+  filter?: Record<string, string[]>
+  included?: number
+  pricing: RatePriceDocument
 }
 
 export type MetricsBatchAnswer = {
@@ -1850,6 +1867,12 @@ export type PackagePrice = {
   free_units?: number
 }
 
+export type PackagePriceDocument = {
+  amount?: string
+  package_size?: number
+  free_units?: number
+}
+
 export type PayParams = {
   payment?: PaymentParams
   expected_total?: string
@@ -2009,6 +2032,14 @@ export type PerUnitPrice = {
   round?: "down" | "half_up" | "up"
   maximum_amount?: string
   matrix?: Matrix
+}
+
+export type PerUnitPriceDocument = {
+  unit_amount?: string
+  divide_by?: number
+  round?: "down" | "half_up" | "up"
+  maximum_amount?: string
+  matrix?: MatrixDocument
 }
 
 export type Preview = {
@@ -2304,7 +2335,20 @@ export type RatePrice = {
   package?: PackagePrice
 }
 
+export type RatePriceDocument = {
+  model: "dynamic" | "package" | "per_unit" | "tiered"
+  per_unit?: PerUnitPriceDocument
+  tiered?: TieredPriceDocument
+  package?: PackagePriceDocument
+}
+
 export type RateTier = {
+  up_to: number | null
+  unit_amount?: string
+  flat_amount?: string
+}
+
+export type RateTierDocument = {
   up_to: number | null
   unit_amount?: string
   flat_amount?: string
@@ -2789,6 +2833,11 @@ export type SyncUsageResult = {
 export type TieredPrice = {
   mode?: "graduated" | "volume"
   tiers?: RateTier[]
+}
+
+export type TieredPriceDocument = {
+  mode?: "graduated" | "volume"
+  tiers?: RateTierDocument[]
 }
 
 export type TrustLevel = {

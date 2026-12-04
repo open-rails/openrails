@@ -2685,6 +2685,75 @@
         ]
       }
     },
+    "/v1/catalog/units": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "ListUnits",
+        "description": "ListUnits lists the merchant's own units (its configuration's currencies), which its prices, credit grants and limits may count: each one's code, name, symbol and scale. One page holds them all.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MerchantCurrency"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/catalog/meters": {
       "get": {
         "tags": [
@@ -15778,7 +15847,7 @@
             "$ref": "#/components/schemas/ApplyFixedPrice"
           },
           "metered": {
-            "$ref": "#/components/schemas/MeteredPrice"
+            "$ref": "#/components/schemas/MeteredPriceDocument"
           }
         },
         "required": [
@@ -22652,6 +22721,57 @@
           "unit_amount"
         ]
       },
+      "MatrixCellDocument": {
+        "type": "object",
+        "properties": {
+          "unit_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "maximum_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          }
+        },
+        "required": [
+          "unit_amount"
+        ]
+      },
+      "MatrixDocument": {
+        "type": "object",
+        "properties": {
+          "dimension": {
+            "type": "string"
+          },
+          "cells": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/MatrixCellDocument"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "dimension",
+          "cells"
+        ]
+      },
       "MerchantCheckoutSettings": {
         "type": "object",
         "properties": {
@@ -23027,6 +23147,33 @@
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
+          }
+        },
+        "required": [
+          "meter",
+          "pricing"
+        ]
+      },
+      "MeteredPriceDocument": {
+        "type": "object",
+        "properties": {
+          "meter": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "included": {
+            "type": "integer"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePriceDocument"
           }
         },
         "required": [
@@ -24723,6 +24870,26 @@
           }
         }
       },
+      "PackagePriceDocument": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "package_size": {
+            "type": "integer"
+          },
+          "free_units": {
+            "type": "integer"
+          }
+        }
+      },
       "PayParams": {
         "type": "object",
         "properties": {
@@ -25741,6 +25908,43 @@
           },
           "matrix": {
             "$ref": "#/components/schemas/Matrix"
+          }
+        }
+      },
+      "PerUnitPriceDocument": {
+        "type": "object",
+        "properties": {
+          "unit_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "divide_by": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "string",
+            "enum": [
+              "down",
+              "half_up",
+              "up"
+            ]
+          },
+          "maximum_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "matrix": {
+            "$ref": "#/components/schemas/MatrixDocument"
           }
         }
       },
@@ -27354,6 +27558,32 @@
           "model"
         ]
       },
+      "RatePriceDocument": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "dynamic",
+              "package",
+              "per_unit",
+              "tiered"
+            ]
+          },
+          "per_unit": {
+            "$ref": "#/components/schemas/PerUnitPriceDocument"
+          },
+          "tiered": {
+            "$ref": "#/components/schemas/TieredPriceDocument"
+          },
+          "package": {
+            "$ref": "#/components/schemas/PackagePriceDocument"
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
       "RateTier": {
         "type": "object",
         "properties": {
@@ -27374,6 +27604,42 @@
           "flat_amount": {
             "type": "string",
             "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "up_to"
+        ]
+      },
+      "RateTierDocument": {
+        "type": "object",
+        "properties": {
+          "up_to": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "flat_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
           }
         },
         "required": [
@@ -29633,6 +29899,24 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RateTier"
+            }
+          }
+        }
+      },
+      "TieredPriceDocument": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "graduated",
+              "volume"
+            ]
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RateTierDocument"
             }
           }
         }

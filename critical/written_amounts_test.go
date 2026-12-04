@@ -48,12 +48,12 @@ func writtenRateBills(t *testing.T) {
 	customer := billing.CustomerID(uuid.New())
 	fund(t, w.alpha, customer, "funded-calls", 10_000)
 	month, _ := monthOf(w.clock.Now())
-	calls := make([]billing.UsageItem, 7)
+	calls := make([]billing.UsageEvent, 7)
 	for i := range calls {
-		calls[i] = billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "call",
-			Source: "critical", SourceID: uuid.NewString()}
+		calls[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "call",
+			Source: "critical", ID: uuid.NewString()}
 	}
-	settleUsage(t, w.alpha, newStream(), numbered(1, calls...)...)
+	settleUsage(t, w.alpha, newStream(), calls...)
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -155,13 +155,16 @@ products:
 
 // A pack of 100 CREDITS for 10 USD is stored at the unit's two places and
 // reads back written. A grant in a currency, even sold 1:1, is refused naming
-// a unit, and so is a unit price on a grant that is not from_payment.
+// a unit, and so is a unit price on a grant that is not from_payment. A pack
+// in a currency the API made still writes a catalog the Go client decodes,
+// and applying it back is refused naming the fix.
 func creditGrantInUnit(t *testing.T) {
-	w := newWorld(t, func(w *world) {
+	a := newAuthorityWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
+	w := a.world
 	receipt, err := declare(t, w.alpha, catalogFile(t, `schema_version: 1
 products:
   pack:
@@ -189,4 +192,16 @@ products:
 		_, err := catalog.ParseApplicationYAML([]byte(document))
 		require.ErrorContains(t, err, refusal, document)
 	}
+
+	_, err = invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-pack", DisplayName: "USD pack",
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
+	require.NoError(t, err)
+	status, written := a.request(t, http.MethodGet, "/v1/catalog/document", a.alphaKey.Secret, nil)
+	require.Equal(t, http.StatusOK, status, string(written))
+	var decoded catalog.Application
+	require.NoError(t, json.Unmarshal(written, &decoded), "the Go client decodes it")
+	require.EqualValues(t, "USD", decoded.Products["usd-pack"].CreditGrant.Value.Currency)
+	status, body := applyRaw(t, a, string(written))
+	require.Equal(t, http.StatusBadRequest, status, body)
+	require.Contains(t, body, `credit_grant.amount \"25 USD\": credits are the merchant's own unit, never a currency`)
 }

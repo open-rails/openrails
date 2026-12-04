@@ -44,7 +44,7 @@ type ApplyPrice struct {
 	Currency catalog.Field[catalog.Currency] `json:"currency,omitzero"`
 	Archived catalog.Field[bool]             `json:"archived,omitzero"`
 	Fixed    *ApplyFixedPrice                `json:"fixed,omitempty"`
-	Metered  *catalog.MeteredPrice           `json:"metered,omitempty"`
+	Metered  *MeteredPriceDocument           `json:"metered,omitempty"`
 }
 
 // ApplyFixedPrice is catalog.ApplyFixedPrice in a document: its amount, never
@@ -85,6 +85,64 @@ type ApplyProviderPrice struct {
 	Archived                 catalog.Field[bool]   `json:"archived,omitzero"`
 }
 
+// MeteredPriceDocument is catalog.MeteredPrice in a document: its rate
+// card's amounts written.
+type MeteredPriceDocument struct {
+	Meter    string              `json:"meter"`
+	Filter   map[string][]string `json:"filter,omitempty"`
+	Included int64               `json:"included,omitempty"`
+	Pricing  RatePriceDocument   `json:"pricing"`
+}
+
+// RatePriceDocument is catalog.RatePrice in a document.
+type RatePriceDocument struct {
+	Model   catalog.Model         `json:"model"`
+	PerUnit *PerUnitPriceDocument `json:"per_unit,omitempty"`
+	Tiered  *TieredPriceDocument  `json:"tiered,omitempty"`
+	Package *PackagePriceDocument `json:"package,omitempty"`
+}
+
+// PerUnitPriceDocument is catalog.PerUnitPrice in a document.
+type PerUnitPriceDocument struct {
+	UnitAmount    string          `json:"unit_amount,omitempty" contract:"written"`
+	DivideBy      int64           `json:"divide_by,omitempty"`
+	Round         catalog.Round   `json:"round,omitempty"`
+	MaximumAmount string          `json:"maximum_amount,omitempty" contract:"written"`
+	Matrix        *MatrixDocument `json:"matrix,omitempty"`
+}
+
+// TieredPriceDocument is catalog.TieredPrice in a document.
+type TieredPriceDocument struct {
+	Mode  catalog.TierMode   `json:"mode,omitempty"`
+	Tiers []RateTierDocument `json:"tiers,omitempty"`
+}
+
+// RateTierDocument is catalog.RateTier in a document.
+type RateTierDocument struct {
+	UpTo       *int64 `json:"up_to"`
+	UnitAmount string `json:"unit_amount,omitempty" contract:"written"`
+	FlatAmount string `json:"flat_amount,omitempty" contract:"written"`
+}
+
+// MatrixDocument is catalog.Matrix in a document.
+type MatrixDocument struct {
+	Dimension string                        `json:"dimension"`
+	Cells     map[string]MatrixCellDocument `json:"cells"`
+}
+
+// MatrixCellDocument is catalog.MatrixCell in a document.
+type MatrixCellDocument struct {
+	UnitAmount    string `json:"unit_amount" contract:"written"`
+	MaximumAmount string `json:"maximum_amount,omitempty" contract:"written"`
+}
+
+// PackagePriceDocument is catalog.PackagePrice in a document.
+type PackagePriceDocument struct {
+	Amount      string `json:"amount,omitempty" contract:"written"`
+	PackageSize int64  `json:"package_size,omitempty"`
+	FreeUnits   int64  `json:"free_units,omitempty"`
+}
+
 // documentMirrors pairs each mirror with its catalog type and the members a
 // document writes in place of the type's.
 var documentMirrors = []struct {
@@ -97,4 +155,12 @@ var documentMirrors = []struct {
 	{reflect.TypeFor[ApplyFixedPrice](), reflect.TypeFor[catalog.ApplyFixedPrice](), []string{"unit_amount"}, []string{"amount", "access_duration", "billing_interval"}},
 	{reflect.TypeFor[CustomerAmountDocument](), reflect.TypeFor[catalog.CustomerAmount](), nil, nil},
 	{reflect.TypeFor[ApplyProviderPrice](), reflect.TypeFor[catalog.ApplyProviderPrice](), []string{"unit_amount"}, []string{"amount", "access_duration", "billing_interval"}},
+	{reflect.TypeFor[MeteredPriceDocument](), reflect.TypeFor[catalog.MeteredPrice](), nil, nil},
+	{reflect.TypeFor[RatePriceDocument](), reflect.TypeFor[catalog.RatePrice](), nil, nil},
+	{reflect.TypeFor[PerUnitPriceDocument](), reflect.TypeFor[catalog.PerUnitPrice](), nil, nil},
+	{reflect.TypeFor[TieredPriceDocument](), reflect.TypeFor[catalog.TieredPrice](), nil, nil},
+	{reflect.TypeFor[RateTierDocument](), reflect.TypeFor[catalog.RateTier](), nil, nil},
+	{reflect.TypeFor[MatrixDocument](), reflect.TypeFor[catalog.Matrix](), nil, nil},
+	{reflect.TypeFor[MatrixCellDocument](), reflect.TypeFor[catalog.MatrixCell](), nil, nil},
+	{reflect.TypeFor[PackagePriceDocument](), reflect.TypeFor[catalog.PackagePrice](), nil, nil},
 }

@@ -286,6 +286,11 @@ func (a Application) Validate() error {
 		if len(p.DisplayName.Value) > 1024 || len(p.Description.Value) > 16384 {
 			return fmt.Errorf("product %q: text exceeds catalog limit", key)
 		}
+		if grant := p.CreditGrant; grant.Set && !grant.Null {
+			if err := grant.Value.validate(); err != nil {
+				return fmt.Errorf("product %q: %w", key, err)
+			}
+		}
 		count += len(p.Prices) + len(p.ProviderPrices)
 		for _, priceKey := range slices.Sorted(maps.Keys(p.ProviderPrices)) {
 			if err := syntax.ValidateApplicationKey(priceKey, "provider price"); err != nil {
@@ -319,6 +324,9 @@ func (a Application) Validate() error {
 				}
 				if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
 					return fmt.Errorf("price %q: %w", priceKey, err)
+				}
+				if price.Metered.Pricing.Model != ModelDynamic && (!price.Currency.Set || price.Currency.Null || price.Currency.Value == "") {
+					return fmt.Errorf("product %q: price %q: a metered price with amounts names its currency: declare the price's currency and write its amounts in it, as in \"0.001 USD\"", key, priceKey)
 				}
 				continue
 			case PriceFixed:
