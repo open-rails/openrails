@@ -273,8 +273,8 @@ products:
   metered:
     display_name: Metered
     prices:
-      tokens: {kind: metered, currency: USD, metered: {meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '3'}}}}
-      requests: {kind: metered, currency: USD, metered: {meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: '1'}}}}
+      tokens: {kind: metered, currency: USD, metered: {meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.000003 USD'}}}}
+      requests: {kind: metered, currency: USD, metered: {meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: '0.000001 USD'}}}}
 `)
 		// The aggregate's id is stable for its window, so its retry counts
 		// once.
@@ -338,8 +338,8 @@ products:
   metered:
     display_name: Metered
     prices:
-      stripe: {kind: metered, currency: USD, metered: {meter: llm-tokens, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}}
-      openmeter: {kind: metered, currency: USD, metered: {meter: chat-tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}}
+      stripe: {kind: metered, currency: USD, metered: {meter: llm-tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.00001 USD'}}}}
+      openmeter: {kind: metered, currency: USD, metered: {meter: chat-tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '0.00001 USD'}}}}
 `)
 		at := w.clock.Now().UTC().Format(time.RFC3339)
 		// Stripe's v2 stream event, renamed: identifier is id, event_name is
@@ -564,7 +564,7 @@ products:
   metered:
     display_name: Metered
     prices:
-      tokens: {kind: metered, currency: USD, metered: {meter: tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '1'}}}}
+      tokens: {kind: metered, currency: USD, metered: {meter: tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '0.000001 USD'}}}}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, a.alpha, customer, "plan", 48)
