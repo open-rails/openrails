@@ -62,6 +62,9 @@ type BootstrapOptions struct {
 	Email message.Sender
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
 	UserInfo userinfo.Lookup
+	// Contacts is where the built-in notifier reaches customers
+	// (Deps.Contacts); nil reaches only its kept contacts.
+	Contacts message.Contacts
 	// Notifications are the host's notice channels (Deps.Notifications).
 	Notifications config.NotificationChannels
 	// DeploymentNotifications is the deployment's incident channel

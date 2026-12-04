@@ -128,6 +128,29 @@ func (q *Queries) EraseCustomerPaymentMethodBillingDetails(ctx context.Context, 
 	return err
 }
 
+const forgetKeptContacts = `-- name: ForgetKeptContacts :execrows
+DELETE FROM billing.notifier_contacts n
+USING billing.customers c
+WHERE n.merchant_id = $1::uuid AND c.merchant_id = n.merchant_id AND c.id = n.customer_id
+  AND COALESCE(c.issuer, '') = ANY($2::text[])
+  AND num_nonnulls(n.email, n.display_name, n.user_name) > 0
+`
+
+type ForgetKeptContactsParams struct {
+	MerchantID uuid.UUID
+	Issuers    []string
+}
+
+// Delete the kept contacts of the merchant's customers of issuers (empty for
+// the host's own). An erasure's mark holds no contact and stays.
+func (q *Queries) ForgetKeptContacts(ctx context.Context, arg ForgetKeptContactsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetKeptContacts, arg.MerchantID, arg.Issuers)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listCustomerContacts = `-- name: ListCustomerContacts :many
 
 SELECT merchant_id, customer_id, email, display_name, user_name, reported_at, created_at, updated_at FROM billing.notifier_contacts
@@ -242,6 +265,35 @@ func (q *Queries) ListErasureImportRecords(ctx context.Context, arg ListErasureI
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKeptContactIssuers = `-- name: ListKeptContactIssuers :many
+SELECT DISTINCT COALESCE(c.issuer, '')::text AS issuer
+FROM billing.notifier_contacts n
+JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
+WHERE n.merchant_id = $1::uuid AND num_nonnulls(n.email, n.display_name, n.user_name) > 0
+`
+
+// The issuers (empty for the host's own) of the merchant's customers whose
+// contact the notifier keeps.
+func (q *Queries) ListKeptContactIssuers(ctx context.Context, merchantID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listKeptContactIssuers, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var issuer string
+		if err := rows.Scan(&issuer); err != nil {
+			return nil, err
+		}
+		items = append(items, issuer)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

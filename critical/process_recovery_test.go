@@ -153,7 +153,7 @@ func TestWorkerProcess(t *testing.T) {
 			d.Postgres = pool
 			d.KeySource = keys.Static{Signing: []keys.Signer{signer}}
 		}))
-		deps.UserInfo = realAuth.UserInfo()
+		deps.UserInfo, deps.Contacts = realAuth.UserInfo(), realAuth.Contacts()
 	}
 	engine, err := openrails.New(t.Context(), config.Config, deps)
 	require.NoError(t, err)

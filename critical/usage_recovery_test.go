@@ -230,7 +230,7 @@ func TestUsageRecovery(t *testing.T) {
 	t.Run("OR-J24-S63/an-erasure-run-again-after-stopping-part-way-clears-the-events-and-leaves-history-alone", func(t *testing.T) {
 		var conn *failingConn
 		a := newAuthorityWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			conn = &failingConn{Conn: w.deps.ClickHouse}
 			w.deps.ClickHouse = conn
 		})

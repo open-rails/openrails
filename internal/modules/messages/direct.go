@@ -17,9 +17,9 @@ import (
 )
 
 // direct is the built-in notifier: a notify.Publisher that sends a notice's
-// message, greeted, through Email to the address its contact directory
-// (Contacts: the host's live directory over the notifier's own contacts)
-// holds for the customer. It sends a publication the notice job says a
+// message, greeted, through Email to the address its Recipients (the host's
+// directory, Deps.Contacts, over the notifier's own contacts) hold for the
+// customer. It sends a publication the notice job says a
 // message tells (notice.Delivery.Send), once: never an update or a
 // withdrawal, nothing while the merchant's writes are readonly, and nothing
 // of a notice not in livemode (a fact on a test PSP). It holds the direct
@@ -27,8 +27,9 @@ import (
 // at most RateCap a RateWindow (past it the job waits for the next window,
 // with the merchant's messages.rate_limited incident), and a destination the
 // sender refuses for good is not retried. A failed lookup of the contact is
-// returned as is, held; a failed send is ErrSendFailed. No source gives a
-// customer's phone yet, so it sends email only.
+// returned as is, held, as is a customer neither source gives an address
+// (ErrNoContact); a failed send is ErrSendFailed. It has no SMS
+// sender, so it sends email only.
 type direct struct{ s *Service }
 
 // Direct is s's built-in notifier.
@@ -68,19 +69,16 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	if err != nil {
 		return fmt.Errorf("%w: recipient %q", notify.ErrInvalid, p.RecipientID)
 	}
-	if s.Contacts == nil {
-		return nil
-	}
-	found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
+	found, err := s.Recipients.Recipients(ctx, mid, []uuid.UUID{customer})
 	if err != nil {
 		return fmt.Errorf("%w: contact of %s: %w", ErrDirectory, customer, err)
 	}
-	contact := found[customer]
-	if _, err := mail.ParseAddress(contact.Email); err != nil {
-		return nil
+	to := found[customer]
+	if _, err := mail.ParseAddress(to.Email); err != nil {
+		return fmt.Errorf("%w: %s", ErrNoContact, customer)
 	}
-	m := greet(c.message(p.Kind), or(contact.Name, contact.Username))
-	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: contact.Email}, del.From
+	m := greet(c.message(p.Kind), to.Name)
+	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: to.Email}, del.From
 	key := fmt.Sprintf("customer_message:%s:%s", mid, customer)
 	if sent, left := s.Abuse.Count(ctx, key, 1, RateWindow); sent > RateCap {
 		s.Abuse.Count(ctx, key, -1, RateWindow)

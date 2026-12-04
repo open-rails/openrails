@@ -64,6 +64,11 @@ var ErrSendFailed = errors.New("customer message send failed")
 // ErrDirectory is a direct send whose contact directory did not answer.
 var ErrDirectory = errors.New("customer directory unavailable")
 
+// ErrNoContact is a direct send to a customer neither the host's directory
+// nor the notifier's own contacts give an email address: held until one
+// does, or the message is MaxWait old.
+var ErrNoContact = errors.New("customer has no email address")
+
 // HeldLate is how old a held notice's fact is when its notices.endpoint item
 // is raised.
 const HeldLate = 24 * time.Hour
@@ -127,6 +132,8 @@ func heldFor(err error) (string, bool) {
 		return "", false
 	case errors.Is(err, ErrDirectory):
 		return "the customer directory did not answer", true
+	case errors.Is(err, ErrNoContact):
+		return "the customer directory holds no email address for the customer", true
 	}
 	return "the merchant's configuration or OpenRails' database could not be read; the logs name the error", true
 }
@@ -357,7 +364,7 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 	if s.Email == nil {
 		return skipNoSender, nil
 	}
-	found, err := s.Contacts.Contacts(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
+	found, err := s.Recipients.Recipients(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
 	if err != nil {
 		return "", err
 	}

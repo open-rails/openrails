@@ -107,7 +107,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			d.KeySource = keys.Static{Signing: []keys.Signer{a.signer}}
 		}))
 		setCfgMerchant(&w.cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: authtest.Issuer})
-		w.deps.UserInfo = a.auth.UserInfo()
+		w.deps.UserInfo, w.deps.Contacts = a.auth.UserInfo(), a.auth.Contacts()
 		for _, change := range configure {
 			change(w)
 		}

@@ -134,6 +134,9 @@ type Runtime struct {
 	// Deps.UserInfo) with the kept copy behind it, else the kept copy that
 	// imports and verified token claims fill.
 	Contacts identity.Directory
+	// Recipients is where the built-in notifier reaches customers, and
+	// erasure finds their email: Deps.Contacts, then the kept copy.
+	Recipients identity.Notifier
 	// RiverProducer inserts jobs: OpenRails' own client once bound, else the
 	// insert-only client New binds in the same schema.
 	RiverProducer  *river.Client[pgx.Tx]

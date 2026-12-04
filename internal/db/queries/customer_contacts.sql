@@ -129,3 +129,20 @@ JOIN billing.notifier_contacts o ON o.merchant_id = me.merchant_id AND lower(o.e
 WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.arg(customer_id)::uuid AND me.email IS NOT NULL
 ORDER BY o.customer_id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListKeptContactIssuers :many
+-- The issuers (empty for the host's own) of the merchant's customers whose
+-- contact the notifier keeps.
+SELECT DISTINCT COALESCE(c.issuer, '')::text AS issuer
+FROM billing.notifier_contacts n
+JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
+WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND num_nonnulls(n.email, n.display_name, n.user_name) > 0;
+
+-- name: ForgetKeptContacts :execrows
+-- Delete the kept contacts of the merchant's customers of issuers (empty for
+-- the host's own). An erasure's mark holds no contact and stays.
+DELETE FROM billing.notifier_contacts n
+USING billing.customers c
+WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND c.merchant_id = n.merchant_id AND c.id = n.customer_id
+  AND COALESCE(c.issuer, '') = ANY(sqlc.arg(issuers)::text[])
+  AND num_nonnulls(n.email, n.display_name, n.user_name) > 0;

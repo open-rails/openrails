@@ -631,6 +631,31 @@ func (k Kept) SearchCustomers(ctx context.Context, merchantID billing.MerchantID
 	return out, nil
 }
 
+// Forget deletes the kept contacts of the merchant's customers of the
+// issuers publishes names: their notices go to a publishing destination,
+// which holds its own contacts. An erasure's mark, which holds none, stays.
+func (k Kept) Forget(ctx context.Context, merchantID billing.MerchantID, publishes func(issuer string) (bool, error)) (int64, error) {
+	q := k.DB.Gen(ctx)
+	issuers, err := q.ListKeptContactIssuers(ctx, merchantID.UUID())
+	if err != nil {
+		return 0, err
+	}
+	var gone []string
+	for _, issuer := range issuers {
+		p, err := publishes(issuer)
+		if err != nil {
+			return 0, err
+		}
+		if p {
+			gone = append(gone, issuer)
+		}
+	}
+	if issuers = gone; len(issuers) == 0 {
+		return 0, nil
+	}
+	return q.ForgetKeptContacts(ctx, gen.ForgetKeptContactsParams{MerchantID: merchantID.UUID(), Issuers: issuers})
+}
+
 // maxSearch bounds one search of the kept copy.
 const maxSearch = 1000
 

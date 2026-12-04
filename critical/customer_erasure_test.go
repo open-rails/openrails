@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/eventlog"
+	"github.com/open-rails/helpers/message"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -66,8 +67,27 @@ func erasureFacts(t *testing.T, a *authorityWorld) []erasureFact {
 // that deleted them answers, and some failing, as one that cannot read them.
 type erasureDirectory struct {
 	userinfo.Lookup
+	Contacts      message.Contacts
 	mu            sync.Mutex
 	gone, failing map[string]bool
+}
+
+// Recipients is Contacts' answer as the directory's state says.
+func (d *erasureDirectory) Recipients(ctx context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, id := range ids {
+		if d.failing[id] {
+			return nil, errors.New("directory unavailable")
+		}
+	}
+	found, err := d.Contacts.Recipients(ctx, scope, ids)
+	for id := range found {
+		if d.gone[id] {
+			delete(found, id)
+		}
+	}
+	return found, err
 }
 
 func (d *erasureDirectory) set(id string, gone, failing bool) {
@@ -107,7 +127,7 @@ func erasureState(t *testing.T, a *authorityWorld, customer billing.CustomerID) 
 func TestCustomerErasure(t *testing.T) {
 	t.Run("OR-J07-S27/an-erasure-records-customer-erased-with-itself-naming-only-the-customer", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
 		})
 		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
@@ -155,7 +175,7 @@ func TestCustomerErasure(t *testing.T) {
 
 	t.Run("OR-J07-S28/a-host-reading-its-event-log-sees-the-erasure-of-its-customer", func(t *testing.T) {
 		const issuer = "https://accounts.host-two.example"
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		erased := issuedCustomer(t, a, "read-erasure", issuer)
 		paidExternally(t, a, erased, messageSale(t, a), "read-erasure")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, erased))
@@ -217,8 +237,8 @@ func TestCustomerErasure(t *testing.T) {
 	t.Run("OR-J07-S30/an-erasure-admitted-before-its-user-is-deleted-scrubs-the-records-naming-the-users-email", func(t *testing.T) {
 		directory := &erasureDirectory{}
 		a := newAuthorityWorld(t, func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
 		})
 		startFleet(t, a.world)
@@ -254,8 +274,8 @@ func TestCustomerErasure(t *testing.T) {
 	t.Run("OR-J07-S31/an-erasure-the-directory-cannot-read-waits-holding-back-no-other-and-raises-its-item-after-a-day", func(t *testing.T) {
 		directory := &erasureDirectory{}
 		a := newAuthorityWorld(t, func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
 		})
 		fleet := startFleet(t, a.world)
@@ -326,7 +346,7 @@ func TestCustomerErasure(t *testing.T) {
 	})
 
 	t.Run("OR-J07-S32/an-erasure-leaves-another-customers-records-that-share-its-address", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		erased, sharer := keptCustomer(t, a, "shared-address"), billing.CustomerID(uuid.New())
 		declareContact(t, a.alpha, sharer, "shared-too", "Shared-Address@directory.invalid")
 		linked, unmatched, _ := importedCopies(t, a.world, erased.UUID(), "shared-address@directory.invalid")
@@ -342,7 +362,7 @@ func TestCustomerErasure(t *testing.T) {
 	t.Run("OR-J39-S91/an-erasure-queues-no-withdrawal-for-a-customer-only-the-built-in-notifier-tells", func(t *testing.T) {
 		const issuer = "https://published.example"
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.deps.Email = &alertMailbox{}
 			issuerEndpoint(t, w, issuer)
 		})
@@ -366,7 +386,7 @@ func TestCustomerErasure(t *testing.T) {
 
 	t.Run("OR-J39-S92/an-erasure-withdraws-its-notices-in-batches-and-a-refused-batch-holds-back-none", func(t *testing.T) {
 		var endpoint *signedEndpoint
-		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		customer := keptCustomer(t, a, "many-notices")
 		database := engine.Graph(a.engine).Runtime.DB
 		var keys []string
