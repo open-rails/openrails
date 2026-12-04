@@ -44,11 +44,18 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 // a spend cap, not the balance, binds what they ask.
 func onCredit(t *testing.T, client *openrails.Client, customers ...billing.CustomerID) {
 	t.Helper()
-	require.NoError(t, client.Customers().Ensure(t.Context(), customers))
 	for _, c := range customers {
-		_, err := client.Customers().Update(t.Context(), c, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 1_000_000_000}}})
-		require.NoError(t, err)
+		creditLines(t, client, c, billing.CreditLimit{Currency: "USD", Amount: 1_000_000_000})
 	}
+}
+
+// creditLines sets the customer's own credit lines, making it first: a line
+// opens its account in arrears unless a tier opened it prepaid before.
+func creditLines(t *testing.T, client *openrails.Client, customer billing.CustomerID, lines ...billing.CreditLimit) {
+	t.Helper()
+	require.NoError(t, client.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
+	_, err := client.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: lines})
+	require.NoError(t, err)
 }
 
 // freeTier is the default tier.
@@ -300,7 +307,7 @@ func TestTrustTiers(t *testing.T) {
 
 	t.Run("OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch", func(t *testing.T) {
 		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
-		meterForCapture(t, s.a.world)
+		meterForCaptureIn(t, s.a.world, "USD")
 		s.buy(t, "last-1")
 		s.buy(t, "last-2")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)

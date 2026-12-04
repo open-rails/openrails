@@ -153,16 +153,16 @@ func TestUsageStreamSyncs(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 		require.NoError(t, err)
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
-			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: "USD"},
+			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: walletUnit},
 		)
 		require.NoError(t, err)
 		items := make([]billing.UsageEvent, 1000)
 		for i := range items {
-			items[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			items[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
 				EventType: "chat", Properties: billing.UsageProperties{"input_tokens": 1234}, Source: "critical", ID: fmt.Sprintf("req-%d", i)}
 		}
 		settleUsage(t, w.alpha, newStream(), items...)
-		// 1,234,000 tokens at $0.15 per million.
+		// 1,234,000 tokens at 0.15 a million, in the unit the wallet holds.
 		walletBalance(t, w.alpha, customer, 1_000_000-185_100, 185_100, 1_000_000)
 	})
 
@@ -176,7 +176,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// Two items of 8 units in two pricing periods (30-day tiles from the
 		// epoch): each is priced in its own period's first tier.
 		catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 100}}}}}}, Currency: "USD"},
+			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 100}}}}}}, Currency: walletUnit},
 		)
 		require.NoError(t, err)
 
@@ -184,7 +184,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		fund(t, w.alpha, periods, "periods", 1000)
 		now := w.clock.Now().UTC()
 		start := time.Unix(now.Unix()-now.Unix()%(30*24*3600), 0).UTC()
-		late := billing.UsageEvent{CustomerID: periods, Invoker: periods.String(), Currency: "USD", EventType: "graduated", Properties: billing.UsageProperties{"units": 8}, Source: "critical", ID: "late", Timestamp: start.Add(-time.Hour)}
+		late := billing.UsageEvent{CustomerID: periods, Invoker: periods.String(), Currency: walletUnit, EventType: "graduated", Properties: billing.UsageProperties{"units": 8}, Source: "critical", ID: "late", Timestamp: start.Add(-time.Hour)}
 		current := late
 		current.ID, current.Timestamp = "current", time.Time{}
 		settleUsage(t, w.alpha, newStream(), late, current)
@@ -341,18 +341,20 @@ func TestUsageStreamSyncs(t *testing.T) {
 
 	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-allowance", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		walletMeter(t, w.alpha, 100)
+		usageMeter(t, w.alpha, 100)
 		setGoldSpendAllowances(t, w)
+		// A dollar cap counts dollar usage, on a credit line opened before
+		// the tier.
 		customer := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, customer, "funded", 10_000)
+		onCredit(t, w.alpha, customer)
 		setCustomerTier(t, w, customer, "USD", "gold")
-		attributed := walletView(customer)
+		attributed := computeView(customer)
 		attributed.Invoker = "apiKey:customer"
-		work := walletInput(customer, "attributed", 2)
+		work := usageInput(customer, "attributed", 2)
 		work.Invoker = attributed.Invoker
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
-			StreamID: newStream(), Events: []billing.UsageEvent{walletInput(customer, "batch", 3), work},
-			Views: []billing.ViewParams{walletView(customer), attributed},
+			StreamID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "batch", 3), work},
+			Views: []billing.ViewParams{computeView(customer), attributed},
 		})
 		require.Empty(t, out.Refused)
 		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)

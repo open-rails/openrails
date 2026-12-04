@@ -671,10 +671,10 @@ func TestIsolationSweeps(t *testing.T) {
 		// Usage reads, series and the metrics' customer filter.
 		window := [2]time.Time{w.clock.Now().Add(-time.Hour), w.clock.Now().Add(time.Hour)}
 		for client, amount := range map[*openrails.Client]int64{w.alpha: 300, w.beta: 700} {
-			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
+			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
 			require.Equal(t, amount, computed(report.Rows), "usage report")
-			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
+			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour,
 				GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
 			var total int64
@@ -715,13 +715,13 @@ func computed(rows []billing.UsageRow) int64 {
 	return total
 }
 
-// usageChargedOn is client's usage_charged in USD for customer on day's UTC
-// day, by charge.
+// usageChargedOn is client's usage_charged in walletUnit for customer on
+// day's UTC day, by charge.
 func usageChargedOn(t *testing.T, client *openrails.Client, customer billing.CustomerID, day time.Time) map[string]int64 {
 	t.Helper()
 	date := day.UTC().Format(time.DateOnly)
 	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: []string{"charge"},
-		Filters: map[string][]string{"customer": {customer.String()}, "currency": {"USD"}}, Range: &billing.MetricsRange{From: date, To: date}})
+		Filters: map[string][]string{"customer": {customer.String()}, "currency": {walletUnit}}, Range: &billing.MetricsRange{From: date, To: date}})
 	require.NoError(t, err)
 	columns := map[string]int{}
 	for i, c := range result.Columns {

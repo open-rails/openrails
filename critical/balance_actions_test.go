@@ -75,7 +75,7 @@ func TestBalanceActions(t *testing.T) {
 		return w
 	}
 	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncUsageParams {
-		item := usageInput(customer, key, 1)
+		item := walletInput(customer, key, 1)
 		item.Amount = ptr(amount)
 		return billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item}}
 	}

@@ -120,6 +120,20 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	require.Equal(t, amount, invoice.Total)
 }
 
+// owe settles amount of dollar usage, which no wallet holds, and bills it at
+// once: all of it owed on its usage invoice. It prices its meter first.
+func (s *creditShop) owe(t *testing.T, amount int64, request string) {
+	t.Helper()
+	w := s.a.world
+	priceMeter(t, s.a.alpha, "usd-compute", "usd-compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelDynamic})
+	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		Currency: "USD", EventType: "usd-compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: request})
+	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
+	require.NoError(t, err)
+	require.NotNil(t, invoice)
+	require.Equal(t, amount, invoice.Total)
+}
+
 // grantTransactions is the amounts of a grant's wallet transactions of one type,
 // in the order they were made.
 func grantTransactions(t *testing.T, w *world, grant billing.WalletGrantID, typ string) []int64 {

@@ -355,11 +355,12 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S87/a-failed-items-grace-counts-each-failure-once", func(t *testing.T) {
+		// Dollars, which the grace window counts in: what it charges is owed.
 		w := newWorld(t, meteredPolicy)
-		walletMeter(t, w.alpha, 1)
-		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
 		failed := func(id string, amount int64) billing.UsageEvent {
-			v := walletInput(customer, id, 0)
+			v := usageInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
@@ -373,12 +374,12 @@ func TestUsageRecovery(t *testing.T) {
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Error(t, err)
 		resendUsage(t, w.alpha, stream, items...)
-		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
+		require.Zero(t, owed(t, w.alpha, customer))
 
 		// One sync's two failures: the second's grace counts the first's. 80
 		// and 15 leave 5, so the last 15 is charged 10.
 		settleUsage(t, w.alpha, newStream(), failed("second", 15), failed("third", 15))
-		walletBalance(t, w.alpha, customer, 990, 0, 990)
+		require.EqualValues(t, 10, owed(t, w.alpha, customer))
 	})
 }
 

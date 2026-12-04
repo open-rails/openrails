@@ -43,11 +43,11 @@ func revenueReportMonthAhead(t *testing.T) {
 
 // An annual calendar plan ($120) and a lifetime purchase ($30, $5 of it
 // refunded on 20 June) bought on 10 June at 10:00 in New York; $3 of usage
-// owed and repaid by a $5 gift; an 11-credit pack ($10, 30 days) with one
-// credit spent that lapses on 11 July and is charged back on 20 July, its
-// credits taken from a second pack ($10 for 10, bought 1 July) and the gift;
-// a monthly plan ($10) bought on 5 July. Stripe takes its fees on every
-// charge and the dispute; no figure counts them.
+// owed; a 5-credit gift drawn after paid credit; an 11-credit pack ($10, 30
+// days) with one credit spent that lapses on 11 July and is charged back on
+// 20 July, its credits taken from a second pack ($10 for 10, bought 1 July)
+// and the gift; a monthly plan ($10) bought on 5 July. Stripe takes its fees
+// on every charge and the dispute; no figure counts them.
 func revenueReport(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
@@ -59,17 +59,19 @@ func revenueReport(t *testing.T) {
 	buy(t, a, s.p, "s15-annual", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-annual", 120_000_000, 12)}}, 120_000_000)
 	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", 30_000_000, nil)}}, 30_000_000)
 
-	// Owed beyond the balance, billed at once, then repaid at face by a
-	// gift after New York's day ends (04:00 UTC).
+	// Dollar usage on the customer's credit line, billed at once: owed, as
+	// no wallet holds dollars and no credit repays them. A gift after New
+	// York's day ends (04:00 UTC) is drawn after paid credit.
 	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
 	require.NoError(t, err)
-	s.usage(t, 3_000_000, "s15-owed")
+	s.owe(t, 3_000_000, "s15-owed")
 	fleet := quietFleet(t, w)
 	a.clock.advanceTo(time.Date(y, time.June, 11, 4, 1, 0, 0, time.UTC))
 	require.False(t, runPass(t, fleet))
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s15-gift", Priority: ptr(3)}})
 	require.NoError(t, err)
-	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
+	walletBalance(t, a.alpha, s.customer, 5_000_000, 0, 5_000_000)
+	require.EqualValues(t, 3_000_000, owed(t, a.alpha, s.customer))
 
 	// The short pack: one credit spent at $10/11.
 	packA, _ := s.buy(t, s.pack(t, "s15-pack-a", 11_000_000, 10_000_000, 30), 10_000_000, "s15-pack-a")
@@ -96,7 +98,7 @@ func revenueReport(t *testing.T) {
 	disputed, _ := (&mixedSale{a: a, p: s.p}).charge(t, packA)
 	s.p.core.ChargeDispute("dp_s15_pack", disputed, "needs_response", "fraudulent")
 	s.chargeback(t, packA, "dp_s15_pack", 1000)
-	balance(t, a.alpha, s.customer, 1_000_000, 0, 1_000_000)
+	walletBalance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
 
 	// At New York's 1 August itself July's shares post: nothing has earned
 	// past the month the report closes.
@@ -131,15 +133,15 @@ func revenueReport(t *testing.T) {
 	require.EqualValues(t, 3_909_090, revenue["usage_revenue"])
 	require.EqualValues(t, 19_090_910, revenue["breakage_revenue"])
 	require.EqualValues(t, -10_000_000, revenue["chargebacks"])
-	// Net: the plans' $25.537633 and the purchase's $25, the credit figures
-	// above, less the $3 the gift repaid.
-	require.EqualValues(t, 60_537_633, netRevenueIn(t, a.alpha, run, "USD"))
+	// Net: the plans' $25.537633 and the purchase's $25 and the credit and
+	// usage figures above.
+	require.EqualValues(t, 63_537_633, netRevenueIn(t, a.alpha, run, "USD"))
 	require.EqualValues(t, 20_000_000, creditsSoldIn(t, a.alpha, run, "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", run), "nothing bought is left")
-	require.EqualValues(t, 1_000_000, held(t, a.alpha, "customer_units", "USD", run), "the gift's last credit")
-	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", run))
-	// The gift's $3 paid what the usage invoice had due: a spend naming it.
-	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 26_000_000, billing.WalletTransactionSpend: -4_000_000,
+	require.EqualValues(t, 4_000_000, held(t, a.alpha, "customer_units", walletUnit, run), "the gift's last four credits")
+	require.EqualValues(t, 3_000_000, held(t, a.alpha, "usage_receivable", "USD", run), "the $3 is still owed")
+	// The gift repaid nothing: one credit spent, from the short pack.
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 26_000_000, billing.WalletTransactionSpend: -1_000_000,
 		billing.WalletTransactionExpire: -10_000_000, billing.WalletTransactionRefund: -11_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 
 	// The accountant's reports: each month's plans and purchase, deferred

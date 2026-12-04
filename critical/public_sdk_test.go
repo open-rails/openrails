@@ -264,7 +264,7 @@ func TestPublicSDK(t *testing.T) {
 		// process and over HTTP alike.
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			var refused *billing.StatusError
-			_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{Amount: 1, Currency: "usd", Source: "probe", SourceID: "probe"}})
+			_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{Amount: 1, Currency: walletUnit, Source: "probe", SourceID: "probe"}})
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, billing.CodeInvalidParam, refused.Code)
 			// No URL carries an empty path segment: refused before any I/O.

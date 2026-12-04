@@ -312,7 +312,7 @@ func rawEventsKept(t *testing.T) {
 	settleUsage(t, client, newStream(), walletInput(customer, "kept", 1))
 	now := w.clock.Now()
 	read := func(from time.Time) error {
-		_, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: from, To: now.Add(time.Hour)})
+		_, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker, From: from, To: now.Add(time.Hour)})
 		return err
 	}
 	require.NoError(t, read(now.Add(-29*24*time.Hour)), "by invoker reaches back the 30 days kept")

@@ -127,7 +127,7 @@ func mixedPendingRefund(t *testing.T) {
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "compute", billing.SetMeterParams{
 		EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: walletUnit},
 	)
 	require.NoError(t, err)
 	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(m.customer)}})
@@ -243,11 +243,11 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	gate.unblock()
 	select {
 	case <-done:
@@ -258,7 +258,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" WHERE merchant_id = $1 AND refunded_payment_id = $2",
 		a.alpha.MerchantID().UUID(), payment.UUID()).Scan(&status))
 	require.Equal(t, "failed", status)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	grant, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grantID)
 	require.NoError(t, err)
 	require.Zero(t, grant.RemainingAmount)
@@ -300,7 +300,7 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	stillReserved, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grantID)
@@ -317,14 +317,14 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND refunded_payment_id=$2",
 		a.alpha.MerchantID().UUID(), payment.UUID()).Scan(&status))
 	require.Equal(t, "failed", status)
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	grant, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grantID)
 	require.NoError(t, err)
 	require.EqualValues(t, 25_000_000, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionExpire: -25_000_000},
 		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }
@@ -433,7 +433,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	p.lostRefundResponse = true
 	p.mu.Unlock()
 	_, _ = a.alpha.Payments().Refund(t.Context(), "arrears-excess-first", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Part back"})
-	balance(t, a.alpha, m.customer, 7, 0, 7)
+	walletBalance(t, a.alpha, m.customer, 7, 0, 7)
 	// Keep the first refund unresolved while the second settles.
 	p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" },
 		func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
@@ -455,7 +455,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 7, 0, 7)
+	walletBalance(t, a.alpha, m.customer, 7, 0, 7)
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	stillReserved, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grantID)
@@ -471,14 +471,14 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	read, err := a.alpha.Payments().Get(t.Context(), payment)
 	require.NoError(t, err)
 	require.EqualValues(t, 6_000_000, read.AmountRefunded)
-	balance(t, a.alpha, m.customer, 3, 0, 3)
+	walletBalance(t, a.alpha, m.customer, 3, 0, 3)
 	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	grant, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grantID)
 	require.NoError(t, err)
 	require.EqualValues(t, 3, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 7, billing.WalletTransactionRefund: -4, billing.WalletTransactionExpire: -3},
 		balanceMoves(t, a.alpha, m.customer, walletUnit))
 }
@@ -489,12 +489,12 @@ func mixedReversals(t *testing.T) {
 
 	t.Run("full-refund", func(t *testing.T) {
 		payment := m.buy(t, "mixed-full-refund")
-		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		refund, err := a.alpha.Payments().Refund(t.Context(), "mixed-full-refund", payment, billing.RefundPaymentParams{Full: true, Reason: "Refund the invoice"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.EqualValues(t, -100_000_000, refund.Amount)
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		charge, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, charge.Status)
@@ -508,15 +508,15 @@ func mixedReversals(t *testing.T) {
 
 	t.Run("credit-line-first-then-the-rest", func(t *testing.T) {
 		payment := m.buy(t, "mixed-split-refund")
-		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		first, err := a.alpha.Payments().Refund(t.Context(), "mixed-half", payment, billing.RefundPaymentParams{Amount: 50_000_000, Reason: "Half back"})
 		require.NoError(t, err)
 		require.EqualValues(t, -50_000_000, first.Amount)
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		rest, err := a.alpha.Payments().Refund(t.Context(), "mixed-rest", payment, billing.RefundPaymentParams{Full: true, Reason: "The rest"})
 		require.NoError(t, err)
 		require.EqualValues(t, -50_000_000, rest.Amount, "the rest is the toolkit's and needs no credit")
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		charge, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.EqualValues(t, 100_000_000, charge.AmountRefunded)
@@ -526,7 +526,7 @@ func mixedReversals(t *testing.T) {
 
 	t.Run("chargeback-then-won-dispute", func(t *testing.T) {
 		payment := m.buy(t, "mixed-chargeback")
-		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		charge, intent := m.charge(t, payment)
 		dispute := stripemock.Object{"id": "dp_mixed", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 		m.notice(t, "evt_mixed_dispute", "charge.dispute.created", dispute)
@@ -535,7 +535,7 @@ func mixedReversals(t *testing.T) {
 		require.Len(t, read.Refunds, 1, "the chargeback is recorded")
 		require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 		require.EqualValues(t, -100_000_000, read.Refunds[0].Amount)
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
 		dispute["status"] = "won"
 		m.notice(t, "evt_mixed_dispute_won", "charge.dispute.closed", dispute)
@@ -543,7 +543,7 @@ func mixedReversals(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 2, "the won dispute is recorded")
 		// The recovery brings back the cash, with the original grant exhausted.
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		grantID := paymentGrant(t, a.alpha, m.customer, payment)
 		require.Equal(t, []int64{-25_000_000}, grantTransactions(t, a.world, grantID, "refund"), "the won dispute reissues no credit")
 		require.Equal(t, map[string]int64{"one_time_revenue": 270_000_000, "refunds": -180_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
@@ -558,24 +558,24 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	m := newMixedSale(t)
 	a := m.a
 	payment := m.buy(t, "mixed-dispute-around-refund")
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	charge, intent := m.charge(t, payment)
 	dispute := stripemock.Object{"id": "dp_credit_line", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	m.notice(t, "evt_credit_line_dispute", "charge.dispute.created", dispute)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
 	refund, err := a.alpha.Payments().Refund(t.Context(), "toolkit-return", payment, billing.RefundPaymentParams{Amount: 90_000_000, Reason: "Return the toolkit"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.EqualValues(t, -90_000_000, refund.Amount)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
 	dispute["status"] = "won"
 	m.notice(t, "evt_credit_line_dispute_won", "charge.dispute.closed", dispute)
 	read, err := a.alpha.Payments().Get(t.Context(), payment)
 	require.NoError(t, err)
 	require.Len(t, read.Refunds, 3, "the chargeback, the refund and the won dispute are recorded")
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	var withdrawals int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "wallet_transactions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND type = 'refund' AND payment_id = $2", a.alpha.MerchantID().UUID(), refund.ID.UUID()).Scan(&withdrawals))

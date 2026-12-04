@@ -407,8 +407,14 @@ func TestUsageStreamVersions(t *testing.T) {
 		for _, c := range []billing.CustomerID{one, two} {
 			grantAllowanceProduct(t, w.alpha, c, "plan", 24)
 		}
-		stated := billing.ViewParams{CustomerID: one, Invoker: one.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(one), workView(two), stated}})
+		// Views in the unit the customers' wallets hold.
+		work := func(c billing.CustomerID) billing.ViewParams {
+			v := workView(c)
+			v.Currency = walletUnit
+			return v
+		}
+		stated := billing.ViewParams{CustomerID: one, Invoker: one.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit}
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{work(one), work(two), stated}})
 		require.Len(t, out.Views, 2, "one view per customer and currency")
 		for i, c := range []billing.CustomerID{one, two} {
 			set := out.AllowanceSets[i]
@@ -425,15 +431,17 @@ func TestUsageStreamVersions(t *testing.T) {
 	})
 	t.Run("OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month", func(t *testing.T) {
 		w := newWorld(t)
-		walletMeter(t, w.alpha, 100)
+		usageMeter(t, w.alpha, 100)
 		setGoldSpendAllowances(t, w)
+		// A dollar cap counts dollar usage, spent on a credit line opened
+		// before the tier.
 		customer := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, customer, "funded", 10_000)
-		req := walletView(customer)
+		onCredit(t, w.alpha, customer)
+		req := computeView(customer)
 		req.Invoker = "apiKey:plain"
 		stream := newStream()
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
-			StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "before-promotion", 3)}, Views: []billing.ViewParams{req},
+			StreamID: stream, Events: []billing.UsageEvent{usageInput(customer, "before-promotion", 3)}, Views: []billing.ViewParams{req},
 		})
 		require.Empty(t, out.Refused)
 		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
@@ -593,14 +601,15 @@ func TestUsageStreamVersions(t *testing.T) {
 
 	t.Run("OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities", func(t *testing.T) {
 		w := newWorld(t)
-		walletMeter(t, w.alpha, 100)
+		usageMeter(t, w.alpha, 100)
 		setGoldSpendAllowances(t, w)
+		// Dollar caps bind dollar requests, on credit lines opened before the
+		// tier.
 		free, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		fund(t, w.alpha, free, "funded", 10_000)
-		fund(t, w.alpha, gold, "funded", 10_000)
+		onCredit(t, w.alpha, free, gold)
 		setCustomerTier(t, w, gold, "USD", "gold")
 
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(free), walletView(gold)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(free), computeView(gold)}})
 		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
 		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[1].Allowances)
 		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, free), "monthly").Capacity)

@@ -289,7 +289,7 @@ func TestRevenueReversals(t *testing.T) {
 		provider.lostRefundResponse = true
 		provider.mu.Unlock()
 		_, _ = a.alpha.Payments().Refund(t.Context(), "later", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
-		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1)
@@ -315,7 +315,7 @@ func TestRevenueReversals(t *testing.T) {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 40_000_000
 		}, 20*time.Second, 20*time.Millisecond)
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 		require.Equal(t, map[string]int64{"refunds": -30_000_000}, revenueIn(t, a.alpha, instants(settled.Add(-15*time.Minute), settled.Add(15*time.Minute)), "USD"),
 			"the toolkit's contra is dated when the refund settled")
@@ -475,7 +475,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, late.ID))
 		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, early.ID))
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
 		// A won dispute's recovery that names neither commits, and restores
 		// the one that occurred first: its share of the grant's cash, which no
@@ -489,7 +489,7 @@ func TestRevenueReversals(t *testing.T) {
 			TransactionID: "won-unnamed", Amount: 5_000_000, Currency: original.Currency, ReversalKind: &kind,
 			Status: payments.PaymentStatusSucceededValue, OccurredAt: a.clock.Now(), CreatedAt: a.clock.Now(),
 		}))
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the chargebacks took the credit line, never revenue")
 		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 		balancesAudited(t, a.world)

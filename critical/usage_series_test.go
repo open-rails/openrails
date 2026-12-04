@@ -69,7 +69,7 @@ func TestUsageSeries(t *testing.T) {
 		before.Timestamp, after.Timestamp = day.Add(90*time.Minute), day.Add(150*time.Minute)
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), before, after)
 
-		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
+		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour,
 			Timezone: "America/New_York", From: day, To: next})
 		require.NoError(t, err)
 		require.Equal(t, "America/New_York", series.Timezone)
@@ -86,7 +86,7 @@ func TestUsageSeries(t *testing.T) {
 		}, nonEmpty(series))
 
 		// By day the same window is one bucket, the sum of its hours.
-		days, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay,
+		days, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay,
 			Timezone: "America/New_York", From: day, To: next})
 		require.NoError(t, err)
 		require.Len(t, days.Buckets, 1)
@@ -105,7 +105,7 @@ func TestUsageSeries(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), late, early)
 		require.Equal(t, 2, historyBuckets(t, w), "two quarter hours")
 
-		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
+		params := billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
 			From: late.Timestamp.Add(-time.Hour), To: early.Timestamp.Add(time.Hour)}
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestUsageSeries(t *testing.T) {
 
 		// The report on Kolkata's days agrees; on the merchant's UTC days both
 		// are one day.
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", Timezone: "Asia/Kolkata",
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, Timezone: "Asia/Kolkata",
 			From: late.Timestamp, To: late.Timestamp.Add(time.Minute)})
 		require.NoError(t, err)
 		require.Equal(t, "Asia/Kolkata", report.Timezone)
@@ -149,7 +149,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw events expired")
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "history has no TTL")
 
-		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, From: used.Add(-time.Hour), To: w.clock.Now()}
+		params := billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay, From: used.Add(-time.Hour), To: w.clock.Now()}
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
 		amount, events, _ := seriesTotal(series)
@@ -163,10 +163,10 @@ func TestUsageSeries(t *testing.T) {
 		code, ok := billing.ErrorCodeFrom(err)
 		require.True(t, ok, "%v", err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code)
-		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: params.From, To: params.To})
+		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker, From: params.From, To: params.To})
 		code, _ = billing.ErrorCodeFrom(err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code, "the report too")
-		_, err = invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay,
+		_, err = invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay,
 			GroupBy: billing.UsageByInvoker, From: w.clock.Now().Add(-8 * 24 * time.Hour), To: w.clock.Now()})
 		code, _ = billing.ErrorCodeFrom(err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code, "by invoker reaches back 7 days")
@@ -302,7 +302,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, [3]int64{2, 1, 0}, [3]int64{events[0].Requests, events[0].FailedRequests, events[0].FailedAmount}, "no grace window: nothing charged")
 
 		now := w.clock.Now()
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 		require.NoError(t, err)
 		require.Equal(t, compute(2, 200), report.Rows, "both items count; the failure charged nothing")
 		units := map[string]int64{}

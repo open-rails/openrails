@@ -78,24 +78,24 @@ func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers,
 func TestUsageEvents(t *testing.T) {
 	t.Run("OR-J24-S170/one-id-sent-twice-through-the-events-route-minutes-apart-counts-bills-and-takes-once", func(t *testing.T) {
 		w, _ := exactlyOnceWorld(t, calendarMonths)
-		customer, _ := fundedCustomer(t, w)
-		event := walletInput(customer, "req-7f3a", 2)
+		customer := billing.CustomerID(uuid.New())
+		event := usageInput(customer, "req-7f3a", 2)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		walletBalance(t, w.alpha, customer, 998, 2, 1000)
+		balance(t, w.alpha, customer, -2, 2, 0)
 		require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer))
 		w.clock.Advance(5 * time.Minute)
 		// The first send committed: its duplicate is answered as it was and
 		// takes nothing of the metered entitlement again.
 		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
 		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
-		walletBalance(t, w.alpha, customer, 998, 2, 1000)
+		balance(t, w.alpha, customer, -2, 2, 0)
 		require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer), "the duplicate takes nothing again")
 
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		walletBalance(t, w.alpha, customer, 998, 0, 998)
-		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "it bills once")
+		balance(t, w.alpha, customer, -2, 0, 0)
+		require.EqualValues(t, 2, owed(t, w.alpha, customer), "it bills once")
 	})
 
 	t.Run("OR-J24-S171/a-retry-days-later-within-raw-retention-counts-once", func(t *testing.T) {
@@ -262,8 +262,7 @@ func TestUsageEvents(t *testing.T) {
 
 	t.Run("OR-J24-S160/one-event-of-a-hundred-and-a-hundred-of-one-bill-the-same-on-a-sum-meter-and-count-one-and-a-hundred-on-a-count-meter", func(t *testing.T) {
 		w := newWorld(t)
-		aggregated, _ := fundedCustomer(t, w)
-		individual, _ := fundedCustomer(t, w)
+		aggregated, individual := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   tokens: {event_type: chat, aggregation: sum}
@@ -285,8 +284,8 @@ products:
 		}
 		require.Empty(t, createEvents(t, w.alpha, each...).Refused)
 		// Tokens: 100 at 3 for each. Requests: one, against a hundred.
-		walletBalance(t, w.alpha, aggregated, 699, 301, 1000)
-		walletBalance(t, w.alpha, individual, 600, 400, 1000)
+		balance(t, w.alpha, aggregated, -301, 301, 0)
+		balance(t, w.alpha, individual, -400, 400, 0)
 		byMeter := func(customer billing.CustomerID) map[string]int64 {
 			t.Helper()
 			now := w.clock.Now()
@@ -326,7 +325,7 @@ products:
 
 	t.Run("OR-J24-S162/a-stripe-shaped-and-an-openmeter-shaped-request-translated-price-as-their-meters-say", func(t *testing.T) {
 		w := newWorld(t)
-		customer, _ := fundedCustomer(t, w)
+		customer := billing.CustomerID(uuid.New())
 		// A Stripe meter (value from payload.value) and an OpenMeter v3 meter
 		// (value and dimension as JSONPath into data), each kept as it was.
 		applyAllowances(t, w.alpha, `schema_version: 1
@@ -346,7 +345,7 @@ products:
 		// the value stays a numeric string.
 		stripe := fmt.Sprintf(`{"events":[{"id":"req_7f3a","event_type":"llm_tokens","timestamp":%q,"customer_id":%q,"properties":{"value":"12","model":"gpt-x"}}]}`, at, customer)
 		require.Empty(t, postEvents(t, w.alpha, stripe).Refused)
-		walletBalance(t, w.alpha, customer, 880, 120, 1000)
+		balance(t, w.alpha, customer, -120, 120, 0)
 		// OpenMeter's CloudEvent, renamed: type is event_type, subject is
 		// customer_id, time is timestamp, data is properties; id and source
 		// stay, and sent again it counts once.
@@ -354,7 +353,7 @@ products:
 		for range 2 {
 			require.Empty(t, postEvents(t, w.alpha, openmeter).Refused)
 		}
-		walletBalance(t, w.alpha, customer, 580, 420, 1000)
+		balance(t, w.alpha, customer, -420, 420, 0)
 		// The same id from another source is another event.
 		require.EqualValues(t, 2, storedCopies(t, w, "req_7f3a"))
 	})
@@ -392,12 +391,12 @@ products:
 				return nil
 			}))
 			require.Error(t, send(false))
-			// 5 units of quota and 300 of the failure past its grace.
+			// 5 units of quota and 300 of the failure past its grace, owed.
 			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer))
-			balance(t, w.alpha, customer, 695, 5, 700)
+			balance(t, w.alpha, customer, -305, 5, 0)
 			require.NoError(t, send(true))
 			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
-			balance(t, w.alpha, customer, 695, 5, 700)
+			balance(t, w.alpha, customer, -305, 5, 0)
 		}
 		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
 		t.Run("events-route", func(t *testing.T) { lostAnswer(t, "events-route") })
@@ -563,8 +562,8 @@ products:
       tokens: {kind: metered, currency: USD, metered: {meter: tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '0.000001 USD'}}}}
 `)
 		customer := billing.CustomerID(uuid.New())
+		onCredit(t, a.alpha, customer)
 		grantAllowanceProduct(t, a.alpha, customer, "plan", 48)
-		fund(t, a.alpha, customer, "funds", 1000)
 		chat := func(model string, tokens int64) billing.UsageProperties {
 			return billing.UsageProperties{"usage": map[string]any{"tokens": tokens}, "meta": map[string]any{"model": model}}
 		}
@@ -580,7 +579,7 @@ products:
 		}
 		gateFlush(t, g)
 		require.EqualValues(t, 50*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
-		walletBalance(t, a.alpha, customer, 970, 30, 1000)
+		balance(t, a.alpha, customer, -30, 30, 0)
 		// The events route counts the same reading toward the allowance.
 		require.Empty(t, createEvents(t, a.alpha, billing.UsageEvent{ID: "batch-chat", CustomerID: customer, Currency: "USD", EventType: "chat", Properties: chat("gpt-y", 5)}).Refused)
 		require.EqualValues(t, 55*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
@@ -622,7 +621,7 @@ products:
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 100)
 		good := func(id string) string {
-			return fmt.Sprintf(`{"id":%q,"customer_id":%q,"event_type":"compute","currency":"USD","properties":{"units":1}}`, id, customer)
+			return fmt.Sprintf(`{"id":%q,"customer_id":%q,"event_type":"compute","currency":%q,"properties":{"units":1}}`, id, customer, walletUnit)
 		}
 		events := strings.Join([]string{
 			good("%s-good"),

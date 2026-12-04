@@ -14,21 +14,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// meterForCapture prices compute dynamically: a request states its amount.
-func meterForCapture(t *testing.T, w *world) {
+// meterForCapture prices compute dynamically in walletUnit: a request states
+// its amount.
+func meterForCapture(t *testing.T, w *world) { meterForCaptureIn(t, w, walletUnit) }
+
+// meterForCaptureIn is meterForCapture in currency.
+func meterForCaptureIn(t *testing.T, w *world, currency catalog.Currency) {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
-	_, err = setMeterAndPrice(t.Context(), w.alpha, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
-
-	// computeSpend is one compute request costing amount (meterForCapture).
-	catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: walletUnit})
+	_, err = setMeterAndPrice(t.Context(), w.alpha, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum},
+		billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: currency})
 	require.NoError(t, err)
 }
 
+// computeSpend is one compute request costing amount (meterForCapture).
 func computeSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
 	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount)}}
+}
+
+// dollarSpend is computeSpend in USD (meterForCaptureIn USD).
+func dollarSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
+	p := computeSpend(customer, id, amount)
+	p.Currency = "USD"
+	return p
 }
 
 // spend settles one compute request of amount through a stream of its own,
