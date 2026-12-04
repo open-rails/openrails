@@ -127,7 +127,7 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 		if c != nil {
 			for h, amount := range c.holds {
 				if h.stream != r.Except && c.leases[h.stream].After(now) {
-					rd.Held[h.key] = clamp(rd.Held[h.key] + amount)
+					rd.Held[h.key] = addSat(rd.Held[h.key], amount)
 				}
 			}
 			for j, t := range r.Throttles {

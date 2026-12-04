@@ -303,6 +303,14 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err := s.lockWhereGuarded(ctx, q, b, defs, stamped); err != nil {
 		return nil, err
 	}
+	// Counted once, after any relocation under the lock.
+	throttled := map[uuid.UUID][]admissionstate.Count{}
+	for i, it := range b.items {
+		if b.Results[i].Err == nil && len(stamped[i].throttles) > 0 {
+			throttled[it.Customer.UUID()] = append(throttled[it.Customer.UUID()], stamped[i].throttles...)
+		}
+	}
+	s.countThrottles(ctx, q, b.merchant, b.now, throttled)
 	if err := b.chargeFailures(ctx, q, now); err != nil {
 		return nil, err
 	}
@@ -370,6 +378,9 @@ type stampedItem struct {
 	units   map[string]int64
 	charges []eventstore.UsageCharge
 	limits  []eventstore.UsageLimit
+	// throttles are the rate limits it counts in, written to the admission
+	// store once the sync commits.
+	throttles []admissionstate.Count
 }
 
 // stampItems resolves each item's pricing period, the price versions in
@@ -506,7 +517,7 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 	}
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && again[it.Customer.UUID()] {
-			stamped[i].limits = nil
+			stamped[i].limits, stamped[i].throttles = nil, nil
 		}
 	}
 	return s.locateItems(ctx, q, b, defs, stamped, again)
@@ -552,7 +563,6 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 	}
 	members := limits.Members(defs)
 	windows := map[located]map[string]limits.Claim{}
-	throttled := map[uuid.UUID][]admissionstate.Count{}
 	for i := range b.items {
 		it, res, p := b.items[i], &b.Results[i], &stamped[i]
 		if res.Err != nil || only != nil && !only[it.Customer.UUID()] {
@@ -619,7 +629,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 				// A rate limit counts in the admission store, once the sync
 				// commits; the event store keeps no rows of it.
 				if units := p.units[def.Key]; units != 0 {
-					throttled[customer] = append(throttled[customer], admissionstate.Count{Throttle: limits.Counter(def.Meter, def.Reset), Capacity: c.Capacity, At: at, Units: units})
+					p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: limits.Counter(def.Meter, def.Reset), Capacity: c.Capacity, At: at, Units: units})
 				}
 				continue
 			}
@@ -662,7 +672,6 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			add(def.Key, bucketed(def.Reset, w, at), units)
 		}
 	}
-	s.countThrottles(ctx, q, b.merchant, b.now, throttled)
 	return nil
 }
 
