@@ -82,14 +82,14 @@ func TestUsageEvents(t *testing.T) {
 		event := usageInput(customer, "req-7f3a", 2)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		balance(t, w.alpha, customer, 998, 2, 1000)
-		require.EqualValues(t, 2*catalog.Unit, quotaTaken(t, w))
+		require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer))
 		w.clock.Advance(5 * time.Minute)
 		// The first send committed: its duplicate is answered as it was and
 		// takes nothing of the metered entitlement again.
 		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
 		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
 		balance(t, w.alpha, customer, 998, 2, 1000)
-		require.EqualValues(t, 2*catalog.Unit, quotaTaken(t, w), "the duplicate takes nothing again")
+		require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer), "the duplicate takes nothing again")
 
 		fleet := startFleet(t, w)
 		nextMonth(w)
@@ -137,10 +137,9 @@ func TestUsageEvents(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S155/two-concurrent-requests-with-one-id-count-once", func(t *testing.T) {
-		// Expected to fail until P1 (#1581) on the quota: both calls look the
-		// id up before either commits, outside any customer lock, so each
-		// takes the metered entitlement. The store's reads count the event
-		// once. P1 derives allowance use from the stored events.
+		// Both calls look the id up before either commits, outside any
+		// customer lock, so both store it: the store's reads, and the quota
+		// derived from them, count the event once.
 		w, _ := exactlyOnceWorld(t)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
@@ -159,7 +158,7 @@ func TestUsageEvents(t *testing.T) {
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		rollUp(t, w)
 		require.Equal(t, billedUsage{Requests: 1, Quantity: 5 * catalog.Unit, PeriodQuantity: 5 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
-		require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the metered entitlement is taken once")
+		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 	})
 
 	t.Run("OR-J24-S156/an-event-with-no-id-is-stored-and-its-retry-counts-again", func(t *testing.T) {
@@ -391,10 +390,10 @@ products:
 			}))
 			require.Error(t, send(false))
 			// 5 units of quota and, pending, 300 of the failure past its grace.
-			require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w))
+			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer))
 			balance(t, w.alpha, customer, 695, 305, 1000)
 			require.NoError(t, send(true))
-			require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the allowance is taken once")
+			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 			balance(t, w.alpha, customer, 695, 305, 1000)
 			fleet := startFleet(t, w)
 			nextMonth(w)
@@ -614,7 +613,7 @@ products:
 			cancel()
 		}
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
-		require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the metered entitlement is taken once")
+		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 		// 300 of the failure past its hour's grace of 100, pending once and
 		// charged once.
 		balance(t, w.alpha, customer, 695, 305, 1000)

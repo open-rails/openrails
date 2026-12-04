@@ -14,7 +14,8 @@ import (
 )
 
 // An allowance's usage is the limit_usage rows of its key: each window of
-// its usage period, or each bucket of a window its first use opens. Its
+// its usage period, or each bucket of a window its first use opens or that
+// follows the customer's anchors. Its
 // balance is read from them until a fold burns a closed window into the
 // customer's grant in PostgreSQL.
 

@@ -329,12 +329,16 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			}
 			endAt = &e
 		}
-		window, granted, err := access.Grant(ctx, GrantInput{
+		in := GrantInput{
 			Customer: p.CustomerID, Product: p.ProductID,
 			Source: p.SourceType, SourceID: p.SourceID, Payment: p.PaymentID,
 			StartsAt: start, EndsAt: endAt, Note: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
 			Quantity: p.Quantity, Provisional: p.Provisional,
-		})
+		}
+		if p.SourceType == models.AccessSourceGrant && p.EndsAt != nil {
+			in.RequestedEndsAt = endAt
+		}
+		window, granted, err := access.Grant(ctx, in)
 		if err != nil || window.DeletedAt != nil {
 			return err
 		}

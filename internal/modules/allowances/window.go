@@ -202,6 +202,72 @@ func tile(anchor, now time.Time, width time.Duration) time.Time {
 	return anchor.Add(n * width).UTC()
 }
 
+// moves reports a usage period whose windows follow the customer's anchors,
+// which change after its usage is stamped: a subscription's start, or its
+// pricing periods.
+func moves(p catalog.UsagePeriod) bool {
+	return !Never(p) && !p.FirstUse() && !p.Rolling() && !p.Rate() && (p.BillingPeriod() || p.Anchor == catalog.AnchorSubscription)
+}
+
+// grid is the bucket a moving window's usage is stamped in: the largest
+// that divides its windows and the day, at most a sixtieth of the shortest.
+// Its windows start and end on this grid whatever the anchors, calendar
+// ones included, so no bucket straddles one.
+func grid(p catalog.UsagePeriod) time.Duration {
+	const day = int64(24 * 3600)
+	shortest, divides := 28*day*int64(max(p.Months(), 1)), day
+	if s := int64(p.Seconds()); s > 0 {
+		shortest, divides = s, gcd(s, day)
+	}
+	b := min(max(shortest/RollingBuckets, 1), divides)
+	for divides%b != 0 {
+		b--
+	}
+	return time.Duration(b) * time.Second
+}
+
+// longest bounds a moving window's length: where a use's stamp ends, so
+// the window it falls in ends by then whatever the anchors.
+func longest(p catalog.UsagePeriod) time.Duration {
+	if s := p.Seconds(); s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return time.Duration(max(p.Months(), 1)) * 31 * 24 * time.Hour
+}
+
+// onGrid are anchors whose windows of p lie on p's grid: a subscription's
+// start, and each pricing period's start and end, floored to it. A use
+// stamped by bucket then counts in the window its instant falls in under the
+// anchors in force when it is read.
+func onGrid(p catalog.UsagePeriod, a Anchors) Anchors {
+	if !moves(p) {
+		return a
+	}
+	b := grid(p)
+	if a.Subscription != nil {
+		a.Subscription = ptr(tile(Epoch, *a.Subscription, b))
+	}
+	if period := a.Period; period != nil {
+		a.Period = func(at time.Time) (time.Time, time.Time, error) {
+			// The floored period at falls in is the one holding the end of
+			// at's bucket.
+			start, end, err := period(tile(Epoch, at, b).Add(b - time.Microsecond))
+			if err != nil {
+				return start, end, err
+			}
+			return tile(Epoch, start, b), tile(Epoch, end, b), nil
+		}
+	}
+	return a
+}
+
+func gcd(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
 func span(start time.Time, width time.Duration) Window {
 	return Window{StartsAt: start, EndsAt: ptr(start.Add(width)), Open: true}
 }

@@ -76,11 +76,17 @@ func (d Definition) refilled(balance, n int64) int64 { return d.Terms().Refresh(
 func LimitKey(d Definition) string { return eventstore.AllowancePrefix + d.Key }
 
 // Stamp is where usage admitted at at counts toward d in the event store:
-// its usage period's window, or for a window its first use opens the bucket
-// at falls in (useBucket), ending where a window opened there would.
+// its usage period's window; for a window its first use opens, the bucket at
+// falls in (useBucket), ending where a window opened there would; for a
+// window that follows the customer's anchors, the bucket of its grid at falls
+// in, ending where no window holding at ends after. A read places a bucket
+// in the window the anchors in force then give it.
 func Stamp(d Definition, anchors Anchors, at time.Time) (Window, error) {
-	if FirstUse(d.UsagePeriod) {
+	switch p := d.UsagePeriod; {
+	case FirstUse(p):
 		return span(useBucket(d, at), d.width()), nil
+	case moves(p):
+		return span(tile(Epoch, at.UTC(), grid(p)), longest(p)), nil
 	}
 	return Locate(d.UsagePeriod, anchors, at)
 }
@@ -154,7 +160,7 @@ func (s Settled) Fold(d Definition) Stored {
 // Usage the store places before the stored window counts toward none; a
 // clock behind prior's never moves it back.
 func Settle(d Definition, prior *Stored, anchors Anchors, now time.Time, uses []Use) (Settled, error) {
-	now = now.UTC()
+	now, anchors = now.UTC(), onGrid(d.UsagePeriod, anchors)
 	w := walk{d: d, t: d.Terms(), anchors: anchors, bal: d.Amount}
 	first, used := firstUse(uses)
 	switch {
@@ -321,7 +327,7 @@ func clockWindow(d Definition, anchors Anchors, now time.Time) (*Window, error) 
 	if FirstUse(d.UsagePeriod) || Never(d.UsagePeriod) {
 		return nil, nil
 	}
-	w, err := Locate(d.UsagePeriod, anchors, now)
+	w, err := Locate(d.UsagePeriod, onGrid(d.UsagePeriod, anchors), now)
 	return &w, err
 }
 

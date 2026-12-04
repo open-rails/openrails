@@ -211,10 +211,24 @@ allowances:
 		holdsReported()
 		require.EqualValues(t, 8*catalog.Unit, voteLine(t, a.alpha, customer).Used, "the synced votes are read from the store")
 
-		// One vote is left: of two consumptions racing for it, one takes it.
+		// One vote is left: two consumptions race for it while the gate
+		// captures its held vote and syncs it. The hold, or the stored vote
+		// it becomes, counts throughout (both for the instant between the
+		// store taking the vote and the sync replacing the hold, which only
+		// refuses), so at most one consumption takes the last vote.
 		var mu sync.Mutex
 		taken, refused := 0, 0
 		var wg sync.WaitGroup
+		synced := make(chan error, 1)
+		wg.Go(func() {
+			if err := held.Capture(t.Context(), new(billing.CaptureUsage{})); err != nil {
+				synced <- err
+				return
+			}
+			flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			synced <- g.Flush(flush)
+		})
 		for i := range 2 {
 			client := a.alpha
 			if i == 1 {
@@ -237,18 +251,26 @@ allowances:
 			})
 		}
 		wg.Wait()
-		require.Equal(t, [2]int{1, 1}, [2]int{taken, refused}, "the store's eight and the gate's hold leave one")
-		require.NoError(t, held.Capture(t.Context(), new(billing.CaptureUsage{})))
-		gateFlush(t, g)
+		require.NoError(t, <-synced)
+		require.LessOrEqual(t, taken, 1, "the store's eight and the gate's ninth leave one")
+		require.Equal(t, 2, taken+refused)
 		line := voteLine(t, a.alpha, customer)
-		require.EqualValues(t, 10*catalog.Unit, line.Used, "never past the allowance")
-		require.Zero(t, line.Remaining)
+		require.EqualValues(t, int64(9+taken)*catalog.Unit, line.Used, "never past the allowance")
+		if taken == 0 {
+			require.Nil(t, vote(t, a.alpha, customer, "last").Refusal, "the vote both refused for is there")
+		}
 		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, customer, "after").Refusal.DenyCode)
+		require.Zero(t, voteLine(t, a.alpha, customer).Remaining)
 	})
 
 	t.Run("OR-J24-S190/a-weekly-and-a-monthly-allowance-on-one-meter-each-refuse-at-their-own-bound", func(t *testing.T) {
 		w := newWorld(t)
-		w.clock.advanceTo(nextWeekday(w, time.Monday))
+		// The first Monday of next month: the next one is in the same month.
+		monday := monthAfter(w)
+		for monday.Weekday() != time.Monday {
+			monday = monday.AddDate(0, 0, 1)
+		}
+		w.clock.advanceTo(monday.Add(12 * time.Hour))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
@@ -265,15 +287,13 @@ allowances:
 		require.EqualValues(t, 2*catalog.Unit, customerAllowance(t, w.alpha, customer, "ai-monthly").Remaining, "the month counted the same three")
 
 		// A week on the weekly has room again, and the month binds after two
-		// more, unless the month turned meanwhile.
+		// more.
 		w.clock.advanceTo(mondayAfter(w.clock.Now()))
-		if w.clock.Now().Day() > 7 {
-			aiSpend(t, w.alpha, customer, "week-two", 2)
-			refused, err = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "sixth", strict(customer, "sixth", "ai-request"))
-			require.NoError(t, err)
-			require.Equal(t, ptr("ai-monthly"), refused.Refusal.Allowance, "the month binds at its own bound")
-			require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "ai-weekly").Remaining)
-		}
+		aiSpend(t, w.alpha, customer, "week-two", 2)
+		refused, err = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "sixth", strict(customer, "sixth", "ai-request"))
+		require.NoError(t, err)
+		require.Equal(t, ptr("ai-monthly"), refused.Refusal.Allowance, "the month binds at its own bound")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "ai-weekly").Remaining)
 		// Each keeps its own grant.
 		require.ElementsMatch(t, []string{"ai-monthly", "ai-weekly"}, func() []string {
 			var keys []string
@@ -286,6 +306,8 @@ allowances:
 
 	t.Run("OR-J24-S191/a-first-use-and-a-weekly-allowance-on-one-meter-both-read-synced-usage-from-the-store", func(t *testing.T) {
 		w := newWorld(t)
+		// Wednesday noon: five hours on are in the same calendar week.
+		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -318,10 +340,7 @@ products:
 		w.clock.Advance(5*time.Hour + time.Minute)
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "second", 90))
 		require.EqualValues(t, 90*catalog.Unit, customerAllowance(t, w.alpha, customer, "five-hour").Used)
-		weekly := customerAllowance(t, w.alpha, customer, "weekly")
-		if weekly.WindowStartsAt != nil && !weekly.WindowStartsAt.After(*five.WindowStartsAt) {
-			require.EqualValues(t, 170*catalog.Unit, weekly.Used)
-		}
+		require.EqualValues(t, 170*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Empty(t, storedBalances(t, w, customer), "synced usage stores nothing")
 	})
 

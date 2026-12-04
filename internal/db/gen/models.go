@@ -1139,10 +1139,12 @@ type BillingProductAccess struct {
 	StartsAt time.Time
 	// Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.
 	EndsAt *time.Time
-	// The end the grant gave; replay and accepted-period matching read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.
+	// The end the grant gave; accepted-period matching and an hours grant's replay read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.
 	GrantedEndsAt *time.Time
-	RevokedAt     *time.Time
-	RevokeReason  *string
+	// The end a free grant's request named, set once when it is recorded and never moved: its replay compares the request with it. NULL for an hours or indefinite grant and for the remainder a paid pass moves.
+	RequestedEndsAt *time.Time
+	RevokedAt       *time.Time
+	RevokeReason    *string
 	// A window removed before it started; it never granted access.
 	DeletedAt *time.Time
 	CreatedAt time.Time
