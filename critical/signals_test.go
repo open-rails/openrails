@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -104,6 +105,8 @@ func TestSignalRules(t *testing.T) {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "rejected:", state)
 		}
 
+		// The world's clock is at midnight: what is counted now falls in the
+		// hour that starts now, which the rules read.
 		forgeNMIWebhooks(t, a, "critical-gateway", 9, 1)
 		awaitSignal(t, a.world, signals.WebhookRejected, 9)
 		runRegistered(t, fleet, "openrails.signal_rules", 1)
@@ -214,7 +217,8 @@ func TestSignalRules(t *testing.T) {
 			"CREATE TRIGGER critical_writes AFTER INSERT OR UPDATE ON "+pgx.Identifier{a.schema, "signal_counts"}.Sanitize()+" FOR EACH ROW EXECUTE FUNCTION "+probe+".write()")
 		require.NoError(t, err)
 		t.Cleanup(func() {
-			_, err := a.pool.Exec(t.Context(), "DROP SCHEMA "+probe+" CASCADE")
+			// t.Context() is canceled before cleanups run.
+			_, err := a.pool.Exec(context.Background(), "DROP SCHEMA "+probe+" CASCADE")
 			require.NoError(t, err)
 		})
 

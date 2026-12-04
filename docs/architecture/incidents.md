@@ -47,7 +47,7 @@ A **rule** (`signals.Rules()`) names a signal, a window and one condition, and r
 | `credentials_refused` | `payments.credential_refusals` | 26 hours | at least 1, critical; evidence counts each code (410, 411) | `payments.failing` |
 | `renewals_refused` | `payments.renewal_refusals` | 26 hours | at least 1; evidence counts each code (440, 441, 460) | `payments.failing` |
 
-`openrails.signal_rules` evaluates them hourly for the merchants whose signals moved in the last 28 hours (a count, or a payment attempt) or with an incident a rule raised still open. A counted signal's window is whole hours, the hour holding its start included. The 26-hour windows outlast a refused renewal's longest wait between sends.
+`openrails.signal_rules` evaluates them hourly for the merchants whose signals moved in the last 28 hours (a count, or a payment attempt) or with an incident a rule raised still open. A counted signal's window is whole hours, the hours holding its start and now included. The 26-hour windows outlast a refused renewal's longest wait between sends.
 
 **Export.** With `Deps.Meter`, OpenRails reports `openrails.signals` (each counted signal's occurrences, by `signal`) and `openrails.incidents.open` (open incidents of every merchant and the deployment, by `type` and `severity`); no instrument names a merchant, PSP or customer. `Engine.Close` adds the signals counted so far and unregisters the gauge's callback; the standalone server serves them on its `/metrics`.
 
