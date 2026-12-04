@@ -510,14 +510,19 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 }
 
-// A USD membership and a EUR sale, and prepaid credit held in both.
+// A USD membership and a EUR sale, and credit held in two of the merchant's
+// units: no wallet holds a real currency.
 func moneyPerCurrency(t *testing.T) {
-	a, p := newPaymentWorld(t)
+	a, p := newPaymentWorld(t, func(w *world) {
+		alpha := cfgMerchant(w.cfg, "alpha")
+		alpha.Currencies = append(alpha.Currencies, goldUnit)
+		setCfgMerchant(&w.cfg, "alpha", alpha)
+	})
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-		{CustomerID: sub.CustomerID, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "usd-credit"},
-		{CustomerID: sub.CustomerID, Currency: "EUR", Amount: 3_000_000, Source: "critical", SourceID: "eur-credit"},
+		{CustomerID: sub.CustomerID, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "credits"},
+		{CustomerID: sub.CustomerID, Currency: "GOLD", Amount: 3_000_000, Source: "critical", SourceID: "gold"},
 	})
 	require.NoError(t, err)
 	window := &billing.MetricsRange{From: a.clock.Now().Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Hour).Format(time.RFC3339)}
@@ -543,7 +548,7 @@ func moneyPerCurrency(t *testing.T) {
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window}), "currency", "cash"))
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window,
 		Filters: map[string][]string{"currency": {"usd", "EUR"}}}), "currency", "cash"), "two currencies named stay apart")
-	require.Equal(t, map[string]int64{"USD": 2_000_000, "EUR": 3_000_000},
+	require.Equal(t, map[string]int64{walletUnit: 2_000_000, "GOLD": 3_000_000},
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, Range: window,
 			Filters: map[string][]string{"account": {"customer_units"}}}), "currency", "balance"))
 	mrr := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: window}), "currency", "mrr")

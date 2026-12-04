@@ -106,13 +106,13 @@ func TestSettingsFollow(t *testing.T) {
 		setLines := func(amount int64) {
 			t.Helper()
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: amount}}}}})
+				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: amount}}}}})
 			require.NoError(t, err)
 		}
 		setLines(600)
 		inherits, _ := fundForBalance(t, a.world, 1000, nil)
 		own, _ := fundForBalance(t, a.world, 1000, nil)
-		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
+		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(500))}}})
 		require.NoError(t, err)
 		spend(t, a.alpha, inherits, "above-600", 300)
 		spend(t, a.alpha, own, "above-500", 300)
@@ -238,7 +238,7 @@ func TestSettingsFollow(t *testing.T) {
 		// period it belongs to: its third unit.
 		available := func() int64 {
 			t.Helper()
-			b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b.AvailableAmount
 		}

@@ -92,6 +92,8 @@ func validateRefund(req billing.RefundPaymentParams) error {
 		return api.Coded(billing.CodeInvalidParam, "amount must be a positive native amount, or full must be true").WithParam("amount")
 	case req.RefundReason != "" && !req.RefundReason.Valid():
 		return api.Coded(billing.CodeInvalidParam, "refund_reason is not a refund reason").WithParam("refund_reason")
+	case req.RefundReason == billing.RefundOverpayment:
+		return api.Coded(billing.CodeInvalidParam, "refund_reason overpayment is OpenRails' own, for what a payment brought beyond what was due").WithParam("refund_reason")
 	}
 	return nil
 }

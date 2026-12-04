@@ -17,14 +17,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// FundingSource is where a grant's units came from.
+// FundingSource is where a grant's amount came from.
 type FundingSource string
 
 const (
-	// Purchase was paid by a one-off invoice line or a charge's change.
+	// Purchase was paid by a one-off invoice line.
 	Purchase FundingSource = "purchase"
-	// Recurring was paid by a cycle of a recurring price.
-	Recurring FundingSource = "recurring"
 	// Grant and Promotion were given by the merchant.
 	Grant     FundingSource = "grant"
 	Promotion FundingSource = "promotion"
@@ -32,53 +30,80 @@ const (
 	Import FundingSource = "import"
 )
 
-// Paid reports whether grants of the source were bought.
-func (f FundingSource) Paid() bool { return f == Purchase || f == Recurring }
+// Paid reports whether grants of the source were paid for.
+func (f FundingSource) Paid() bool { return f == Purchase }
 
 // Valid reports whether f is a funding source.
 func (f FundingSource) Valid() bool {
 	switch f {
-	case Purchase, Recurring, Grant, Promotion, Import:
+	case Purchase, Grant, Promotion, Import:
 		return true
 	}
 	return false
 }
 
 // UsageReversal is the source of a grant of usage given back: it is worth its
-// units at face.
+// amount at face.
 const UsageReversal = "usage_reversal"
+
+// The default priorities: a free grant is spent before a paid one.
+const (
+	FreePriority = 1
+	PaidPriority = 2
+	// MaxPriority is the last a grant may take.
+	MaxPriority = 255
+)
 
 // Issue is a new grant.
 type Issue struct {
 	Customer uuid.UUID
-	Unit     string
-	Units    int64
-	Funding  FundingSource
-	// PaidAmount and PaidCurrency are what was paid for the grant; both nil
-	// for a gift.
-	PaidAmount   *int64
+	Currency string
+	// Amount is the face value in Currency.
+	Amount  int64
+	Funding FundingSource
+	// Priority orders spending, lowest first; nil is FreePriority for a free
+	// grant, PaidPriority for a paid one.
+	Priority *int
+	// PaidAmount and PaidCurrency are what was paid for the grant; 0 and nil
+	// for a free one.
+	PaidAmount   int64
 	PaidCurrency *string
 	// Source and SourceID are the funding's label and once-only key ("" for
 	// none); Invoker is who funded it.
 	Source, SourceID, Invoker     string
 	Product, InvoiceLine, Payment *uuid.UUID
 	Description                   *string
-	// StartsAt zero is now; ExpiresAt nil never lapses.
-	StartsAt  time.Time
-	ExpiresAt *time.Time
+	// EffectiveAt zero is now; ExpiresAt nil never lapses.
+	EffectiveAt time.Time
+	ExpiresAt   *time.Time
+}
+
+// priority is the grant's spending priority.
+func (in Issue) priority() int {
+	switch {
+	case in.Priority != nil:
+		return *in.Priority
+	case in.PaidAmount > 0:
+		return PaidPriority
+	}
+	return FreePriority
 }
 
 func (in Issue) validate() error {
 	switch {
-	case in.Customer == uuid.Nil || in.Units <= 0 || in.Unit == "":
-		return fmt.Errorf("balance: a grant needs its customer, unit and positive units")
+	case in.Customer == uuid.Nil || in.Amount <= 0 || in.Currency == "":
+		return fmt.Errorf("balance: a grant needs its customer, unit and positive amount")
+	case !unit.IsUnitCode(in.Currency):
+		return fmt.Errorf("%w: %s", ErrRealCurrencyWallet, in.Currency)
 	case !in.Funding.Valid():
 		return fmt.Errorf("balance: unknown funding source %q", in.Funding)
-	case (in.PaidAmount == nil) != (in.PaidCurrency == nil):
-		return fmt.Errorf("balance: a paid amount needs its currency")
-	case in.PaidAmount != nil && *in.PaidAmount <= 0:
-		return fmt.Errorf("balance: the paid amount must be positive")
-	case in.Funding != Import && in.Funding.Paid() != (in.PaidAmount != nil):
+	case in.PaidAmount < 0:
+		return fmt.Errorf("balance: the paid amount is never negative")
+	case (in.PaidAmount > 0) != (in.PaidCurrency != nil):
+		return fmt.Errorf("balance: a paid amount needs its currency, and a free grant has none")
+	case in.Priority != nil && (*in.Priority < 0 || *in.Priority > MaxPriority):
+		return fmt.Errorf("balance: a priority is 0 to %d", MaxPriority)
+	case in.Funding != Import && in.Funding.Paid() != (in.PaidAmount > 0):
 		return fmt.Errorf("balance: a %s grant is paid only when it was bought", in.Funding)
 	case in.Source == "" || in.Invoker == "":
 		return fmt.Errorf("balance: a grant needs its source and invoker")
@@ -111,6 +136,23 @@ func (b *Book) UnitScale(ctx context.Context, code string) (int, error) {
 	if scale, found, err := b.grantScale(ctx, code); err != nil || found {
 		return scale, err
 	}
+	return b.declaredScale(ctx, code)
+}
+
+// UnitScaleOf is the scale the merchant's unit code is counted at, read
+// without the units lock: its grants' scale once it has one, else the
+// merchant's declaration. A quote reads it; the grant it promises takes the
+// lock when it is issued.
+func UnitScaleOf(ctx context.Context, q *gen.Queries, merchant uuid.UUID, code string) (int, error) {
+	b := NewBook(q, merchant, nil)
+	if scale, found, err := b.grantScale(ctx, code); err != nil || found {
+		return scale, err
+	}
+	return b.declaredScale(ctx, code)
+}
+
+// declaredScale is the scale the merchant's configuration declares for code.
+func (b *Book) declaredScale(ctx context.Context, code string) (int, error) {
 	config := db.MerchantConfigOf(b.q)
 	if config == nil {
 		return 0, fmt.Errorf("%w: %s (no merchant configuration is bound)", ErrUndeclaredUnit, code)
@@ -139,16 +181,16 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	if err := in.validate(); err != nil {
 		return gen.BillingWalletGrant{}, err
 	}
-	scale, err := b.UnitScale(ctx, in.Unit)
+	scale, err := b.UnitScale(ctx, in.Currency)
 	if err != nil {
 		return gen.BillingWalletGrant{}, err
 	}
 	if err := b.LockCustomer(ctx, in.Customer); err != nil {
 		return gen.BillingWalletGrant{}, err
 	}
-	starts := in.StartsAt
-	if starts.IsZero() {
-		starts = b.now()
+	effective := in.EffectiveAt
+	if effective.IsZero() {
+		effective = b.now()
 	}
 	var sourceID *string
 	if in.SourceID != "" {
@@ -158,16 +200,15 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 		in.Description = nil
 	}
 	grant, err := b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
-		MerchantID: b.merchant, CustomerID: in.Customer, Unit: in.Unit, UnitScale: int16(scale), Units: in.Units, // #nosec G115 -- a scale is at most 18
-		FundingSource: string(in.Funding), PaidAmount: in.PaidAmount, PaidCurrency: in.PaidCurrency,
+		MerchantID: b.merchant, CustomerID: in.Customer, Currency: in.Currency, UnitScale: int16(scale), Amount: in.Amount, // #nosec G115 -- a scale is at most 18
+		Priority: int16(in.priority()), FundingSource: string(in.Funding), PaidAmount: in.PaidAmount, PaidCurrency: in.PaidCurrency, // #nosec G115 -- validated 0 to 255
 		Source: in.Source, SourceID: sourceID, Invoker: in.Invoker, ProductID: in.Product, InvoiceLineID: in.InvoiceLine,
-		PaymentID: in.Payment, Description: in.Description, StartsAt: starts, ExpiresAt: in.ExpiresAt,
+		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt,
 	})
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the grant: %w", err)
 	}
-	id := grant.ID
-	if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Unit, Type: Deposit, Grant: &id, Amount: grant.Units,
+	if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Deposit, Grant: grant.ID, Amount: grant.Amount,
 		Coord: Coord{Operation: OpDeposit, Source: "grant", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
 		return grant, fmt.Errorf("balance: deposit grant %s: %w", grant.ID, err)
 	}
@@ -179,7 +220,7 @@ func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingWalletGrant,
 	return b.q.GetWalletGrantByID(ctx, gen.GetWalletGrantByIDParams{MerchantID: b.merchant, ID: id})
 }
 
-// GiveBack returns to the customer, as a new grant worth its units at face that
+// GiveBack returns to the customer, as a new grant worth its amount at face that
 // never lapses, what a usage period posted beyond its price: a positive spend
 // at the posting's source under its own source_id, apart from the posting's
 // draws, which may draw the grant it makes. sourceID is the posting's own id,
@@ -205,14 +246,13 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 		return grant, err
 	}
 	grant, err = b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
-		MerchantID: b.merchant, CustomerID: customer, Unit: currency, UnitScale: int16(scale), Units: amount, // #nosec G115 -- a scale is at most 18
-		FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", StartsAt: b.now(),
+		MerchantID: b.merchant, CustomerID: customer, Currency: currency, UnitScale: int16(scale), Amount: amount, // #nosec G115 -- a scale is at most 18
+		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: b.now(),
 	})
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the usage given back: %w", err)
 	}
-	id := grant.ID
-	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: &id, Amount: amount, Coord: coord, Invoice: invoice}); err != nil {
+	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: grant.ID, Amount: amount, Coord: coord, Invoice: invoice}); err != nil {
 		return grant, err
 	}
 	return grant, nil
@@ -226,8 +266,10 @@ type SpendLine struct {
 	Product     *uuid.UUID
 }
 
-// Spend consumes amount from the customer's live grants, soonest expiry first,
-// locked in that order: one spend per grant drawn, each at the caller's key.
+// Spend consumes amount from the customer's live grants in spending order
+// (priority, then the soonest expiry, none last, then the oldest), locked in
+// that order: one spend per grant drawn, each at the caller's key. It is the
+// one spending path; every read that projects spending uses the same order.
 // Nothing is applied unless the grants cover amount; compose inside a
 // transaction.
 func (b *Book) Spend(ctx context.Context, customer uuid.UUID, currency string, amount int64, invoker, resource string, coord Coord) (bool, error) {
@@ -274,7 +316,7 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 			continue
 		}
 		id, inv, res := grant.ID, invoker, resource
-		_, grantApplied, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: &id, Amount: -take,
+		_, grantApplied, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: id, Amount: -take,
 			Coord: coord, Invoker: &inv, Resource: &res, Invoice: invoice})
 		if err != nil {
 			return applied, fmt.Errorf("balance: spend from grant %s: %w", grant.ID, err)
@@ -353,15 +395,15 @@ func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 		if err != nil {
 			return expired, fmt.Errorf("balance: reload grant %s: %w", grant.ID, err)
 		}
-		if current.UnitsRemaining <= 0 {
+		if current.Remaining <= 0 {
 			continue
 		}
 		id := grant.ID
-		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: &id, Amount: -current.UnitsRemaining,
+		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: id, Amount: -current.Remaining,
 			Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}}); err != nil {
 			return expired, fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
 		}
-		expired += current.UnitsRemaining
+		expired += current.Remaining
 	}
 	return expired, nil
 }
@@ -400,7 +442,7 @@ func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency stri
 			continue
 		}
 		id := grant.ID
-		tx, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Refund, Grant: &id, Amount: -take, Coord: coord, Payment: payment})
+		tx, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Refund, Grant: id, Amount: -take, Coord: coord, Payment: payment})
 		if err != nil {
 			return nil, err
 		}

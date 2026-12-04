@@ -9,7 +9,7 @@ import {
 export function TotalSpent({ customer }: { customer: Customer }) {
   const spent = totalSpent(customer)
   if (!spent.length) return <span className="text-muted-foreground">—</span>
-  const units = unitScales(customer.balances)
+  const units = unitScales(customer.wallets)
   return (
     <span className="flex flex-col tabular-nums" data-total-spent="">
       {spent.map((s) => (

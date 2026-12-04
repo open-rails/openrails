@@ -114,10 +114,10 @@ func rollupState(t *testing.T, w *world) []string {
 func TestUsageRollup(t *testing.T) {
 	t.Run("OR-J24-S113/an-event-taken-into-an-ingest-window-after-its-roll-up-is-counted-by-its-recheck", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		computeQuota(t, w.alpha)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "template", 1))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "template", 1))
 		// The window whose recheck falls due 20 to 80 seconds from now, the
 		// store's first.
 		now := storeNow(t, w)
@@ -144,16 +144,16 @@ func TestUsageRollup(t *testing.T) {
 		require.Equal(t, rawSums(t, w, mark), rolledSums(t, w), "the recheck added the late copy to the running totals")
 		require.Equal(t, billedAs(rawSums(t, w, everything)), readUsage(t, w, w.alpha.MerchantID()))
 		require.Equal(t, usageSums{5, 5 * catalog.Unit, 5 * catalog.Unit}, all, "the quota's usage is its limit units in the store")
-		balance(t, w.alpha, customer, 995, 5, 1000)
+		walletBalance(t, w.alpha, customer, 995, 5, 1000)
 	})
 
 	t.Run("OR-J24-S114/the-rollups-and-the-raw-events-after-them-read-as-the-raw-events-while-the-job-runs-and-a-pass-run-again-changes-nothing", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		computeQuota(t, w.alpha)
 		alice, _ := fundedCustomer(t, w)
 		bob, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), usageInput(alice, "alice", 1), usageInput(bob, "bob", 2))
+		settleUsage(t, w.alpha, newStream(), walletInput(alice, "alice", 1), walletInput(bob, "bob", 2))
 		// Raw events across two hours of windows, the store's first.
 		now := storeNow(t, w)
 		for k := range 24 {

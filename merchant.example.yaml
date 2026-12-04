@@ -242,8 +242,12 @@ checkout:
     postal_code: ""
 # BalanceNotices are the default low-balance lines of the merchant's customers; a patch replaces it whole.
 balance_notices:
-  # LowAmounts are amount lines per currency; none for a currency not listed.
+  # LowAmounts are low-balance lines per currency; none for a currency not listed.
   low_amounts:
+      # Amount is the line, in the currency's units; 0 turns it off.
+    - amount: 0 USD
+  # DueAmounts are amount-due lines per registry currency; none for a currency not listed.
+  due_amounts:
       # Amount is the line, in the currency's units; 0 turns it off.
     - amount: 0 USD
 # Accounting is how the merchant's books are dated; a patch replaces it whole.

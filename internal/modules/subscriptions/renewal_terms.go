@@ -2,7 +2,6 @@ package subscriptions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -27,18 +25,17 @@ import (
 // change before admission; settlement consumes these facts without
 // reinterpreting a subsequently edited catalog.
 type RenewalTerms struct {
-	Rail                  models.Rail                 `json:"rail,omitempty"`
-	ProviderAccessDefault bool                        `json:"provider_access_default,omitempty"`
-	AccessDurationHours   *int                        `json:"access_duration_hours"`
-	CreditGrant           *models.CreditGrantSnapshot `json:"credit_grant,omitempty"`
-	PSPID                 uuid.UUID                   `json:"psp_id"`
-	SubscriptionID        uuid.UUID                   `json:"subscription_id"`
-	CustomerID            uuid.UUID                   `json:"customer_id"`
-	FromPriceID           uuid.UUID                   `json:"from_price_id"`
-	FromProductID         uuid.UUID                   `json:"from_product_id"`
-	PriceID               uuid.UUID                   `json:"price_id"`
-	ProductID             uuid.UUID                   `json:"product_id"`
-	ProductName           string                      `json:"product_name"`
+	Rail                  models.Rail `json:"rail,omitempty"`
+	ProviderAccessDefault bool        `json:"provider_access_default,omitempty"`
+	AccessDurationHours   *int        `json:"access_duration_hours"`
+	PSPID                 uuid.UUID   `json:"psp_id"`
+	SubscriptionID        uuid.UUID   `json:"subscription_id"`
+	CustomerID            uuid.UUID   `json:"customer_id"`
+	FromPriceID           uuid.UUID   `json:"from_price_id"`
+	FromProductID         uuid.UUID   `json:"from_product_id"`
+	PriceID               uuid.UUID   `json:"price_id"`
+	ProductID             uuid.UUID   `json:"product_id"`
+	ProductName           string      `json:"product_name"`
 	// Quantity is the seats of a per-seat price, nil otherwise; Amount is the
 	// unit price times Quantity.
 	Quantity                *int       `json:"quantity,omitempty"`
@@ -70,12 +67,6 @@ type RenewalQuote struct {
 func (t RenewalTerms) UnitAmount() int64 { return t.Amount / int64(SeatCount(t.Quantity)) }
 
 func (t RenewalTerms) Validate() error {
-	if err := t.CreditGrant.Validate(); err != nil {
-		return err
-	}
-	if credit := t.CreditGrant; credit != nil && (credit.Currency != t.Currency && !currency.IsUnitCode(credit.Currency) || !credit.StartsAt.IsZero() || credit.ExpiresAt != nil) {
-		return errors.New("renewal credit promise contradicts its currency or already has delivery dates")
-	}
 	if t.RecurringIntervalMonths != nil {
 		if t.CalendarAnchor == nil {
 			return errors.New("calendar renewal has no original anchor")
@@ -124,8 +115,8 @@ func (t RenewalTerms) Validate() error {
 //
 // A renewal bills the subscription's price version (immutable: a terms edit
 // writes the next version) for its seats. An engine renewal on its own price
-// also keeps the name and credit promise its customer accepted, which every
-// paid period's invoice line carries forward, and a calendar cadence counts
+// also keeps the name its customer accepted, which every paid period's
+// invoice line carries forward, and a calendar cadence counts
 // from its start; a due plan change or price migration takes the new price's
 // as they stand.
 func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (RenewalTerms, error) {
@@ -205,9 +196,6 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		return terms, fmt.Errorf("prepare renewal product: %w", err)
 	}
 	terms.ProductName = product.DisplayName
-	if terms.CreditGrant, err = models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount); err != nil {
-		return terms, fmt.Errorf("prepare renewal credit: %w", err)
-	}
 	return terms, terms.Validate()
 }
 
@@ -234,10 +222,9 @@ func calendarRenewal(terms *RenewalTerms, sub *models.Subscription, months int, 
 	return nil
 }
 
-// acceptedRenewalLine takes the name and credit promise of an engine
-// renewal from the subscription's latest invoice line of its product: the
-// purchase's, then each renewal's, which carry what its customer accepted
-// forward (a credit subscription changes neither plan nor seats). A Solana
+// acceptedRenewalLine takes the name of an engine renewal from the
+// subscription's latest invoice line of its product: the purchase's, then
+// each renewal's, which carry what its customer accepted forward. A Solana
 // downgrade's successor, which nothing has charged yet, has none (false): it
 // takes its product's as they stand, as a plan change does.
 func acceptedRenewalLine(ctx context.Context, d *db.DB, sub *models.Subscription, terms *RenewalTerms) (bool, error) {
@@ -249,11 +236,6 @@ func acceptedRenewalLine(ctx context.Context, d *db.DB, sub *models.Subscription
 		return false, err
 	}
 	terms.ProductName = line.Description
-	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
-		if err := json.Unmarshal(line.CreditGrant, &terms.CreditGrant); err != nil {
-			return false, fmt.Errorf("engine renewal credit promise is unreadable: %w", err)
-		}
-	}
 	return true, nil
 }
 

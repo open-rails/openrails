@@ -308,7 +308,7 @@ var Dimensions = []Dimension{
 	{Name: "owner", Description: "who collects the subscription: engine (OpenRails) | nmi_schedule (NMI charges, OpenRails duns) | provider (Stripe Billing, CCBill) | none (no subscription)", Values: []string{"engine", "nmi_schedule", "provider", "none"}},
 	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) what its invoice billed: initial (a sale, or a subscription's first bill or seat increase) | renewal | unknown (a provider's bill no read dated)"},
 	{Name: "network", Description: "card network: visa | mastercard | amex | discover | jcb | diners | unionpay | other | unknown", Values: networkValues},
-	{Name: "refund_reason", Description: "why a refund was made (empty on other rows): requested_by_customer | duplicate | fraudulent | fraud_warning (an issuer's fraud report) | dispute_prevention (an RDR resolution) | charged_after_cancel | other | unknown", Values: refundReasonValues},
+	{Name: "refund_reason", Description: "why a refund was made (empty on other rows): requested_by_customer | duplicate | fraudulent | fraud_warning (an issuer's fraud report) | dispute_prevention (an RDR resolution) | charged_after_cancel | overpayment (what a payment brought beyond what was due) | other | unknown", Values: refundReasonValues},
 	{Name: "dispute_kind", Description: "what a dispute case is: inquiry (nothing withdrawn) | chargeback | prevented (resolved before it was filed) | unknown", Values: []string{"inquiry", "chargeback", "prevented", "unknown"}},
 	{Name: "dispute_reason", Description: "the reason family of a dispute's network code or provider reason", Values: disputeReasonValues},
 	{Name: "card_entry", Description: "new (card entered in this checkout or card add) | saved", Values: []string{"new", "saved"}},
@@ -360,7 +360,7 @@ var (
 	usageOutcomes   = []string{"succeeded", "failed"}
 	networkValues   = []string{"visa", "mastercard", "amex", "discover", "jcb", "diners", "unionpay", "other", "unknown"}
 	// Sales and other reversals have no reason: "".
-	refundReasonValues  = []string{"", "requested_by_customer", "duplicate", "fraudulent", "fraud_warning", "dispute_prevention", "charged_after_cancel", "other", "unknown"}
+	refundReasonValues  = []string{"", "requested_by_customer", "duplicate", "fraudulent", "fraud_warning", "dispute_prevention", "charged_after_cancel", "overpayment", "other", "unknown"}
 	disputeReasonValues = []string{"fraud", "unrecognized", "not_received", "canceled_recurring", "not_as_described", "credit_not_processed", "duplicate", "processing_error", "authorization", "other", "unknown"}
 )
 
@@ -765,11 +765,11 @@ var families = map[Family]familySpec{
 		From:     `billing.wallet_grants g`,
 		TimeExpr: `g.created_at`,
 		DimExprs: map[string]string{
-			"currency":   `g.unit`,
+			"currency":   `g.currency`,
 			"product_id": `COALESCE('prod_' || g.product_id::text, '')`,
 			"customer":   `g.customer_id::text`,
 		},
-		BaseWhere: `g.funding_source IN ('purchase', 'recurring')`,
+		BaseWhere: `g.funding_source = 'purchase'`,
 	},
 	// Usage is the event store's history at intake's prices (usage.go), or
 	// by invoker its raw events: each row once for what it charged and once
@@ -837,7 +837,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.wallet_grants cl`,
 		TimeExpr:  `cl.created_at`,
-		BaseWhere: `cl.paid_amount IS NOT NULL`,
+		BaseWhere: `cl.paid_amount > 0`,
 		DimExprs: map[string]string{
 			"currency":   `cl.paid_currency`,
 			"product_id": `COALESCE('prod_' || cl.product_id::text, '')`,
@@ -1653,7 +1653,7 @@ var declared = []Measure{
 		Expr: `COALESCE(SUM(CASE WHEN EXISTS (
 			SELECT 1 FROM billing.wallet_grants g2
 			WHERE g2.merchant_id = g.merchant_id AND g2.customer_id = g.customer_id
-			  AND g2.funding_source IN ('purchase', 'recurring')
+			  AND g2.funding_source = 'purchase'
 			  AND g2.created_at < g.created_at
 		) THEN 1 ELSE 0 END), 0)::bigint`,
 		Dims: creditDims},

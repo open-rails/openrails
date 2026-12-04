@@ -33,7 +33,7 @@ func TestRunningChargeContracts(t *testing.T) {
 				midnight := w.clock.Now().Add(10 * time.Minute)
 				customer, _ := fundedCustomer(t, w)
 				provider := newProviderLedger(t, w)
-				input := billing.StartRunningChargeParams{Reference: "crashed-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+				input := billing.StartRunningChargeParams{Reference: "crashed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 				started, err := w.alpha.Charges().Start(t.Context(), input)
 				require.NoError(t, err)
 				w.clock.Advance(900 * time.Second)
@@ -62,7 +62,7 @@ func TestRunningChargeContracts(t *testing.T) {
 				require.Zero(t, final.PostedAmount)
 				require.EqualValues(t, 900, final.ChargedAmount)
 				require.WithinDuration(t, stopAt, *final.StoppedAt, time.Microsecond)
-				balance(t, w.alpha, customer, 100, 0, 1000)
+				walletBalance(t, w.alpha, customer, 100, 0, 1000)
 				restarted.kill(t)
 				// Each period's end posts the charge through it: 23:50-00:05
 				// is ten minutes on the ending month's invoice and five on the
@@ -70,12 +70,12 @@ func TestRunningChargeContracts(t *testing.T) {
 				fleet := startFleet(t, w)
 				postDays(t, fleet)
 				require.Equal(t, []int64{-600, 1000}, ledgerAmounts(t, w.alpha, customer))
-				balance(t, w.alpha, customer, 100, 0, 400)
+				walletBalance(t, w.alpha, customer, 100, 0, 400)
 				nextMonth(w)
 				postDays(t, fleet)
 				postDays(t, fleet)
 				require.Equal(t, []int64{-300, -600, 1000}, ledgerAmounts(t, w.alpha, customer))
-				balance(t, w.alpha, customer, 100, 0, 100)
+				walletBalance(t, w.alpha, customer, 100, 0, 100)
 				final, err = w.alpha.Charges().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				require.EqualValues(t, 900, final.PostedAmount)
@@ -95,7 +95,7 @@ func TestRunningChargeContracts(t *testing.T) {
 	t.Run("OR-J25-S01/whole-seconds-post-once-at-explicit-stop", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "compute/session-1", CustomerID: customer, Currency: "USD", RatePerHour: 3600, MinimumAmount: 1000, Resource: "gpu"}
+		input := billing.StartRunningChargeParams{Reference: "compute/session-1", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600, MinimumAmount: 1000, Resource: "gpu"}
 		started, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
 		require.Equal(t, billing.RunningChargeRunning, started.State)
@@ -105,9 +105,9 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 900, accruing.ChargedAmount)
 		require.EqualValues(t, 0, accruing.PostedAmount)
-		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
-		require.EqualValues(t, 1000, b.BalanceAmount)
+		require.EqualValues(t, 1000, b.Balance)
 		require.EqualValues(t, 900, b.AccruedAmount)
 		require.EqualValues(t, 100, b.AvailableAmount)
 		startedAt := accruing.StartedAt
@@ -116,7 +116,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.Equal(t, billing.RunningChargeStopped, stopped.State)
 		require.EqualValues(t, 900, stopped.ChargedAmount)
 		require.Zero(t, stopped.PostedAmount)
-		balance(t, w.alpha, customer, 100, 0, 1000)
+		walletBalance(t, w.alpha, customer, 100, 0, 1000)
 		w.clock.Advance(2 * time.Hour)
 		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
@@ -131,8 +131,8 @@ func TestRunningChargeContracts(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 100, 0, 100)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+		walletBalance(t, w.alpha, customer, 100, 0, 100)
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2)
 		require.ElementsMatch(t, []int64{1000, -900}, []int64{ledger.Items[0].Amount, ledger.Items[1].Amount})
@@ -154,7 +154,7 @@ func TestRunningChargeContracts(t *testing.T) {
 	t.Run("OR-J25-S02/concurrent-stops-retain-one-final-segment", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "concurrent-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+		input := billing.StartRunningChargeParams{Reference: "concurrent-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 		started, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(300 * time.Second)
@@ -180,7 +180,7 @@ func TestRunningChargeContracts(t *testing.T) {
 			require.EqualValues(t, 300, done.charge.ChargedAmount)
 			require.Zero(t, done.charge.PostedAmount)
 		}
-		balance(t, w.alpha, customer, 700, 0, 1000)
+		walletBalance(t, w.alpha, customer, 700, 0, 1000)
 		late := billing.StopRunningChargeParams{StoppedAt: ptr(w.clock.Now().Add(time.Second))}
 		_, err = w.alpha.Charges().Stop(t.Context(), input.Reference, late)
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
@@ -203,18 +203,18 @@ func TestRunningChargeContracts(t *testing.T) {
 		input.RatePerHour = 7200
 		_, err = w.alpha.Charges().Start(t.Context(), input)
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
-		balance(t, w.alpha, customer, 700, 0, 1000)
+		walletBalance(t, w.alpha, customer, 700, 0, 1000)
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		postDays(t, fleet)
 		require.Equal(t, []int64{-300, 1000}, ledgerAmounts(t, w.alpha, customer), "one segment, posted once")
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 	})
 	t.Run("OR-J25-S04/depletion-notifies-host-and-explicit-stop-never-reopens", func(t *testing.T) {
 		w := newWorld(t, futureNoon)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600, MinimumAmount: 1001}
+		input := billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600, MinimumAmount: 1001}
 		_, err := w.alpha.Charges().Start(t.Context(), input)
 		require.ErrorIs(t, err, billing.ErrInsufficientCredits)
 		list, err := invoke[*billing.ListPage[billing.RunningCharge]](t.Context(), w.alpha, "ListRunningCharges", billing.RunningChargeListParams{CustomerID: customer})
@@ -224,7 +224,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		_, err = w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(1000 * time.Second)
-		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.EqualValues(t, 0, b.AvailableAmount)
 		list, err = invoke[*billing.ListPage[billing.RunningCharge]](t.Context(), w.alpha, "ListRunningCharges", billing.RunningChargeListParams{CustomerID: customer, Depleted: true})
@@ -248,7 +248,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.Equal(t, billing.RunningChargeStopped, final.State)
 		require.EqualValues(t, 1000, final.ChargedAmount)
 		// Its accrual is pending until its period's end posts it.
-		balance(t, w.alpha, customer, 0, 0, 1000)
+		walletBalance(t, w.alpha, customer, 0, 0, 1000)
 		events, err = invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.depleted"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1)
@@ -257,7 +257,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		w := newWorld(t, futureNoon)
 		start := func(reference string, rate int64) *billing.RunningCharge {
 			customer, _ := fundedCustomer(t, w)
-			charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: reference, CustomerID: customer, Currency: "USD", RatePerHour: rate})
+			charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: reference, CustomerID: customer, Currency: walletUnit, RatePerHour: rate})
 			require.NoError(t, err)
 			return charge
 		}
@@ -266,7 +266,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		// A full candidate batch can precede the two depleted balances.
 		active, _ := fundedCustomer(t, w)
 		for i := range 201 {
-			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: fmt.Sprintf("active-%d", i), CustomerID: active, Currency: "USD", RatePerHour: 1})
+			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: fmt.Sprintf("active-%d", i), CustomerID: active, Currency: walletUnit, RatePerHour: 1})
 			require.NoError(t, err)
 		}
 		w.clock.Advance(time.Hour)

@@ -428,7 +428,7 @@ func (s *SubscriptionLifecycleService) applyDefault(ctx context.Context, d *db.D
 	if restored, err := q.RestoreCustomerCollection(ctx, gen.RestoreCustomerCollectionParams{MerchantID: merchantID, CustomerID: customer}); err != nil {
 		return nil, err
 	} else if restored > 0 {
-		currencies, err := q.ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: merchantID, CustomerID: customer})
+		currencies, err := q.ListCustomerMoneyCurrencies(ctx, gen.ListCustomerMoneyCurrenciesParams{MerchantID: merchantID, CustomerID: customer})
 		if err != nil {
 			return nil, err
 		}

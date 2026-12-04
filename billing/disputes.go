@@ -128,7 +128,11 @@ const (
 	RefundDisputePrevention RefundReason = "dispute_prevention"
 	// RefundChargedAfterCancel returned a charge taken after cancellation.
 	RefundChargedAfterCancel RefundReason = "charged_after_cancel"
-	RefundOther              RefundReason = "other"
+	// RefundOverpayment returned what a payment brought beyond what its
+	// invoice had due. OpenRails alone sets it; a staff refund naming it is
+	// refused.
+	RefundOverpayment RefundReason = "overpayment"
+	RefundOther       RefundReason = "other"
 	// RefundUnknown is a provider dashboard refund that names no reason.
 	RefundUnknown RefundReason = "unknown"
 )
@@ -137,7 +141,7 @@ const (
 func (r RefundReason) Valid() bool {
 	switch r {
 	case RefundRequestedByCustomer, RefundDuplicate, RefundFraudulent, RefundFraudWarning, RefundDisputePrevention,
-		RefundChargedAfterCancel, RefundOther, RefundUnknown:
+		RefundChargedAfterCancel, RefundOverpayment, RefundOther, RefundUnknown:
 		return true
 	}
 	return false

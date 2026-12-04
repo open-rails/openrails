@@ -60,6 +60,7 @@ var defaults = map[models.NotificationEventType]bool{
 	models.NotificationUsageCharged:                    false,
 	models.NotificationBalanceLow:                      false,
 	models.NotificationBalanceDepleted:                 false,
+	models.NotificationReceivableHigh:                  false,
 	models.NotificationInvoiceDue:                      false,
 	models.NotificationInvoiceOverdue:                  false,
 	models.NotificationSubscriptionPlanChangeScheduled: false,

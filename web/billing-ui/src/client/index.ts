@@ -39,7 +39,8 @@ export {
 } from "./errors"
 export type {
   Account,
-  Balance,
+  Receivable,
+  Wallet,
   CaptchaConfig,
   CheckoutPreview,
   CheckoutSession,
