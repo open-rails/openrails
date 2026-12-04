@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -130,6 +131,10 @@ type Customer struct {
 	ExceptStream  *uuid.UUID
 	// Spend prices a rated-spend limit's usage (Holder.Spend).
 	Spend SpendFunc
+	// Admission counts throttles and keeps synced holds (Holder.Admission).
+	Admission *admissionstate.Store
+	// holds are the synced holds read once for a read of many lines.
+	holds map[string]int64
 }
 
 // group is where a limit's line is chosen: the limits on one named meter
@@ -325,6 +330,11 @@ func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerLimi
 // capacity.
 func (c Customer) read(ctx context.Context, defs []Definition, capacity func(Definition) (int64, bool)) ([]billing.CustomerLimit, error) {
 	c.Now = c.Now.UTC()
+	holds, err := c.holder().holds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.holds = holds
 	latest, err := c.latest(ctx)
 	if err != nil {
 		return nil, err
@@ -426,7 +436,7 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 		line.Remaining = base
 		return line, nil
 	}
-	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun, Members: keysOf(members), Rated: def.Restriction()}
+	claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun, Members: keysOf(members), Rated: def.Restriction()}
 	h := c.holder()
 	s, err := h.standing(ctx, claim)
 	if err != nil {
@@ -449,7 +459,7 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 
 func (c Customer) holder() Holder {
 	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, Exact: c.Exact, Pending: c.Pending, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now,
-		ExceptStream: c.ExceptStream, Spend: c.Spend}
+		ExceptStream: c.ExceptStream, Spend: c.Spend, Admission: c.Admission, Holds: c.holds}
 }
 
 // Applies reports whether def counts a request in currency of eventType
@@ -485,7 +495,7 @@ func (c Customer) CurrentWindows(ctx context.Context, defs []Definition) (map[st
 			if err != nil {
 				return nil, err
 			}
-			claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun, Members: keysOf(members[gk]), Rated: def.Restriction()}
+			claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun, Members: keysOf(members[gk]), Rated: def.Restriction()}
 			if !w.Open {
 				claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
 			}
@@ -574,7 +584,7 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 			if g.held[def.Key] {
 				capacity = def.Capacity
 			}
-			out[def.Key] = Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Opens: opens, Capacity: capacity, Rated: def.Restriction(),
+			out[def.Key] = Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, Reset: def.Reset, Window: w, Opens: opens, Capacity: capacity, Rated: def.Restriction(),
 				Overrun: def.Overrun, Ungranted: !granted, Stored: stored, Members: keysOf(group)}
 		}
 	}

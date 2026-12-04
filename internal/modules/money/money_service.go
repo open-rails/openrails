@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/destructive"
 
 	"github.com/open-rails/openrails/billing"
@@ -73,6 +74,8 @@ type MoneyService struct {
 	posting *ledgerPosting
 	// known is pending usage a batch already read, by account.
 	known map[UsageAccount]int64
+	// admission keeps usage holds and rate limits' counts (SetAdmission).
+	admission *admissionstate.Store
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {
@@ -85,6 +88,12 @@ func (s *MoneyService) WithDatabase(database *db.DB) *MoneyService {
 	copy.db = database
 	return &copy
 }
+
+// SetAdmission is where usage holds and rate limits' counts are kept.
+func (s *MoneyService) SetAdmission(store *admissionstate.Store) { s.admission = store }
+
+// Admission is where usage holds and rate limits' counts are kept.
+func (s *MoneyService) Admission() *admissionstate.Store { return s.admission }
 
 func (s *MoneyService) SetClock(c clockwork.Clock) {
 	s.clock = timeutil.FirstClock(c)

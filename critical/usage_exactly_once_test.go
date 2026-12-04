@@ -52,11 +52,12 @@ func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusin
 }
 
 // hourlyComputeLimit grants the free tier an hourly limit on the compute
-// meter: usage counts its units in limit_usage.
+// meter: usage counts its units in limit_usage (a fixed hour; a rolling one
+// would be a rate limit, counted in the admission store).
 func hourlyComputeLimit(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", "hourly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
-		Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600}})
+		Reset: catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: 3600, Anchor: catalog.AnchorSubscription}})
 	require.NoError(t, err)
 	grantTierKeys(t, client, "free", "hourly")
 }

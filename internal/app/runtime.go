@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/replicaset"
 
 	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/identity"
@@ -271,6 +272,9 @@ type Runtime struct {
 	// lockouts, captcha challenges and spent DPoP proofs: in Redis, else in
 	// memory.
 	AbuseState *abusestate.Store
+	// Admission keeps usage holds and rate limits' counts: in Redis, else in
+	// memory.
+	Admission *admissionstate.Store
 	// CaptchaStore is the process's one captcha challenge store, shared by the
 	// card-abuse guard and every HTTP surface so a solve clears it everywhere.
 	CaptchaStore *captcha.ChallengeStore

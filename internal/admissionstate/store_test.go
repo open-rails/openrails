@@ -1,0 +1,98 @@
+package admissionstate
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestMemory(t *testing.T) { exercise(t, New(nil)) }
+
+func exercise(t *testing.T, s *Store) {
+	t.Run("holds", func(t *testing.T) { holdsCase(t, s) })
+	t.Run("throttles", func(t *testing.T) { throttleCase(t, s) })
+}
+
+// must is v, panicking (failing the test) on err.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+var t0 = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+func holdsCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c, stream, other := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	read := func(at time.Time, except uuid.UUID) Read {
+		t.Helper()
+		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: except}}))[0]
+	}
+	holds := []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 3}, {Customer: c, Limit: "votes", Unit: "votes", Amount: 2},
+		{Customer: c, Limit: "balance", Unit: "USD", Amount: 100}}
+	if err := s.ReplaceHolds(ctx, m, stream, t0, holds); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t0, other); got.HeldOf("votes") != 5 || got.Held[HoldKey{"balance", "USD"}] != 100 {
+		t.Fatalf("read = %+v", got)
+	}
+	if got := read(t0, stream); len(got.Held) != 0 {
+		t.Fatalf("the stream's own holds read as %+v", got.Held)
+	}
+	if got := read(t0.Add(Lease), other); len(got.Held) != 0 {
+		t.Fatalf("a lapsed stream still holds %+v", got.Held)
+	}
+	if err := s.ReplaceHolds(ctx, m, stream, t0, []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t0, other); got.HeldOf("votes") != 1 || got.Held[HoldKey{"balance", "USD"}] != 0 {
+		t.Fatalf("after replacing = %+v", got)
+	}
+	if err := s.ReplaceHolds(ctx, m, stream, t0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t0, other); len(got.Held) != 0 {
+		t.Fatalf("after clearing = %+v", got)
+	}
+}
+
+func throttleCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c := uuid.New(), uuid.New()
+	rolling := Throttle{Meter: "calls", WindowSeconds: 120}
+	rate := Throttle{Meter: "calls", Rate: true, WindowSeconds: 10}
+	level := func(at time.Time, th Throttle, capacity int64) Level {
+		t.Helper()
+		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Throttles: []Throttle{th}, Capacities: []int64{capacity}}}))[0].Levels[0]
+	}
+	if err := s.Count(ctx, m, c, t0, []Count{{Throttle: rolling, Capacity: 10, At: t0, Units: 3}, {Throttle: rate, Capacity: 10, At: t0, Units: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Count(ctx, m, c, t0.Add(5*time.Second), []Count{{Throttle: rolling, Capacity: 10, At: t0.Add(5 * time.Second), Units: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := level(t0.Add(5*time.Second), rolling, 10); got.Used != 5 || got.Oldest == nil || !got.Oldest.Equal(t0) {
+		t.Fatalf("rolling = %+v", got)
+	}
+	// Ten a ten-second window drains one a second.
+	if got := level(t0.Add(2*time.Second), rate, 10); got.Used != 3 {
+		t.Fatalf("rate after two seconds = %+v", got)
+	}
+	if got := level(t0.Add(5*time.Second), rate, 10); got.Used != 0 {
+		t.Fatalf("rate drained = %+v", got)
+	}
+	// Past the window from its bucket's end, a bucket counts no more.
+	if got := level(t0.Add(126*time.Second), rolling, 10); got.Used != 0 || got.Oldest != nil {
+		t.Fatalf("rolling past its window = %+v", got)
+	}
+	// Usage counted after its bucket left the window counts nowhere.
+	if err := s.Count(ctx, m, c, t0.Add(10*time.Minute), []Count{{Throttle: rolling, Capacity: 10, At: t0, Units: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := level(t0, rolling, 10); got.Used != 5 {
+		t.Fatalf("a late count = %+v", got)
+	}
+}

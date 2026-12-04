@@ -1,7 +1,7 @@
 // Package usagestreams syncs usage streams: in one transaction per sync it
-// settles a stream's new usage in order, has the event store take it, and
-// replaces its usage holds; once it committed it answers views of the
-// customers it serves.
+// settles a stream's new usage in order and has the event store take it;
+// once it committed it replaces the stream's usage holds in the admission
+// store and answers views of the customers it serves.
 //
 // A sync locks its stream and shares the merchant's catalog fence; it locks
 // a customer only to open a window or charge a failure. Every item it
@@ -31,6 +31,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -38,6 +39,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/fx"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/limits"
@@ -200,6 +202,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind, Operation: run.stream.ID}); err != nil {
 		return nil, err
 	}
+	run.replaceHolds(ctx)
 	// A failure here leaves the sync committed: its answer is lost, and the
 	// gate's resend answers that its usage settled, with fresh views.
 	if err := run.views(ctx); err != nil {
@@ -262,6 +265,8 @@ type syncRun struct {
 	storedQueued []eventstore.UsageEvent
 	// viewable are the currencies and units the views may be asked in.
 	viewable map[string]bool
+	// closed is a sync of a closed stream, which holds nothing.
+	closed bool
 }
 
 // prefix is the run of new usage items a sync may settle: from first, the
@@ -313,13 +318,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 		return nil, err
 	}
 	closedAt := r.stream.ClosedAt
-	if r.p.Close || closedAt != nil {
-		if err := r.q.ClearUsageHolds(r.ctx, gen.ClearUsageHoldsParams{MerchantID: r.merchant, StreamID: r.stream.ID}); err != nil {
-			return nil, err
-		}
-	} else if err := r.replaceHolds(); err != nil {
-		return nil, err
-	}
+	r.closed = r.p.Close || closedAt != nil
 	if r.p.Close && closedAt == nil {
 		if err := r.q.CloseUsageStream(r.ctx, gen.CloseUsageStreamParams{ClosedAt: r.now, MerchantID: r.merchant, ID: r.stream.ID}); err != nil {
 			return nil, err
@@ -390,58 +389,27 @@ func (r *syncRun) lockStream() error {
 	return r.q.RenewUsageStream(r.ctx, gen.RenewUsageStreamParams{Now: r.now, MerchantID: r.merchant, ID: id})
 }
 
-// replaceHolds replaces the stream's usage holds, on the balance and limits
-// alike, writing only the ones that changed: its own rows, never the
-// customer's. In the transaction that settles usage, the usage takes its
-// hold's place at once.
-func (r *syncRun) replaceHolds() error {
-	type line struct {
-		customer    uuid.UUID
-		limit, unit string
+// replaceHolds makes the sync's usage holds its stream's, on the balance and
+// limits alike, once its usage committed: until then that usage counts both
+// settled and held, never neither. A closed stream holds nothing. With the
+// admission store out of reach they stay as they were and lapse with their
+// lease.
+func (r *syncRun) replaceHolds(ctx context.Context) {
+	store := r.Money.Admission()
+	if store == nil {
+		return
 	}
-	want := map[line]int64{}
-	for _, h := range r.p.Holds {
-		if h.Amount == 0 || (r.Allows != nil && !r.Allows(h.CustomerID)) {
-			continue
-		}
-		k := line{h.CustomerID.UUID(), h.Limit, h.Unit}
-		want[k] = satAdd(want[k], h.Amount)
-	}
-	rows, err := r.q.ListUsageHolds(r.ctx, gen.ListUsageHoldsParams{MerchantID: r.merchant, StreamID: r.stream.ID})
-	if err != nil {
-		return err
-	}
-	have := map[line]int64{}
-	for _, row := range rows {
-		k := line{row.CustomerID, row.LimitKey, row.Unit}
-		have[k] = row.Amount
-		if _, kept := want[k]; !kept {
-			if err := r.q.DeleteUsageHold(r.ctx, gen.DeleteUsageHoldParams{MerchantID: r.merchant, StreamID: r.stream.ID,
-				CustomerID: k.customer, LimitKey: k.limit, Unit: k.unit}); err != nil {
-				return err
+	var holds []admissionstate.Hold
+	if !r.closed {
+		for _, h := range r.p.Holds {
+			if h.Amount > 0 && (r.Allows == nil || r.Allows(h.CustomerID)) {
+				holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Limit: h.Limit, Unit: h.Unit, Amount: h.Amount})
 			}
 		}
 	}
-	keys := slices.Collect(func(yield func(line) bool) {
-		for k := range want {
-			if !yield(k) {
-				return
-			}
-		}
-	})
-	slices.SortFunc(keys, func(a, b line) int {
-		return cmp.Or(compareUUID(a.customer, b.customer), strings.Compare(a.limit, b.limit), strings.Compare(a.unit, b.unit))
-	})
-	for _, k := range keys {
-		if have[k] == want[k] {
-			continue
-		}
-		if err := r.q.UpsertUsageHold(r.ctx, gen.UpsertUsageHoldParams{MerchantID: r.merchant, StreamID: r.stream.ID, CustomerID: k.customer,
-			LimitKey: k.limit, Unit: k.unit, Amount: want[k], Now: r.now}); err != nil {
-			return err
-		}
+	if err := store.ReplaceHolds(ctx, r.merchant, r.stream.ID, r.now, holds); err != nil && r.DB.Log != nil {
+		r.DB.Log.WarnContext(ctx, "usage sync: the stream's usage holds were not replaced", "stream_id", r.stream.ID, logx.Err(err))
 	}
-	return nil
 }
 
 // settle settles the sync's new usage, the run that follows the stream's

@@ -191,7 +191,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
 | [invoices.sql](../internal/db/queries/invoices.sql) | 24 | `invoice_lines`, `invoices`, `payments`, `subscriptions` |
-| [usage_streams.sql](../internal/db/queries/usage_streams.sql) | 7 | `usage_streams`, `usage_holds` |
+| [usage_streams.sql](../internal/db/queries/usage_streams.sql) | 4 | `usage_streams` |
 | [limits.sql](../internal/db/queries/limits.sql) | 5 | `catalog_grants`, `catalog_limits`, `consumptions`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
@@ -263,6 +263,6 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`
 - `replicas`, `running_charges`, `signal_counts`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`
-- `subscriptions`, `usage_holds`, `usage_totals`, `webhook_events`
+- `subscriptions`, `usage_totals`, `webhook_events`
 
 </details>
