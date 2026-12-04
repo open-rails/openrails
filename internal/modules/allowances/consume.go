@@ -261,7 +261,8 @@ type Folded struct {
 	Units      int64
 }
 
-// folded is the fold of prior into s, or false when s moved no window.
+// folded is the fold of prior into s: what it moved of the grant (from its
+// amount when never stored), or false when s moved nothing.
 func folded(customer uuid.UUID, meter string, def Definition, prior *Stored, s Settled) (Folded, bool) {
 	if !s.Moved {
 		return Folded{}, false
@@ -270,7 +271,7 @@ func folded(customer uuid.UUID, meter string, def Definition, prior *Stored, s S
 	if prior != nil {
 		was = prior.Balance
 	}
-	return Folded{Customer: customer, Meter: meter, Key: def.Key, Units: subSat(s.Start, was)}, s.Start != was
+	return Folded{Customer: customer, Meter: meter, Key: def.Key, Units: subSat(s.Start, was)}, true
 }
 
 // LogFolds records folds in one statement, each with its own id.

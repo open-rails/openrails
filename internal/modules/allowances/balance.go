@@ -131,7 +131,10 @@ func (s Settled) Fold(d Definition) Stored {
 // (nil: never stored) through each window's usage in uses. from is when d
 // began to apply to the customer (nil: unknown); was is the definition that
 // issued prior when another (nil: no longer declared). A grant never stored
-// counts d's windows from the one from falls in. A stored one settles under
+// counts d's windows from the one from falls in (a window its first use
+// opens, from one that could still be open then), else from its first use:
+// a use is stamped only while the customer holds an allowance on the meter.
+// A stored one settles under
 // was up to from, then under d: without rollover it moves by the difference
 // between d's amount and the one it was issued at (so what was used this
 // window stays used), at most to d's amount. Usage the store places before
@@ -149,15 +152,22 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 	case d.UsagePeriod.Kind == catalog.PeriodLifetime:
 		w.win = Window{StartsAt: Epoch, Open: true}
 	case opened(d):
-		w.win = Window{StartsAt: now.Add(-time.Duration(d.UsagePeriod.WindowSeconds) * time.Second)}
-		if from != nil {
-			w.win.StartsAt = BucketAt(d.UsagePeriod.WindowSeconds, *from).StartsAt
+		width := time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
+		w.win = Window{StartsAt: now.Add(-width)}
+		switch first, ok := firstUse(uses); {
+		case from != nil:
+			w.win.StartsAt = BucketAt(d.UsagePeriod.WindowSeconds, from.Add(-width)).StartsAt
+		case ok:
+			w.win.StartsAt = first
 		}
 	default:
 		at := now
-		if from != nil && from.Before(now) {
+		if from != nil {
 			at = from.UTC()
+		} else if first, ok := firstUse(uses); ok {
+			at = first
 		}
+		at = minTime(at, now)
 		first, err := Locate(d.UsagePeriod, anchors, at)
 		if err != nil {
 			return Settled{}, err
@@ -200,6 +210,17 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 	out := Settled{Key: d.Key, Start: w.bal, Used: w.used, Window: w.win, Moved: w.moved}
 	out.Balance = subSat(w.bal, w.used)
 	return out, nil
+}
+
+// firstUse is the earliest use's start.
+func firstUse(uses []Use) (time.Time, bool) {
+	var first time.Time
+	for _, u := range uses {
+		if u.Units != 0 && (first.IsZero() || u.Start.Before(first)) {
+			first = u.Start.UTC()
+		}
+	}
+	return first, !first.IsZero()
 }
 
 // walk settles a grant window by window.
