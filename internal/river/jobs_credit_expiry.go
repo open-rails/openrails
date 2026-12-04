@@ -62,6 +62,14 @@ func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 					return w.Ledger.ExpireWalletGrantsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
 				})
 			})
+			// A lapse waiting on usage past what OpenRails counts keeps its
+			// grant, reported by its incident; the pass goes on.
+			if errors.Is(err, db.ErrUsageTotalOverflow) {
+				if w.Log != nil {
+					w.Log.WarnContext(ctx, "credit expiry waits: usage total overflow", "merchant", row.MerchantID, "customer", row.CustomerID, "unit", row.Unit, "error", err)
+				}
+				err = nil
+			}
 			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Unit), err)
 		}
 		if len(due) < creditExpiryBatch {

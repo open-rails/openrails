@@ -120,9 +120,10 @@ func (s *Service) PostUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 	svc := s.WithDatabase(s.db.InTx(q)).at(now)
 	if issue {
 		invoice, err := svc.billUsageTx(ctx, q, merchantID, customer, currency, instant(now), billForced, nil)
-		return invoice != nil, err
+		return invoice != nil, s.reportOverflow(ctx, err)
 	}
-	return svc.postUsageTx(ctx, q, merchantID, customer, currency, cut, through)
+	moved, err := svc.postUsageTx(ctx, q, merchantID, customer, currency, cut, through)
+	return moved, s.reportOverflow(ctx, err)
 }
 
 // usageAccount is one customer's usage in a currency while a posting holds
@@ -1329,7 +1330,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, q, mid.UUID(), customer.UUID(), cur, to.UTC(), billForced, nil)
 		return err
 	})
-	return out, err
+	return out, s.reportOverflow(ctx, err)
 }
 
 // billReopened bills owed a chargeback reopened: what the customer's usage
@@ -1357,5 +1358,5 @@ func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUI
 		a.draft = &draft
 		return nil
 	})
-	return err
+	return reportOverflowOf(ctx, q, err)
 }
