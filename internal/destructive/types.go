@@ -100,6 +100,9 @@ type Command struct {
 	Digest     string
 	Units      int64
 	Actor      Actor
+	// ImportRecords is an erasure's: the unmatched import records naming its
+	// customer's email when it is admitted, which it scrubs when it runs.
+	ImportRecords []uuid.UUID
 }
 
 // originName is the audit origin: named automation, the in-process host's own
@@ -129,6 +132,9 @@ func (c Command) validate() error {
 	case Refund, CancelSubscription, DeletePaymentMethod, BlockPaymentMethod, RevokeAccess, WaiveInvoice, MarkUncollectible, CatalogChange, ConfigurationChange, EraseContact:
 	default:
 		return fmt.Errorf("unknown destructive command kind %q", c.Kind)
+	}
+	if len(c.ImportRecords) > 0 && c.Kind != EraseContact {
+		return errors.New("only an erasure names import records")
 	}
 	return c.Actor.validate()
 }
@@ -173,6 +179,8 @@ type Action struct {
 	FinishedAt *time.Time
 	Result     string
 	Replayed   bool
+	// ImportRecords is an erasure's (Command.ImportRecords).
+	ImportRecords []uuid.UUID
 }
 
 // Trip is an open breaker trip or erasure hold: its holding incident, the

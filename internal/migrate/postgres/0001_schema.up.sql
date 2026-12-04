@@ -485,8 +485,10 @@ CREATE TABLE billing.destructive_actions (
     finished_at timestamptz,
     completion_sequence bigint,
     result text CHECK (result <> '' AND octet_length(result) <= 2048),
+    import_record_ids uuid[],
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_actions_admission_sequence_key UNIQUE (admission_sequence),
+    CONSTRAINT destructive_actions_import_record_ids_check CHECK (kind = 'erase_contact' AND cardinality(import_record_ids) > 0),
     CONSTRAINT destructive_actions_lifecycle_check CHECK (
         (state = 'reserved' AND started_at IS NULL AND finished_at IS NULL)
         OR (state IN ('started', 'uncertain') AND started_at IS NOT NULL AND finished_at IS NULL)
@@ -496,6 +498,7 @@ CREATE TABLE billing.destructive_actions (
 );
 COMMENT ON TABLE billing.destructive_actions IS 'The record of each destructive command admitted (refund, cancellation, card removal, revocation, write-off, catalog change...): who asked, on what, and how it ended. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.destructive_actions.origin IS 'Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.';
+COMMENT ON COLUMN billing.destructive_actions.import_record_ids IS 'An erasure''s: the unmatched import records naming the customer''s email when it was admitted, which it scrubs when it runs.';
 
 CREATE INDEX destructive_actions_completion_sequence_idx ON billing.destructive_actions (completion_sequence)
     WHERE completion_sequence IS NOT NULL;

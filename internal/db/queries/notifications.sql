@@ -14,6 +14,13 @@ SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, da
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
 
+-- name: GetErasureFact :one
+-- A customer's erasure as its notice job withdraws the customer's notices:
+-- recorded_at is their withdrawals' sequence, past every notice its facts made.
+SELECT recorded_at, subject_id::text AS customer_id FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
+  AND source = 'host' AND event_type = 'customer.erased' AND subject_type = 'customer';
+
 -- name: ListNoticeChanges :many
 -- A customer's facts that may change one notice, newest first: facts of its
 -- kind and its updates and resolutions, naming its subscription or invoice

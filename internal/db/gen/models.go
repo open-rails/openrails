@@ -322,6 +322,8 @@ type BillingDestructiveAction struct {
 	FinishedAt         *time.Time
 	CompletionSequence *int64
 	Result             *string
+	// An erasure's: the unmatched import records naming the customer's email when it was admitted, which it scrubs when it runs.
+	ImportRecordIds []uuid.UUID
 }
 
 // What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.

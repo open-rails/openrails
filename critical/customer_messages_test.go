@@ -341,6 +341,7 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 		billing.HostEventIncidentOpened:             func() any { return new(billing.IncidentHostEvent) },
 		billing.HostEventIncidentUpdated:            func() any { return new(billing.IncidentHostEvent) },
 		billing.HostEventIncidentResolved:           func() any { return new(billing.IncidentHostEvent) },
+		billing.HostEventCustomerErased:             func() any { return new(billing.CustomerErasedHostEvent) },
 	}
 	for _, event := range events {
 		if event.Source != "host" {
