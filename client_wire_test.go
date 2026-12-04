@@ -273,6 +273,11 @@ func wireValid(v reflect.Value, depth int) {
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
+		// A pointer to a nil list is null on the wire, as a nil pointer is,
+		// and means what it means (BillingPolicyTerms.BadSpendWindows).
+		if v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Kind() == reflect.Slice && v.Elem().IsNil() {
+			v.Set(reflect.Zero(v.Type()))
+		}
 		if !v.IsNil() {
 			wireValid(v.Elem(), depth-1)
 		}
@@ -343,7 +348,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)
-			wireValid(reflect.ValueOf(v), 8)
+			wireValid(reflect.ValueOf(v).Elem(), 8) // as deep as mirror.Fill reaches
 			raw, err := json.Marshal(v)
 			if err != nil {
 				t.Skipf("filled values do not encode: %v", err)
