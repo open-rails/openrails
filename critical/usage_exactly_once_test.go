@@ -59,8 +59,8 @@ const quotaCapacity = 1_000_000
 // that settles it, and the event store keeps no units of it.
 func computeQuota(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", "compute-quota", billing.SetLimitParams{Meter: "compute", Capacity: quotaCapacity,
-		Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", "compute-quota", billing.SetAllowanceParams{Meter: "compute", IssueAfterReset: catalog.IssueAfterReset{Amount: catalog.AllowanceAmount(quotaCapacity)},
+		UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodLifetime}})
 	require.NoError(t, err)
 	grantTierKeys(t, client, "free", "compute-quota")
 }

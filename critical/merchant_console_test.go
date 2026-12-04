@@ -294,19 +294,19 @@ products:
 		require.Empty(t, writes(counts), "browsing the tree and opening its dialogs writes nothing")
 	})
 
-	t.Run("OR-J38-S160/console-limit-edit-keeps-rollover", func(t *testing.T) {
+	t.Run("OR-J38-S160/console-allowance-edit-keeps-rollover", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, `schema_version: 1
+		applyAllowances(t, a.alphaRemote, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
-limits:
-  ai-weekly: {meter: ai-requests, capacity: 10, reset: {kind: week}, rollover: true, max_balance: 30}
+entitlements:
+  ai-weekly: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
 `)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a)}}, nil, "console-limit-edit-keeps-rollover")
-		require.Equal(t, 1, counts["PUT /v1/catalog/limits/ai-weekly"])
-		limit, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "ai-weekly")
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a)}}, nil, "console-allowance-edit-keeps-rollover")
+		require.Equal(t, 1, counts["PUT /v1/catalog/allowances/ai-weekly"])
+		limit, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "ai-weekly")
 		require.NoError(t, err)
-		require.EqualValues(t, 12, limit.Capacity)
+		require.EqualValues(t, 12, limit.IssueAfterReset.Amount)
 		require.True(t, limit.Rollover, "an edit keeps the rollover")
 		require.Equal(t, ptr(int64(30)), limit.MaxBalance)
 	})

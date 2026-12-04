@@ -27,12 +27,12 @@ import (
 const usageCatalog = `schema_version: 1
 meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
-limits:
+entitlements:
   daily:
-    capacity: '100'
+    issue_after_reset: {amount: '100'}
     meter: tokens
     unit: tokens
-    reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
   basic:
     entitlements: [daily]

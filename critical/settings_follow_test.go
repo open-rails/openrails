@@ -83,20 +83,20 @@ func graduatedMeter(t *testing.T, client *openrails.Client) {
 const sessionCatalog = `schema_version: 1
 meters:
   session-uses: {event_type: session-use, aggregation: count}
-limits:
-  sessions: {meter: session-uses, capacity: 3, reset: {kind: session, window_seconds: 3600}}
+entitlements:
+  sessions: {meter: session-uses, issue_after_reset: {amount: 3}, usage_period: {kind: session, window_seconds: 3600}}
 default_entitlements: [sessions]
 `
 
-func sessionLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerLimit {
+func sessionLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	for _, line := range mustLimits(t, client, customer) {
-		if line.Limit == "sessions" {
+	for _, line := range mustAllowances(t, client, customer) {
+		if line.Allowance == "sessions" {
 			return line
 		}
 	}
 	t.Fatalf("customer %s holds no session", customer)
-	return billing.CustomerLimit{}
+	return billing.CustomerAllowance{}
 }
 
 func TestSettingsFollow(t *testing.T) {
@@ -256,7 +256,7 @@ func TestSettingsFollow(t *testing.T) {
 
 	t.Run("OR-J23-S74/a-sessions-length-is-read-from-its-declaration-while-it-counts-usage", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alpha, sessionCatalog)
+		applyAllowances(t, a.alpha, sessionCatalog)
 		customer := billing.CustomerID(uuid.New())
 		use := func(key string) {
 			t.Helper()
@@ -266,10 +266,10 @@ func TestSettingsFollow(t *testing.T) {
 		}
 		resize := func(seconds int) error {
 			t.Helper()
-			current, err := invoke[*billing.Limit](t.Context(), a.alpha, "GetLimit", "sessions")
+			current, err := invoke[*billing.Allowance](t.Context(), a.alpha, "GetAllowance", "sessions")
 			require.NoError(t, err)
-			_, err = invoke[*billing.Limit](t.Context(), a.alpha, "SetLimit", "sessions", billing.SetLimitParams{Meter: current.Meter, Unit: current.Unit, Capacity: current.Capacity,
-				Reset: catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: seconds}, Overrun: current.Overrun, ExpectedRevision: &current.Revision})
+			_, err = invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "sessions", billing.SetAllowanceParams{Meter: current.Meter, Unit: current.Unit, IssueAfterReset: current.IssueAfterReset,
+				UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodSession, WindowSeconds: seconds}, Overrun: current.Overrun, ExpectedRevision: &current.Revision})
 			return err
 		}
 		use("first")

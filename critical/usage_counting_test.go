@@ -154,8 +154,8 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 const weeklyCompute = `schema_version: 1
 meters:
   compute: {event_type: compute, value_property: units, aggregation: sum}
-limits:
-  weekly: {capacity: '1000000', meter: compute, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
+entitlements:
+  weekly: {issue_after_reset: {amount: '1000000'}, meter: compute, unit: units, usage_period: {kind: fixed, window_seconds: 604800, anchor: subscription}}
 products:
   plan: {display_name: Plan, entitlements: [weekly]}
 `
@@ -344,14 +344,14 @@ func TestUsageCounting(t *testing.T) {
 		require.NoError(t, tx.Rollback(t.Context()))
 	})
 
-	t.Run("OR-J24-S124/with-limits-a-syncs-statements-do-not-grow-with-its-customers", func(t *testing.T) {
+	t.Run("OR-J24-S124/with-allowances-a-syncs-statements-do-not-grow-with-its-customers", func(t *testing.T) {
 		counter := &statementCounter{}
 		w := newWorld(t, traced(t, counter))
-		applyLimits(t, w.alpha, weeklyCompute)
+		applyAllowances(t, w.alpha, weeklyCompute)
 		customers := make([]billing.CustomerID, 20)
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
-			grantLimitProduct(t, w.alpha, customers[i], "plan", 24)
+			grantAllowanceProduct(t, w.alpha, customers[i], "plan", 24)
 			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[i], "first-use", 1))...)
 		}
 		// Two items a customer, of one customer and of twenty: the

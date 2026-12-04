@@ -216,7 +216,7 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(jsonb_build_object('xmin', r.xmin::text, 'row', to_jsonb(r)) ORDER BY to_jsonb(r)::text), '[]')::text FROM "+table(name)+" r").Scan(&value))
 			return value
 		}
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","entitlements":["cap"],"prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"meter":"events","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}},"default_entitlements":["cap"]}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","entitlements":["cap"],"prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"entitlements":{"cap":{"meter":"events","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}},"default_entitlements":["cap"]}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
 			receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), document)
@@ -253,7 +253,7 @@ products:
 		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
-		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits", "catalog_grants"} {
+		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_allowances", "catalog_grants"} {
 			before := snapshot(name)
 			switch name {
 			case "products":
@@ -270,8 +270,8 @@ products:
 			case "catalog_meters":
 				_, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
-			case "catalog_limits":
-				_, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "cap", billing.SetLimitParams{Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+			case "catalog_allowances":
+				_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "cap", billing.SetAllowanceParams{Meter: "events", IssueAfterReset: catalog.IssueAfterReset{Amount: 100}, Unit: "usage_units", UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodLifetime}})
 				require.NoError(t, err)
 			case "catalog_grants":
 				repeat, err := declare(t, a.alphaRemote, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{"cap"})})
@@ -562,9 +562,9 @@ products:
 		references, err := catalog.ParseApplicationJSON([]byte(`{
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
-			"limits":{
-				"mixed":{"meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
-				"jobs":{"meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
+			"entitlements":{
+				"mixed":{"meter":"Mixed Case","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}},
+				"jobs":{"meter":"Jobs","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}
 			},
 			"products":{"document-metered":{"display_name":"Document metered","entitlements":["jobs","mixed"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
 		}`))
@@ -573,7 +573,7 @@ products:
 		require.NoError(t, err)
 		require.Empty(t, receipt.Failed)
 		for key, meterKey := range map[string]string{"mixed": "Mixed Case", "jobs": "Jobs"} {
-			limit, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", key)
+			limit, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", key)
 			require.NoError(t, err)
 			require.Equal(t, meterKey, limit.Meter)
 		}
@@ -786,7 +786,7 @@ products:
 			"schema_version": 1,
 			"products": {"declared": {"display_name": "Original", "entitlements": ["cap"], "prices": {"standard": {"kind":"fixed","fixed":{"amount":"9.99 USD"}}}}, "peer": {"display_name": "Peer"}},
 			"meters": {"calls": {"aggregation":"count","event_type":"calls"}},
-			"limits": {"cap": {"meter":"calls","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}
+			"entitlements": {"cap": {"meter":"calls","issue_after_reset":{"amount":"100"},"unit":"usage_units","usage_period":{"kind":"lifetime"}}}
 		}`))
 		require.NoError(t, err)
 		first, err := a.alphaRemote.Catalog().Apply(ctx, document)
@@ -808,9 +808,9 @@ products:
 			meter := app.Meters["calls"]
 			meter.EventType = catalog.Value(event)
 			app.Meters["calls"] = meter
-			limit := app.Limits["cap"]
-			limit.Reset = catalog.Value(catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: window, Anchor: catalog.AnchorFirstUse})
-			app.Limits["cap"] = limit
+			limit := app.Entitlements["cap"]
+			limit.UsagePeriod = catalog.Value(catalog.UsagePeriod{Kind: catalog.PeriodFixed, WindowSeconds: window, Anchor: catalog.AnchorFirstUse})
+			app.Entitlements["cap"] = limit
 		}
 		replace(newer, "Current", "current-calls", 11_000_000, 86400)
 		latest, err := a.alphaRemote.Catalog().Apply(ctx, newer)
@@ -830,7 +830,7 @@ products:
 		require.Equal(t, "Older", live.Products["declared"].DisplayName.Value)
 		require.EqualValues(t, 17_000_000, live.Products["declared"].Prices["standard"].UnitAmount.Value)
 		require.Equal(t, "old-calls", live.Meters["calls"].EventType.Value)
-		require.Equal(t, 1800, live.Limits["cap"].Reset.Value.WindowSeconds)
+		require.Equal(t, 1800, live.Entitlements["cap"].UsagePeriod.Value.WindowSeconds)
 
 		// The first document again: the catalog is it, the product it never
 		// declared archived.

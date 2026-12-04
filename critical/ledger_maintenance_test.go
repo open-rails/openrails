@@ -112,7 +112,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		replay := settleUsage(t, w.alpha, stream, deplete...)
 		require.EqualValues(t, 1, replay.Usage.ThroughN, "a resend answers its receipt")
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(customer)}})
-		require.Zero(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining, "pending usage is off the balance as if posted")
+		require.Zero(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining, "pending usage is off the balance as if posted")
 		balance(t, w.alpha, customer, 0, 1000, 1000)
 		fleet := startFleet(t, w)
 		nextMonth(w)

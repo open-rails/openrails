@@ -61,8 +61,8 @@ func criticalSchema() string {
 	return "critical_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:30]
 }
 
-// applyLimits sets the world's destructive-action limits on its engine.
-func (w *world) applyLimits() {
+// applyAllowances sets the world's destructive-action limits on its engine.
+func (w *world) applyAllowances() {
 	if w.limits == nil {
 		return
 	}
@@ -75,7 +75,7 @@ func (w *world) applyLimits() {
 // refuse.
 func (w *world) setLimits(limits func(*destructive.Limits)) {
 	w.limits = limits
-	w.applyLimits()
+	w.applyAllowances()
 }
 
 // flat is a quota of n whatever the scope's active customers.
@@ -127,7 +127,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.deps.Logger = census.logger(w.deps.Logger)
 	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
-	w.applyLimits()
+	w.applyAllowances()
 	t.Cleanup(func() { require.NoError(t, w.engine.Close(context.Background())) })
 	w.alpha, err = declaredMerchant(w.engine, "alpha")
 	require.NoError(t, err)
@@ -177,7 +177,7 @@ func declare(t *testing.T, client *openrails.Client, doc *catalog.Application) (
 	whole.TierEntitlements = overlaid(whole.TierEntitlements, doc.TierEntitlements)
 	whole.Products = overlaid(whole.Products, doc.Products)
 	whole.Meters = overlaid(whole.Meters, doc.Meters)
-	whole.Limits = overlaid(whole.Limits, doc.Limits)
+	whole.Entitlements = overlaid(whole.Entitlements, doc.Entitlements)
 	return client.Catalog().Apply(t.Context(), whole)
 }
 

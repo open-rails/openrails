@@ -40,7 +40,7 @@ func TestViewPending(t *testing.T) {
 		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "one", 2))...)
 		// The replica reads an account's pending usage the first time a view
 		// asks for it, and no more.
-		var first, again billing.ViewLimit
+		var first, again billing.ViewAllowance
 		require.NotZero(t, usageReads(t, w, func() { first = balanceView(t, w, observer, customer) }), "the first view reads the account")
 		require.Zero(t, usageReads(t, w, func() { again = balanceView(t, w, observer, customer) }), "a view of an account the replica knows reads nothing from the event store")
 		require.Equal(t, first.Remaining, again.Remaining)
@@ -56,10 +56,10 @@ func TestViewPending(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
 		settleUsage(t, clients[0], newStream(), numbered(1, usageInput(customer, "one", 2))...)
-		view := func(client *openrails.Client) billing.ViewLimit {
+		view := func(client *openrails.Client) billing.ViewAllowance {
 			t.Helper()
 			out := syncUsage(t, client, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit)
+			return lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance)
 		}
 		// The first replica knows the account; usage the other stores, while
 		// no view of the first asks, reaches the first's next view.

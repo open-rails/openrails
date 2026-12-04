@@ -131,12 +131,12 @@ func TestConfigurationHistory(t *testing.T) {
 			app, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
-limits:
+entitlements:
   daily:
     meter: tokens
-    capacity: "100"
+    issue_after_reset: {amount: "100"}
     unit: usage_units
-    reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
     overrun: admit_while_positive
 products:
   basic:
@@ -167,7 +167,7 @@ products:
 		}
 		require.Equal(t, map[string]int{
 			"product basic create": 1, "product basic key_add": 1, "product plus create": 1, "product plus key_add": 1,
-			"price basic:monthly create": 1, "meter tokens create": 1, "limit daily create": 1,
+			"price basic:monthly create": 1, "meter tokens create": 1, "allowance daily create": 1,
 		}, seen)
 
 		again, err := a.alphaRemote.Catalog().Apply(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))

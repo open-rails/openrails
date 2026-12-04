@@ -70,11 +70,11 @@ func TestCreditExpiry(t *testing.T) {
 		// its expiry posts.
 		w.clock.Advance(time.Hour + time.Second)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-		require.EqualValues(t, 1500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
+		require.EqualValues(t, 1500, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		balance(t, w.alpha, customer, 1500, 0, 1500)
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
-		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
+		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		balance(t, w.alpha, customer, 500, 0, 500)
 	})
 	t.Run("OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-credit-lot", func(t *testing.T) {

@@ -25,10 +25,10 @@ const votesCatalog = `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
   translation-requests: {event_type: translation-request, aggregation: count}
-limits:
-  votes-free: {meter: translation-votes, capacity: 1, reset: {kind: week}}
-  votes-premium: {meter: translation-votes, capacity: 10, reset: {kind: week}}
-  requests-premium: {meter: translation-requests, capacity: 4, reset: {kind: week}}
+entitlements:
+  votes-free: {meter: translation-votes, issue_after_reset: {amount: 1}, usage_period: {kind: week}}
+  votes-premium: {meter: translation-votes, issue_after_reset: {amount: 10}, usage_period: {kind: week}}
+  requests-premium: {meter: translation-requests, issue_after_reset: {amount: 4}, usage_period: {kind: week}}
 default_entitlements: [votes-free]
 products:
   premium: {display_name: Premium, entitlements: [votes-premium, requests-premium]}
@@ -51,10 +51,10 @@ func vote(t *testing.T, client *openrails.Client, customer billing.CustomerID, k
 }
 
 // voteLine is the customer's one line on the votes meter.
-func voteLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerLimit {
+func voteLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	var out []billing.CustomerLimit
-	for _, line := range mustLimits(t, client, customer) {
+	var out []billing.CustomerAllowance
+	for _, line := range mustAllowances(t, client, customer) {
 		if line.Meter == "translation-votes" {
 			out = append(out, line)
 		}
@@ -65,23 +65,23 @@ func voteLine(t *testing.T, client *openrails.Client, customer billing.CustomerI
 
 // allowanceRow is a stored allowance balance.
 type allowanceRow struct {
-	Meter, Limit string
-	Balance      int64
-	RefilledAt   time.Time
+	Meter, Allowance string
+	Balance          int64
+	RefilledAt       time.Time
 }
 
 // allowanceRows are the customer's stored allowance balances, by meter:
 // what PostgreSQL keeps, which no read of the API shows.
 func allowanceRows(t *testing.T, w *world, customer billing.CustomerID) []allowanceRow {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, limit_key, balance, refilled_at FROM "+pgx.Identifier{w.schema, "allowance_balances"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, allowance_key, balance, refilled_at FROM "+pgx.Identifier{w.schema, "allowance_balances"}.Sanitize()+
 		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY meter_key", w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
 	out := []allowanceRow{}
 	for rows.Next() {
 		var r allowanceRow
-		require.NoError(t, rows.Scan(&r.Meter, &r.Limit, &r.Balance, &r.RefilledAt))
+		require.NoError(t, rows.Scan(&r.Meter, &r.Allowance, &r.Balance, &r.RefilledAt))
 		r.RefilledAt = r.RefilledAt.UTC()
 		out = append(out, r)
 	}
@@ -113,11 +113,11 @@ func reversalUnits(t *testing.T, w *world, id billing.ConsumptionID) map[string]
 const aiPlans = `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
-limits:
-  ai-basic: {meter: ai-requests, capacity: 10, reset: {kind: week}, rollover: true, max_balance: 30}
-  ai-premium: {meter: ai-requests, capacity: 10, reset: {kind: week}}
-  ai-pro: {meter: ai-requests, capacity: 20, reset: {kind: week}}
-  ai-proroll: {meter: ai-requests, capacity: 20, reset: {kind: week}, rollover: true, max_balance: 60}
+entitlements:
+  ai-basic: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
+  ai-premium: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}}
+  ai-pro: {meter: ai-requests, issue_after_reset: {amount: 20}, usage_period: {kind: week}}
+  ai-proroll: {meter: ai-requests, issue_after_reset: {amount: 20}, usage_period: {kind: week}, rollover: true, max_balance: 60}
 products:
   basic: {display_name: Basic, entitlements: [ai-basic]}
   premium: {display_name: Premium, entitlements: [ai-premium]}
@@ -126,9 +126,9 @@ products:
 `
 
 // aiLine is the customer's one line on AI requests.
-func aiLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerLimit {
+func aiLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	lines := mustLimits(t, client, customer)
+	lines := mustAllowances(t, client, customer)
 	require.Len(t, lines, 1)
 	return lines[0]
 }
@@ -153,26 +153,26 @@ func mondayAfter(at time.Time) time.Time {
 func TestAllowances(t *testing.T) {
 	t.Run("OR-J23-S60/every-customer-holds-the-default-allowance-and-a-second-vote-is-refused-until-monday", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, votesCatalog)
+		applyAllowances(t, a.alphaRemote, votesCatalog)
 		// A customer OpenRails has never seen holds the default grant.
 		customer := billing.CustomerID(uuid.New())
 		line := voteLine(t, a.alphaRemote, customer)
 		reset := mondayAfter(a.clock.Now())
-		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "votes-free", Meter: "translation-votes", Unit: "translation_votes",
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: "votes-free", Meter: "translation-votes", Unit: "translation_votes",
 			Capacity: 1, Remaining: 1, WindowStartsAt: ptr(reset.AddDate(0, 0, -7)), ResetsAt: ptr(reset)}, line)
 
 		first := vote(t, a.alphaRemote, customer, "vote-1")
 		require.Nil(t, first.Refusal)
 		require.False(t, first.ID.IsZero())
 		require.NotNil(t, first.ConsumedAt)
-		require.Len(t, first.Limits, 1)
-		require.EqualValues(t, 1, first.Limits[0].Used)
-		require.Zero(t, first.Limits[0].Remaining)
+		require.Len(t, first.Allowances, 1)
+		require.EqualValues(t, 1, first.Allowances[0].Used)
+		require.Zero(t, first.Allowances[0].Remaining)
 
 		second := vote(t, a.alphaRemote, customer, "vote-2")
 		require.NotNil(t, second.Refusal, "the second vote of the week")
-		require.Equal(t, billing.DenyLimitReached, second.Refusal.DenyCode)
-		require.Equal(t, ptr("votes-free"), second.Refusal.Limit)
+		require.Equal(t, billing.DenyAllowanceExhausted, second.Refusal.DenyCode)
+		require.Equal(t, ptr("votes-free"), second.Refusal.Allowance)
 		same(t, ptr(reset), second.Refusal.ResetsAt)
 		require.NotNil(t, second.Refusal.RetryAfterSeconds)
 		require.Positive(t, *second.Refusal.RetryAfterSeconds)
@@ -184,25 +184,25 @@ func TestAllowances(t *testing.T) {
 		requests, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "request-1", strict(customer, "request-1", "translation-request"))
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceNotGranted, requests.Refusal.DenyCode)
-		require.Empty(t, requests.Limits)
+		require.Empty(t, requests.Allowances)
 
 		// The signed-in customer reads its own line.
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		status, raw := a.request(t, http.MethodGet, "/v1/me/limits", a.aliceToken, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/allowances", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Contains(t, string(raw), `"limit":"votes-free"`)
+		require.Contains(t, string(raw), `"allowance":"votes-free"`)
 		require.Contains(t, string(raw), `"meter":"translation-votes"`)
-		require.Equal(t, "votes-free", voteLine(t, a.alphaRemote, alice).Limit)
+		require.Equal(t, "votes-free", voteLine(t, a.alphaRemote, alice).Allowance)
 	})
 
 	t.Run("OR-J23-S61/a-products-larger-grant-replaces-the-default-and-both-read-one-used-count", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, votesCatalog)
+		applyAllowances(t, w.alpha, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		require.Nil(t, vote(t, w.alpha, customer, "free-vote").Refusal)
-		grant := grantLimitProduct(t, w.alpha, customer, "premium", 24*30)
-		lines := mustLimits(t, w.alpha, customer)
-		require.Equal(t, []string{"requests-premium", "votes-premium"}, limitKeys(lines), "the larger grant replaces votes-free")
+		grant := grantAllowanceProduct(t, w.alpha, customer, "premium", 24*30)
+		lines := mustAllowances(t, w.alpha, customer)
+		require.Equal(t, []string{"requests-premium", "votes-premium"}, allowanceKeys(lines), "the larger grant replaces votes-free")
 		premium := voteLine(t, w.alpha, customer)
 		require.EqualValues(t, 10, premium.Capacity)
 		require.EqualValues(t, 1, premium.Used, "the vote cast before the upgrade counts")
@@ -211,33 +211,33 @@ func TestAllowances(t *testing.T) {
 			out := vote(t, w.alpha, customer, fmt.Sprintf("premium-vote-%d", i))
 			require.Nil(t, out.Refusal, "vote %d", i)
 		}
-		require.Equal(t, ptr("votes-premium"), vote(t, w.alpha, customer, "eleventh").Refusal.Limit)
+		require.Equal(t, ptr("votes-premium"), vote(t, w.alpha, customer, "eleventh").Refusal.Allowance)
 
 		// Losing premium reads the same week's count against the default.
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
 		free := voteLine(t, w.alpha, customer)
-		require.Equal(t, "votes-free", free.Limit)
+		require.Equal(t, "votes-free", free.Allowance)
 		require.EqualValues(t, 10, free.Used)
 		require.EqualValues(t, -9, free.Remaining)
-		require.Equal(t, billing.DenyLimitReached, vote(t, w.alpha, customer, "after-downgrade").Refusal.DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, w.alpha, customer, "after-downgrade").Refusal.DenyCode)
 
-		// A limit declared mid-week on the meter and window reads what its
+		// An allowance declared mid-week on the meter and window reads what its
 		// group used: the larger grant gives its difference, not its whole.
-		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "votes-gift", billing.SetLimitParams{Meter: "translation-votes", Capacity: 12, Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "votes-gift", billing.SetAllowanceParams{Meter: "translation-votes", IssueAfterReset: catalog.IssueAfterReset{Amount: 12}, UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodWeek}})
 		require.NoError(t, err)
 		grantDefaultKeys(t, w.alpha, "votes-gift")
 		gift := voteLine(t, w.alpha, customer)
-		require.Equal(t, "votes-gift", gift.Limit)
+		require.Equal(t, "votes-gift", gift.Allowance)
 		require.EqualValues(t, 10, gift.Used)
 		require.EqualValues(t, 2, gift.Remaining)
 		require.Nil(t, vote(t, w.alpha, customer, "gift-1").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "gift-2").Refusal)
-		require.Equal(t, ptr("votes-gift"), vote(t, w.alpha, customer, "gift-3").Refusal.Limit)
+		require.Equal(t, ptr("votes-gift"), vote(t, w.alpha, customer, "gift-3").Refusal.Allowance)
 	})
 
 	t.Run("OR-J23-S62/a-weekly-allowance-resets-at-monday-midnight-utc", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, votesCatalog)
+		applyAllowances(t, w.alpha, votesCatalog)
 		monday := mondayAfter(w.clock.Now())
 		w.clock.advanceTo(monday.Add(-time.Second))
 		customer := billing.CustomerID(uuid.New())
@@ -256,9 +256,9 @@ func TestAllowances(t *testing.T) {
 
 	t.Run("OR-J23-S63/forty-concurrent-votes-take-exactly-ten", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, votesCatalog)
+		applyAllowances(t, a.alphaRemote, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, a.alphaRemote, customer, "premium", 24*30)
+		grantAllowanceProduct(t, a.alphaRemote, customer, "premium", 24*30)
 		var mu sync.Mutex
 		taken, refused := 0, 0
 		var wg sync.WaitGroup
@@ -277,7 +277,7 @@ func TestAllowances(t *testing.T) {
 				defer mu.Unlock()
 				if out.Refusal == nil {
 					taken++
-				} else if out.Refusal.DenyCode == billing.DenyLimitReached {
+				} else if out.Refusal.DenyCode == billing.DenyAllowanceExhausted {
 					refused++
 				}
 			})
@@ -296,7 +296,7 @@ func TestAllowances(t *testing.T) {
 			conn = &downConn{Conn: w.deps.ClickHouse}
 			w.deps.ClickHouse = conn
 		})
-		applyLimits(t, a.alphaRemote, votesCatalog)
+		applyAllowances(t, a.alphaRemote, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		body := strict(customer, "", "translation-vote")
 		consume := func(key string) (int, billing.Consumption) {
@@ -320,14 +320,14 @@ func TestAllowances(t *testing.T) {
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
 		refused, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "second", body)
 		require.NoError(t, err)
-		require.Equal(t, billing.DenyLimitReached, refused.Refusal.DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal.DenyCode)
 
 		// The action failed: the vote comes back, and the next takes it.
 		reversed, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, first.ID, reversed.ID)
 		require.NotNil(t, reversed.ReversedAt)
-		require.Zero(t, reversed.Limits[0].Used)
+		require.Zero(t, reversed.Allowances[0].Used)
 		again2, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
 		same(t, reversed.ReversedAt, again2.ReversedAt, "reversing again answers it reversed")
@@ -345,12 +345,12 @@ func TestAllowances(t *testing.T) {
 		conn.down.Store(true)
 		down, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "down", body)
 		require.NoError(t, err, "a consumption needs no event store")
-		require.Equal(t, billing.DenyLimitReached, down.Refusal.DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, down.Refusal.DenyCode)
 		reversedThird, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", third.ID)
 		require.NoError(t, err)
 		require.NotNil(t, reversedThird.ReversedAt)
-		require.Len(t, reversedThird.Limits, 1)
-		require.Zero(t, reversedThird.Limits[0].Used, "the vote came back")
+		require.Len(t, reversedThird.Allowances, 1)
+		require.Zero(t, reversedThird.Allowances[0].Used, "the vote came back")
 		conn.down.Store(false)
 		// Usage fails fast until the health probe hears the store again.
 		storeAnswers(t, a.world)
@@ -360,7 +360,7 @@ func TestAllowances(t *testing.T) {
 		// refill restored it already, and the week holds its one vote.
 		before := vote(t, a.alphaRemote, customer, "before-refill")
 		require.Nil(t, before.Refusal)
-		_, err = invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "votes-free", SourceID: "refill", Reason: "support ticket"})
+		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.alphaRemote, "RefillCustomerAllowance", customer, billing.RefillCustomerAllowanceParams{Allowance: "votes-free", SourceID: "refill", Reason: "support ticket"})
 		require.NoError(t, err)
 		afterRefill, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", before.ID)
 		require.NoError(t, err)
@@ -379,7 +379,7 @@ func TestAllowances(t *testing.T) {
 
 	t.Run("OR-J23-S65/a-gates-unpriced-vote-is-billed-nothing-and-taken-from-the-balance-a-consumption-spends", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, votesCatalog)
+		applyAllowances(t, a.alphaRemote, votesCatalog)
 		meterForCapture(t, a.world)
 		customer := billing.CustomerID(uuid.New())
 		// No balance: a priced request is refused it; a vote, which no
@@ -395,13 +395,13 @@ func TestAllowances(t *testing.T) {
 		gateFlush(t, g)
 		require.EqualValues(t, 1, voteLine(t, a.alpha, customer).Used, "the gate's vote counts in the allowance")
 		// The sync took it from the one balance an exact consumption spends.
-		same(t, []allowanceRow{{Meter: "translation-votes", Limit: "votes-free", Balance: 0, RefilledAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
+		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-free", Balance: 0, RefilledAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
 			allowanceRows(t, a.world, customer))
-		require.Equal(t, billing.DenyLimitReached, vote(t, a.alpha, customer, "exact-after-gate").Refusal.DenyCode, "one balance, two speeds")
+		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, customer, "exact-after-gate").Refusal.DenyCode, "one balance, two speeds")
 		voteRequest.RequestID = "gate-vote-2"
 		refused, err := g.Admit(t.Context(), voteRequest)
 		require.NoError(t, err)
-		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		voteRequest.RequestID, voteRequest.Usage.EventType = "gate-request", "translation-request"
 		ungranted, err := g.Admit(t.Context(), voteRequest)
 		require.NoError(t, err)
@@ -420,31 +420,31 @@ func TestAllowances(t *testing.T) {
 		requireCode(t, err, billing.CodeMeterPriced)
 	})
 
-	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-allowance-and-rate-limit-both-bind", func(t *testing.T) {
+	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-allowance-and-rate-allowance-both-bind", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
 		w.clock.advanceTo(nextWeekday(w, time.Monday))
-		applyLimits(t, w.alpha, `schema_version: 1
+		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
-limits:
-  votes-daily: {meter: translation-votes, capacity: 2, reset: {kind: rolling, window_seconds: 86400}}
-  votes-weekly: {meter: translation-votes, capacity: 3, reset: {kind: week}}
-  spend-everyone: {meter: rated-spend, unit: USD, capacity: 3000, reset: {kind: month}}
-  spend-gold: {meter: rated-spend, unit: USD, capacity: 1000, reset: {kind: month}}
+entitlements:
+  votes-daily: {meter: translation-votes, issue_after_reset: {amount: 2}, usage_period: {kind: rolling, window_seconds: 86400}}
+  votes-weekly: {meter: translation-votes, issue_after_reset: {amount: 3}, usage_period: {kind: week}}
+  spend-everyone: {meter: rated-spend, unit: USD, issue_after_reset: {amount: 3000}, usage_period: {kind: month}}
+  spend-gold: {meter: rated-spend, unit: USD, issue_after_reset: {amount: 1000}, usage_period: {kind: month}}
 default_entitlements: [votes-daily, votes-weekly, spend-everyone]
 tier_entitlements: {gold: [spend-gold]}
 `)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
-		// A rate limit and an allowance on one meter: the rolling day's two,
+		// A rate allowance and an allowance on one meter: the rolling day's two,
 		// then the week's third.
-		require.Equal(t, []string{"spend-everyone", "votes-daily", "votes-weekly"}, limitKeys(mustLimits(t, w.alpha, customer)))
+		require.Equal(t, []string{"spend-everyone", "votes-daily", "votes-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
 		require.Nil(t, vote(t, w.alpha, customer, "one").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "two").Refusal)
-		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Limit)
+		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Allowance)
 		w.clock.Advance(25 * time.Hour)
 		require.Nil(t, vote(t, w.alpha, customer, "next-day").Refusal, "the rolling day has passed")
-		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Limit, "the week binds too")
+		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Allowance, "the week binds too")
 
 		// Rated-spend restrictions all apply: the gold tier's smaller one binds
 		// beside every customer's.
@@ -452,41 +452,41 @@ tier_entitlements: {gold: [spend-gold]}
 		setCustomerTier(t, w, customer, "USD", "gold")
 		require.Equal(t, []string{"spend-everyone", "spend-gold"}, func() []string {
 			var out []string
-			for _, key := range limitKeys(mustLimits(t, w.alpha, customer)) {
+			for _, key := range allowanceKeys(mustAllowances(t, w.alpha, customer)) {
 				if key == "spend-everyone" || key == "spend-gold" {
 					out = append(out, key)
 				}
 			}
 			return out
 		}())
-		requireLimitReached(t, admitOne(t, w.alpha, computeSpend(customer, "past-gold", 2000)), "spend-gold")
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, computeSpend(customer, "past-gold", 2000)), "spend-gold")
 		require.True(t, admitOne(t, w.alpha, computeSpend(customer, "within", 900)).Allowed())
 	})
 
 	t.Run("OR-J23-S67/allowances-need-no-event-store", func(t *testing.T) {
 		a := newAuthorityWorld(t, withoutEventStore)
 		require.False(t, usageFlag(t, a))
-		applyLimits(t, a.alphaRemote, votesCatalog)
+		applyAllowances(t, a.alphaRemote, votesCatalog)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		require.Nil(t, vote(t, a.alphaRemote, alice, "no-store").Refusal)
-		require.Equal(t, billing.DenyLimitReached, vote(t, a.alpha, alice, "no-store-again").Refusal.DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, alice, "no-store-again").Refusal.DenyCode)
 		line := voteLine(t, a.alphaRemote, alice)
 		require.EqualValues(t, 1, line.Used)
-		status, raw := a.request(t, http.MethodGet, "/v1/me/limits", a.aliceToken, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/allowances", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"used":"1"`)
 
-		// Staff restart the week; meters and limits are edited without one.
-		reset, err := invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", alice, billing.ResetCustomerLimitParams{Limit: "votes-free", SourceID: "no-store", Reason: "support ticket"})
+		// Staff restart the week; meters and allowances are edited without one.
+		reset, err := invoke[*billing.CustomerAllowance](t.Context(), a.alphaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "votes-free", SourceID: "no-store", Reason: "support ticket"})
 		require.NoError(t, err)
 		require.Zero(t, reset.Used)
 		require.Nil(t, vote(t, a.alphaRemote, alice, "after-reset").Refusal)
 		_, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "translation-votes", billing.SetMeterParams{EventType: "translation-vote", Aggregation: catalog.AggregationCount})
 		require.NoError(t, err)
-		weekly, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "votes-premium")
+		weekly, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "votes-premium")
 		require.NoError(t, err)
-		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "votes-premium", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: 12,
-			Reset: weekly.Reset, ExpectedRevision: &weekly.Revision})
+		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "votes-premium", billing.SetAllowanceParams{Meter: weekly.Meter, Unit: weekly.Unit, IssueAfterReset: catalog.IssueAfterReset{Amount: 12},
+			UsagePeriod: weekly.UsagePeriod, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 
 		// Usage reporting and metered prices still need one.
@@ -497,17 +497,17 @@ tier_entitlements: {gold: [spend-gold]}
 	t.Run("OR-J23-S80/a-rollover-allowance-adds-its-capacity-each-week-up-to-its-max-balance", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
-		applyLimits(t, w.alpha, `schema_version: 1
+		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
-limits:
-  ai-weekly: {meter: ai-requests, capacity: 10, reset: {kind: week}, rollover: true, max_balance: 30}
+entitlements:
+  ai-weekly: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
 default_entitlements: [ai-weekly]
 `)
 		customer := billing.CustomerID(uuid.New())
-		line := func() billing.CustomerLimit {
+		line := func() billing.CustomerAllowance {
 			t.Helper()
-			lines := mustLimits(t, w.alpha, customer)
+			lines := mustAllowances(t, w.alpha, customer)
 			require.Len(t, lines, 1)
 			return lines[0]
 		}
@@ -539,25 +539,25 @@ default_entitlements: [ai-weekly]
 		spend("full", 30)
 		refused, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "past", strict(customer, "past", "ai-request"))
 		require.NoError(t, err)
-		require.Equal(t, billing.DenyLimitReached, refused.Refusal.DenyCode)
+		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal.DenyCode)
 		same(t, ptr(mondayAfter(w.clock.Now())), refused.Refusal.ResetsAt)
 		w.clock.advanceTo(mondayAfter(w.clock.Now()))
 		require.EqualValues(t, 10, line().Remaining)
 
 		// The max balance travels with the declaration and must cover a
 		// refill.
-		got, err := invoke[*billing.Limit](t.Context(), w.alpha, "GetLimit", "ai-weekly")
+		got, err := invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "ai-weekly")
 		require.NoError(t, err)
 		require.True(t, got.Rollover)
 		require.Equal(t, ptr(int64(30)), got.MaxBalance)
-		_, err = invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "ai-weekly", billing.SetLimitParams{Meter: "ai-requests", Capacity: 10,
-			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}, Rollover: true, MaxBalance: ptr(int64(5))})
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "ai-weekly", billing.SetAllowanceParams{Meter: "ai-requests", IssueAfterReset: catalog.IssueAfterReset{Amount: 10},
+			UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodWeek}, Rollover: true, MaxBalance: ptr(int64(5))})
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
 
 	t.Run("OR-J23-S81/an-idle-customer-writes-nothing-and-its-first-vote-stores-one-balance", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, votesCatalog)
+		applyAllowances(t, w.alpha, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		// Weeks of reads refill nothing they store.
 		for range 3 {
@@ -568,7 +568,7 @@ default_entitlements: [ai-weekly]
 
 		require.Nil(t, vote(t, w.alpha, customer, "first").Refusal)
 		monday := mondayAfter(w.clock.Now()).AddDate(0, 0, -7)
-		want := []allowanceRow{{Meter: "translation-votes", Limit: "votes-free", Balance: 0, RefilledAt: monday}}
+		want := []allowanceRow{{Meter: "translation-votes", Allowance: "votes-free", Balance: 0, RefilledAt: monday}}
 		same(t, want, allowanceRows(t, w, customer), "one row: the balance as of this week's refill")
 		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 14))
 		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Remaining, "two weeks later the read refills it")
@@ -578,29 +578,29 @@ default_entitlements: [ai-weekly]
 	t.Run("OR-J23-S82/two-allowances-on-one-meter-never-add-up-or-both-bind-the-larger-applies", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Monday))
-		applyLimits(t, w.alpha, `schema_version: 1
+		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
-limits:
-  votes-daily: {meter: translation-votes, capacity: 2, reset: {kind: fixed, window_seconds: 86400, anchor: first_use}}
-  votes-weekly: {meter: translation-votes, capacity: 3, reset: {kind: week}}
+entitlements:
+  votes-daily: {meter: translation-votes, issue_after_reset: {amount: 2}, usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}}
+  votes-weekly: {meter: translation-votes, issue_after_reset: {amount: 3}, usage_period: {kind: week}}
 default_entitlements: [votes-daily, votes-weekly]
 `)
 		customer := billing.CustomerID(uuid.New())
-		require.Equal(t, []string{"votes-weekly"}, limitKeys(mustLimits(t, w.alpha, customer)), "one line per meter")
+		require.Equal(t, []string{"votes-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)), "one line per meter")
 		for i := range 3 {
 			require.Nil(t, vote(t, w.alpha, customer, fmt.Sprintf("vote-%d", i)).Refusal, "vote %d: the day's two do not bind beside the week", i)
 		}
-		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Limit, "nor add to it")
+		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Allowance, "nor add to it")
 	})
 
 	t.Run("OR-J23-S83/an-idle-rollover-allowance-banks-its-refills-from-its-grant", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
-		applyLimits(t, w.alpha, aiPlans)
+		applyAllowances(t, w.alpha, aiPlans)
 		idle, spender := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, idle, "basic", 24*60)
-		grantLimitProduct(t, w.alpha, spender, "basic", 24*60)
+		grantAllowanceProduct(t, w.alpha, idle, "basic", 24*60)
+		grantAllowanceProduct(t, w.alpha, spender, "basic", 24*60)
 		aiSpend(t, w.alpha, spender, "week-zero", 1)
 		require.EqualValues(t, 10, aiLine(t, w.alpha, idle).Remaining)
 		require.EqualValues(t, 9, aiLine(t, w.alpha, spender).Remaining)
@@ -617,23 +617,23 @@ default_entitlements: [votes-daily, votes-weekly]
 		w := newWorld(t)
 		t0 := nextWeekday(w, time.Wednesday)
 		w.clock.advanceTo(t0)
-		applyLimits(t, w.alpha, aiPlans)
+		applyAllowances(t, w.alpha, aiPlans)
 		banked, rolled, downgraded := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, banked, "basic", 24*60)
-		grantLimitProduct(t, w.alpha, rolled, "premium", 24*60)
-		grantLimitProduct(t, w.alpha, downgraded, "basic", 24*60)
-		proroll := grantLimitProduct(t, w.alpha, downgraded, "proroll", 24*60)
+		grantAllowanceProduct(t, w.alpha, banked, "basic", 24*60)
+		grantAllowanceProduct(t, w.alpha, rolled, "premium", 24*60)
+		grantAllowanceProduct(t, w.alpha, downgraded, "basic", 24*60)
+		proroll := grantAllowanceProduct(t, w.alpha, downgraded, "proroll", 24*60)
 		aiSpend(t, w.alpha, rolled, "premium", 3)
 		aiSpend(t, w.alpha, downgraded, "proroll", 1)
 
 		// Thursday: premium's seven roll over under basic from now, and
 		// losing proroll mid-week keeps its nineteen under basic.
 		w.clock.advanceTo(t0.AddDate(0, 0, 1))
-		grantLimitProduct(t, w.alpha, rolled, "basic", 24*60)
+		grantAllowanceProduct(t, w.alpha, rolled, "basic", 24*60)
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), proroll.ID, billing.RevokeProductAccessParams{Reason: "downgrade"}))
-		require.Equal(t, "ai-basic", aiLine(t, w.alpha, rolled).Limit)
+		require.Equal(t, "ai-basic", aiLine(t, w.alpha, rolled).Allowance)
 		require.EqualValues(t, 7, aiLine(t, w.alpha, rolled).Remaining)
-		require.Equal(t, "ai-basic", aiLine(t, w.alpha, downgraded).Limit)
+		require.Equal(t, "ai-basic", aiLine(t, w.alpha, downgraded).Allowance)
 		require.EqualValues(t, 19, aiLine(t, w.alpha, downgraded).Remaining)
 
 		// Two Mondays on: basic's refills alone, held to its thirty.
@@ -646,8 +646,8 @@ default_entitlements: [votes-daily, votes-weekly]
 		// Thursday: twenty-five banked, then pro, twenty a week without
 		// rollover, holds twenty, and keeps to it.
 		w.clock.advanceTo(t0.AddDate(0, 0, 15))
-		grantLimitProduct(t, w.alpha, banked, "pro", 24*60)
-		require.Equal(t, "ai-pro", aiLine(t, w.alpha, banked).Limit)
+		grantAllowanceProduct(t, w.alpha, banked, "pro", 24*60)
+		require.Equal(t, "ai-pro", aiLine(t, w.alpha, banked).Allowance)
 		require.EqualValues(t, 20, aiLine(t, w.alpha, banked).Remaining)
 		w.clock.advanceTo(t0.AddDate(0, 0, 21))
 		require.EqualValues(t, 30, aiLine(t, w.alpha, rolled).Remaining, "basic's refills since Thursday of the first week")
@@ -659,11 +659,11 @@ default_entitlements: [votes-daily, votes-weekly]
 
 	t.Run("OR-J23-S85/a-sync-racing-exact-consumptions-takes-every-use-once", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, `schema_version: 1
+		applyAllowances(t, a.alphaRemote, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
-limits:
-  votes-bulk: {meter: translation-votes, capacity: 1000, reset: {kind: week}}
+entitlements:
+  votes-bulk: {meter: translation-votes, issue_after_reset: {amount: 1000}, usage_period: {kind: week}}
 default_entitlements: [votes-bulk]
 `)
 		customer := billing.CustomerID(uuid.New())
@@ -702,7 +702,7 @@ default_entitlements: [votes-bulk]
 		gateFlush(t, g)
 		line := voteLine(t, a.alpha, customer)
 		require.EqualValues(t, 41, line.Used, "one vote, twenty exact and twenty synced: none lost or taken twice")
-		same(t, []allowanceRow{{Meter: "translation-votes", Limit: "votes-bulk", Balance: 959, RefilledAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
+		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Balance: 959, RefilledAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
 			allowanceRows(t, a.world, customer))
 	})
 }
