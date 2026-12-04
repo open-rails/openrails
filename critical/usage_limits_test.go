@@ -494,6 +494,6 @@ limits:
 		same(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
 		require.EqualValues(t, 8, replayed.Used)
 		require.Zero(t, replayed.Held)
-		require.EqualValues(t, 77, storeCount(t, a.world, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}"))
+		require.EqualValues(t, 77, readUsage(t, a.world, a.alpha.MerchantID()).Quantity)
 	})
 }
