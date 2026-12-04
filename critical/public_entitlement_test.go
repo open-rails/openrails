@@ -832,7 +832,7 @@ func grantFacts(t *testing.T, a *authorityWorld) string {
 	t.Helper()
 	var facts string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT json_agg(json_build_object('id', id, 'customer_id', customer_id, 'product_id', product_id, 'source_type', source_type, 'source_id', source_id, "+
-		"'payment_id', payment_id, 'starts_at', starts_at, 'granted_ends_at', granted_ends_at, 'quantity', quantity, 'actor', actor, 'grant_reason', grant_reason, 'note', note) ORDER BY id)::text FROM "+
+		"'payment_id', payment_id, 'starts_at', starts_at, 'granted_ends_at', granted_ends_at, 'requested_ends_at', requested_ends_at, 'quantity', quantity, 'actor', actor, 'grant_reason', grant_reason, 'note', note) ORDER BY id)::text FROM "+
 		pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&facts))
 	return facts
 }
