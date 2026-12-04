@@ -516,11 +516,11 @@ func (s *Service) capacityFloor(ctx context.Context, q *gen.Queries, merchantID,
 	}
 	arrears := err == nil && billingMode(settings) == BillingModeArrears
 	if arrears {
-		c, err := readCollection(ctx, q, merchantID, customer)
+		c, err := ReadCustomerCollection(ctx, q, merchantID, customer)
 		if err != nil {
 			return 0, 0, err
 		}
-		arrears = !c.revoked
+		arrears = !c.Revoked
 	}
 	floor, _ = capacityFloors(arrears, ownCreditLimit(settings), owed, overdraft)
 	return floor, owed, nil
