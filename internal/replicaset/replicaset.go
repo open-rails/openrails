@@ -61,9 +61,10 @@ type Member struct {
 	MerchantConfigDefault string
 	PublicURL             string
 
-	vault string
-	rdb   redis.UniversalClient
-	log   *slog.Logger
+	vault   string
+	rdb     redis.UniversalClient
+	log     *slog.Logger
+	serving <-chan struct{}
 
 	mu    sync.Mutex
 	redis *string // the last id read; nil before one is
@@ -81,13 +82,16 @@ type Config struct {
 	// EventStore is the event store's id; empty without one.
 	EventStore string
 	PublicURL  string
-	Log        *slog.Logger
+	// Serving is closed once the process serves a route its abuse state
+	// protects; nil never serves.
+	Serving <-chan struct{}
+	Log     *slog.Logger
 }
 
 // NewMember is this process's member.
 func NewMember(c Config) *Member {
 	m := &Member{ID: uuidutil.NewV7(), Version: Version(), EventStore: c.EventStore, configs: map[string]string{},
-		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), vault: c.VaultSource, rdb: c.Redis, log: logx.Or(c.Log)}
+		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), vault: c.VaultSource, rdb: c.Redis, log: logx.Or(c.Log), serving: c.Serving}
 	if m.EventStore == "" {
 		m.EventStore = none
 	}
@@ -228,13 +232,26 @@ func (m *Member) Beat(ctx context.Context, q *gen.Queries) error {
 		publicURL = &m.PublicURL
 	}
 	if err := q.BeatReplica(ctx, gen.BeatReplicaParams{ID: m.ID, Version: m.Version, Redis: redisID, EventStore: m.EventStore,
-		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault, PublicUrl: publicURL}); err != nil {
+		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault, PublicUrl: publicURL, Serves: m.serves()}); err != nil {
 		return fmt.Errorf("replica heartbeat: %w", err)
 	}
 	if _, err := q.DeleteStaleReplicas(ctx); err != nil {
 		return fmt.Errorf("delete stale replicas: %w", err)
 	}
 	return nil
+}
+
+// serves says whether the process served a route its abuse state protects.
+func (m *Member) serves() bool {
+	if m.serving == nil {
+		return false
+	}
+	select {
+	case <-m.serving:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Member) readRedis(ctx context.Context) *string {
@@ -265,16 +282,23 @@ func (m *Member) Leave(ctx context.Context, q *gen.Queries) error {
 	return q.ForgetReplica(ctx, m.ID)
 }
 
-// Run beats every Beat until ctx ends.
+// Run beats every Beat until ctx ends, and at once when the process first
+// serves.
 func (m *Member) Run(ctx context.Context, q *gen.Queries) {
 	t := time.NewTicker(Beat)
 	defer t.Stop()
+	serving := m.serving
+	if m.serves() {
+		serving = nil
+	}
 	failing := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-serving:
+			serving = nil
 		}
 		err := m.Beat(ctx, q)
 		switch {
@@ -325,17 +349,6 @@ func (m *Member) Differences(live []gen.BillingReplica) []string {
 	return out
 }
 
-// WithoutRedis counts the live replicas when every one, this one too, runs
-// with no Redis; 0 when any has one.
-func WithoutRedis(live []gen.BillingReplica) int {
-	for _, r := range live {
-		if r.Redis == nil || *r.Redis != none {
-			return 0
-		}
-	}
-	return len(live)
-}
-
 func configOf(configs map[string]string, fallback, slug string) string {
 	if c, ok := configs[slug]; ok {
 		return c
@@ -370,7 +383,7 @@ func Report(live []gen.BillingReplica, slug string) []map[string]any {
 		if r.Redis != nil {
 			redisID = *r.Redis
 		}
-		out = append(out, map[string]any{"replica": r.ID.String(), "version": r.Version, "redis": redisID, "event_store": r.EventStore,
+		out = append(out, map[string]any{"replica": r.ID.String(), "version": r.Version, "redis": redisID, "event_store": r.EventStore, "serves": r.Serves,
 			"merchant_configuration": configOf(configs, r.MerchantConfigDefault, slug), "started_at": r.StartedAt.UTC(), "seen_at": r.SeenAt.UTC()})
 	}
 	return out

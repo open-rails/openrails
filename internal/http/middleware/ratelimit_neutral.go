@@ -287,11 +287,16 @@ func evaluateCaptchaVerify(logger *slog.Logger, r *http.Request, deps RateLimitD
 // socket peer. state is the process's abuse state; nil counts in memory of
 // this middleware's own.
 func RateLimitHTTP(logger *slog.Logger, limits billing.RateLimitsConfig, captchaCfg billing.CaptchaAccount, state *abusestate.Store, challengeStore *captcha.ChallengeStore, resolver *iputil.TrustedProxies) HTTPMiddleware {
-	if unlimited(limits) {
-		return func(next http.Handler) http.Handler { return next }
-	}
 	if state == nil {
 		state = abusestate.New(logger, nil)
+	}
+	if unlimited(limits) {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				state.MarkServing()
+				next.ServeHTTP(w, r)
+			})
+		}
 	}
 	if challengeStore == nil {
 		challengeStore = captcha.NewChallengeStore(logger, state)
@@ -306,6 +311,7 @@ func RateLimitHTTP(logger *slog.Logger, limits billing.RateLimitsConfig, captcha
 	addresses := &addressSubjects{state: state}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			state.MarkServing()
 			subjects := rateLimitSubjectsHTTP(r, resolver, addresses)
 			decision := EvaluateRateLimit(logger, w, r, subjects, deps)
 			applyRateLimitDecisionHTTP(w, r, next, decision, captchaCfg)

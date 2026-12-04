@@ -1337,6 +1337,8 @@ type BillingReplica struct {
 	MerchantConfigDefault string
 	// The process's Config.PublicURL; null without one. A provider callback registered at any live replica's is kept.
 	PublicUrl *string
+	// Whether the process has served a route its rate limits, captcha and lockouts protect; a worker-only process never does.
+	Serves    bool
 	StartedAt time.Time
 	// The process's last heartbeat.
 	SeenAt time.Time
