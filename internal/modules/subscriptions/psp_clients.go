@@ -5,14 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -31,23 +28,6 @@ func ValidatePaymentMethodSourceCustody(pm *models.PaymentMethod) error {
 		return ErrPaymentMethodNotPSPVaulted
 	}
 	return nil
-}
-
-// NMIClientForExistingSubscription resolves the NMI client that owns sub: its
-// stamped PSP when present, else the merchant's pull scope. New-work selectors
-// must not be used for rows pinned to an archived PSP.
-func NMIClientForExistingSubscription(ctx context.Context, resolver railresolve.NMIClientResolver, sub *models.Subscription) (*nmi.NMIClient, string, bool, error) {
-	if sub == nil {
-		return nil, "", false, errors.New("subscription is nil")
-	}
-	if resolver == nil {
-		return nil, "", false, errors.New("nmi client resolver is not configured")
-	}
-	client, ok, err := resolver.ResolveNMIClient(ctx, sub.MerchantID, &sub.PspID)
-	if err != nil || !ok {
-		return nil, strings.ToLower(string(sub.Rail)), false, err
-	}
-	return client, strings.ToLower(string(sub.Rail)), true, nil
 }
 
 // ValidatePaymentMethodProviderAccount enforces the provider-account boundary:

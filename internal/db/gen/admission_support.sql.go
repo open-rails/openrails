@@ -11,65 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
-const findAssignedBillingPolicyOutside = `-- name: FindAssignedBillingPolicyOutside :one
-SELECT billing_policy::text FROM billing.customers
-WHERE merchant_id = $1 AND billing_policy IS NOT NULL
-  AND NOT (billing_policy = ANY(COALESCE($2::text[], '{}')))
-LIMIT 1
-`
-
-type FindAssignedBillingPolicyOutsideParams struct {
-	MerchantID uuid.UUID
-	Names      []string
-}
-
-// A billing policy some customer is assigned that names lacks: a settings
-// change may not remove it.
-func (q *Queries) FindAssignedBillingPolicyOutside(ctx context.Context, arg FindAssignedBillingPolicyOutsideParams) (string, error) {
-	row := q.db.QueryRow(ctx, findAssignedBillingPolicyOutside, arg.MerchantID, arg.Names)
-	var billing_policy string
-	err := row.Scan(&billing_policy)
-	return billing_policy, err
-}
-
-const listCustomerBillingPolicyAssignments = `-- name: ListCustomerBillingPolicyAssignments :many
-SELECT id AS customer_id, billing_policy::text AS policy_name FROM billing.customers
-WHERE merchant_id = $1 AND id = ANY($2::uuid[]) AND billing_policy IS NOT NULL
-LIMIT $3::int
-`
-
-type ListCustomerBillingPolicyAssignmentsParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-	RowLimit    int32
-}
-
-type ListCustomerBillingPolicyAssignmentsRow struct {
-	CustomerID uuid.UUID
-	PolicyName string
-}
-
-func (q *Queries) ListCustomerBillingPolicyAssignments(ctx context.Context, arg ListCustomerBillingPolicyAssignmentsParams) ([]ListCustomerBillingPolicyAssignmentsRow, error) {
-	rows, err := q.db.Query(ctx, listCustomerBillingPolicyAssignments, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCustomerBillingPolicyAssignmentsRow
-	for rows.Next() {
-		var i ListCustomerBillingPolicyAssignmentsRow
-		if err := rows.Scan(&i.CustomerID, &i.PolicyName); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listMerchantUnitsInUse = `-- name: ListMerchantUnitsInUse :many
+
 SELECT DISTINCT u.code::text AS code
 FROM (
     SELECT b.currency AS code FROM billing.wallets b WHERE b.merchant_id = $1::uuid
@@ -86,6 +29,8 @@ type ListMerchantUnitsInUseParams struct {
 	Registry   []string
 }
 
+// Admission-plane support: hierarchical budget-scope policies. Budget
+// accounting lives in the Redis spendgate.
 // The merchant's own units something counts: a balance or a grant, a price, a
 // product's credit or a rate card. Every code outside the registry is a
 // unit. A settings change may not remove or rescale one.
@@ -107,29 +52,4 @@ func (q *Queries) ListMerchantUnitsInUse(ctx context.Context, arg ListMerchantUn
 		return nil, err
 	}
 	return items, nil
-}
-
-const setCustomerBillingPolicy = `-- name: SetCustomerBillingPolicy :execrows
-
-UPDATE billing.customers SET billing_policy = $1::text
-WHERE merchant_id = $2 AND id = $3
-`
-
-type SetCustomerBillingPolicyParams struct {
-	Policy     *string
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-}
-
-// Admission-plane support: customers' own billing policies (the named policies,
-// tier map and default are the merchant's settings), plus hierarchical
-// budget-scope policies. Budget accounting lives in the Redis spendgate.
-// The customer's own billing policy, by its name in the merchant's settings:
-// staff's lever for one customer, beating the tier and the default. NULL clears it.
-func (q *Queries) SetCustomerBillingPolicy(ctx context.Context, arg SetCustomerBillingPolicyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setCustomerBillingPolicy, arg.Policy, arg.MerchantID, arg.CustomerID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

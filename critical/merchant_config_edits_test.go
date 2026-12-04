@@ -237,7 +237,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		} {
 			patch := func(days int) map[string]any {
 				if tc.field == "delinquency_grace_days" {
-					return map[string]any{"billing_policies": []any{map[string]any{"name": "day-policy", tc.field: days}}}
+					return map[string]any{"billing_policy": map[string]any{tc.field: days}}
 				}
 				return map[string]any{tc.field: days}
 			}

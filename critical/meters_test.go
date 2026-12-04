@@ -43,7 +43,7 @@ func TestMeters(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum, value_property: $.usage.tokens}`,
-			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}`)
+			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.00001 USD'}}}`)
 		// The top-level tokens is not the property the path names.
 		oneUsage(t, w.alpha, chatEvent(customer, "nested", billing.UsageProperties{"usage": map[string]any{"tokens": 12}, "tokens": 99}))
 		walletBalance(t, w.alpha, customer, 880, 120, 1000)
@@ -53,7 +53,7 @@ func TestMeters(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum}`,
-			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}`)
+			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.00001 USD'}}}`)
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, "value", meter.ValueProperty)
@@ -75,7 +75,7 @@ func TestMeters(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `requests: {event_type: chat, aggregation: count}`,
-			`{meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}`)
+			`{meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: '0.00001 USD'}}}`)
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "requests")
 		require.NoError(t, err)
 		require.Empty(t, meter.ValueProperty, "a count meter reads no value")
@@ -90,7 +90,7 @@ func TestMeters(t *testing.T) {
 		aggregated, _ := fundedCustomer(t, w)
 		individual, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum}`,
-			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '3'}}}`)
+			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.000003 USD'}}}`)
 		oneUsage(t, w.alpha, chatEvent(aggregated, "window", billing.UsageProperties{"value": 100}))
 		var each []billing.UsageEvent
 		for i := range 100 {
@@ -117,7 +117,7 @@ func TestMeters(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum, value_property: tokens, dimensions: {model: model, tier: $.plan.tier}}`,
-			`{meter: tokens, filter: {tier: [pro]}, pricing: {model: per_unit, per_unit: {matrix: {dimension: model, cells: {gpt-x: {unit_amount: '10'}, gpt-y: {unit_amount: '30'}}}}}}`)
+			`{meter: tokens, filter: {tier: [pro]}, pricing: {model: per_unit, per_unit: {matrix: {dimension: model, cells: {gpt-x: {unit_amount: '0.00001 USD'}, gpt-y: {unit_amount: '0.00003 USD'}}}}}}`)
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, map[string]string{"model": "model", "tier": "$.plan.tier"}, meter.Dimensions)

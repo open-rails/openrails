@@ -184,7 +184,7 @@ func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignor
 		}
 	}
 	merchants, _ := tree["merchants"].(map[string]any)
-	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Flat: config.DocumentKeys, Guarded: config.GuardedTypes}
+	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Flat: config.DocumentKeys, Guarded: config.GuardedTypes}
 	for _, key := range slices.Sorted(maps.Keys(merchants)) {
 		var ignored []configdocument.Ignored
 		if entry, ok := merchants[key].(map[string]any); ok {
@@ -196,9 +196,14 @@ func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignor
 		if ignored = append(ignored, w.Strip(merchants[key], reflect.TypeFor[M]())...); len(ignored) > 0 {
 			out[key] = ignored
 		}
+		if entry, ok := merchants[key].(map[string]any); ok {
+			if err := config.ReadMerchantAmounts(entry); err != nil {
+				return nil, nil, fmt.Errorf("load merchant config manifest: merchants.%s.%w", key, err)
+			}
+		}
 	}
 	if len(out) == 0 {
-		return raw, nil, nil
+		out = nil
 	}
 	clean, err := yaml.Marshal(tree)
 	return clean, out, err

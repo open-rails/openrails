@@ -2685,6 +2685,75 @@
         ]
       }
     },
+    "/v1/catalog/units": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "ListUnits",
+        "description": "ListUnits lists the merchant's own units (its configuration's currencies), which its prices, credit grants and limits may count: each one's code, name, symbol and scale. One page holds them all.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MerchantCurrency"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/catalog/meters": {
       "get": {
         "tags": [
@@ -6960,7 +7029,6 @@
         },
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
-          "billing_policy_not_found",
           "currency_unsupported",
           "customer_key_taken",
           "invalid_customer_id",
@@ -15486,10 +15554,20 @@
       "ApplyFixedPrice": {
         "type": "object",
         "properties": {
-          "unit_amount": {
+          "amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "access_duration": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "string",
+                "description": "A positive whole number of hours, days, or weeks, normalized to access_duration_hours. Calendar units are not fixed durations."
               },
               {
                 "type": "null"
@@ -15499,7 +15577,20 @@
           "access_duration_hours": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A positive fixed duration (30 days) or calendar interval (1 month, 1 year). Calendar years normalize to twelve months; month anchors use UTC and clamp only the target month."
               },
               {
                 "type": "null"
@@ -15509,7 +15600,9 @@
           "billing_interval_hours": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2562047
               },
               {
                 "type": "null"
@@ -15519,7 +15612,9 @@
           "billing_interval_months": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1200
               },
               {
                 "type": "null"
@@ -15529,7 +15624,7 @@
           "customer_amount": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/CustomerAmount"
+                "$ref": "#/components/schemas/CustomerAmountDocument"
               },
               {
                 "type": "null"
@@ -15563,7 +15658,34 @@
               }
             ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "access_duration",
+                "access_duration_hours"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "billing_interval",
+                "billing_interval_hours"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "billing_interval",
+                "billing_interval_months"
+              ]
+            }
+          }
+        ],
+        "description": "Omitted fields preserve existing terms on updates. amount is written with the price's currency, which it gives a price naming none. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive."
       },
       "ApplyLimit": {
         "type": "object",
@@ -15747,119 +15869,9 @@
             "$ref": "#/components/schemas/ApplyFixedPrice"
           },
           "metered": {
-            "$ref": "#/components/schemas/MeteredPrice"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A non-negative plain decimal followed by its required registered currency. Uses the currency's native precision exactly, without rounding or currency conversion. Cannot be combined with unit_amount or currency.",
-            "examples": [
-              "9.99 USD",
-              "1 SOL",
-              "10 USDC"
-            ]
-          },
-          "access_duration": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A positive whole number of hours, days, or weeks, normalized to access_duration_hours. Calendar units are not fixed durations."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A positive fixed duration (30 days) or calendar interval (1 month, 1 year). Calendar years normalize to twelve months; month anchors use UTC and clamp only the target month."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "access_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_months": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 1200
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/MeteredPriceDocument"
           }
         },
-        "allOf": [
-          {
-            "not": {
-              "required": [
-                "access_duration",
-                "access_duration_hours"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "billing_interval",
-                "billing_interval_hours"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "billing_interval",
-                "billing_interval_months"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "amount",
-                "unit_amount"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "amount",
-                "currency"
-              ]
-            }
-          }
-        ],
-        "description": "Omitted fields preserve existing terms on updates. amount supplies both unit_amount and currency and cannot be null. Null clears a duration. Each readable duration and its numeric hours alias are mutually exclusive.",
         "required": [
           "kind"
         ]
@@ -15947,7 +15959,7 @@
           "credit_grant": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/CreditGrantSpec"
+                "$ref": "#/components/schemas/CreditGrantDocument"
               },
               {
                 "type": "null"
@@ -15989,12 +16001,30 @@
           "currency": {
             "type": "string"
           },
-          "unit_amount": {
+          "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "billing_interval": {
+            "type": "string"
           },
           "billing_interval_hours": {
             "type": "integer"
+          },
+          "access_duration": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "access_duration_hours": {
             "oneOf": [
@@ -16364,7 +16394,45 @@
       "BillingPolicy": {
         "type": "object",
         "properties": {
-          "name": {
+          "outstanding_cap_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "collection_threshold_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "delinquency_grace_days": {
+            "type": "integer"
+          },
+          "delinquency_amount_floor": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "bad_spend_windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BudgetWindow"
+            }
+          },
+          "levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingPolicyLevel"
+            }
+          },
+          "policy_currency": {
+            "type": "string"
+          }
+        }
+      },
+      "BillingPolicyLevel": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "type": "string"
+          },
+          "entitlement": {
             "type": "string"
           },
           "outstanding_cap_amount": {
@@ -16382,36 +16450,13 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "collection_cycle_boundary": {
-            "type": "string"
-          },
           "bad_spend_windows": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BudgetWindow"
             }
-          },
-          "policy_currency": {
-            "type": "string"
           }
-        },
-        "required": [
-          "name"
-        ]
-      },
-      "BillingPolicyBinding": {
-        "type": "object",
-        "properties": {
-          "policy": {
-            "type": "string"
-          },
-          "tier": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "policy"
-        ]
+        }
       },
       "BudgetWindow": {
         "type": "object",
@@ -18097,6 +18142,38 @@
           }
         }
       },
+      "CreditGrantDocument": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "from_payment": {
+            "type": "boolean"
+          },
+          "unit_price": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "expires_after_days": {
+            "type": "integer"
+          }
+        }
+      },
       "CreditGrantSpec": {
         "type": "object",
         "properties": {
@@ -18111,7 +18188,7 @@
             "type": "boolean"
           },
           "unit_price": {
-            "type": "string"
+            "$ref": "#/components/schemas/UnitPrice"
           },
           "expires_after_days": {
             "type": "integer"
@@ -18362,6 +18439,33 @@
           "max_amount"
         ]
       },
+      "CustomerAmountDocument": {
+        "type": "object",
+        "properties": {
+          "min_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "max_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          }
+        },
+        "required": [
+          "min_amount",
+          "max_amount"
+        ]
+      },
       "CustomerCancelSubscriptionParams": {
         "type": "object",
         "properties": {
@@ -18605,16 +18709,6 @@
               "$ref": "#/components/schemas/AmountDueLine"
             }
           },
-          "billing_policy": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "invoice_profile": {
             "oneOf": [
               {
@@ -18631,7 +18725,6 @@
           "trust_levels",
           "low_balance_lines",
           "amount_due_lines",
-          "billing_policy",
           "invoice_profile"
         ]
       },
@@ -19881,7 +19974,6 @@
               "billing_archive_unavailable",
               "billing_archive_unsupported_state",
               "billing_details_required",
-              "billing_policy_not_found",
               "cancel_unsupported_on_rail",
               "captcha_invalid",
               "captcha_required",
@@ -22356,6 +22448,57 @@
           "unit_amount"
         ]
       },
+      "MatrixCellDocument": {
+        "type": "object",
+        "properties": {
+          "unit_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "maximum_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          }
+        },
+        "required": [
+          "unit_amount"
+        ]
+      },
+      "MatrixDocument": {
+        "type": "object",
+        "properties": {
+          "dimension": {
+            "type": "string"
+          },
+          "cells": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/MatrixCellDocument"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "dimension",
+          "cells"
+        ]
+      },
       "MerchantCheckoutSettings": {
         "type": "object",
         "properties": {
@@ -22440,17 +22583,8 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "billing_policies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicy"
-            }
-          },
-          "billing_policy_bindings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicyBinding"
-            }
+          "billing_policy": {
+            "$ref": "#/components/schemas/BillingPolicy"
           },
           "trust_tiers": {
             "type": "array",
@@ -22731,6 +22865,33 @@
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
+          }
+        },
+        "required": [
+          "meter",
+          "pricing"
+        ]
+      },
+      "MeteredPriceDocument": {
+        "type": "object",
+        "properties": {
+          "meter": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "included": {
+            "type": "integer"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePriceDocument"
           }
         },
         "required": [
@@ -24427,6 +24588,26 @@
           }
         }
       },
+      "PackagePriceDocument": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "package_size": {
+            "type": "integer"
+          },
+          "free_units": {
+            "type": "integer"
+          }
+        }
+      },
       "PayParams": {
         "type": "object",
         "properties": {
@@ -25446,6 +25627,43 @@
           },
           "matrix": {
             "$ref": "#/components/schemas/Matrix"
+          }
+        }
+      },
+      "PerUnitPriceDocument": {
+        "type": "object",
+        "properties": {
+          "unit_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "divide_by": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "string",
+            "enum": [
+              "down",
+              "half_up",
+              "up"
+            ]
+          },
+          "maximum_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "matrix": {
+            "$ref": "#/components/schemas/MatrixDocument"
           }
         }
       },
@@ -27059,6 +27277,32 @@
           "model"
         ]
       },
+      "RatePriceDocument": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "dynamic",
+              "package",
+              "per_unit",
+              "tiered"
+            ]
+          },
+          "per_unit": {
+            "$ref": "#/components/schemas/PerUnitPriceDocument"
+          },
+          "tiered": {
+            "$ref": "#/components/schemas/TieredPriceDocument"
+          },
+          "package": {
+            "$ref": "#/components/schemas/PackagePriceDocument"
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
       "RateTier": {
         "type": "object",
         "properties": {
@@ -27079,6 +27323,42 @@
           "flat_amount": {
             "type": "string",
             "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "up_to"
+        ]
+      },
+      "RateTierDocument": {
+        "type": "object",
+        "properties": {
+          "up_to": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
+          },
+          "flat_amount": {
+            "type": "string",
+            "description": "An amount in major units followed by its currency, exactly, to the currency's precision (a merchant's unit to six places).",
+            "examples": [
+              "9.99 USD",
+              "1 SOL",
+              "500 CREDITS"
+            ]
           }
         },
         "required": [
@@ -29363,6 +29643,24 @@
           }
         }
       },
+      "TieredPriceDocument": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "graduated",
+              "volume"
+            ]
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RateTierDocument"
+            }
+          }
+        }
+      },
       "TrustLevel": {
         "type": "object",
         "properties": {
@@ -29414,6 +29712,22 @@
           "currency"
         ]
       },
+      "UnitPrice": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ]
+      },
       "UpdateCustomerParams": {
         "type": "object",
         "properties": {
@@ -29456,16 +29770,6 @@
             "items": {
               "$ref": "#/components/schemas/AmountDueLine"
             }
-          },
-          "billing_policy": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "invoice_profile": {
             "oneOf": [
@@ -29546,17 +29850,8 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "billing_policies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicy"
-            }
-          },
-          "billing_policy_bindings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicyBinding"
-            }
+          "billing_policy": {
+            "$ref": "#/components/schemas/BillingPolicy"
           },
           "trust_tiers": {
             "type": "array",
@@ -31280,11 +31575,6 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "A billing detail the merchant's checkout.billing_fields require of a new card is missing; param names it."
-    },
-    "billing_policy_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The billing policy does not exist."
     },
     "cancel_unsupported_on_rail": {
       "status": 400,

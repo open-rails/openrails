@@ -26,7 +26,7 @@ Entitlements and limits answer what a customer may use and how much. A customer 
 - **Reset kinds**: `fixed` (tiles of `window_seconds` from the subscription start
   or the first use), `billing_period`, `session` (opens at the first use),
   `rolling` (60 buckets), `rate` (refills continuously), `lifetime`. A rated-spend limit resets by the clock or the subscription, never at a first use.
-- **`balance`**: the built-in limit per currency, prepaid balance plus credit line (`catalog.BalanceLimit`), never declared: the balance less what is spent for sure (pending usage, running-charge accrual and, prepaid, what is owed) and what other gates' usage holds claim. The credit line is the customer's credit limit (its own, else its billing policy's `outstanding_cap_amount`, else the merchant's usage terms') less what it owes (`MoneyService.usageAdmissionCapacity`).
+- **`balance`**: the built-in limit per currency, prepaid balance plus credit line (`catalog.BalanceLimit`), never declared: the balance less what is spent for sure (pending usage, running-charge accrual and, prepaid, what is owed) and what other gates' usage holds claim. The credit line is the customer's credit limit (its own, else its billing policy's `outstanding_cap_amount` at its tier and entitlements, else the merchant's usage terms') less what it owes (`MoneyService.usageAdmissionCapacity`).
 - **Trust tier**: a customer's effective tier in a currency. It is the higher of the tier staff assign and the tier the customer earns, in the merchant's declared `trust_tiers` order (an assigned tier not declared there ranks highest). Payment writes maintain the earned tier, assigned or not, and the billing pass advances time-dependent tiers. Publishing changed rules starts a generation (`merchants.tier_rules_generation`) and queues `openrails.tier_refresh`, which recomputes the tiers of earlier generations a page per transaction; a write a replica cannot evaluate keeps the last earned tier and queues it too. Admission reads the stored tier. Each rated-spend limit selects the tier in the limit's own currency.
 - **Limit window**: where a rate limit or a rated-spend limit counts, placed by the server clock and the customer's subscription: a rate limit's counter in the admission store, a rated-spend window's the priced usage in it.
 - **Usage hold**: what keeps long-running work and concurrent gates from overspending a customer. A gate's upper-bound claim on the customer's balance (in its currency) or a declared limit or spend window, for work it admitted and has not settled: tickets open across a sync, at their estimates, and usage a sync left unsettled (`billing.UsageHold`). The server keeps holds in the admission store (`internal/admissionstate`: Redis, or the process's memory on one node), each stream's replaced once its sync commits and lapsing 10 seconds after its last sync. Every other gate's view counts it while its usage stream is live. It resolves into its final amount, possibly zero, when the work settles: the usage takes its place in the same commit and the rest is left again. Each sync replaces its usage stream's holds, and they lapse with the usage stream. Not a destructive hold or a refund reservation.
@@ -102,7 +102,7 @@ windows of the products granting a requested key. Every read but the reverse loo
   `Access.Grant` (`GET`/`POST /v1/admin/product-access`),
   `Access.Revoke` (`POST /v1/admin/product-access/{id}/revoke`),
   `GET /v1/admin/customers/{customer_id}/access-tenure` (in Go, `Access.Check` with `Tenure`);
-  `Customers.Update` (`credit_limits`, `billing_policy`);
+  `Customers.Update` (`credit_limits`);
   `POST /v1/admin/customers/{customer_id}/limit-resets`.
 - **Customer**: `GET /v1/me/entitlements`, `/v1/me/access-tenure`, `/v1/me/limits`.
 - **Catalog, metrics and events**: a product's `entitlements`, an application's
@@ -111,7 +111,7 @@ windows of the products granting a requested key. Every read but the reverse loo
   `product.entitlements_changed` (`billing.ProductEntitlementsChangedEvent`),
   `balance.low`, `balance.depleted`. Guide:
   [entitlements follow the product](../client.md#entitlements-and-access).
-- **Configuration**: merchant `billing_policies`
+- **Configuration**: the merchant's `billing_policy`, whose levels match a trust tier or a held entitlement
   ([spend limits](../client.md#limits-and-the-gate)).
 
 ## Guarantees

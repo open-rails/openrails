@@ -63,8 +63,9 @@ What is owed is stored, so its alert is judged in the transaction that moves it 
   `GET /v1/admin/wallet-grants/{id}` (`merchant:customer:read`); the customer's
   `GET /v1/me/wallet/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
   `POST /v1/app/usage/sync` (`merchant:usage:manage`).
-- Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: `currency`,
-  `amount` or `from_payment`, `expires_after_days`); a price's `customer_amount`.
+- Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: its `amount`, which a document
+  writes in one of the merchant's units and never a currency, or `currency`, `from_payment` and
+  `unit_price`; `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`), `receivable.high` (`billing.ReceivableHostEvent`).
 - Error codes: `wallet_grant_not_found`, `currency_unsupported`, `idempotency_key_reused`,
   `invalid_param`.

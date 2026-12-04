@@ -540,7 +540,6 @@ CREATE TABLE billing.customers (
     issuer text CHECK (issuer = btrim(issuer) AND issuer <> ''),
     key text CHECK (key = btrim(key) AND key <> '' AND octet_length(key) <= 255),
     created_at timestamptz NOT NULL DEFAULT now(),
-    billing_policy text CHECK (billing_policy <> ''),
     signed_in_at timestamptz,
     invoice_net_terms_days integer CHECK (invoice_net_terms_days >= 0),
     invoice_collection_method text CHECK (invoice_collection_method IN ('charge_automatically', 'send_invoice')),
@@ -567,15 +566,12 @@ CREATE TABLE billing.customers (
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
 COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject id, fixed at creation; NULL for the host''s own users.';
 COMMENT ON COLUMN billing.customers.key IS 'The merchant''s own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.';
-COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
 COMMENT ON COLUMN billing.customers.low_balance_amounts IS 'Low-balance notice thresholds by currency. A missing currency inherits the merchant''s setting, and zero disables the notice.';
 COMMENT ON COLUMN billing.customers.default_payment_method_id IS 'Collects the customer''s usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.';
 COMMENT ON COLUMN billing.customers.collection_revoked_at IS 'When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.';
 
-CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
-    WHERE billing_policy IS NOT NULL;
 CREATE INDEX customers_id_idx ON billing.customers (id, merchant_id);
 
 -- The built-in notifier's contacts: what imports and verified sign-in claims
@@ -782,7 +778,7 @@ COMMENT ON COLUMN billing.prices.provider_snapshot IS 'The provider object and c
 COMMENT ON COLUMN billing.prices.provider_access_default IS 'Access ends at the verified provider service-period end, not after access_duration_hours.';
 COMMENT ON COLUMN billing.prices.sell_via IS 'Methods our price sells through; NULL: every method the merchant has. Not a term.';
 
-COMMENT ON COLUMN billing.prices.currency IS 'Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.';
+COMMENT ON COLUMN billing.prices.currency IS 'The price''s currency. Only a dynamic metered price names none: it charges each cash usage''s stated amount in that usage''s currency.';
 COMMENT ON COLUMN billing.prices.metered_terms IS 'Metered pricing, allowance and filter, as accepted in this price version.';
 COMMENT ON COLUMN billing.prices.meter_key IS 'The meter a metered price rates: for the holders of its product when the product is in a tier group, else for every other customer (the meter''s default). One live price per product and meter.';
 

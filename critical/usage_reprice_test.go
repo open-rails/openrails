@@ -49,7 +49,7 @@ products:
   usage:
     display_name: Usage
     prices:
-      ` + feeMeter + `: {kind: metered, currency: USD, metered: {meter: ` + feeMeter + `, pricing: {model: per_unit, per_unit: {unit_amount: "` + unitAmount + `", divide_by: 10000}}}}
+      ` + feeMeter + `: {kind: metered, currency: USD, metered: {meter: ` + feeMeter + `, pricing: {model: per_unit, per_unit: {unit_amount: "` + writtenUSD(unitAmount) + `", divide_by: 10000}}}}
 `))
 	require.NoError(t, err)
 	return doc

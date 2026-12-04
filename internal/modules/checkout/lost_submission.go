@@ -115,7 +115,7 @@ const duplicateLookback = 24 * time.Hour
 // visible, so the operation stays unknown and is never resent. The finding
 // names the vault's matching charges for the operator.
 func (h *SubscriptionCollectionHandler) duplicateUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, refused time.Time) intents.Outcome {
-	txns, err := intents.ReadNMIVaultTransactions(ctx, in, h.Resolver, refused.Add(-duplicateLookback))
+	txns, err := intents.ReadNMIVaultTransactions(ctx, in, h.railRegistry(), refused.Add(-duplicateLookback))
 	if err != nil {
 		return h.unresolved(ctx, in, p, "NMI refused the charge as a duplicate and the vault read is inconclusive: "+err.Error())
 	}

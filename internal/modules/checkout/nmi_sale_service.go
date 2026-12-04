@@ -11,11 +11,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -29,22 +29,19 @@ var ErrPurchaseProcessing = errors.New("payment is processing; retry with the sa
 type NMISaleService struct {
 	clock                    clockwork.Clock
 	RailPaymentMethodService *payments.RailPaymentMethodService
-	// ResolveNMIClient arms the ctx merchant's NMI client from the armed rail
-	// state: the only client source; nil fails closed.
-	ResolveNMIClient func(context.Context, string) (*nmi.NMIClient, error)
+	// RailsRegistry dispatches direct card-gateway sales and arming checks.
+	RailsRegistry *rails.Registry
 	// Config arms the Stripe sale clients.
 	Config *billing.Config
 	// Posture gates provider writes per merchant; nil parks them.
 	Posture intents.ModeView
-	// StripeEngines arms the accepted Stripe account for saved-card sales.
-	StripeEngines intents.StripeEngineServiceResolver
 	// Intents executes the durable write-ahead sale intent. Every card charge
 	// in this flow goes through it; there is no direct provider call here.
 	Intents *intents.Runner
 	// Invoices settles an invoice sale in its completion transaction.
 	Invoices  *invoices.Service
 	Checkouts *Service
-	// Custody charges cards a Basis Theory custodian holds.
+	// Custody charges cards a neutral custodian holds.
 	Custody *CustodianSaleService
 	// Custodians is the runtime custodian capability registry.
 	Custodians *custodians.Registry
@@ -57,29 +54,30 @@ func NewNMISaleService(clock clockwork.Clock, railPMService *payments.RailPaymen
 func (s *NMISaleService) now() time.Time { return s.clock.Now() }
 
 func (s *NMISaleService) requireArmed(ctx context.Context, target railTarget) error {
-	if target.Rail != string(models.RailStripe) {
-		if _, err := s.nmiClient(ctx, target.PSP); err != nil {
-			return fmt.Errorf("NMI provider '%s' is not configured: %w", target.PSP, err)
-		}
-		return nil
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	if s.StripeEngines == nil || target.Scope == nil {
-		return errors.New("Stripe card sales are not configured")
+	checker, ok := rails.As[rails.WriteReadinessChecker](s.RailsRegistry, models.Rail(target.Rail))
+	if !ok || target.Scope == nil {
+		if target.Rail == string(models.RailStripe) {
+			return errors.New("Stripe card sales are not configured")
+		}
+		return fmt.Errorf("NMI provider '%s' is not configured", target.PSP)
 	}
-	psp := target.Scope.ID
-	if _, found, err := s.StripeEngines.ResolveStripeEngineService(ctx, mid.UUID(), &psp); err != nil || !found {
-		return fmt.Errorf("Stripe provider '%s' is not configured", target.PSP)
+	pspTarget := pspTargetFromScope(mid, *target.Scope)
+	armed, err := checker.CheckArmed(ctx, pspTarget)
+	if err != nil {
+		if target.Rail == string(models.RailStripe) {
+			return fmt.Errorf("Stripe provider '%s' is not configured", target.PSP)
+		}
+		return fmt.Errorf("NMI provider '%s' is not configured: %w", target.PSP, err)
+	}
+	if !armed {
+		if target.Rail == string(models.RailStripe) {
+			return fmt.Errorf("Stripe provider '%s' is not configured", target.PSP)
+		}
+		return fmt.Errorf("NMI provider '%s' is not configured", target.PSP)
 	}
 	return nil
-}
-
-func (s *NMISaleService) nmiClient(ctx context.Context, provider string) (*nmi.NMIClient, error) {
-	if s.ResolveNMIClient == nil {
-		return nil, fmt.Errorf("missing client")
-	}
-	return s.ResolveNMIClient(ctx, provider)
 }

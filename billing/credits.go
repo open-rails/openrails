@@ -266,8 +266,8 @@ type Receivable struct {
 	AmountDue   int64       `json:"amount_due,string"`
 }
 
-// BudgetWindow caps spend at Limit per WindowSeconds, in Currency (the
-// request's currency when empty). A spend window is at most 31 days.
+// BudgetWindow caps spend at Limit per WindowSeconds, in Currency. A spend
+// window is at most 31 days.
 type BudgetWindow struct {
 	// Key names the window.
 	Key string `json:"key"`
@@ -275,7 +275,8 @@ type BudgetWindow struct {
 	WindowSeconds int64 `json:"window_seconds"`
 	// Limit is the spend allowed per window, in Currency's units.
 	Limit int64 `json:"limit,string"`
-	// Currency is the window's; empty is the request's.
+	// Currency is the window's limit's, which a document writes with it
+	// ("5 USD").
 	Currency catalog.Currency `json:"currency,omitempty"`
 }
 
@@ -377,9 +378,8 @@ const PlatformCustodian = "platform"
 // per-currency credit limits, minimum invoices,
 // collection thresholds and delinquency floors; BillingPeriodBoundary and
 // ArrearsGraceDays govern when usage arrears are billed and become
-// delinquent. BillingPolicies are named spend policies and
-// BillingPolicyBindings decide which customers get which; TrustTiers raise
-// a customer's tier by what it paid.
+// delinquent. BillingPolicy sets what customers may owe, by level;
+// TrustTiers raise a customer's tier by what it paid.
 // RepriceNoticeWindowDays is the notice before a price migration takes
 // effect. PSPRouting chooses the PSP for a new charge.
 type MerchantSettings struct {
@@ -420,10 +420,9 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// BillingPolicies set arrears, collection and failed-usage terms.
-	BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`
-	// BillingPolicyBindings choose the merchant default policy and each trust tier's.
-	BillingPolicyBindings []BillingPolicyBinding `json:"billing_policy_bindings,omitempty"`
+	// BillingPolicy sets arrears, collection and failed-usage terms, for
+	// every customer and by level; a patch replaces it whole.
+	BillingPolicy *BillingPolicy `json:"billing_policy,omitempty"`
 	// TrustTiers are the tiers customers graduate to by what they paid, lowest first.
 	TrustTiers []TrustTier `json:"trust_tiers,omitempty"`
 	// DelegatedInvokerWastedSpendLimits bound the wasted spend a delegated invoker is forgiven per window.
@@ -459,44 +458,64 @@ const (
 	AccountingCash    AccountingBasis = "cash"
 )
 
-// BillingPolicy declares one named billing policy: the caps it sets,
-// any of them; the binding says who it applies to.
+// BillingPolicy is what a customer may owe and how its arrears are
+// collected. Its terms apply to every customer, and each of its Levels a
+// customer qualifies for overrides the terms it names, in list order, a later
+// level winning. A customer's own credit limit (Customers.Update) wins over
+// any cap.
 type BillingPolicy struct {
-	// Name is the policy's, which bindings name.
-	Name string `json:"name"`
-	// OutstandingCapAmount (micros) is the credit line on unpaid arrears of a
-	// bound customer without its own credit limit; what it owes is taken from
-	// it, and a request past it is refused with outstanding_cap_reached. Zero
-	// defers to the merchant's usage terms.
-	OutstandingCapAmount int64 `json:"outstanding_cap_amount,omitempty,string"`
-	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
-	// override the merchant-wide invoice policy for customers bound here; nil defers
-	// to it. DelinquencyGraceDays is 0 to 3650 days. DelinquencyAmountFloor is in
-	// PolicyCurrency, which it requires, and applies to debt in it.
-	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
-	DelinquencyGraceDays      *int   `json:"delinquency_grace_days,omitempty"`
-	DelinquencyAmountFloor    *int64 `json:"delinquency_amount_floor,omitempty,string"`
-	// CollectionCycleBoundary is declarable and REFUSED: statement periods must
-	// tile a customer's lifetime, and rebinding is a live lever, so the boundary
-	// stays merchant-wide. Declaring it here fails with that reason.
-	CollectionCycleBoundary string `json:"collection_cycle_boundary,omitempty"`
-	// BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace
-	// windows: at most Limit of host-reported wasted spend is forgiven per window;
-	// direct-customer overage is charged.
-	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`
-	// PolicyCurrency is the currency of the policy's amounts and of a
-	// failed-usage window that names none; absent, the request's. The outstanding
-	// cap and collection threshold bind only money in it, in admission and
-	// usage billing; windows are converted to the request's currency.
+	BillingPolicyTerms `yaml:",inline"`
+	// Levels are the terms of customers in a trust tier or holding an
+	// entitlement, applied in list order.
+	Levels []BillingPolicyLevel `json:"levels,omitempty"`
+	// PolicyCurrency is the currency of every amount of the policy, its
+	// levels' included, which a policy with amounts names (a document writes
+	// it with them, "20 USD"). The outstanding cap and collection threshold
+	// bind only money in it, in admission and usage billing.
 	PolicyCurrency catalog.Currency `json:"policy_currency,omitempty"`
+}
+
+// BillingPolicyTerms are a billing policy's terms; one left out defers, to
+// an earlier level or the merchant's usage terms.
+type BillingPolicyTerms struct {
+	// OutstandingCapAmount is the credit line on unpaid arrears of a customer
+	// without its own credit limit; what it owes is taken from it, and a
+	// request past it is refused with outstanding_cap_reached. Zero allows
+	// none.
+	OutstandingCapAmount *int64 `json:"outstanding_cap_amount,omitempty,string"`
+	// CollectionThresholdAmount invoices arrears once they reach it, before
+	// the credit line.
+	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
+	// DelinquencyGraceDays is how long an unpaid usage invoice may be overdue
+	// before the customer is delinquent: 0 to 3650 days.
+	DelinquencyGraceDays *int `json:"delinquency_grace_days,omitempty"`
+	// DelinquencyAmountFloor is the smallest overdue balance in the policy's
+	// currency that makes the customer delinquent.
+	DelinquencyAmountFloor *int64 `json:"delinquency_amount_floor,omitempty,string"`
+	// BadSpendWindows are the per-customer direct-credential wasted-spend
+	// grace windows: at most Limit of host-reported wasted spend is forgiven
+	// per window; direct-customer overage is charged.
+	// Nil defers; an empty list names none, so a level can clear the
+	// windows of the terms below it.
+	BadSpendWindows *[]BudgetWindow `json:"bad_spend_windows,omitempty"`
+}
+
+// BillingPolicyLevel is the terms of the customers in its trust tier or
+// holding its entitlement, exactly one of them.
+type BillingPolicyLevel struct {
+	// Tier is the trust tier the level matches, in the request's currency.
+	Tier string `json:"tier,omitempty"`
+	// Entitlement is the entitlement a matched customer holds.
+	Entitlement        string `json:"entitlement,omitempty"`
+	BillingPolicyTerms `yaml:",inline"`
 }
 
 // TrustTier is a tier a customer graduates to in a currency by meeting its
 // requirement there. Tiers are listed lowest first; a requirement never asks
 // less than the one below it in its currency, and asks more of one criterion.
-// Each tier has a billing policy binding, and none is the default tier, free.
+// None is the default tier, free.
 type TrustTier struct {
-	// Name is the tier, as bindings and trust levels name it.
+	// Name is the tier, as billing policy levels and trust levels name it.
 	Name string `json:"name"`
 	// Requirements are what the tier asks, at most one per currency; a
 	// currency they do not name never reaches the tier.
@@ -512,15 +531,6 @@ type TrustTierRequirement struct {
 	NetPaidAmount int64 `json:"net_paid_amount,omitempty,string"`
 	// DaysSinceFirstPayment is the least time since its first settled payment in it, in 24-hour days.
 	DaysSinceFirstPayment int `json:"days_since_first_payment,omitempty"`
-}
-
-// BillingPolicyBinding declares a merchant-default or per-tier policy.
-// Customer assignments are runtime state managed by SetCustomerBillingPolicy.
-type BillingPolicyBinding struct {
-	// PolicyName is the billing policy bound.
-	PolicyName string `json:"policy"`
-	// Tier is the trust tier it applies to; empty makes it the merchant default.
-	Tier string `json:"tier,omitempty"`
 }
 
 // DunningPolicy is a merchant's retry schedule for declined renewals. A

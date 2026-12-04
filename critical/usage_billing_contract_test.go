@@ -957,12 +957,10 @@ func TestUsageBillingContracts(t *testing.T) {
 		// The policy's floor is a million euros; the debt is in dollars.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "euro-floor",
-				DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(1_000_000_000_000)), PolicyCurrency: "EUR"}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "EUR", BillingPolicyTerms: billing.BillingPolicyTerms{
+				DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(1_000_000_000_000))}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{BillingPolicy: catalog.Value("euro-floor")})
-		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-in-dollars", 3))
 		fleet := startFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
@@ -978,8 +976,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.UsageBilling.Currencies = []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 5_000_000_000, MinimumInvoiceAmount: 1_000_000,
 				CollectionThreshold: ptr(int64(30_000_000)), DelinquencyFloor: ptr(int64(0))}}
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "yen", PolicyCurrency: "JPY", OutstandingCapAmount: 10_000_000, CollectionThresholdAmount: ptr(int64(10_000_000))}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "yen"}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "JPY", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000)), CollectionThresholdAmount: ptr(int64(10_000_000))}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// $30 of dollar usage reaches the dollar threshold and is collected at
@@ -1003,14 +1000,15 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining+set.CreditLine, int64(1_500_000_000))
 	})
 	t.Run("OR-J26-S30/a-view-applies-the-customers-own-delinquency-policy", func(t *testing.T) {
+		// The customer holds "strict", whose policy level has no grace.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.ArrearsGraceDays = ptr(30)
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "strict", DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(0)), PolicyCurrency: "USD"}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", Levels: []billing.BillingPolicyLevel{{Entitlement: "strict",
+				BillingPolicyTerms: billing.BillingPolicyTerms{DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(0))}}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{BillingPolicy: catalog.Value("strict")})
-		require.NoError(t, err)
+		holdEntitlement(t, a.alpha, customer, "strict")
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-under-strict-policy", 3))
 		fleet := startFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)

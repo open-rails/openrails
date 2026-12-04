@@ -18,18 +18,18 @@ type CustomerSettingsResult struct {
 const MaxCustomerKeyBytes = 255
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
-// its credit lines, trust levels, low-balance and amount-due lines, billing
-// policy and invoice terms. A currency with no credit limit, trust level or
-// own line is omitted. A null
-// BillingPolicy inherits the customer's tier's or the merchant's default
-// policy, and a null InvoiceProfile invoices at net 0, charged automatically.
+// its credit lines, trust levels, low-balance lines and invoice terms. A
+// currency with no credit limit, trust level or own low-balance line is
+// omitted. A null InvoiceProfile invoices at net 0, charged automatically.
+// Its billing policy is the merchant's, by its trust tier and entitlements
+// (MerchantSettings.BillingPolicy); its own credit limit wins over the
+// policy's cap.
 type CustomerSettings struct {
 	UsageBilling    []UsageBillingAccount `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit         `json:"credit_limits"`
 	TrustLevels     []TrustLevel          `json:"trust_levels"`
 	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
 	AmountDueLines  []AmountDueLine       `json:"amount_due_lines"`
-	BillingPolicy   *string               `json:"billing_policy"`
 	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
 }
 
@@ -120,12 +120,11 @@ type EffectiveTrustLevel struct {
 }
 
 // UpdateCustomerParams changes the settings it names for one customer; an
-// omitted field is unchanged. CreditLimits, TrustLevels, LowBalanceLines and
-// AmountDueLines merge by currency: a credit limit's inherit clears that
-// currency's and amount 0 allows no arrears, an empty level clears that
-// currency's, and a low-balance or amount-due line replaces that currency's
-// (nulls inherit the merchant's).
-// A null BillingPolicy or InvoiceProfile clears it. Key is the merchant's own
+// omitted field is unchanged. CreditLimits, TrustLevels and LowBalanceLines
+// merge by currency: a credit limit's inherit clears that currency's and
+// amount 0 allows no arrears, an empty level clears that currency's, and a
+// low-balance line replaces that currency's (nulls inherit the merchant's).
+// A null InvoiceProfile clears it. Key is the merchant's own
 // identifier for the customer, which usage events (UsageEvent.CustomerKey)
 // and the customer's usage reads may name it by in place of its id: 1 to
 // MaxCustomerKeyBytes bytes of printable text without surrounding spaces,
@@ -139,7 +138,6 @@ type UpdateCustomerParams struct {
 	TrustLevels     []TrustLevel                  `json:"trust_levels,omitempty"`
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
 	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
-	BillingPolicy   catalog.Field[string]         `json:"billing_policy,omitzero"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
 }
 

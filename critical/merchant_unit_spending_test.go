@@ -462,8 +462,9 @@ func unitUsage(t *testing.T) {
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "gems", billing.SetMeterParams{EventType: "gem", ValueProperty: "n", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: images, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "GEMS"})
 	requireCode(t, err, billing.CodeCurrencyUnsupported)
 
-	// A rate card naming no currency is money: it prices no unit.
-	pings, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  pings: {event_type: ping, value_property: n, aggregation: sum}\nproducts:\n  pings: {display_name: Pings, prices: {pings: {kind: metered, metered: {meter: pings, pricing: {model: per_unit, per_unit: {unit_amount: \"1\"}}}}}}\n"))
+	// A rate card naming no currency, which only a dynamic price may, is
+	// money: it prices no unit.
+	pings, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  pings: {event_type: ping, value_property: n, aggregation: sum}\nproducts:\n  pings: {display_name: Pings, prices: {pings: {kind: metered, metered: {meter: pings, pricing: {model: dynamic}}}}}\n"))
 	require.NoError(t, err)
 	_, err = declare(t, a.alpha, pings)
 	require.NoError(t, err)

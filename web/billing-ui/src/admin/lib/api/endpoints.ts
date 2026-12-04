@@ -20,6 +20,7 @@ import type {
   IncidentItem,
   ListPage,
   MerchantConfigurationState,
+  MerchantCurrency,
   MerchantControls,
   Meter,
   PSP,
@@ -607,6 +608,11 @@ export function createEndpoints(client: AdminClient) {
   const getCatalogDocument = (signal?: AbortSignal) =>
     api<Application>("/catalog/document", { signal })
 
+  // listUnits reads the merchant's own units: catalog staff price in them
+  // without reading its configuration.
+  const listUnits = (signal?: AbortSignal) =>
+    api<ListPage<MerchantCurrency>>("/catalog/units", { signal })
+
   // --- Ops ---
 
   // listIncidents pages the incidents, most severe first, then oldest.
@@ -820,6 +826,7 @@ export function createEndpoints(client: AdminClient) {
     listPriceMigrations,
     cancelPriceMigration,
     getCatalogDocument,
+    listUnits,
     listIncidents,
     getIncident,
     listIncidentItems,

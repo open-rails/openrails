@@ -216,14 +216,6 @@ func storedBalancesOf(t *testing.T, w *world, merchant billing.MerchantID, custo
 	return out
 }
 
-// goldTrust defines the named tier a fixture can give a customer.
-func goldTrust(w *world) {
-	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{{Name: "free"}, {Name: "gold"}}
-	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "gold", Tier: "gold"}}
-	setCfgMerchant(&w.cfg, "alpha", m)
-}
-
 func setGoldSpendLimits(t *testing.T, w *world) {
 	t.Helper()
 	month := catalog.LimitReset{Kind: catalog.ResetMonth}
@@ -462,7 +454,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		walletBalance(t, w.alpha, one, 1000, 0, 1000)
 	})
 	t.Run("OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		walletMeter(t, w.alpha, 100)
 		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
@@ -628,7 +620,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		walletMeter(t, w.alpha, 100)
 		setGoldSpendLimits(t, w)
 		free, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())

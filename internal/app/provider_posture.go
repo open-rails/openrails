@@ -320,7 +320,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 	if len(changed) == 0 {
 		return
 	}
-	merchants.RegisterStripePosture(r.StripeClients, mid, previous, current)
+	merchants.SyncConfigPosture(r.Rails, mid, previous, current)
 	r.Go("provider posture follow", func(ctx context.Context) {
 		// The hook runs before the cache serves current; read earlier, the
 		// scopes miss a new PSP and hold a changed one's previous credentials.

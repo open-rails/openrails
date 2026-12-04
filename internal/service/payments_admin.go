@@ -21,13 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -182,32 +180,25 @@ func (s *Service) checkRefundRail(ctx context.Context, paymentID uuid.UUID, idem
 		return api.Coded(billing.CodePaymentNotFound, "")
 	}
 
-	switch {
-	case payment.Rail == models.RailCCBill:
+	if payment.Rail == models.RailCCBill {
 		// RefundCommand checks what DataLink can refund, then its login.
-	case payment.Rail == models.RailStripe:
-		if _, _, err := subscriptions.RequireStripeSecretKey(ctx, s.rt.RailConfigs); err != nil {
-			return api.Coded(billing.CodeRefundRailUnavailable, "stripe refunds are unavailable: rail is not configured")
-		}
-	case rails.IsNMI(payment.Rail):
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return err
-		}
-		client, ok, err := s.rt.CollectionResolver.ResolveNMIClient(ctx, mid.UUID(), payment.PspID)
-		if err != nil || !ok || client == nil {
-			s.Log.WarnContext(ctx, "nmi refund rail unavailable", logx.Err(err), "payment_id", paymentID)
-			return api.Coded(billing.CodeRefundRailUnavailable, "nmi refunds are unavailable: the payment's rail account is not armed")
-		}
-		// A credential set already known to fail its environment check refuses
-		// here; an unverified one is verified by the dispatch gate itself.
-		if !client.Live() && !client.LoopbackFixture {
-			if status, known := providerposture.Process().Lookup(client.PostureKey()); known && !status.Armed() {
-				return api.Coded(billing.CodeRefundRailUnavailable, "nmi refunds are unavailable: the account's "+client.Environment+" environment is not verified ("+status.Verdict.String()+")")
-			}
-		}
-	default:
+		return nil
+	}
+	checker, ok := rails.As[rails.RefundReadinessChecker](s.rt.Rails, payment.Rail)
+	if !ok {
 		return api.Coded(billing.CodeRefundUnsupported, fmt.Sprintf("refunds not supported for rail: %s", payment.Rail))
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	target := rails.PSPTarget{MerchantID: mid, Rail: payment.Rail}
+	if payment.PspID != nil {
+		target.ID = *payment.PspID
+	}
+	if err := checker.CheckRefundReady(ctx, target); err != nil {
+		s.Log.WarnContext(ctx, "refund rail unavailable", logx.Err(err), "payment_id", paymentID, "rail", payment.Rail)
+		return api.Coded(billing.CodeRefundRailUnavailable, strings.TrimSuffix(err.Error(), ": "+rails.ErrAccountNotArmed.Error()))
 	}
 	return nil
 }
@@ -345,7 +336,19 @@ func (s *Service) CCBillRefundable(ctx context.Context, paymentID uuid.UUID) err
 // ccbillRefundsReady refuses a CCBill refund its PSP cannot send: no armed
 // DataLink login.
 func (s *Service) ccbillRefundsReady(ctx context.Context, payment *models.Payment) error {
-	if err := intents.CCBillRefundsReady(db.WithPSPID(ctx, *payment.PspID), s.rt.RailConfigs); err != nil {
+	checker, ok := rails.As[rails.RefundReadinessChecker](s.rt.Rails, models.RailCCBill)
+	if !ok {
+		return api.Coded(billing.CodeRefundRailUnavailable, "ccbill refunds are unavailable: the payment's PSP has no armed DataLink login")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	target := rails.PSPTarget{MerchantID: mid, Rail: models.RailCCBill}
+	if payment.PspID != nil {
+		target.ID = *payment.PspID
+	}
+	if err := checker.CheckRefundReady(ctx, target); err != nil {
 		s.Log.WarnContext(ctx, "ccbill refund rail unavailable", logx.Err(err), "payment_id", payment.ID)
 		return api.Coded(billing.CodeRefundRailUnavailable, "ccbill refunds are unavailable: the payment's PSP has no armed DataLink login")
 	}
@@ -355,7 +358,7 @@ func (s *Service) ccbillRefundsReady(ctx context.Context, payment *models.Paymen
 // ccbillRefundRefusal answers a CCBill refund DataLink cannot make as
 // refund_unsupported, saying why.
 func ccbillRefundRefusal(err error) error {
-	if errors.Is(err, intents.ErrCCBillRefundUnsupported) || errors.Is(err, ccbill.ErrRefundUnsupported) {
+	if errors.Is(err, intents.ErrCCBillRefundUnsupported) || errors.Is(err, rails.ErrRefundUnsupported) {
 		return api.Coded(billing.CodeRefundUnsupported, err.Error())
 	}
 	return err

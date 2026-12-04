@@ -26,21 +26,13 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 	t.Helper()
 	s := newSales(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.BillingPolicies = []billing.BillingPolicy{
-			{Name: "starter"},
-			{Name: "graduated"},
-		}
-		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}}
-		for _, tier := range tiers {
-			m.BillingPolicyBindings = append(m.BillingPolicyBindings, billing.BillingPolicyBinding{PolicyName: "graduated", Tier: tier.Name})
-		}
 		m.TrustTiers = tiers
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	var document strings.Builder
-	document.WriteString("schema_version: 1\nlimits:\n  free-quota: {meter: rated-spend, unit: USD, capacity: '5000000', reset: {kind: month}}\n")
+	document.WriteString("schema_version: 1\nlimits:\n  free-quota: {meter: rated-spend, unit: USD, capacity: '5 USD', reset: {kind: month}}\n")
 	for _, tier := range tiers {
-		document.WriteString(fmt.Sprintf("  %s-quota: {meter: rated-spend, unit: USD, capacity: '50000000', reset: {kind: month}}\n", tier.Name))
+		document.WriteString(fmt.Sprintf("  %s-quota: {meter: rated-spend, unit: USD, capacity: '50 USD', reset: {kind: month}}\n", tier.Name))
 	}
 	document.WriteString("tier_entitlements:\n  free: [free-quota]\n")
 	for _, tier := range tiers {
@@ -244,12 +236,12 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S50/the-credit-line-and-delinquency-grace-follow-the-computed-tiers-policy", func(t *testing.T) {
-		// The default tier's policy lends $10 with the merchant's grace (none);
-		// a customer who paid $5 is a builder, lent $25 with 30 days' grace.
+		// The policy lends $10 with the merchant's grace (none); a customer
+		// who paid $5 is a builder, whose level lends $25 with 30 days' grace.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "starter", OutstandingCapAmount: 10_000_000}, {Name: "builder", OutstandingCapAmount: 25_000_000, DelinquencyGraceDays: ptr(30)}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}, {PolicyName: "builder", Tier: "builder"}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))},
+				Levels: []billing.BillingPolicyLevel{{Tier: "builder", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(25_000_000)), DelinquencyGraceDays: ptr(30)}}}}
 			m.TrustTiers = []billing.TrustTier{usdTier("builder", 5_000_000, 0)}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
@@ -259,7 +251,7 @@ func TestTrustTiers(t *testing.T) {
 		}
 		set := view()
 		require.Equal(t, freeTier, set.TrustLevel)
-		require.EqualValues(t, 10_000_000, set.CreditLine, "the default tier's cap")
+		require.EqualValues(t, 10_000_000, set.CreditLine, "the policy's cap")
 
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "starter-pack", DisplayName: "Starter pack"})
 		require.NoError(t, err)
@@ -272,7 +264,7 @@ func TestTrustTiers(t *testing.T) {
 		set = view()
 		require.Equal(t, "builder", set.TrustLevel, "money the merchant recorded counts as paid")
 		require.Equal(t, billing.TrustLevelRule, set.TrustLevelSource)
-		require.EqualValues(t, 25_000_000, set.CreditLine, "the graduated tier's cap")
+		require.EqualValues(t, 25_000_000, set.CreditLine, "the builder level's cap")
 
 		usage := func() billing.Invoice {
 			t.Helper()
@@ -398,9 +390,7 @@ func TestTrustTiers(t *testing.T) {
 	t.Run("OR-J23-S49/trust-tiers-that-cannot-be-met-in-order-are-refused", func(t *testing.T) {
 		bound := func(tiers ...billing.TrustTier) billing.MerchantDeclaration {
 			m := billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Tiered", MerchantSettings: billing.MerchantSettings{
-				BillingPolicies:       []billing.BillingPolicy{{Name: "capped", OutstandingCapAmount: 50_000_000}},
-				BillingPolicyBindings: []billing.BillingPolicyBinding{{PolicyName: "capped", Tier: "builder"}, {PolicyName: "capped", Tier: "veteran"}},
-				TrustTiers:            tiers,
+				TrustTiers: tiers,
 			}}}
 			return m
 		}
@@ -410,7 +400,6 @@ func TestTrustTiers(t *testing.T) {
 		}{
 			"twice":    {bound(usdTier("builder", 5_000_000, 0), usdTier("builder", 15_000_000, 0)), `trust_tiers names "builder" twice`},
 			"default":  {bound(usdTier(freeTier, 5_000_000, 0)), `trust_tiers[0].name "free" is the default tier`},
-			"unbound":  {bound(usdTier("ghost", 5_000_000, 0)), `trust tier "ghost" has no billing_policy_bindings entry`},
 			"lower":    {bound(usdTier("builder", 15_000_000, 0), usdTier("veteran", 5_000_000, 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
 			"same":     {bound(usdTier("builder", 15_000_000, 7), usdTier("veteran", 15_000_000, 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
 			"scale":    {bound(usdTier("builder", 50, 0)), `trust_tiers[0].requirements[0].net_paid_amount 50 is not whole minor units of USD`},

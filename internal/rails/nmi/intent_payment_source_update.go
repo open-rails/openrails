@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -49,12 +48,12 @@ type NMIPaymentSourceUpdateHandler struct {
 	DB *db.DB
 	// Resolver arms the subscription merchant's NMI client from the armed
 	// rail state at drain time.
-	Resolver railresolve.NMIClientResolver
+	Resolver NMIClientResolver
 	Clock    clockwork.Clock
 	Policy   intents.BackoffPolicy
 }
 
-func NewNMIPaymentSourceUpdateHandler(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIPaymentSourceUpdateHandler {
+func NewNMIPaymentSourceUpdateHandler(d *db.DB, resolver NMIClientResolver, clock clockwork.Clock) *NMIPaymentSourceUpdateHandler {
 	return &NMIPaymentSourceUpdateHandler{DB: d, Resolver: resolver, Clock: clock, Policy: intents.DefaultBackoff}
 }
 
@@ -290,12 +289,18 @@ func (h *NMIPaymentSourceUpdateHandler) loadSubscription(ctx context.Context, in
 // (rows pinned to a PSP resolve by account key). ok=false carries the intents.Parked
 // outcome to return.
 func (h *NMIPaymentSourceUpdateHandler) resolveClient(ctx context.Context, intent gen.BillingProviderIntent, sub *models.Subscription) (*nmiint.NMIClient, intents.Outcome, bool) {
-	client, key, ok, err := subscriptions.NMIClientForExistingSubscription(ctx, h.Resolver, sub)
+	if sub == nil {
+		return nil, intents.ParkedOn(fmt.Sprintf("resolve nmi client for provider %q: subscription is nil", intent.Rail), errors.New("subscription is nil")), false
+	}
+	if h.Resolver == nil {
+		return nil, intents.ParkedOn(fmt.Sprintf("resolve nmi client for provider %q: nmi client resolver is not configured", intent.Rail), errors.New("nmi client resolver is not configured")), false
+	}
+	client, ok, err := h.Resolver.ResolveNMIClient(ctx, sub.MerchantID, &sub.PspID)
 	if err != nil {
 		return nil, intents.ParkedOn(fmt.Sprintf("resolve nmi client for provider %q: %v", intent.Rail, err), err), false
 	}
 	if !ok {
-		return nil, intents.Parked(fmt.Sprintf("nmi rail is not armed for PSP %q", key)), false
+		return nil, intents.Parked(fmt.Sprintf("nmi rail is not armed for PSP %q", strings.ToLower(string(sub.Rail)))), false
 	}
 	return client, intents.Outcome{}, true
 }

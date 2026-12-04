@@ -24,7 +24,7 @@ products:
 limits:
   weekly: {meter: tokens, capacity: "1000", reset: {kind: week}}
   weekly-free: {meter: tokens, capacity: "10", reset: {kind: week}}
-  spend: {meter: rated-spend, unit: USD, capacity: 100, reset: {kind: rolling, window_seconds: 86400}}
+  spend: {meter: rated-spend, capacity: "100 USD", reset: {kind: rolling, window_seconds: 86400}}
 `))
 	require.NoError(t, err)
 	limit := app.Limits["weekly"]
@@ -34,6 +34,8 @@ limits:
 	require.Equal(t, Value([]string{"weekly-free"}), app.DefaultEntitlements)
 	require.Equal(t, map[string][]string{"gold": {"spend"}}, app.TierEntitlements)
 	require.Equal(t, Value(RatedSpendMeter), app.Limits["spend"].Meter)
+	require.Equal(t, Value("USD"), app.Limits["spend"].Unit, "a currency limit's unit is its capacity's currency")
+	require.Equal(t, Value(Capacity(100_000_000)), app.Limits["spend"].Capacity, "$100 in native units")
 
 	for document, refusal := range map[string]string{
 		"schema_version: 1\nlimits:\n  weekly: {counts: [{meter: tokens}]}\n":                                    `unknown field "counts"`,

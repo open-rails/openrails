@@ -421,7 +421,7 @@ func TestAllowances(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-allowance-and-rate-limit-both-bind", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Monday))
 		applyLimits(t, w.alpha, `schema_version: 1
 meters:
@@ -429,8 +429,8 @@ meters:
 limits:
   votes-daily: {meter: translation-votes, capacity: 2, reset: {kind: rolling, window_seconds: 86400}}
   votes-weekly: {meter: translation-votes, capacity: 3, reset: {kind: week}}
-  spend-everyone: {meter: rated-spend, unit: USD, capacity: 3000, reset: {kind: month}}
-  spend-gold: {meter: rated-spend, unit: USD, capacity: 1000, reset: {kind: month}}
+  spend-everyone: {meter: rated-spend, unit: USD, capacity: 0.003 USD, reset: {kind: month}}
+  spend-gold: {meter: rated-spend, unit: USD, capacity: 0.001 USD, reset: {kind: month}}
 default_entitlements: [votes-daily, votes-weekly, spend-everyone]
 tier_entitlements: {gold: [spend-gold]}
 `)
@@ -502,9 +502,11 @@ meters:
   ai-requests: {event_type: ai-request, aggregation: count}
 limits:
   ai-weekly: {meter: ai-requests, capacity: 10, reset: {kind: week}, rollover: true, max_balance: 30}
-default_entitlements: [ai-weekly]
+products:
+  ai: {display_name: AI, entitlements: [ai-weekly]}
 `)
 		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, w.alpha, customer, "ai", 24*60)
 		line := func() billing.CustomerLimit {
 			t.Helper()
 			lines := mustLimits(t, w.alpha, customer)
@@ -582,14 +584,14 @@ default_entitlements: [ai-weekly]
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
 limits:
-  votes-daily: {meter: translation-votes, capacity: 2, reset: {kind: fixed, window_seconds: 86400, anchor: first_use}}
+  votes-basic: {meter: translation-votes, capacity: 2, reset: {kind: week}}
   votes-weekly: {meter: translation-votes, capacity: 3, reset: {kind: week}}
-default_entitlements: [votes-daily, votes-weekly]
+default_entitlements: [votes-basic, votes-weekly]
 `)
 		customer := billing.CustomerID(uuid.New())
 		require.Equal(t, []string{"votes-weekly"}, limitKeys(mustLimits(t, w.alpha, customer)), "one line per meter")
 		for i := range 3 {
-			require.Nil(t, vote(t, w.alpha, customer, fmt.Sprintf("vote-%d", i)).Refusal, "vote %d: the day's two do not bind beside the week", i)
+			require.Nil(t, vote(t, w.alpha, customer, fmt.Sprintf("vote-%d", i)).Refusal, "vote %d: the smaller two do not bind beside the larger", i)
 		}
 		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Limit, "nor add to it")
 	})

@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/eventlog"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/rails"
@@ -67,7 +66,6 @@ var ErrMerchantDeleted = errors.New("merchants: billing identity deleted")
 // pass its id explicitly; this service never creates AuthKit authority itself.
 type Service struct {
 	custodianTransports custodians.Transports
-	StripeClients       *stripeapi.Factory
 	pool                *db.Pool
 	database            *db.DB
 	// Changed hears each committed change to a merchant's directory entry.

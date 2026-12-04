@@ -91,7 +91,7 @@ func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID u
 	if !equal {
 		return fmt.Errorf("chargeback of %s does not equal charge %s; a partial chargeback is not booked by attach", evidence.Metadata.Amount, moneyutil.FormatAmount(payment.Amount, payment.Currency))
 	}
-	service := newWebhookService(d)
+	service := r.newWebhookService(d)
 	match, err := service.nmiChargebackMatchFromPayment(ctx, payment)
 	if err != nil {
 		return err

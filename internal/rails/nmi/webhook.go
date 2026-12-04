@@ -138,7 +138,7 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("nmi webhook %s is dated %s, before its replay record would be kept: refused as a replay", payload.EventID, at.Format(time.RFC3339)))
 	}
 
-	service := newWebhookService(d)
+	service := r.newWebhookService(d)
 	service.Data, service.Rail, service.Log = payload, msg.Source, d.Log
 	return service.HandleNMIWebhook(ctx)
 }
@@ -148,12 +148,12 @@ func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, key 
 	if !ok || d == nil {
 		return fmt.Errorf("nmi webhook dispatcher is required")
 	}
-	service := newWebhookService(d)
+	service := r.newWebhookService(d)
 	service.Data = webhooks.NMIWebhookEvent{EventID: key, EventType: eventType, EventBody: body}
 	return service.handleWebhook(ctx)
 }
 
-func newWebhookService(d *webhooks.WebhookDispatcher) *NMIWebhookService {
+func (r *Rail) newWebhookService(d *webhooks.WebhookDispatcher) *NMIWebhookService {
 	return &NMIWebhookService{
 		DB:                           d.DB,
 		PriceService:                 d.PriceService,
@@ -165,7 +165,7 @@ func newWebhookService(d *webhooks.WebhookDispatcher) *NMIWebhookService {
 		DeduplicationService:         d.DeduplicationService,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 		ConvergeEnqueuer:             d.ConvergeEnqueuer,
-		NMIResolver:                  d.NMIResolver,
+		NMIResolver:                  r.armer(),
 		Clock:                        d.Clock,
 		Disputes:                     d.Disputes,
 		Log:                          d.Log,

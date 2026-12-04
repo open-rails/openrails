@@ -88,9 +88,6 @@ type SubscriptionConvergeWorker struct {
 	Rails  railresolve.Source
 	Clock  clockwork.Clock
 
-	// NMIResolver arms the args merchant's NMI client from the armed rail state.
-	NMIResolver railresolve.NMIClientResolver
-
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
@@ -154,7 +151,6 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 		DB:                           w.DB,
 		Clock:                        w.Clock,
 		RailConfigs:                  w.Rails,
-		NMIResolver:                  w.NMIResolver,
 		PriceService:                 w.PriceService,
 		ProductService:               w.ProductService,
 		SubscriptionRepo:             w.SubscriptionRepo,

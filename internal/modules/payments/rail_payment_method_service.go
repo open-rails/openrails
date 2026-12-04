@@ -22,12 +22,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/cardholdername"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -37,8 +35,8 @@ import (
 type RailPaymentMethodService struct {
 	CustodianTransports custodians.Transports
 	MerchantSecrets     merchants.MerchantSecretReader
-	// NMIClients is the runtime's single PSP-scoped NMI factory.
-	NMIClients      *railresolve.NMIFactory
+	// Rails dispatches rail-specific card vault operations.
+	Rails           *rails.Registry
 	ProviderSecrets *merchants.Service
 	DB              *db.DB
 	// DeleteIntents routes DeletePaymentMethod through the durable method_delete
@@ -133,8 +131,7 @@ func CardRefused(err error) bool {
 	if errors.As(err, &pmErr) {
 		return true
 	}
-	var v5 *nmi.V5Error
-	return errors.As(err, &v5) && !v5.RequestRejected()
+	return errors.Is(err, rails.ErrCardRefused)
 }
 
 func (e *PaymentMethodError) Error() string {
@@ -181,9 +178,9 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		return nil, err
 	}
 	if (controls.View{DB: s.DB}).Posture(ctx, mid.UUID()).ReadOnly() {
-		return nil, nmi.ErrProviderReadOnly
+		return nil, rails.ErrProviderReadOnly
 	}
-	client, scope, err := s.resolveNMIClientForPSP(ctx, req.PSPID)
+	vault, scope, err := s.resolveCardVaultForPSP(ctx, req.PSPID)
 	if err != nil {
 		if errors.Is(err, ErrPaymentMethodsUnsupportedOnRail) || errors.Is(err, ErrPSPUnavailable) {
 			return nil, err
@@ -192,6 +189,16 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 	rail := scope.Rail
 	pspID := &scope.ID
+	target := rails.PSPTarget{
+		MerchantID:  mid,
+		ID:          scope.ID,
+		Key:         scope.Key,
+		Rail:        models.Rail(scope.Rail),
+		Environment: scope.Environment,
+		AccountID:   scope.AccountID,
+		Declared:    scope.Declared,
+		Settings:    scope.Settings,
+	}
 
 	if req.Card != nil {
 		if strings.TrimSpace(req.PaymentToken) != "" {
@@ -208,15 +215,15 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	if canonicalName != "" {
 		details = models.MergeBillingDetails(details, &billing.BillingDetails{Name: &canonicalName})
 	}
-	// NMI sandbox accounts refuse any customer email that is not the account
-	// owner's own address (403 E_ACCESS_DENIED), which fails vault creation
+	// Sandbox accounts on card-vault gateways can refuse any customer email that
+	// is not the account owner's own address, which fails vault creation
 	// outright. The email is not needed to vault a card, so a non-live PSP
 	// omits it rather than block every sandbox purchase.
 	vaultEmail := req.Email
 	if !config.LiveEnvironment(scope.Rail, scope.Environment) {
 		vaultEmail = ""
 	}
-	vaultData := nmi.CreateCustomerVaultData{
+	vaultData := rails.CardVaultBilling{
 		PaymentToken: req.PaymentToken,
 		FirstName:    firstName,
 		LastName:     lastName,
@@ -233,37 +240,36 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 
 	methodID := uuidutil.NewV7()
 	providerStartedAt := time.Now() //openrails:clock elapsed duration
-	var nmiResponse *nmi.CreateCustomerVaultResponse
+	var vaulted rails.VaultedCardResult
 	if req.Card != nil {
-		nmiResponse, err = s.vaultCard(ctx, client, userID, methodID, rail, *pspID, vaultData, req)
+		vaulted, err = s.vaultCard(ctx, vault, target, userID, methodID, rail, *pspID, vaultData, req)
 	} else {
-		nmiResponse, err = client.CreateCustomerVault(ctx, vaultData)
+		vaulted, err = vault.CreateVaultedCard(ctx, target, vaultData)
 	}
 	providerDuration = time.Since(providerStartedAt)
 	if err != nil {
 		fields := []any{"user_id", userID}
-		var v5 *nmi.V5Error
-		if errors.As(err, &v5) {
-			fields = append(fields, "nmi_error_code", v5.Code)
-			fields = append(fields, "nmi_error_message", v5.Message)
+		var cardRefusal *rails.CardRefusal
+		hasRefusal := errors.As(err, &cardRefusal)
+		if hasRefusal && cardRefusal.VaultAPI {
+			fields = append(fields, "nmi_error_code", cardRefusal.Code)
+			fields = append(fields, "nmi_error_message", cardRefusal.Message)
 		}
-		s.Log.With(fields...).ErrorContext(ctx, "Failed to create vault in NMI", logx.Err(err))
+		s.Log.With(fields...).ErrorContext(ctx, "Failed to create vault in provider", logx.Err(err))
 		var refusal *PaymentMethodError
 		if errors.As(err, &refusal) {
 			return nil, err
 		}
-		if v5 != nil {
-			answer := decline.Evidence{Rail: "nmi", Code: v5.Code}
+		if hasRefusal && cardRefusal.VaultAPI {
+			answer := decline.Evidence{Rail: cardRefusal.Rail, Code: cardRefusal.Code}
 			s.recordVerification(ctx, userID, pspID, req, Attempt{Answer: answer, Step: "vault"})
-			if v5.CardRefused() {
-				return nil, &PaymentMethodError{Err: err, Message: "the payment provider refused the card", Rail: "nmi", Reason: billing.DeclineGeneric}
+			if cardRefusal.CardRefused {
+				return nil, &PaymentMethodError{Err: err, Message: "the payment provider refused the card", Rail: cardRefusal.Rail, Reason: billing.DeclineGeneric}
 			}
-		}
-		var nmiErr *nmi.CustomerVaultError
-		if errors.As(err, &nmiErr) {
+		} else if hasRefusal {
 			return nil, &PaymentMethodError{
 				Err:            err,
-				LocalizationID: nmiErr.LocalizationID,
+				LocalizationID: cardRefusal.Code,
 				Message:        fmt.Sprintf("failed to create payment method: %s", err.Error()),
 			}
 		}
@@ -274,23 +280,23 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	// the card_on_file agreement. A refused or unproven verification leaves
 	// nothing saved; a retry verifies a new vault entry. A subscription that
 	// later moves onto the card verifies its own recurring agreement.
-	agreementRef, err := client.VerifyStoredCredential(ctx, nmiResponse.CustomerVaultID, nmiResponse.BillingID, "pmv-"+methodID.String(), false)
+	agreementRef, err := vault.VerifyStoredCredential(ctx, target, vaulted.CustomerRef, vaulted.MethodRef, "pmv-"+methodID.String(), false)
 	if err != nil {
-		_ = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: nmiResponse.CustomerVaultID})
-		if errors.Is(err, nmi.ErrDuplicateTransaction) {
+		_ = vault.DeleteEphemeralVault(ctx, target, vaulted.CustomerRef)
+		if errors.Is(err, rails.ErrDuplicateTransaction) {
 			return nil, ErrPaymentDuplicateRefused
 		}
-		var nmiErr *nmi.CustomerVaultError
-		if errors.As(err, &nmiErr) {
-			code := strings.TrimSpace(nmiErr.LocalizationID)
-			if code == "" && nmiErr.ResponseCode != 0 {
-				code = fmt.Sprintf("nmi_response_%d", nmiErr.ResponseCode)
+		var cardRefusal *rails.CardRefusal
+		if errors.As(err, &cardRefusal) {
+			code := strings.TrimSpace(cardRefusal.Code)
+			if code == "" && cardRefusal.ResponseCode != 0 {
+				code = fmt.Sprintf("nmi_response_%d", cardRefusal.ResponseCode)
 			}
-			answer := decline.Evidence{Rail: "nmi", Code: code, AVS: nmiErr.AVSResponse, CVV: nmiErr.CVVResponse, Text: nmiErr.ResponseText}
-			if !nmi.RequiresVerification(err) {
-				s.recordVerification(ctx, userID, pspID, req, Attempt{Answer: answer, TransactionID: nmiErr.TransactionID, Step: "verify"})
+			answer := decline.Evidence{Rail: cardRefusal.Rail, Code: code, AVS: cardRefusal.AVS, CVV: cardRefusal.CVV, Text: cardRefusal.ResponseText}
+			if !rails.RequiresVerification(err) {
+				s.recordVerification(ctx, userID, pspID, req, Attempt{Answer: answer, TransactionID: cardRefusal.TransactionID, Step: "verify"})
 			}
-			return nil, &PaymentMethodError{Err: err, LocalizationID: code, Message: fmt.Sprintf("card verification failed: %s", err.Error()), Rail: "nmi", Reason: decline.ClassifyEvidence(answer).Reason}
+			return nil, &PaymentMethodError{Err: err, LocalizationID: code, Message: fmt.Sprintf("card verification failed: %s", err.Error()), Rail: cardRefusal.Rail, Reason: decline.ClassifyEvidence(answer).Reason}
 		}
 		return nil, fmt.Errorf("card verification did not complete; add the card again: %w", err)
 	}
@@ -300,18 +306,17 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		ID:         methodID,
 		CustomerID: customer.UUID(),
 		Rail:       models.Rail(rail),
-		// Minting policy (deliberate): ONE NMI vault customer PER CARD —
-		// the vault id is an instrument-scoped handle, never a person. NMI has
-		// no person-level identity in our model (see rails registry
-		// HasRemoteCustomer=false); the person is the local customer_id UUID.
+		// Minting policy (deliberate): ONE vault customer PER CARD on rails
+		// with HasRemoteCustomer=false — the vault id is an instrument-scoped
+		// handle, never a person. The person is the local customer_id UUID.
 		// Both handles are identity only. Collection ownership belongs to the
 		// subscription and is not inferred from the presence of a billing ID.
-		RailCustomerRef: nmiResponse.CustomerVaultID,
-		RailMethodRef:   nmiResponse.BillingID,
+		RailCustomerRef: vaulted.CustomerRef,
+		RailMethodRef:   vaulted.MethodRef,
 
 		CreatedAt:      s.now(),
 		UpdatedAt:      s.now(),
-		Card:           vaultedCard(nmiResponse.Card, req.Card),
+		Card:           mergeEnteredCard(vaulted.Card, req.Card),
 		BillingDetails: details,
 		PspID:          pspID,
 	}
@@ -319,16 +324,16 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	databaseStartedAt := time.Now() //openrails:clock elapsed duration
 	if err := NewPaymentMethodRepo(s.DB).CreateStored(ctx, pm, charge.Mandate{Kind: charge.AgreementCardOnFile, InitialTransactionID: agreementRef}, s.now()); err != nil {
 		databaseDuration = time.Since(databaseStartedAt)
-		s.Log.ErrorContext(ctx, "Failed to store payment method locally", logx.Err(err), "user_id", userID, "vault_id", nmiResponse.CustomerVaultID)
+		s.Log.ErrorContext(ctx, "Failed to store payment method locally", logx.Err(err), "user_id", userID, "vault_id", vaulted.CustomerRef)
 		// Best-effort direct remote cleanup — deliberately NOT intent-routed:
 		// the vault was created milliseconds ago and is referenced
-		// nowhere; losing this delete leaves only an inert orphan entry at NMI.
-		_ = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: nmiResponse.CustomerVaultID})
+		// nowhere; losing this delete leaves only an inert orphan entry.
+		_ = vault.DeleteEphemeralVault(ctx, target, vaulted.CustomerRef)
 		return nil, fmt.Errorf("failed to store payment method locally: %w", err)
 	}
 	databaseDuration = time.Since(databaseStartedAt)
 	s.recordVerification(ctx, userID, pspID, req, Attempt{Approved: true, TransactionID: agreementRef, PaymentMethodID: &methodID, Step: "verify",
-		Answer: decline.Evidence{CardBIN: nmi.BINOf(nmiResponse.Card.CardNumber), CardBrand: pm.Card.Brand, CardLast4: pm.Card.Last4}, TokenType: charge.TokenTypePSPToken})
+		Answer: decline.Evidence{CardBIN: vaulted.CardBIN, CardBrand: pm.Card.Brand, CardLast4: pm.Card.Last4}, TokenType: charge.TokenTypePSPToken})
 
 	outcome = "success"
 	s.Log.InfoContext(ctx, "Successfully created payment method", "user_id", userID, "vault_id", pm.RailCustomerRef)
@@ -352,7 +357,7 @@ type CardVaultRequest struct {
 	PaymentMethodID uuid.UUID
 	PspID           uuid.UUID
 	Rail            string
-	Billing         nmi.CreateCustomerVaultData
+	Billing         rails.CardVaultBilling
 	Card            *cardguard.Card
 }
 
@@ -410,30 +415,24 @@ func (s *RailPaymentMethodService) pspScope(ctx context.Context, mid billing.Mer
 	return s.ProviderSecrets.PSPScopeByID(ctx, mid, pspID)
 }
 
-// ResolveClientForPSP arms the NMI client of one declared PSP.
-func (s *RailPaymentMethodService) ResolveClientForPSP(ctx context.Context, rail string, pspID uuid.UUID) (*nmi.NMIClient, error) {
-	client, _, err := s.resolveNMIClient(ctx, rail, &pspID)
-	return client, err
-}
-
 // vaultCard vaults a card the server received through its durable intent and
 // reads the vault for the billing entry the gateway recorded.
-func (s *RailPaymentMethodService) vaultCard(ctx context.Context, client *nmi.NMIClient, userID string, methodID uuid.UUID, rail string, pspID uuid.UUID, billing nmi.CreateCustomerVaultData, req *CreatePaymentMethodRequest) (*nmi.CreateCustomerVaultResponse, error) {
+func (s *RailPaymentMethodService) vaultCard(ctx context.Context, vault rails.CardVaultAdapter, target rails.PSPTarget, userID string, methodID uuid.UUID, rail string, pspID uuid.UUID, billingData rails.CardVaultBilling, req *CreatePaymentMethodRequest) (rails.VaultedCardResult, error) {
 	card := req.Card
 	if s.CardVaults == nil {
-		return nil, errors.New("card vault intent executor not wired")
+		return rails.VaultedCardResult{}, errors.New("card vault intent executor not wired")
 	}
-	out, err := s.CardVaults.ExecuteCardVault(ctx, CardVaultRequest{UserID: userID, PaymentMethodID: methodID, PspID: pspID, Rail: rail, Billing: billing, Card: card})
+	out, err := s.CardVaults.ExecuteCardVault(ctx, CardVaultRequest{UserID: userID, PaymentMethodID: methodID, PspID: pspID, Rail: rail, Billing: billingData, Card: card})
 	if err != nil {
-		return nil, fmt.Errorf("post card vault intent: %w", err)
+		return rails.VaultedCardResult{}, fmt.Errorf("post card vault intent: %w", err)
 	}
 	switch {
 	case out.VaultID != "":
-		resp := &nmi.CreateCustomerVaultResponse{CustomerVaultID: out.VaultID, Card: nmi.V5BillingCardData{CardType: card.Brand()}}
-		if customer, found, err := client.GetCustomer(ctx, out.VaultID); err == nil && found {
-			if entry := customer.PrimaryBilling(); entry != nil {
-				resp.BillingID, resp.Card = strings.TrimSpace(entry.ID), entry.PaymentDetails
-			}
+		resp := rails.VaultedCardResult{CustomerRef: out.VaultID, Card: models.Card{Brand: card.Brand()}}
+		if read, found, err := vault.ReadVaultedCard(ctx, target, out.VaultID); err == nil && found {
+			resp.MethodRef = read.MethodRef
+			resp.Card = read.Card
+			resp.CardBIN = read.CardBIN
 		}
 		return resp, nil
 	case out.Refused:
@@ -441,68 +440,13 @@ func (s *RailPaymentMethodService) vaultCard(ctx context.Context, client *nmi.NM
 		if code == "" {
 			code = fmt.Sprintf("nmi_response_%d", out.ResponseCode)
 		}
-		answer := decline.Evidence{Rail: "nmi", Code: code, CardBrand: card.Brand(), CardLast4: card.LastFour()}
+		answer := decline.Evidence{Rail: rail, Code: code, CardBrand: card.Brand(), CardLast4: card.LastFour()}
 		s.recordVerification(ctx, userID, &pspID, req, Attempt{Answer: answer, Step: "vault"})
-		return nil, &PaymentMethodError{Err: errors.New("the gateway refused the card"), LocalizationID: code, Message: "failed to create payment method: the gateway refused the card", Rail: "nmi", Reason: decline.ClassifyEvidence(answer).Reason}
+		return rails.VaultedCardResult{}, &PaymentMethodError{Err: errors.New("the gateway refused the card"), LocalizationID: code, Message: "failed to create payment method: the gateway refused the card", Rail: rail, Reason: decline.ClassifyEvidence(answer).Reason}
 	case out.Unknown:
-		return nil, &nmi.TransportAmbiguousError{Err: errors.New("card vault outcome unknown")}
+		return rails.VaultedCardResult{}, fmt.Errorf("card vault outcome unknown: %w", rails.ErrTransportAmbiguous)
 	}
-	return nil, ErrCardNotSaved
-}
-
-func (s *RailPaymentMethodService) resolveNMIClient(ctx context.Context, provider string, pspID ...*uuid.UUID) (*nmi.NMIClient, *uuid.UUID, error) {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return nil, nil, queryScopeErr
-	}
-
-	provider = strings.TrimSpace(strings.ToLower(provider))
-	if provider == "" {
-		return nil, nil, errors.New("rail is required")
-	}
-
-	if len(pspID) > 0 && pspID[0] != nil && *pspID[0] != uuid.Nil {
-		if s == nil {
-			return nil, nil, errors.New("PSP lookup unavailable")
-		}
-		scope, ok, err := s.pspScope(ctx, queryMerchant, *pspID[0])
-		if err != nil {
-			return nil, nil, err
-		}
-		if !ok {
-			return nil, nil, errors.New("stamped provider account is unavailable for this merchant")
-		}
-		if !rails.SameRail(models.Rail(scope.Rail), models.Rail(provider)) {
-			return nil, nil, fmt.Errorf("PSP %s belongs to rail %s, not %s", scope.ID, scope.Rail, provider)
-		}
-		client, err := s.resolveNMIClientForScope(ctx, scope)
-		return client, &scope.ID, err
-	}
-
-	var scopeResolver *merchants.Service
-	if s != nil {
-		scopeResolver = s.ProviderSecrets
-	}
-	if rails.IsNMI(models.Rail(provider)) && s != nil && s.MerchantSecrets != nil && scopeResolver != nil {
-		tid, err := merchant.Require(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		scope, ok, err := scopeResolver.ActivePSPScope(ctx, tid, string(models.RailNMI))
-		if err != nil {
-			return nil, nil, fmt.Errorf("resolve merchant NMI account: %w", err)
-		}
-		if !ok {
-			return nil, nil, errors.New("missing scoped merchant NMI PSP")
-		}
-		client, err := s.resolveNMIClientForScope(ctx, scope)
-		if err != nil {
-			return nil, nil, err
-		}
-		return client, &scope.ID, nil
-	}
-
-	return nil, nil, errors.New("missing client")
+	return rails.VaultedCardResult{}, ErrCardNotSaved
 }
 
 var (
@@ -513,9 +457,9 @@ var (
 	ErrPSPUnavailable = errors.New("the PSP does not take new cards")
 )
 
-// resolveNMIClientForPSP arms the client of the live PSP a new card is saved
-// with.
-func (s *RailPaymentMethodService) resolveNMIClientForPSP(ctx context.Context, pspID uuid.UUID) (*nmi.NMIClient, *merchants.PSPScope, error) {
+// resolveCardVaultForPSP resolves the live PSP and its CardVaultAdapter for
+// saving a new card.
+func (s *RailPaymentMethodService) resolveCardVaultForPSP(ctx context.Context, pspID uuid.UUID) (rails.CardVaultAdapter, *merchants.PSPScope, error) {
 	if s == nil {
 		return nil, nil, errors.New("PSP lookup unavailable")
 	}
@@ -533,45 +477,23 @@ func (s *RailPaymentMethodService) resolveNMIClientForPSP(ctx context.Context, p
 	if !rails.SupportsPaymentMethodCRUD(models.Rail(scope.Rail)) {
 		return nil, nil, RailPaymentMethodsUnsupported(scope.Rail)
 	}
-	client, err := s.resolveNMIClientForScope(ctx, scope)
-	if err != nil {
-		return nil, nil, err
+	vault, ok := rails.As[rails.CardVaultAdapter](s.Rails, models.Rail(scope.Rail))
+	if !ok {
+		return nil, nil, errors.New("card vault adapter is not configured")
 	}
-	return client, &scope, nil
-}
-
-func (s *RailPaymentMethodService) resolveNMIClientForScope(ctx context.Context, scope merchants.PSPScope) (*nmi.NMIClient, error) {
-	if s == nil || s.MerchantSecrets == nil {
-		return nil, errors.New("missing scoped merchant NMI secret for PSP")
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	factory := s.NMIClients
-	if factory == nil {
-		factory = &railresolve.NMIFactory{Postures: controls.View{DB: s.DB}, Log: s.Log}
-	}
-	return factory.Client(ctx, s.MerchantSecrets, mid, scope)
+	return vault, &scope, nil
 }
 
 func nmiNameParts(firstName, lastName, nameOnCard string) (string, string) {
 	return cardholdername.Parts(nameOnCard, firstName, lastName)
 }
 
-// vaultedCard is the saved card's display facts: the card itself when the
-// server received it, else what the gateway reports for the vault entry.
-// VaultedCard is a vault entry's card as NMI reports it.
-func VaultedCard(reported nmi.V5BillingCardData) models.Card { return vaultedCard(reported, nil) }
-
-func vaultedCard(reported nmi.V5BillingCardData, entered *cardguard.Card) models.Card {
-	brand := firstNonEmpty(strings.TrimSpace(reported.CardType), nmi.CardBrandFromMaskedPAN(reported.CardNumber))
-	card := models.ParseCard(brand, reported.CardNumber, reported.CardExp)
+func mergeEnteredCard(reported models.Card, entered *cardguard.Card) models.Card {
 	if entered != nil {
 		month, year := entered.ExpiryMonthYear()
-		card = models.Card{Brand: firstNonEmpty(entered.Brand(), card.Brand), Last4: entered.LastFour(), ExpMonth: month, ExpYear: year}
+		return models.Card{Brand: firstNonEmpty(entered.Brand(), reported.Brand), Last4: entered.LastFour(), ExpMonth: month, ExpYear: year}
 	}
-	return card
+	return reported
 }
 
 func firstNonEmpty(values ...string) string {
@@ -710,22 +632,6 @@ func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx 
 		}
 	}
 	return liveCount, nil
-}
-
-// ResolveClientForPaymentMethod resolves the per-merchant NMI client for the
-// payment method's rail + declared PSP — the surface the
-// method_delete intent handler executes through.
-func (s *RailPaymentMethodService) ResolveClientForPaymentMethod(ctx context.Context, pm *models.PaymentMethod) (*nmi.NMIClient, error) {
-	if pm == nil || pm.Custodian != models.CustodianNMI {
-		return nil, ErrPaymentMethodCustodianUnsupported
-	}
-
-	rail := strings.ToLower(string(pm.Rail))
-	if rail == "" {
-		return nil, errors.New("payment method rail is required")
-	}
-	client, _, err := s.resolveNMIClient(ctx, rail, pm.PspID)
-	return client, err
 }
 
 // recordVerification records the new card's verification answer. The

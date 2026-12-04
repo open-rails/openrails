@@ -202,3 +202,80 @@ func (l ApplyLimit) validate() error {
 	}
 	return nil
 }
+
+// UnmarshalJSON reads a limit as a document writes it: a currency limit's
+// capacity and max_balance written with its currency ("5 USD"), which its
+// unit takes when it names none; a named unit's are counts.
+func (l *ApplyLimit) UnmarshalJSON(raw []byte) error {
+	type limit ApplyLimit
+	var decoded struct {
+		limit
+		Capacity   json.RawMessage `json:"capacity,omitempty"`
+		MaxBalance json.RawMessage `json:"max_balance,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	money := decoded.Meter.Value == RatedSpendMeter
+	unit := Field[Currency]{}
+	if decoded.Unit.Set && !decoded.Unit.Null {
+		unit = Value(Currency(decoded.Unit.Value))
+	}
+	for _, f := range []struct {
+		name string
+		raw  json.RawMessage
+		into *Field[Capacity]
+	}{{"capacity", decoded.Capacity, &decoded.limit.Capacity}, {"max_balance", decoded.MaxBalance, &decoded.limit.MaxBalance}} {
+		switch {
+		case len(f.raw) == 0:
+		case !present(f.raw):
+			*f.into = Null[Capacity]()
+		case money:
+			n, err := readWritten(f.name, "limit", f.raw, &unit)
+			if err != nil {
+				return err
+			}
+			*f.into = Value(Capacity(n))
+		default:
+			var c Capacity
+			if err := json.Unmarshal(f.raw, &c); err != nil {
+				return fmt.Errorf("%s: %w", f.name, err)
+			}
+			*f.into = Value(c)
+		}
+	}
+	if money && !decoded.Unit.Set && unit.Set {
+		decoded.limit.Unit = Value(string(unit.Value))
+	}
+	*l = ApplyLimit(decoded.limit)
+	return nil
+}
+
+// MarshalJSON writes the limit as a document does.
+func (l ApplyLimit) MarshalJSON() ([]byte, error) {
+	type limit ApplyLimit
+	out := struct {
+		limit
+		Capacity   *string `json:"capacity,omitempty"`
+		MaxBalance *string `json:"max_balance,omitempty"`
+	}{limit: limit(l)}
+	for _, f := range []struct {
+		from Field[Capacity]
+		into **string
+	}{{l.Capacity, &out.Capacity}, {l.MaxBalance, &out.MaxBalance}} {
+		if !f.from.Set || f.from.Null {
+			continue
+		}
+		text := strconv.FormatInt(int64(f.from.Value), 10)
+		if l.Meter.Value == RatedSpendMeter {
+			var err error
+			if text, err = written(int64(f.from.Value), Currency(l.Unit.Value)); err != nil {
+				return nil, err
+			}
+		}
+		*f.into = &text
+	}
+	return json.Marshal(out)
+}

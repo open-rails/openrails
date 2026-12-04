@@ -56,7 +56,7 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 		}
 		run := s.newIntake(ctx, q, tx, mid.UUID(), s.Now(), b, uuid.Nil, EventsFailpointKind)
 		since := time.Now().Add(-store.EventsKept()).UTC() //openrails:clock the store keeps raw events by real time
-		if err := run.settle(true, since, nil); err != nil {
+		if err := run.settle(true, false, since, nil); err != nil {
 			return err
 		}
 		if err := run.store(); err != nil {

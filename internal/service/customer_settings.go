@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -55,21 +54,12 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 	if err != nil {
 		return nil, err
 	}
-	if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 || change.setPolicy {
+	if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
 			return nil, err
 		}
 		defer unlock()
-	}
-	if change.policy != nil {
-		settings, err := merchantconfig.NewStore(s.rt.DB).Settings(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if _, ok := settings.Policies[*change.policy]; !ok {
-			return nil, ErrBillingPolicyNotFound.WithParam("billing_policy")
-		}
 	}
 	if change.setProfile {
 		// Read before the transaction: only these currencies' usage invoices
@@ -91,7 +81,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 		}
 		now := s.rt.Clock.Now()
 		apply := func() error { return change.apply(ctx, q, mid.UUID(), now) }
-		if len(change.trustLevels) > 0 || change.setPolicy {
+		if len(change.trustLevels) > 0 {
 			// The customer's delinquency policy follows its billing policy.
 			settle := apply
 			apply = func() error {
@@ -101,7 +91,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 		if err := apply(); err != nil {
 			return err
 		}
-		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 || change.setPolicy {
+		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 {
 			accounts, err := q.ListReceivablesByCustomer(ctx, gen.ListReceivablesByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
 			if err != nil {
 				return err
@@ -183,8 +173,6 @@ type customerSettingsChange struct {
 	trustLevels     []billing.TrustLevel
 	lowBalanceLines []billing.LowBalanceLine
 	amountDueLines  []billing.AmountDueLine
-	setPolicy       bool
-	policy          *string
 	setProfile      bool
 	invoiceProfile  *ledger.CustomerInvoiceProfile
 	usageBilling    []billing.UsageBillingAccountUpdate
@@ -263,7 +251,7 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 		}
 		c.lowBalanceLines = append(c.lowBalanceLines, line)
 	}
-	currencies = map[string]bool{}
+currencies = map[string]bool{}
 	for j, line := range params.AmountDueLines {
 		field := fmt.Sprintf("amount_due_lines[%d]", j)
 		currency, err := settingsCurrency(string(line.Currency), field+".currency", currencies)
@@ -275,16 +263,6 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 			return c, apperr.Invalidf("amount must be nonnegative").WithParam(field + ".amount")
 		}
 		c.amountDueLines = append(c.amountDueLines, line)
-	}
-	if params.BillingPolicy.Set {
-		c.setPolicy = true
-		if !params.BillingPolicy.Null {
-			name, err := merchantconfig.NormalizeBillingPolicyName(params.BillingPolicy.Value)
-			if err != nil {
-				return c, apperr.Invalidf("%s", err).WithParam("billing_policy")
-			}
-			c.policy = &name
-		}
 	}
 	if params.InvoiceProfile.Set {
 		c.setProfile = true
@@ -427,11 +405,6 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 	}
-	if c.setPolicy {
-		if _, err := q.SetCustomerBillingPolicy(ctx, gen.SetCustomerBillingPolicyParams{MerchantID: mid, CustomerID: c.customer, Policy: c.policy}); err != nil {
-			return err
-		}
-	}
 	if c.setProfile {
 		if err := ledger.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
 			return err
@@ -510,16 +483,6 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 			doc.LowBalanceLines = append(doc.LowBalanceLines, billing.LowBalanceLine{Currency: catalog.Currency(currency), Amount: &amount})
 		}
 		out[l.CustomerID] = doc
-	}
-	policies, err := q.ListCustomerBillingPolicyAssignments(ctx, gen.ListCustomerBillingPolicyAssignmentsParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range policies {
-		doc := out[p.CustomerID]
-		name := p.PolicyName
-		doc.BillingPolicy = &name
-		out[p.CustomerID] = doc
 	}
 	profiles, err := ledger.InvoiceProfilesTx(ctx, q, mid, customers)
 	if err != nil {

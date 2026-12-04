@@ -344,7 +344,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		walletMeter(t, w.alpha, 100)
 		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
@@ -367,7 +367,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S42/missing-fx-refuses-only-the-affected-view-and-capture-needs-none", func(t *testing.T) {
 		fx := &switchableFX{RoundTripper: fixedFX(t)}
 		fx.down.Store(true)
-		w := newWorld(t, goldTrust, func(w *world) { w.deps.FXTransport = fx })
+		w := newWorld(t, func(w *world) { w.deps.FXTransport = fx })
 		usageMeter(t, w.alpha, 100)
 		setTierSpendLimit(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.LimitReset{
 			Kind: catalog.ResetRolling, WindowSeconds: 3600,

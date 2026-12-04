@@ -20,23 +20,26 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const TypeTierChange = subscriptions.TypeTierChange
 
+type nmiUpgradeSale struct {
+	TransactionID string
+}
+
 type nmiUpgradeStep struct {
-	SubmittedAt time.Time         `json:"submitted_at"`
-	Sale        *nmi.SaleResponse `json:"sale,omitempty"`
-	Refusal     string            `json:"refusal,omitempty"`
+	SubmittedAt time.Time       `json:"submitted_at"`
+	Sale        *nmiUpgradeSale `json:"sale,omitempty"`
+	Refusal     string          `json:"refusal,omitempty"`
 	// RefusalStatus/RefusalCode classify a provider refusal: a card decline
 	// is 402 with its failure code, another rejection 400, a refusal the
 	// provider attests it never executed 409 with its code.
@@ -49,9 +52,13 @@ type nmiUpgradeStep struct {
 // refuse records a definitive provider refusal of the step.
 func (s *nmiUpgradeStep) refuse(err error) {
 	s.Refusal, s.RefusalStatus = err.Error(), http.StatusBadRequest
-	var decline *nmi.CustomerVaultError
-	if errors.As(err, &decline) && decline.ResponseCode >= 200 && decline.ResponseCode < 300 {
-		s.RefusalStatus, s.RefusalCode = http.StatusPaymentRequired, nmidirect.FailureCode(decline)
+	var cardRefusal *rails.CardRefusal
+	if errors.As(err, &cardRefusal) && cardRefusal.ResponseCode >= 200 && cardRefusal.ResponseCode < 300 {
+		code := strings.TrimSpace(cardRefusal.Code)
+		if code == "" {
+			code = fmt.Sprintf("nmi_response_%d", cardRefusal.ResponseCode)
+		}
+		s.RefusalStatus, s.RefusalCode = http.StatusPaymentRequired, code
 	}
 }
 
@@ -173,24 +180,37 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 	if step := progress.refused(); step != nil {
 		return h.terminal(ctx, in, intents.TerminalWithEvidence(step.Refusal, evidence()))
 	}
-	client, err := h.Purchases.resolveNMIClient(db.WithPSPID(ctx, *in.PspID), nmiIntentClientName(p.PSP, in.Rail))
-	if err != nil {
-		return intents.Parked(err.Error())
-	}
-	if client == nil {
+	if in.PspID == nil || *in.PspID == uuid.Nil {
 		return intents.Parked("tier change provider account is unavailable")
 	}
-	owner, account := client.AccountIdentity()
-	if owner != in.MerchantID || account != *in.PspID {
-		return intents.Parked("tier change reader is armed for another provider account")
+	target := rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.Rail(in.Rail),
+	}
+	checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](h.Purchases.RailsRegistry, target.Rail)
+	if !ok {
+		return intents.Parked("tier change provider account is unavailable")
+	}
+	changer, ok := rails.As[rails.SubscriptionChangeAdapter](h.Purchases.RailsRegistry, target.Rail)
+	if !ok {
+		return intents.Parked("tier change provider account is unavailable")
+	}
+	if armed, err := checkoutRail.CheckArmed(ctx, target); err != nil {
+		return intents.Parked(err.Error())
+	} else if !armed {
+		return intents.Parked("tier change provider account is unavailable")
 	}
 	charged := p.ProrationAmount > 0
 	if charged && progress.Proration == nil {
 		if !send {
 			return intents.Retryable("proration has not been submitted; execute under provider write gates")
 		}
-		if client.ReadOnly {
-			return intents.Parked("NMI writes are disabled")
+		if err := checkoutRail.CheckWritable(ctx, target); err != nil {
+			if errors.Is(err, rails.ErrProviderReadOnly) {
+				return intents.Parked("NMI writes are disabled")
+			}
+			return intents.Parked(err.Error())
 		}
 		sub, err := h.Purchases.SubscriptionRepo.GetByID(ctx, p.OldSubscriptionID)
 		if err != nil {
@@ -201,7 +221,7 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 		}
 		// The schedule must be one this upgrade can move before its
 		// proration is charged: a paid proration it cannot apply strands.
-		if refusal, err := h.scheduleMovable(ctx, client, p); err != nil {
+		if refusal, err := h.scheduleMovable(ctx, changer, target, p); err != nil {
 			return intents.Retryable("read the schedule before charging the proration: " + err.Error())
 		} else if refusal != "" {
 			return h.terminal(ctx, in, intents.Terminal(refusal+"; nothing was charged"))
@@ -214,13 +234,21 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 		if !claimed {
 			return intents.Ambiguous("proration submission already owned; reconcile receipt")
 		}
-		credential, err := nmidirect.StoredCredentialFor(p.Instrument.Cites(charge.InitiatorCustomer, charge.AgreementCardOnFile))
-		if err != nil {
+		chargeCtx := p.Instrument.Cites(charge.InitiatorCustomer, charge.AgreementCardOnFile)
+		if err := charge.ValidateContext(chargeCtx); err != nil {
 			return intents.Ambiguous("proration flow: " + err.Error())
 		}
-		sale, callErr := client.RunSale(ctx, nmi.SaleParams{CustomerVaultID: p.Instrument.RailCustomerRef, BillingID: p.Instrument.RailMethodRef, Amount: moneyutil.Cents(proration), Currency: p.Currency, OrderID: in.ID.String(), OrderDescription: "Upgrade: " + p.ProductName, StoredCredential: credential})
+		sale, callErr := checkoutRail.SubmitCardSale(ctx, target, rails.CardSaleParams{
+			CustomerRef:      p.Instrument.RailCustomerRef,
+			MethodRef:        p.Instrument.RailMethodRef,
+			AmountMinor:      moneyutil.Cents(proration),
+			Currency:         p.Currency,
+			OrderRef:         in.ID.String(),
+			OrderDescription: "Upgrade: " + p.ProductName,
+			ChargeContext:    chargeCtx,
+		})
 		if callErr != nil {
-			if errors.Is(callErr, nmi.ErrDuplicateTransaction) {
+			if errors.Is(callErr, rails.ErrDuplicateTransaction) {
 				// NMI's duplicate check refused this unique order unprocessed.
 				progress.Proration.refuseUnexecuted(string(billing.CodePaymentDuplicateRefused), duplicateProrationRefusal)
 				if err = save("proration", progress.Proration); err != nil {
@@ -228,26 +256,26 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 				}
 				return h.terminal(ctx, in, intents.TerminalWithEvidence(progress.Proration.Refusal, evidence()))
 			}
-			if nmi.RequiresVerification(callErr) {
+			if rails.RequiresVerification(callErr) {
 				return intents.Ambiguous("proration submission has no exact receipt: " + callErr.Error())
 			}
 			progress.Proration.refuse(callErr)
 			if err = save("proration", progress.Proration); err != nil {
 				return intents.AmbiguousWithEvidence("persist proration refusal: "+err.Error(), evidence())
 			}
-			var refusal *nmi.CustomerVaultError
+			var refusal *rails.CardRefusal
 			if errors.As(callErr, &refusal) {
-				answer := decline.Evidence{Code: strconv.Itoa(refusal.ResponseCode), AVS: refusal.AVSResponse, CVV: refusal.CVVResponse, Text: refusal.ResponseText}
+				answer := decline.Evidence{Code: strconv.Itoa(refusal.ResponseCode), AVS: refusal.AVS, CVV: refusal.CVV, Text: refusal.ResponseText}
 				if err := h.recordProration(ctx, in, p, payments.Attempt{Answer: answer, TransactionID: refusal.TransactionID}); err != nil {
 					return intents.AmbiguousWithEvidence("record proration decline: "+err.Error(), evidence())
 				}
 			}
 			return h.terminal(ctx, in, intents.TerminalWithEvidence(callErr.Error(), evidence()))
 		}
-		if sale == nil || sale.TransactionID == "" {
+		if sale.TransactionID == "" {
 			return intents.Ambiguous("proration response omitted transaction identity")
 		}
-		progress.Proration.Sale = sale
+		progress.Proration.Sale = &nmiUpgradeSale{TransactionID: sale.TransactionID}
 		if err = save("proration", progress.Proration); err != nil {
 			return intents.AmbiguousWithEvidence("persist proration receipt: "+err.Error(), evidence())
 		}
@@ -257,18 +285,18 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 		if progress.Proration.Sale != nil {
 			candidate = progress.Proration.Sale.TransactionID
 		}
-		receipt, receiptFound, err = intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, candidate)
+		receipt, receiptFound, err = intents.ReadNMICollectionReceipt(ctx, in, h.Purchases.RailsRegistry, candidate)
 		if err != nil {
 			return intents.Ambiguous("tier change proration receipt does not qualify: " + err.Error())
 		}
 		if !receiptFound {
-			return h.absentProration(ctx, in, p, client, progress.Proration, save, evidence)
+			return h.absentProration(ctx, in, p, checkoutRail, target, progress.Proration, save, evidence)
 		}
 		receipt, err = store.RetainCollectedReceipt(ctx, in, receipt)
 		if err != nil {
 			return intents.Ambiguous("retain tier change proration receipt: " + err.Error())
 		}
-		progress.Proration.Sale = &nmi.SaleResponse{TransactionID: receipt.TransactionID()}
+		progress.Proration.Sale = &nmiUpgradeSale{TransactionID: receipt.TransactionID()}
 		if err = save("proration", progress.Proration); err != nil {
 			return intents.Ambiguous("persist qualified proration reference: " + err.Error())
 		}
@@ -284,9 +312,10 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 		if progress.Update == nil {
 			progress.Update = &nmiScheduleUpdate{}
 		}
-		if err := h.pushScheduleAmount(ctx, client, in, p, send); err != nil {
+		if err := h.pushScheduleAmount(ctx, changer, target, in, p, send); err != nil {
 			if errors.Is(err, errNMIScheduleWriteRequired) {
-				if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); blocked || client.ReadOnly {
+				readOnly := errors.Is(checkoutRail.CheckWritable(ctx, target), rails.ErrProviderReadOnly)
+				if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); blocked || readOnly {
 					return intents.Parked("NMI schedule write held: " + reason)
 				}
 				return intents.Retryable(err.Error())
@@ -327,12 +356,12 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 
 // scheduleMovable reads the schedule the upgrade moves and answers why it
 // could not move it: gone, billing another vault, or past another boundary.
-func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
-	remote, found, err := client.GetSubscription(ctx, p.OldProviderSubscriptionID)
+func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, p subscriptions.NMIUpgradePayload) (string, error) {
+	remote, err := changer.InspectSchedule(ctx, target, p.OldProviderSubscriptionID, p.Currency)
 	switch {
 	case err != nil:
 		return "", err
-	case !found || remote.ID != p.OldProviderSubscriptionID:
+	case !remote.Found || remote.ID != p.OldProviderSubscriptionID:
 		return fmt.Sprintf("schedule %s is not live at NMI", p.OldProviderSubscriptionID), nil
 	case remote.CustomerVaultID != "" && remote.CustomerVaultID != p.Instrument.RailCustomerRef:
 		return fmt.Sprintf("schedule %s bills another vault", p.OldProviderSubscriptionID), nil
@@ -351,37 +380,36 @@ func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, client *nmi.
 // decided from a fresh read of the schedule on every attempt, so an operation
 // admitted before a plan was linked converges once the link exists. A
 // schedule already at the target is left untouched.
-func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, client *nmi.NMIClient, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, send bool) error {
+func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, send bool) error {
 	cents, err := moneyutil.NativeToRailMinorExact(p.Currency, p.RecurringAmount)
 	if err != nil {
 		return err
 	}
-	remote, found, err := client.GetSubscription(ctx, p.OldProviderSubscriptionID)
+	remote, err := changer.InspectSchedule(ctx, target, p.OldProviderSubscriptionID, p.Currency)
 	if err != nil {
 		return fmt.Errorf("read schedule: %w", err)
 	}
-	if !found || remote.ID != p.OldProviderSubscriptionID {
+	if !remote.Found || remote.ID != p.OldProviderSubscriptionID {
 		return fmt.Errorf("schedule %s is not live at NMI", p.OldProviderSubscriptionID)
 	}
 	if v := remote.CustomerVaultID; v != "" && v != p.Instrument.RailCustomerRef {
 		return fmt.Errorf("schedule %s bills another vault", p.OldProviderSubscriptionID)
 	}
 	planID := ""
-	if remote.NamedPlan() {
-		if planID, err = h.targetPlan(ctx, client, p); err != nil {
+	if remote.NamedPlanID != "" {
+		if planID, err = h.targetPlan(ctx, changer, target, p); err != nil {
 			return err
 		}
 	}
-	atTarget := func(s nmi.V5Subscription) bool {
-		got, err := nmi.SubscriptionAmountMinor(s, p.Currency)
-		return err == nil && got == cents && (planID == "" || (s.Plan != nil && strings.TrimSpace(s.Plan.ID) == planID))
+	atTarget := func(s rails.ScheduleCheckResult) bool {
+		return s.AmountKnown && s.AmountMinor == cents && (planID == "" || s.NamedPlanID == planID)
 	}
 	if atTarget(remote) {
 		return nil
 	}
 	// Verify may observe an already-applied update, but it never performs one.
 	// Recheck the gates at the write boundary after reading the current plan.
-	if blocked, _ := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); !send || blocked || client.ReadOnly {
+	if blocked, _ := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); !send || blocked || remote.ReadOnly {
 		return errNMIScheduleWriteRequired
 	}
 	sub, err := h.Purchases.SubscriptionRepo.GetByID(ctx, p.OldSubscriptionID)
@@ -398,34 +426,26 @@ func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, client *n
 		return err
 	}
 	if planID != "" {
-		if err := client.UpdateRecurringSubscriptionPlan(ctx, p.OldProviderSubscriptionID, planID); err != nil {
+		if err := changer.UpdateSchedulePlan(ctx, target, p.OldProviderSubscriptionID, planID); err != nil {
 			return fmt.Errorf("update schedule plan: %w", err)
 		}
 	} else {
-		payments := 0
-		if remote.Plan != nil && remote.Plan.PlanPayments != "" {
-			if payments, err = strconv.Atoi(remote.Plan.PlanPayments); err != nil || payments < 0 {
+		paymentsCount := 0
+		if remote.PlanPaymentsRaw != "" {
+			if paymentsCount, err = strconv.Atoi(remote.PlanPaymentsRaw); err != nil || paymentsCount < 0 {
 				return fmt.Errorf("schedule %s has unparseable plan_payments", p.OldProviderSubscriptionID)
 			}
 		}
-		wire, err := nmi.WireAmount(cents, p.Currency)
-		if err != nil {
-			return err
-		}
-		if _, err := client.UpdateRecurringSubscription(ctx, p.OldProviderSubscriptionID, wire, payments); err != nil {
+		if err := changer.UpdateScheduleAmount(ctx, target, p.OldProviderSubscriptionID, p.Currency, cents, paymentsCount); err != nil {
 			return fmt.Errorf("update schedule: %w", err)
 		}
 	}
-	after, found, err := client.GetSubscription(ctx, p.OldProviderSubscriptionID)
-	if err != nil || !found {
+	after, err := changer.InspectSchedule(ctx, target, p.OldProviderSubscriptionID, p.Currency)
+	if err != nil || !after.Found {
 		return fmt.Errorf("verify schedule: %v", err)
 	}
 	if !atTarget(after) {
-		plan := ""
-		if after.Plan != nil {
-			plan = after.Plan.ID
-		}
-		return fmt.Errorf("schedule %s reads amount %s on plan %q after the update", p.OldProviderSubscriptionID, after.Amount, plan)
+		return fmt.Errorf("schedule %s reads amount %s on plan %q after the update", p.OldProviderSubscriptionID, after.AmountRaw, after.NamedPlanID)
 	}
 	if after.NextBillingDate != remote.NextBillingDate {
 		return fmt.Errorf("schedule %s next billing date moved from %s to %s", p.OldProviderSubscriptionID, remote.NextBillingDate, after.NextBillingDate)
@@ -448,7 +468,7 @@ func nmiScheduleBoundaryMatches(raw string, accepted time.Time) bool {
 // targetPlan is the named plan a named-plan schedule switches to: the plan
 // frozen at admission, else (an operation admitted before the price was
 // linked) the target price's current link, verified at NMI.
-func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
+func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, p subscriptions.NMIUpgradePayload) (string, error) {
 	price, err := h.Purchases.PriceService.GetByID(ctx, p.PriceID)
 	if err != nil {
 		return "", fmt.Errorf("load target price: %w", err)
@@ -461,7 +481,7 @@ func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, client *nmi.NMICl
 		}
 		link = pspLinkForTarget(price, rt)
 	}
-	planID, err := linkedTargetPlan(ctx, client, price, link)
+	planID, err := linkedTargetPlan(ctx, changer, target, price, link)
 	if err != nil {
 		return "", fmt.Errorf("schedule %s is on a named NMI plan and the target price has no linked NMI plan of the same amount and cycle; link one in the catalog", p.OldProviderSubscriptionID)
 	}
@@ -471,11 +491,11 @@ func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, client *nmi.NMICl
 // absentProration keeps a submitted charge unresolved without a definitive
 // provider outcome. Empty Query history cannot establish non-execution, even
 // after the settle delay; a positively observed refused sale can settle it.
-func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, client *nmi.NMIClient, step *nmiUpgradeStep, save func(string, any) error, evidence func() map[string]any) intents.Outcome {
+func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget, step *nmiUpgradeStep, save func(string, any) error, evidence func() map[string]any) intents.Outcome {
 	if h.Purchases.now().Before(step.SubmittedAt.Add(intents.LostSubmissionSettle)) {
 		return intents.Ambiguous("tier change proration receipt is not yet visible")
 	}
-	order, err := client.ReadOrderAttempts(ctx, in.ID.String())
+	order, err := checkoutRail.ReadOrderAttempts(ctx, target, in.ID.String(), "", 0, "", "", "", false)
 	switch {
 	case err != nil:
 		if err := h.raiseProrationUnresolved(ctx, in, p, "the provider's transaction search failed: "+err.Error()); err != nil {
@@ -488,7 +508,7 @@ func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.Billi
 		}
 		return intents.Ambiguous("submitted proration has no visible definitive outcome")
 	case order.Declined:
-		refusal := &nmi.CustomerVaultError{Message: "sale declined", ResponseCode: order.DeclineCode, LocalizationID: decline.NMILocalizationID(order.DeclineCode)}
+		refusal := &rails.CardRefusal{Rail: "nmi", Message: "sale declined", ResponseCode: order.DeclineCode, Code: decline.NMILocalizationID(order.DeclineCode)}
 		step.refuse(refusal)
 		if err := h.recordProration(ctx, in, p, payments.Attempt{Answer: decline.Evidence{Code: strconv.Itoa(order.DeclineCode)}, ObservedVia: "pull"}); err != nil {
 			return intents.Ambiguous("record proration decline: " + err.Error())
@@ -543,8 +563,7 @@ func (h *NMITierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProvid
 	if h.Purchases == nil || h.Purchases.Lifecycle == nil {
 		return intents.Outcome{}, errors.New("tier change lifecycle unavailable")
 	}
-	p, err := subscriptions.DecodeNMIUpgradePayload(in)
-	if err != nil {
+	if _, err := subscriptions.DecodeNMIUpgradePayload(in); err != nil {
 		return intents.Outcome{}, err
 	}
 	var progress nmiUpgradeProgress
@@ -563,29 +582,31 @@ func (h *NMITierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProvid
 	if step.Refusal != "" {
 		return intents.Outcome{}, intents.RejectResolution("proration step already has an outcome")
 	}
-	client, err := h.Purchases.resolveNMIClient(db.WithPSPID(ctx, *in.PspID), nmiIntentClientName(p.PSP, in.Rail))
-	if err != nil {
-		return intents.Outcome{}, fmt.Errorf("resolve nmi client: %w", err)
-	}
-	if client == nil {
+	if in.PspID == nil || *in.PspID == uuid.Nil {
 		return intents.Outcome{}, intents.RejectResolution("provider account reader is unavailable")
 	}
-	owner, account := client.AccountIdentity()
-	if owner != in.MerchantID || account != *in.PspID {
-		return intents.Outcome{}, intents.RejectResolution("provider reader names another account")
+	checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](h.Purchases.RailsRegistry, models.Rail(in.Rail))
+	if !ok {
+		return intents.Outcome{}, intents.RejectResolution("provider account reader is unavailable")
+	}
+	target := rails.PSPTarget{MerchantID: billing.MerchantID(in.MerchantID), ID: *in.PspID, Rail: models.Rail(in.Rail)}
+	if armed, err := checkoutRail.CheckArmed(ctx, target); err != nil {
+		return intents.Outcome{}, fmt.Errorf("resolve nmi client: %w", err)
+	} else if !armed {
+		return intents.Outcome{}, intents.RejectResolution("provider account reader is unavailable")
 	}
 	store := intents.NewStore(h.Purchases.SubscriptionRepo.Database())
 	if resolution.NotExecuted {
 		return intents.Outcome{}, intents.RejectResolution("NMI Query absence cannot prove that a submitted proration was not executed; recover an exact provider outcome")
 	}
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, resolution.ProviderReference)
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Purchases.RailsRegistry, resolution.ProviderReference)
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("exact tier change proration receipt is unavailable or contradicts accepted terms")
 	}
 	if _, err = store.RetainCollectedReceipt(ctx, in, receipt); err != nil {
 		return intents.Outcome{}, err
 	}
-	step.Sale = &nmi.SaleResponse{TransactionID: receipt.TransactionID()}
+	step.Sale = &nmiUpgradeSale{TransactionID: receipt.TransactionID()}
 	step.Resolution = resolution.Record(h.Purchases.now())
 	if err := store.RecordProgress(ctx, in.ID, map[string]any{"proration": step}); err != nil {
 		return intents.Outcome{}, fmt.Errorf("persist resolved proration step: %w", err)
@@ -740,14 +761,6 @@ func nmiUpgradeTierChangeResponse(in gen.BillingProviderIntent, priceID billing.
 	default:
 		return tierChangeProcessing(resp)
 	}
-}
-
-// upgradeReceiptResolver adapts the account already armed from the accepted
-// operation. The shared reader verifies its merchant/PSP binding before HTTP.
-type upgradeReceiptResolver struct{ client *nmi.NMIClient }
-
-func (r upgradeReceiptResolver) ResolveNMIClient(context.Context, uuid.UUID, *uuid.UUID) (*nmi.NMIClient, bool, error) {
-	return r.client, r.client != nil, nil
 }
 
 func (h *NMITierChangeAdapter) terminal(ctx context.Context, in gen.BillingProviderIntent, outcome intents.Outcome) intents.Outcome {

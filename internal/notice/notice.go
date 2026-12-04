@@ -224,8 +224,9 @@ func (r Ref) Data() billing.NotificationData {
 type Delivery struct {
 	// EventID is the fact's (ntf_<id>), a direct message's id.
 	EventID string
-	// RecordedAt is when the fact was recorded, a direct message's age.
-	RecordedAt time.Time
+	// Age is how long ago the fact was recorded, on the database's clock: a
+	// direct message's age.
+	Age time.Duration
 	// Send: a direct message tells this notice: its case's first fact, of
 	// an event type the merchant sends, recorded while its writes were not
 	// readonly. An update, a resolution or a publication only an inbox

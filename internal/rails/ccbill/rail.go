@@ -13,9 +13,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -24,7 +26,9 @@ const credentialProbeTimeout = 15 * time.Second
 
 // Deps supplies the runtime collaborators used by the CCBill rail adapter.
 type Deps struct {
+	DB             *db.DB
 	MerchantsFn    func() *merchants.Service
+	RailConfigsFn  func() railresolve.Source
 	DataLinkURL    string
 	DataLinkPacing ccbillint.Pacing
 	WebhookSources []string

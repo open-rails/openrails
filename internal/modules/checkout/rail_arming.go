@@ -4,25 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
-
-	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 const chargeViaPANProxy = "pan_proxy"
@@ -45,15 +38,6 @@ func resolveCustodianTransport(transports custodians.Transports, custody *config
 		return nil, errLiveCustodyTestWire
 	}
 	return transport, nil
-}
-
-// nmiFactoryOrDefault returns the shared PSP-scoped NMI factory, or constructs
-// a posture-backed default when none was wired.
-func nmiFactoryOrDefault(factory *railresolve.NMIFactory, d *db.DB, log *slog.Logger) *railresolve.NMIFactory {
-	if factory != nil {
-		return factory
-	}
-	return &railresolve.NMIFactory{Postures: controls.View{DB: d}, Log: log}
 }
 
 func custodiansRegistryOrDefault(reg *custodians.Registry) *custodians.Registry {
@@ -100,14 +84,14 @@ func credentialsFromScope(ctx context.Context, d *db.DB, transports custodians.T
 }
 
 // proxyChargeBridge adapts a Layer-0 custodians.ProxyCharger to checkout's
-// charge.Charger and recurringNMICharger seams.
+// charge.Charger and rails.RecurringCharger seams.
 type proxyChargeBridge struct {
 	charger custodians.ProxyCharger
 }
 
 var (
-	_ charge.Charger      = (*proxyChargeBridge)(nil)
-	_ recurringNMICharger = (*proxyChargeBridge)(nil)
+	_ charge.Charger         = (*proxyChargeBridge)(nil)
+	_ rails.RecurringCharger = (*proxyChargeBridge)(nil)
 )
 
 func (b *proxyChargeBridge) Binding() custodians.FrozenBinding {
@@ -137,19 +121,19 @@ func (b *proxyChargeBridge) Charge(ctx context.Context, req charge.Request) (cha
 	return out, err
 }
 
-func (b *proxyChargeBridge) ChargeInitialRecurring(ctx context.Context, req charge.Request) (charge.Result, *nmi.CustomerVaultError, error) {
+func (b *proxyChargeBridge) ChargeInitialRecurring(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
 	res, err := b.charger.ChargeInitialRecurring(ctx, toProxyChargeRequest(req))
 	out, refusal := fromProxyChargeResult(res)
 	return out, refusal, err
 }
 
-func (b *proxyChargeBridge) ChargeRecurringMIT(ctx context.Context, req charge.Request) (charge.Result, *nmi.CustomerVaultError, error) {
+func (b *proxyChargeBridge) ChargeRecurringMIT(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
 	res, err := b.charger.ChargeRecurringMIT(ctx, toProxyChargeRequest(req))
 	out, refusal := fromProxyChargeResult(res)
 	return out, refusal, err
 }
 
-func (b *proxyChargeBridge) Sale(ctx context.Context, req charge.Request) (charge.Result, *nmi.CustomerVaultError, error) {
+func (b *proxyChargeBridge) Sale(ctx context.Context, req charge.Request) (charge.Result, *rails.CardRefusal, error) {
 	res, err := b.charger.Sale(ctx, toProxyChargeRequest(req))
 	out, refusal := fromProxyChargeResult(res)
 	return out, refusal, err
@@ -186,8 +170,8 @@ func toProxyChargeRequest(req charge.Request) custodians.ProxyChargeRequest {
 	}
 }
 
-func fromProxyChargeResult(res custodians.ProxyChargeResult) (charge.Result, *nmi.CustomerVaultError) {
-	var refusal *nmi.CustomerVaultError
+func fromProxyChargeResult(res custodians.ProxyChargeResult) (charge.Result, *rails.CardRefusal) {
+	var refusal *rails.CardRefusal
 	if res.Refusal != nil {
 		errors.As(res.Refusal, &refusal)
 	}
@@ -212,7 +196,7 @@ func armCustodianProxyFromInstrument(
 	transports custodians.Transports,
 	accepted custodians.FrozenBinding,
 	instrument payments.FrozenInstrument,
-	gateway *nmi.NMIClient,
+	proxyTarget rails.ProxyGatewayTarget,
 	checkContract, verifyStored bool,
 ) (*proxyChargeBridge, error) {
 	r := custodiansRegistryOrDefault(reg)
@@ -222,7 +206,7 @@ func armCustodianProxyFromInstrument(
 	}
 	adapter, _ := r.Lookup(instrument.Custodian)
 	desc := adapter.Descriptor()
-	if gateway == nil || gateway.ReadOnly || instrument.ValidateWith(r) != nil || !instrument.Proxied() {
+	if proxyTarget.Gateway == nil || instrument.ValidateWith(r) != nil || !instrument.Proxied() {
 		return nil, fmt.Errorf("custodian %s custody is not armed", instrument.Custodian)
 	}
 	if desc.RequiresBinding && custodians.BindingEmpty(accepted) {
@@ -271,10 +255,10 @@ func armCustodianProxyFromInstrument(
 	charger, err := provider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
 		Credentials: creds,
 		Target: custodians.GatewayTarget{
-			Rail:        models.RailNMI,
-			Destination: gateway.DirectPostURL,
-			Secret:      gateway.SecurityKey,
-			Gateway:     gateway,
+			Rail:        proxyTarget.Rail,
+			Destination: proxyTarget.Destination,
+			Secret:      proxyTarget.Secret,
+			Gateway:     proxyTarget.Gateway,
 		},
 		Source: custodians.ProxyChargeSource{
 			CustomerRef: instrument.RailCustomerRef,
@@ -291,27 +275,4 @@ func armCustodianProxyFromInstrument(
 		return nil, err
 	}
 	return &proxyChargeBridge{charger: charger}, nil
-}
-
-// requireStripeEngineService resolves the Stripe engine service for an
-// operation's accepted merchant and PSP, failing closed when the resolver or
-// account is absent.
-func requireStripeEngineService(
-	ctx context.Context,
-	resolver intents.StripeEngineServiceResolver,
-	merchantID uuid.UUID,
-	pspID *uuid.UUID,
-	missingResolverMsg, missingAccountMsg string,
-) (*subscriptions.StripeService, error) {
-	if resolver == nil {
-		return nil, errors.New(missingResolverMsg)
-	}
-	service, armed, err := resolver.ResolveStripeEngineService(ctx, merchantID, pspID)
-	if err != nil {
-		return nil, err
-	}
-	if !armed || service == nil {
-		return nil, errors.New(missingAccountMsg)
-	}
-	return service, nil
 }

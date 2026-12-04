@@ -42,10 +42,14 @@ func (s *Service) refuseUsageSettings(settings *billing.MerchantSettings) error 
 	if len(settings.DelegatedInvokerWastedSpendLimits) > 0 {
 		paths = append(paths, "delegated_invoker_wasted_spend_limits")
 	}
-	for i, p := range settings.BillingPolicies {
-		at := "billing_policies[" + strconv.Itoa(i) + "]."
-		if len(p.BadSpendWindows) > 0 {
-			paths = append(paths, at+"bad_spend_windows")
+	if p := settings.BillingPolicy; p != nil {
+		if p.BadSpendWindows != nil && len(*p.BadSpendWindows) > 0 {
+			paths = append(paths, "billing_policy.bad_spend_windows")
+		}
+		for i, level := range p.Levels {
+			if level.BadSpendWindows != nil && len(*level.BadSpendWindows) > 0 {
+				paths = append(paths, "billing_policy.levels["+strconv.Itoa(i)+"].bad_spend_windows")
+			}
 		}
 	}
 	return s.eventStoreRefusal("spend windows and failed-usage windows", paths)

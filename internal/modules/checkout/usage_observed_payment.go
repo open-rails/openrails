@@ -10,14 +10,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -36,42 +35,31 @@ func (e *UsageRecoveryOperationOwned) Error() string {
 // authorization. Its fields are private and only an account-bound read creates it.
 type ObservedNMIUsageReceipt struct {
 	merchant, psp uuid.UUID
-	facts         nmi.InvoiceSaleEvidence
+	facts         rails.InvoiceSaleEvidence
 }
 
-func ReadObservedNMIUsageReceipt(ctx context.Context, resolver railresolve.NMIClientResolver, mid, psp uuid.UUID, transactionID string) (ObservedNMIUsageReceipt, error) {
-	client, err := usageRecoveryClient(ctx, resolver, mid, psp)
+func ReadObservedNMIUsageReceipt(ctx context.Context, railReg *rails.Registry, mid, psp uuid.UUID, transactionID string) (ObservedNMIUsageReceipt, error) {
+	provider, err := usageRecoveryProvider(railReg, mid, psp)
 	if err != nil {
 		return ObservedNMIUsageReceipt{}, err
 	}
-	facts, err := client.ReadInvoiceSaleEvidence(ctx, transactionID)
+	target := rails.PSPTarget{MerchantID: billing.MerchantID(mid), ID: psp, Rail: models.RailNMI}
+	facts, err := provider.ReadObservedUsageReceipt(ctx, target, transactionID)
 	if err != nil {
 		return ObservedNMIUsageReceipt{}, err
 	}
 	return ObservedNMIUsageReceipt{merchant: mid, psp: psp, facts: facts}, nil
 }
 
-func usageRecoveryClient(ctx context.Context, resolver railresolve.NMIClientResolver, mid, psp uuid.UUID) (*nmi.NMIClient, error) {
-	if resolver == nil || mid == uuid.Nil || psp == uuid.Nil {
+func usageRecoveryProvider(railReg *rails.Registry, mid, psp uuid.UUID) (rails.CollectionAdapterProvider, error) {
+	if railReg == nil || mid == uuid.Nil || psp == uuid.Nil {
 		return nil, fmt.Errorf("%w: account reader unavailable", ErrUsageRecoveryHeld)
 	}
-	client, ok, err := resolver.ResolveNMIClient(ctx, mid, &psp)
-	if err != nil {
-		return nil, err
+	provider, ok := rails.As[rails.CollectionAdapterProvider](railReg, models.RailNMI)
+	if !ok {
+		return nil, fmt.Errorf("%w: account reader unavailable", ErrUsageRecoveryHeld)
 	}
-	if !ok || client == nil {
-		return nil, fmt.Errorf("%w: account cannot be read", ErrUsageRecoveryHeld)
-	}
-	owner, account := client.AccountIdentity()
-	if owner != mid || account != psp {
-		return nil, fmt.Errorf("%w: reader belongs to another account", ErrUsageRecoveryHeld)
-	}
-	return client, nil
-}
-
-// SetUsageRecoveryResolver wires account-bound readback before serving work.
-func (s *MoneyService) SetUsageRecoveryResolver(resolver railresolve.NMIClientResolver) {
-	s.usageRecoveryResolver = resolver
+	return provider, nil
 }
 
 // findObservedUsagePayment checks the current history of every retained NMI
@@ -89,11 +77,12 @@ func (s *MoneyService) findObservedUsagePayment(ctx context.Context, q *gen.Quer
 		if account.Rail != "nmi" {
 			continue
 		}
-		client, err := usageRecoveryClient(ctx, s.usageRecoveryResolver, mid, account.ID)
+		provider, err := usageRecoveryProvider(s.rails, mid, account.ID)
 		if err != nil {
 			return ObservedNMIUsageReceipt{}, false, err
 		}
-		facts, exists, err := client.FindInvoiceSaleEvidence(ctx, invoice)
+		target := rails.PSPTarget{MerchantID: billing.MerchantID(mid), ID: account.ID, Rail: models.RailNMI}
+		facts, exists, err := provider.FindObservedUsageReceipt(ctx, target, invoice)
 		if err != nil {
 			return ObservedNMIUsageReceipt{}, false, fmt.Errorf("%w: account %s invoice history: %v", ErrUsageRecoveryHeld, account.ID, err)
 		}
@@ -127,7 +116,7 @@ func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, in
 		return intents.Parked("invoice history reader unavailable"), true
 	}
 	service := NewMoneyService(h.DB, h.Clock)
-	service.SetUsageRecoveryResolver(h.Verifier)
+	service.SetRails(h.Verifier.Rails)
 	receipt, found, err := service.findObservedUsagePayment(ctx, h.DB.Gen(ctx), intent.MerchantID, p.InvoiceID, *intent.PspID)
 	if err != nil {
 		return intents.Parked("read current invoice history: " + err.Error()), true

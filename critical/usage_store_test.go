@@ -297,13 +297,12 @@ func (b *usageAckBatch) Send() error {
 	return nil
 }
 
-// meteredPolicy binds every customer of alpha to an hourly grace of 100
-// for failed usage.
+// meteredPolicy gives every customer of alpha an hourly grace of 100 for
+// failed usage.
 func meteredPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{{Name: "metered",
-		BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "metered"}}
+	m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{
+		BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -390,7 +389,7 @@ func TestUsageStore(t *testing.T) {
 		requireUnavailable(t, err)
 		require.Zero(t, conn.loseAck.Load())
 		storeAnswers(t, w)
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt")
+		require.Equal(t, [4]uint64{3, 3, 3, 0}, storeCounts(t, w), "the store took the attempt; PostgreSQL took nothing of the quota")
 		resendUsage(t, w.alpha, stream, first...)
 		walletBalance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "its resend took nothing again")

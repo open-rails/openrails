@@ -3,9 +3,11 @@ package nmi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/presence"
 )
 
@@ -104,4 +106,65 @@ func (sc *StoredCredential) ApplyToForm(values url.Values) {
 	if sc.Recurring {
 		values.Set("billing_method", "recurring")
 	}
+}
+
+// StoredCredentialFor derives NMI's credential-on-file fields from a charge's
+// flow. A purchase that stores nothing gets no fields (nil). References never
+// cross the recurring and unscheduled sequences, and a merchant-initiated
+// charge needs its mandate's initial reference.
+func StoredCredentialFor(c charge.Context) (*StoredCredential, error) {
+	switch c.Agreement {
+	case charge.AgreementNone:
+		if c.Initiator != charge.InitiatorCustomer || c.Cites != nil {
+			return nil, errors.New("only a customer-present purchase runs without an agreement")
+		}
+		return nil, nil
+	case charge.AgreementRecurring, charge.AgreementUnscheduled, charge.AgreementCardOnFile:
+	default:
+		return nil, fmt.Errorf("unknown agreement %q", c.Agreement)
+	}
+	sc := &StoredCredential{Recurring: c.Agreement == charge.AgreementRecurring}
+	switch c.Initiator {
+	case charge.InitiatorCustomer:
+		sc.InitiatedBy = InitiatedByCustomer
+	case charge.InitiatorMerchant:
+		if c.Agreement == charge.AgreementCardOnFile {
+			return nil, errors.New("card-on-file consent never covers a merchant-initiated charge")
+		}
+		sc.InitiatedBy = InitiatedByMerchant
+	default:
+		return nil, errors.New("charge initiation is not established")
+	}
+	if c.Cites == nil {
+		sc.Indicator = IndicatorStored
+		return sc, sc.Validate()
+	}
+	if c.Cites.Kind.Sequence() != c.Agreement.Sequence() {
+		return nil, errors.New("stored-credential references do not cross the recurring and unscheduled sequences")
+	}
+	sc.Indicator = IndicatorUsed
+	sc.InitialTransactionID = strings.TrimSpace(c.Cites.InitialTransactionID)
+	return sc, sc.Validate()
+}
+
+// IsHardDecline classifies parsed gateway response codes: communication
+// errors (420, 421) and duplicate-transaction detection (430) are transient,
+// every other parsed failure is a hard decline.
+func IsHardDecline(code int) bool {
+	return !UncertainResponseCode(code)
+}
+
+// FailureCode extracts the verbatim rail failure code from a parsed NMI
+// decline: its localization id, else nmi_response_<code>.
+func FailureCode(err *CustomerVaultError) string {
+	if err == nil {
+		return "nmi_declined"
+	}
+	if code := strings.TrimSpace(err.LocalizationID); code != "" {
+		return code
+	}
+	if err.ResponseCode != 0 {
+		return fmt.Sprintf("nmi_response_%d", err.ResponseCode)
+	}
+	return "nmi_declined"
 }

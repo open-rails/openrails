@@ -184,7 +184,9 @@ LIMIT 1000;
 -- name: ListUnitListPrices :many
 -- The merchant's live pay-any-amount credit products: each is its unit's
 -- list price in the currency of its unit_price.
-SELECT key, (credit_grant ->> 'currency')::text AS unit, COALESCE(credit_grant ->> 'unit_price', '')::text AS unit_price
+SELECT key, (credit_grant ->> 'currency')::text AS unit,
+       COALESCE((credit_grant -> 'unit_price' ->> 'amount')::bigint, 0)::bigint AS price,
+       COALESCE(credit_grant -> 'unit_price' ->> 'currency', '')::text AS price_currency
 FROM billing.products
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND deleted_at IS NULL AND NOT archived
   AND COALESCE((credit_grant ->> 'from_payment')::boolean, false)

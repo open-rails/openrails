@@ -29,19 +29,22 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 	if (out.Amount != nil) == out.FromPayment {
 		return nil, apperr.Invalidf("credit_grant requires exactly one of amount or from_payment")
 	}
-	out.UnitPrice = strings.TrimSpace(out.UnitPrice)
-	if out.FromPayment != (out.UnitPrice != "") {
-		return nil, apperr.Invalidf("credit_grant.from_payment takes unit_price, the price of one %s in a real currency (for example \"1 USD\"); a pack names its amount", out.Currency).WithParam("credit_grant.unit_price")
+	if price := out.UnitPrice; price != nil {
+		code := moneyutil.NormalizeCurrency(string(price.Currency))
+		if !out.FromPayment {
+			return nil, apperr.Invalidf("credit_grant.unit_price prices the units a from_payment grant buys; a pack names its amount").WithParam("credit_grant.unit_price")
+		}
+		if _, err := currency.ForPrice(code); err != nil {
+			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err)
+		}
+		if price.Amount <= 0 {
+			return nil, apperr.Invalidf("credit_grant.unit_price must be positive")
+		}
+		out.UnitPrice = &catalogwire.UnitPrice{Amount: price.Amount, Currency: catalogwire.Currency(code)}
 	}
-	if out.FromPayment {
-		price, code, err := out.UnitPriceAmount()
-		if err != nil {
-			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err).WithParam("credit_grant.unit_price")
-		}
-		if price <= 0 {
-			return nil, apperr.Invalidf("credit_grant.unit_price must be positive").WithParam("credit_grant.unit_price")
-		}
-		out.UnitPrice = moneyutil.FormatAmount(price, string(code))
+	// A top-up grants what was paid divided by one unit's price.
+	if out.FromPayment && out.UnitPrice == nil {
+		return nil, apperr.Invalidf("credit_grant.from_payment names what one unit costs in a real currency (unit_price)").WithParam("credit_grant.unit_price")
 	}
 	if out.Amount != nil {
 		if *out.Amount <= 0 {
@@ -139,7 +142,7 @@ func storedListPrices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	}
 	out := map[[2]string]string{}
 	for _, r := range rows {
-		spec := catalogwire.CreditGrantSpec{Currency: catalogwire.Currency(r.Unit), FromPayment: true, UnitPrice: r.UnitPrice}
+		spec := catalogwire.CreditGrantSpec{Currency: catalogwire.Currency(r.Unit), FromPayment: true, UnitPrice: &catalogwire.UnitPrice{Amount: r.Price, Currency: catalogwire.Currency(r.PriceCurrency)}}
 		if k, ok := listPriceKey(&spec); ok {
 			if _, held := out[k]; !held {
 				out[k] = r.Key

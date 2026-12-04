@@ -167,7 +167,7 @@ func (s *PurchaseService) answerChange(ctx context.Context, subscriptionID uuid.
 	if !authenticationRequired(live) {
 		return resp, nil
 	}
-	if resp.NextAction, err = s.authenticateAction(ctx, live, *payer, s.StripeEngines); err != nil {
+	if resp.NextAction, err = s.authenticateAction(ctx, live, *payer, s.RailsRegistry); err != nil {
 		return nil, err
 	}
 	return resp, nil

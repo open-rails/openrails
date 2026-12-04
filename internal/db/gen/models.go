@@ -213,8 +213,6 @@ type BillingCustomer struct {
 	// The merchant's own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.
 	Key       *string
 	CreatedAt time.Time
-	// The staff-assigned billing policy by name; NULL follows the tier, then the default.
-	BillingPolicy *string
 	// When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.
 	SignedInAt          *time.Time
 	InvoiceNetTermsDays *int32
@@ -957,7 +955,7 @@ type BillingPrice struct {
 	ProductID uuid.UUID
 	Kind      string
 	Amount    *int64
-	// Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.
+	// The price's currency. Only a dynamic metered price names none: it charges each cash usage's stated amount in that usage's currency.
 	Currency   *string
 	Archived   bool
 	CreatedAt  time.Time

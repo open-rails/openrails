@@ -140,7 +140,7 @@ func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUI
 			keys = append(keys, "'"+id.String()+"'")
 		}
 		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id, stream_id, occurred_at,
-       period_starts_at, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
+       admitted_at, period_starts_at, properties, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events
 WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s
@@ -158,11 +158,11 @@ ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 			var ends []*time.Time
 			var units []int64
 			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
-				&e.PeriodStartsAt, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
+				&e.AdmittedAt, &e.PeriodStartsAt, &e.Properties, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
 				return err
 			}
 			e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
-			e.OccurredAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.PeriodStartsAt.UTC()
+			e.OccurredAt, e.AdmittedAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.PeriodStartsAt.UTC()
 			for i := range meter {
 				e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
 			}

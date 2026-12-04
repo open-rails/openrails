@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/railresolve"
-
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -242,15 +241,13 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 
 	client := p.HTTPClient
 	if client == nil {
-		// Read-only by design: the prober only GETs; the write-blocked client
-		// keeps any future mutation on this path failing loudly at the choke.
-		client = stripeapi.ReadOnlyClient(30 * time.Second)
+		client = &http.Client{Timeout: 30 * time.Second}
 	}
 
 	values := url.Values{}
 	values.Add("expand[]", "latest_invoice")
 	values.Add("expand[]", "latest_invoice.payments")
-	reqURL := stripeapi.APIBase + "/v1/subscriptions/" + url.PathEscape(id) + "?" + values.Encode()
+	reqURL := stripeAPIBase + "/v1/subscriptions/" + url.PathEscape(id) + "?" + values.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return StripeLivenessRecord{}, err
@@ -276,7 +273,7 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 			return StripeLivenessRecord{Found: false}, nil
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %w: %s", resp.StatusCode, stripeapi.ErrKeyRefused, ParseStripeAPIError(body))
+			return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %w: %s", resp.StatusCode, rails.ErrKeyRefused, ParseStripeAPIError(body))
 		}
 		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %s", resp.StatusCode, ParseStripeAPIError(body))
 	}

@@ -70,7 +70,7 @@ func secondListPriceRefused(t *testing.T) {
 	requireCode(t, err, billing.CodeCatalogApplyFailed)
 	require.Contains(t, applyFailure(t, receipt, "more-credits-usd"), `"credits-usd" is already the list price of CREDITS in USD`)
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "more-credits-usd", DisplayName: "More credits",
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: "0.50 USD"}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
 	require.Contains(t, refusal.Message, "list price")
 }
@@ -102,9 +102,9 @@ func topUpAtUnitPrice(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits-topup", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: "1 USD"}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}}})
 	require.NoError(t, err)
-	require.Equal(t, "1.00 USD", product.CreditGrant.UnitPrice)
+	require.Equal(t, &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}, product.CreditGrant.UnitPrice)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "usd", Currency: "USD", Kind: "fixed",
 		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}}})
 	require.NoError(t, err)
@@ -171,9 +171,9 @@ func topUpDeclaredOverHTTP(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
 	product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "credits-topup", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: "0.25 USD"}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 250_000, Currency: "USD"}}})
 	require.NoError(t, err)
-	require.Equal(t, "0.25 USD", product.CreditGrant.UnitPrice)
+	require.Equal(t, &catalog.UnitPrice{Amount: 250_000, Currency: "USD"}, product.CreditGrant.UnitPrice)
 	price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "usd", Currency: "USD", Kind: "fixed",
 		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}}})
 	require.NoError(t, err)
@@ -211,13 +211,12 @@ func shortfallOnAccount(t *testing.T) {
 	a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Currencies = []billing.MerchantCurrency{creditsUnit}
-		m.BillingPolicies = []billing.BillingPolicy{{Name: "on-account", PolicyCurrency: "USD", OutstandingCapAmount: 10_000_000}}
-		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "on-account"}}
+		m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	w := a.world
 	_, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: "0.50 USD"}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
 	require.NoError(t, err)
 	priceMeter(t, a.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
 	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "s24-gift"}})

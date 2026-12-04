@@ -22,7 +22,7 @@ import (
 
 // limitsCatalog declares metered entitlements two products grant: pro a
 // session on a meter of its own and a weekly allowance, boost a smaller
-// calendar week on the weekly's meter.
+// weekly allowance on the weekly's meter, sharing its reset.
 const limitsCatalog = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
@@ -44,7 +44,7 @@ limits:
     capacity: '1500'
     meter: input-tokens
     unit: usage_units
-    reset: {kind: week}
+    reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
 products:
   pro: {display_name: Pro, entitlements: [five_hour, weekly]}
@@ -180,7 +180,7 @@ func TestUsageLimits(t *testing.T) {
 		// A rollover entitlement adds its capacity at each refill up to its
 		// own max_balance.
 		banked, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "banked", billing.SetLimitParams{Meter: "input-tokens", Unit: "usage_units", Capacity: 10,
-			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}, Rollover: true, MaxBalance: ptr(int64(30))})
+			Reset: weekly.Reset, Rollover: true, MaxBalance: ptr(int64(30))})
 		require.NoError(t, err)
 		require.True(t, banked.Rollover)
 		require.Equal(t, ptr(int64(30)), banked.MaxBalance)
@@ -292,7 +292,7 @@ products:
 		require.Equal(t, "tokens", weekly.Meter)
 	})
 
-	t.Run("OR-J23-S08/the-largest-grant-on-a-meter-is-the-line-whatever-its-window-and-losing-the-product-ends-it", func(t *testing.T) {
+	t.Run("OR-J23-S08/the-largest-grant-on-a-meter-is-the-line-and-losing-the-product-ends-it", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, limitsCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -309,7 +309,7 @@ products:
 		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Equal(t, []string{"five_hour", "weekly"}, limitKeys(page.Items),
-			"on one meter the largest grant is the line whatever its window: weekly replaces boost's calendar week; the session's meter binds too")
+			"on one meter the largest grant is the line: weekly replaces boost's smaller week; the session's meter binds too")
 		weekly := customerLimit(t, w.alpha, customer, "weekly")
 		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "weekly", Meter: "input-tokens", Unit: "usage_units", Capacity: 5000, Remaining: 5000}, weekly,
 			"the larger grant is the customer's allowance")
@@ -353,10 +353,10 @@ products:
 
 	t.Run("OR-J23-S11/limit-reads-and-refills-stay-within-their-merchant-and-customer", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, strings.Replace(limitsCatalog,
-			"{kind: fixed, window_seconds: 604800, anchor: first_use}", "{kind: week}", 1))
+		applyLimits(t, a.alphaRemote, strings.ReplaceAll(limitsCatalog,
+			"{kind: fixed, window_seconds: 604800, anchor: first_use}", "{kind: week}"))
 		applyLimits(t, a.betaRemote, "schema_version: 1\nmeters:\n  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum}\n"+
-			"limits:\n  weekly: {meter: input-tokens, unit: usage_units, capacity: 7, reset: {kind: week}}\n  spend: {meter: rated-spend, unit: USD, capacity: 7, reset: {kind: week}}\n"+
+			"limits:\n  weekly: {meter: input-tokens, unit: usage_units, capacity: 7, reset: {kind: week}}\n  spend: {meter: rated-spend, unit: USD, capacity: 0.000007 USD, reset: {kind: week}}\n"+
 			"products:\n  basic: {display_name: Basic, entitlements: [weekly, spend]}\n")
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)

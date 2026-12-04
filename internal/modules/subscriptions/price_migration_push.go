@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -204,11 +205,9 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 	if err := sending(ctx, s.now()); err != nil {
 		return MovePush{}, err
 	}
-	switch sub.Rail {
-	case models.RailStripe:
-		err = s.pushStripe(ctx, m.ID, sub, source, move.Target)
-	default:
-		err = s.pushNMI(ctx, m.ID, sub, move.Target, product)
+	err = s.pushProvider(ctx, m.ID, sub, source, move.Target, product)
+	if blocked := (*rails.PriceMigrationBlockedError)(nil); errors.As(err, &blocked) {
+		return s.block(ctx, m, sub, &pushRefusal{Reason: blocked.Reason, Detail: blocked.Detail})
 	}
 	if refused := (*pushRefusal)(nil); errors.As(err, &refused) {
 		return s.block(ctx, m, sub, refused)
@@ -222,35 +221,33 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 	return MovePush{Resolution: "applied"}, nil
 }
 
-// pushNMI points the gateway schedule's amount at the target (schedule and
-// plan_payments untouched, read back) and moves the subscription now: NMI
-// bills the new amount from its next rebill. Nothing is charged here.
-func (s *PriceMigrationService) pushNMI(ctx context.Context, migration uuid.UUID, sub *models.Subscription, target *models.Price, targetProduct *models.Product) error {
-	if s.nmi == nil {
-		return fmt.Errorf("nmi pusher not configured")
+// pushProvider dispatches the migration push through the rail's
+// PriceMigrationPusher adapter.
+func (s *PriceMigrationService) pushProvider(ctx context.Context, migration uuid.UUID, sub *models.Subscription, source, target *models.Price, targetProduct *models.Product) error {
+	pusher, ok := rails.As[rails.PriceMigrationPusher](s.rails, sub.Rail)
+	if !ok {
+		return fmt.Errorf("%s pusher not configured", sub.Rail)
 	}
-	if err := s.nmi.PushPlanAmount(ctx, sub, target.Currency, target.Amount); err != nil {
-		return err
-	}
-	return s.applyNow(ctx, migration, sub.ID, sub.PriceID, target, targetProduct)
-}
-
-// pushStripe plants a Stripe subscription schedule switching at the current
-// period end (no proration, no anchor move, same seats), idempotent on the
-// move; converge applies the change from Stripe's truth.
-func (s *PriceMigrationService) pushStripe(ctx context.Context, migration uuid.UUID, sub *models.Subscription, source, target *models.Price) error {
-	if s.stripe == nil {
-		return fmt.Errorf("stripe pusher not configured")
-	}
-	// The subscription's own PSP names its Stripe prices: a price may link
-	// several Stripe accounts.
 	targetStripeID, _ := target.ForPSP(sub.PspID).GetStripeConfig()
 	sourceStripeID, _ := source.ForPSP(sub.PspID).GetStripeConfig()
-	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
-		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
+	req := rails.PriceMigrationPushRequest{
+		Subscription:          sub,
+		SourceProviderRef:     sourceStripeID,
+		TargetProviderRef:     targetStripeID,
+		TargetCurrency:        target.Currency,
+		TargetAmountNative:    target.Amount,
+		BillingCycleDays:      target.RecurringCycleDays(),
+		BillingIntervalMonths: target.BillingIntervalMonths,
+		IdempotencyKey:        migration.String() + ":" + sub.ID.String(),
 	}
-	key := migration.String() + ":" + sub.ID.String()
-	return s.stripe.ScheduleSubscriptionPriceChange(ctx, key, sub.RailSubscriptionID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays(), target.BillingIntervalMonths)
+	targetPSP := rails.PSPTarget{MerchantID: billing.MerchantID(sub.MerchantID), ID: sub.PspID, Rail: sub.Rail}
+	if err := pusher.PushPriceMigration(ctx, targetPSP, req); err != nil {
+		return err
+	}
+	if sub.Rail != models.RailStripe {
+		return s.applyNow(ctx, migration, sub.ID, sub.PriceID, target, targetProduct)
+	}
+	return nil
 }
 
 // applyNow moves the subscription to the target now, as the migration's

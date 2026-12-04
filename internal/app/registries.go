@@ -30,11 +30,13 @@ func (r *Runtime) WireRails() {
 		nmirail.New(nmirail.Deps{
 			DB:           r.DB,
 			MerchantsFn:  merchantsFn,
-			NMIClientsFn: func() *railresolve.NMIFactory { return r.NMIClients },
+			NMIClientsFn: func() *nmirail.NMIFactory { return r.NMIClients },
 			Log:          r.Log,
 		}),
 		ccbillrail.New(ccbillrail.Deps{
+			DB:             r.DB,
 			MerchantsFn:    merchantsFn,
+			RailConfigsFn:  func() railresolve.Source { return r.RailConfigs },
 			DataLinkURL:    r.ProviderEndpoints.CCBillDataLinkURL,
 			DataLinkPacing: r.DataLinkPacing(),
 			WebhookSources: r.ProviderEndpoints.CCBillWebhookSources,

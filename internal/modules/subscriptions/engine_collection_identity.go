@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // SubscriptionCollectionOperationID identifies one newly accepted renewal
@@ -17,21 +19,19 @@ import (
 // It stays a UUIDv5: Stripe metadata carries it and history is checked
 // against it.
 func SubscriptionCollectionOperationID(merchantID, pspID uuid.UUID, p SubscriptionCollectionPayload) uuid.UUID {
-	return renewalOperationID(merchantID, pspID, ObligationOrderReference(p.Renewal.SubscriptionID, p.PreviousPeriodEnd), p.Attempt)
+	return RenewalOperationID(merchantID, pspID, ObligationOrderReference(p.Renewal.SubscriptionID, p.PreviousPeriodEnd), p.Attempt)
 }
 
-func renewalOperationID(merchantID, pspID uuid.UUID, obligation string, attempt int) uuid.UUID {
+// RenewalOperationID computes the deterministic UUIDv5 operation identity for
+// one renewal obligation attempt.
+func RenewalOperationID(merchantID, pspID uuid.UUID, obligation string, attempt int) uuid.UUID {
 	key := fmt.Sprintf("openrails:subscription-collection:v1:%s:%s:%s:%d", merchantID, pspID, obligation, attempt)
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key))
 }
 
 // StripeRenewal binds the provider object to the obligation, its attempt and
 // the accepted economic terms.
-type StripeRenewal struct {
-	Obligation  string
-	Attempt     int
-	TermsSHA256 string
-}
+type StripeRenewal = rails.EngineRenewal
 
 // NewStripeRenewal binds provider metadata to accepted payment/access facts.
 func NewStripeRenewal(p SubscriptionCollectionPayload) (StripeRenewal, error) {

@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -32,11 +31,11 @@ var errConfirmationChanged = errors.New("same-card confirmation is no longer app
 
 type NMIRecurringConfirmationHandler struct {
 	DB       *db.DB
-	Resolver railresolve.NMIClientResolver
+	Resolver NMIClientResolver
 	Clock    clockwork.Clock
 }
 
-func NewNMIRecurringConfirmationHandler(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIRecurringConfirmationHandler {
+func NewNMIRecurringConfirmationHandler(d *db.DB, resolver NMIClientResolver, clock clockwork.Clock) *NMIRecurringConfirmationHandler {
 	return &NMIRecurringConfirmationHandler{d, resolver, timeutil.FirstClock(clock)}
 }
 func (h *NMIRecurringConfirmationHandler) Type() string { return intents.TypeNMIRecurringConfirmation }

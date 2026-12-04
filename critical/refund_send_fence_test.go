@@ -36,7 +36,7 @@ func TestRefundSendFence(t *testing.T) {
 		rt := embedded.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		psp := charge.PSPID.UUID()
-		client, ok, err := rt.CollectionResolver.ResolveNMIClient(ctx, a.alpha.MerchantID().UUID(), &psp)
+		client, ok, err := rt.NMIArmer().ResolveNMIClient(ctx, a.alpha.MerchantID().UUID(), &psp)
 		require.NoError(t, err)
 		require.True(t, ok)
 		key := client.PostureKey()

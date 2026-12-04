@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -39,17 +38,15 @@ func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, merchantID,
 	if err != nil {
 		return onAccount{}, err
 	}
-	name := settings.Default
-	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customer})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	tier, err := trustTier(ctx, q, settings, merchantID, customer, unit)
+	if err != nil {
 		return onAccount{}, err
 	}
-	if err == nil && row.BillingPolicy != nil {
-		if _, ok := settings.Policies[*row.BillingPolicy]; ok {
-			name = *row.BillingPolicy
-		}
+	held, err := settings.HeldEntitlements(ctx, q, merchantID, []uuid.UUID{customer}, s.now())
+	if err != nil {
+		return onAccount{}, err
 	}
-	currency := strings.ToUpper(settings.Policies[name].PolicyCurrency)
+	currency := strings.ToUpper(settings.Policy.For(tier, merchantconfig.Holds(held, customer)).PolicyCurrency)
 	if currency == "" || IsMerchantUnit(currency) {
 		return onAccount{}, nil
 	}
@@ -106,12 +103,8 @@ func unitListPrice(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, un
 		if r.Unit != unit {
 			continue
 		}
-		price, code, err := catalog.CreditGrantSpec{UnitPrice: r.UnitPrice}.UnitPriceAmount()
-		if err != nil {
-			return 0, false, fmt.Errorf("ledger: %s's list price %q: %w", r.Key, r.UnitPrice, err)
-		}
-		if string(code) == currency && price > 0 {
-			return price, true, nil
+		if strings.EqualFold(r.PriceCurrency, currency) && r.Price > 0 {
+			return r.Price, true, nil
 		}
 	}
 	return 0, false, nil
