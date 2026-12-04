@@ -79,13 +79,28 @@ func computeLines(t *testing.T, client *openrails.Client, customer billing.Custo
 }
 
 // Basic and Pro are plans of one tier group pricing compute at 100 and 60 a
-// unit: five units of each holder's bill at its own plan's rate.
+// unit: a gate prices each holder at its plan, and five units of each
+// holder's bill at its own plan's rate.
 func planRates(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
 	computeMeter(t, w.alpha)
 	basic, basicRate := meteredProduct(t, w.alpha, "basic", "plans", 1, 100)
 	pro, proRate := meteredProduct(t, w.alpha, "pro", "plans", 2, 60)
 	onBasic, onPro := planHolder(t, w.alpha, basic.ID), planHolder(t, w.alpha, pro.ID)
+
+	// A gate's views price each holder at its own plan.
+	view := func(customer billing.CustomerID) billing.ViewParams {
+		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+	}
+	views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view(onBasic), view(onPro)}})
+	priced := map[billing.CustomerID][]billing.PriceID{}
+	for _, p := range views.Pricing {
+		for _, card := range p.MeteredPrices {
+			priced[p.CustomerID] = append(priced[p.CustomerID], card.PriceID)
+		}
+	}
+	same(t, map[billing.CustomerID][]billing.PriceID{onBasic: {basicRate}, onPro: {proRate}}, priced)
+
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(onBasic, "on-basic", 5), usageInput(onPro, "on-pro", 5))...)
 

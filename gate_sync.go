@@ -30,7 +30,7 @@ type gateState struct {
 	vmu    sync.RWMutex
 	views  map[billing.CustomerID]*customerViews
 	sets   map[string]*billing.LimitSet
-	prices map[[2]string]*pricing
+	prices map[priceKey]*pricing
 
 	mu sync.Mutex
 	// builds counts the syncs built; gates is the last answer's live streams.
@@ -92,7 +92,7 @@ type viewWait struct {
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	return &gateState{c: c, outbox: outbox, stream: newStreamID(),
-		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.LimitSet{}, prices: map[[2]string]*pricing{},
+		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.LimitSet{}, prices: map[priceKey]*pricing{},
 		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
 		queues: map[billing.UsageStreamID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -142,7 +142,14 @@ func (g *gateState) lookupLocked(attrs string, p billing.AdmitParams) (*billing.
 	if group == nil {
 		return nil, nil, nil
 	}
-	return set, group.currencies[string(p.Currency)], g.prices[[2]string{string(p.Currency), eventTypeOf(p)}]
+	return set, group.currencies[string(p.Currency)], g.prices[priceKey{p.CustomerID, string(p.Currency), eventTypeOf(p)}]
+}
+
+// priceKey names a customer's pricing of one event type in one currency: its
+// plans decide its metered prices.
+type priceKey struct {
+	customer            billing.CustomerID
+	currency, eventType string
 }
 
 // lines are a view's lines a set claims, nil when one is missing.
@@ -919,7 +926,7 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 		c.mu.Unlock()
 	}
 	for _, p := range res.Pricing {
-		g.prices[[2]string{normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p)
+		g.prices[priceKey{p.CustomerID, normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p)
 	}
 	// A refused request's attributes decide nothing locally until a view
 	// answers them again.

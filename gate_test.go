@@ -278,7 +278,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		f.usageHolds[p.StreamID] = lines
 	}
 	viewed := map[billing.CustomerID]bool{}
-	priced := map[string]bool{}
+	priced := map[[2]string]bool{}
 	for i, vp := range p.Views {
 		switch {
 		case f.broken[vp.CustomerID]:
@@ -299,9 +299,9 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 			viewed[vp.CustomerID] = true
 			res.Views = append(res.Views, f.view(vp.CustomerID, now, p.StreamID))
 		}
-		if vp.EventType != nil && !priced[*vp.EventType] {
-			priced[*vp.EventType] = true
-			res.Pricing = append(res.Pricing, f.pricing(*vp.EventType))
+		if vp.EventType != nil && !priced[[2]string{vp.CustomerID.String(), *vp.EventType}] {
+			priced[[2]string{vp.CustomerID.String(), *vp.EventType}] = true
+			res.Pricing = append(res.Pricing, f.pricing(vp.CustomerID, *vp.EventType))
 		}
 	}
 	for id, l := range f.streams {
@@ -350,8 +350,8 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 
 // pricing prices "work" (with money); "elsewhere" is priced in another
 // currency; every other event type is unpriced.
-func (f *fakeViews) pricing(eventType string) billing.ViewPricing {
-	p := billing.ViewPricing{Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: []billing.ViewMeteredPrice{}, PriceBounds: []billing.PriceBound{}}
+func (f *fakeViews) pricing(customer billing.CustomerID, eventType string) billing.ViewPricing {
+	p := billing.ViewPricing{CustomerID: customer, Currency: "USD", EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: []billing.ViewMeteredPrice{}, PriceBounds: []billing.PriceBound{}}
 	switch eventType {
 	case "work":
 		p.Unpriced = !f.money

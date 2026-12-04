@@ -30810,6 +30810,9 @@
       "ViewPricing": {
         "type": "object",
         "properties": {
+          "customer_id": {
+            "type": "string"
+          },
           "currency": {
             "type": "string"
           },
@@ -30839,6 +30842,7 @@
           }
         },
         "required": [
+          "customer_id",
           "currency",
           "event_type",
           "unpriced",

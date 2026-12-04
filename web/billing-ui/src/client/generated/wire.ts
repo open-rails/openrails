@@ -3035,6 +3035,7 @@ export type ViewParams = {
 }
 
 export type ViewPricing = {
+  customer_id: string
   currency: string
   event_type: string
   unpriced: boolean

@@ -4248,6 +4248,7 @@ pkg openrails/billing, type ViewParams struct, Roles []uuid.UUID `json:"roles"`
 pkg openrails/billing, type ViewPricing struct
 pkg openrails/billing, type ViewPricing struct, Counts []ViewCount `json:"counts"`
 pkg openrails/billing, type ViewPricing struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type ViewPricing struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type ViewPricing struct, EventType string `json:"event_type"`
 pkg openrails/billing, type ViewPricing struct, MeteredPrices []ViewMeteredPrice `json:"metered_prices"`
 pkg openrails/billing, type ViewPricing struct, PriceBounds []PriceBound `json:"price_bounds"`
