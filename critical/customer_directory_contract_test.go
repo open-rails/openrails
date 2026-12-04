@@ -294,11 +294,7 @@ func TestCustomerDirectory(t *testing.T) {
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "nor does a later import: %+v", contact)
 		paidExternally(t, a, alice, messageSale(t, a), "erased-claims-receipt")
 		startFleet(t, a.world)
-		// A customer with no address is held for one, never sent.
-		eventually(t, func() bool {
-			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)
-			return len(held) == 1 && snoozed(held[0])
-		}, 30*time.Second, 20*time.Millisecond, "the receipt waits for an address the erasure keeps away")
+		messageJobsSettled(t, a.world, -1)
 		require.Empty(t, mail.all(), "an erased contact receives nothing")
 	})
 	t.Run("OR-J07-S14/an-asserted-customers-verified-email-is-its-contact-on-a-standalone-server", func(t *testing.T) {

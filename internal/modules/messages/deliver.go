@@ -78,7 +78,8 @@ const HeldLate = 24 * time.Hour
 // publisher (Channels.Publisher), which takes it to the destination the
 // customer's issuer picks: a document endpoint, the embedded host's
 // publisher, or direct (Direct). Nothing is told of a fact erased or pruned,
-// a customer erased, an event type the merchant does not tell (Published), a
+// a customer erased (its row gone, or its erasure on the log: nothing
+// recorded after it is told), an event type the merchant does not tell (Published), a
 // one-time fact recorded or told while the merchant's writes are readonly,
 // or a one-time fact MaxWait old (a backlog's, logged; age). A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination
@@ -156,6 +157,9 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 		return err
 	}
 	*out = fact
+	if fact.CustomerErased {
+		return nil
+	}
 	customer, err := uuid.Parse(fact.CustomerID)
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: customer: %w", args.EventID, err))
