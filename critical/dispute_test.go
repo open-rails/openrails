@@ -2146,9 +2146,10 @@ func disputeNMIMatchFails(t *testing.T) {
 	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
 	require.Equal(t, http.StatusInternalServerError, status, "a failed match is retried, not answered: %s", body)
 	require.Empty(t, nmiEntryCases(t, a), "nothing is recorded from a failed match")
-	failed := logged(t, logs, "merchant nmi webhook processing failed")
+	failed := logged(t, logs, "merchant webhook processing failed")
 	require.NotEmpty(t, failed, logs.text())
 	for _, record := range failed {
+		require.Equal(t, "nmi", record["source"])
 		require.Contains(t, record["error"], "match NMI chargeback", "the chargeback match is what failed")
 	}
 
