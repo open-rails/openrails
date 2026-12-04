@@ -93,6 +93,25 @@ func (m *Mock) Refund(charge string, amount int64) (Object, error) {
 	return clone(out.(Object)), nil
 }
 
+// ReturnRefund is Stripe failing a refund it had settled, as a bank
+// returns it: the money goes back to the account, and the charge is
+// refundable again. Stripe moves only a succeeded refund to failed. It
+// returns the refund, as refund.updated carries it.
+func (m *Mock) ReturnRefund(id string) (Object, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	re, ok := m.refunds[id]
+	if !ok || re["status"] != "succeeded" {
+		return nil, fmt.Errorf("stripemock: refund %s is not succeeded", id)
+	}
+	ch := m.charges[fmt.Sprint(re["charge"])]
+	ch["amount_refunded"] = ch["amount_refunded"].(int64) - re["amount"].(int64)
+	ch["refunded"] = false
+	re["status"] = "failed"
+	re["failure_reason"] = "expired_or_canceled_card"
+	return clone(re), nil
+}
+
 // AddCustomer seeds a customer an account already has and returns its id.
 func (m *Mock) AddCustomer(email, name string, metadata map[string]string) string {
 	m.mu.Lock()

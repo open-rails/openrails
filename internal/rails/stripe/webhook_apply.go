@@ -277,6 +277,7 @@ var HandledStripeEventTypes = []string{
 	"customer.subscription.deleted",
 	"refund.created",
 	"refund.updated",
+	"refund.failed",
 	"charge.succeeded",
 	"payment_method.attached",
 	"payment_method.detached",
@@ -322,7 +323,7 @@ func (s *StripeWebhookService) handleEvent(ctx context.Context, eventType string
 		return s.handleCheckoutSessionAsyncPaymentFailed(ctx, obj)
 	case "checkout.session.expired":
 		return s.handleCheckoutSessionExpired(ctx, obj)
-	case "refund.created", "refund.updated":
+	case "refund.created", "refund.updated", "refund.failed":
 		return s.handleRefund(ctx, obj)
 	case "charge.succeeded":
 		return s.handleChargeSucceeded(ctx, obj)
@@ -848,6 +849,10 @@ func (s *StripeWebhookService) handleChargeRefunded(ctx context.Context, obj jso
 func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund stripeRefund) error {
 	if s.PaymentService == nil {
 		return fmt.Errorf("payment service is required for stripe refund")
+	}
+	if refundReturned(refund.Status) {
+		s.raiseStripeRefundReturned(ctx, refund)
+		return nil
 	}
 	if !stripeRefundSucceeded(refund.Status) {
 		s.Log.InfoContext(ctx, "Stripe refund is not succeeded; skipping ledger and entitlement changes", "refund_id", refund.ID, "status", refund.Status)
