@@ -102,7 +102,7 @@ export function NotificationBell() {
               className="h-6 px-2 text-xs"
               onClick={() => {
                 setOpen(false)
-                navigate("/ops/incidents?needs_person=1")
+                navigate("/ops/incidents?needs_person=1&acknowledged=0")
               }}
             >
               <AdminMessage id={"View all "} />

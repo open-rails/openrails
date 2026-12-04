@@ -134,7 +134,14 @@ export function usePendingActionsUpdates(): boolean {
 // useDeploymentIncidents reports a root operator, who reads the deployment's
 // own incidents beside the merchant's.
 export function useDeploymentIncidents(): boolean {
-  return useAccess()?.deployment_incidents === true
+  const level = useAccess()?.deployment_incidents
+  return level === "read" || level === "update"
+}
+
+// useDeploymentIncidentUpdates reports a root operator who also acknowledges,
+// snoozes, dismisses and resolves the deployment's incidents.
+export function useDeploymentIncidentUpdates(): boolean {
+  return useAccess()?.deployment_incidents === "update"
 }
 
 // useMetrics reports business metrics: the dashboard, its widgets, the Ops

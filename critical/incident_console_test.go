@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/stretchr/testify/require"
@@ -18,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
 // raised raises in in alpha with items and names the incident.
@@ -57,9 +60,15 @@ func TestIncidentFilters(t *testing.T) {
 		repairing := raised(t, a, incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck, Repairing: true},
 			incidents.Item{Key: "operation-1"})
 		closed := raised(t, a, incidents.Incident{Type: incidents.LedgerUnbooked}, incidents.Item{Key: "event-1"})
+		// Snoozed when it resolves: closed, it is snoozed no more.
+		status, raw := a.request(t, http.MethodPost, "/v1/merchant/incidents/"+closed.String()+"/snooze", a.aliceToken,
+			billing.SnoozeIncidentParams{Until: ptr(a.clock.Now().Add(24 * time.Hour))})
+		require.Equal(t, http.StatusOK, status, string(raw))
 		clearItem(t, a.world, database, incidents.LedgerUnbooked, "event-1")
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, closed).State)
-		status, raw := a.request(t, http.MethodPost, "/v1/merchant/incidents/"+taken.String()+"/acknowledge", a.aliceToken, nil)
+		resolved := incidentByID(t, a.alpha, closed)
+		require.Equal(t, billing.IncidentResolved, resolved.State)
+		require.Nil(t, resolved.SnoozedUntil)
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+taken.String()+"/acknowledge", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		// Every open one, unfiltered.
@@ -97,8 +106,101 @@ func TestIncidentFilters(t *testing.T) {
 	})
 }
 
+// itemOf is incident id's one item as token reads it over HTTP.
+func itemOf(t *testing.T, a *authorityWorld, token string, id billing.IncidentID) billing.IncidentItem {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents/"+id.String()+"/items?include_cleared=true", token, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var page billing.ListPage[billing.IncidentItem]
+	require.NoError(t, json.Unmarshal(raw, &page))
+	require.Len(t, page.Items, 1)
+	return page.Items[0]
+}
+
+func TestIncidentItemActions(t *testing.T) {
+	t.Run("OR-J06-S171/an-item-is-offered-its-actions-until-approved-again-once-its-work-failed-and-never-when-closed-or-the-deployments", func(t *testing.T) {
+		a, _, incident, _ := refundIncident(t)
+		refund := []string{string(incidents.ActionRefundCharge)}
+		// Undecided, it offers the refund its recommendation names.
+		require.Equal(t, refund, itemOf(t, a, a.aliceToken, incident).Actions)
+		// Approved while writes are read-only, its refund waits: nothing more
+		// is offered.
+		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+		status, raw, err := refundAction(t, a, a.aliceToken, incident)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		waiting := itemOf(t, a, a.aliceToken, incident)
+		require.NotEmpty(t, waiting.Operations)
+		require.Empty(t, waiting.Actions, "its work runs")
+		require.False(t, waiting.ActionFailed)
+		// A person cancels the waiting refund: the approval failed, and the
+		// record is offered again.
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken,
+			billing.CancelProviderIntentsParams{IDs: waiting.Operations, Reason: "not now"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		failed := itemOf(t, a, a.aliceToken, incident)
+		require.True(t, failed.ActionFailed)
+		require.Equal(t, refund, failed.Actions)
+		require.Nil(t, failed.ClearedAt)
+		// A closed incident offers nothing.
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+incident.String()+"/dismiss", a.aliceToken,
+			billing.DismissIncidentParams{Reason: "settled with the customer"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions)
+		// Nor does the deployment's, even to root.
+		database := incidentDB(t, a.world)
+		row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.ReplicasDisagree, Merchant: uuid.Nil},
+			incidents.Item{Key: "replica-1"})
+		require.NoError(t, err)
+		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
+		require.Empty(t, itemOf(t, a, a.aliceToken, billing.IncidentID(row.ID)).Actions)
+	})
+
+	t.Run("OR-J06-S172/a-record-raised-again-after-its-approval-cleared-is-approved-afresh", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "regranted", DisplayName: "Regranted"})
+		require.NoError(t, err)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		rec := recommend.GrantAccessRec(customer, product.ID, "legitimize")
+		live := func() []billing.ProductAccessGrant {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess",
+				billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}, LiveOnly: true})
+			require.NoError(t, err)
+			return page.Items
+		}
+		grant := func(id billing.IncidentID) billing.IncidentActionResult {
+			t.Helper()
+			status, raw := actOn(t, a, a.aliceToken, id, incidents.ActionGrantAccess, billing.IncidentActionParams{Reason: "legitimize"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var out billing.IncidentActionResult
+			require.NoError(t, json.Unmarshal(raw, &out))
+			require.Len(t, out.Done, 1)
+			return out
+		}
+		id := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant", rec)
+		require.Equal(t, billing.IncidentActionCompleted, grant(id).Done[0].Outcome)
+		require.Len(t, live(), 1)
+		require.NotNil(t, itemOf(t, a, a.aliceToken, id).ClearedAt, "granted, it cleared")
+
+		// The customer loses it; the same record is raised again.
+		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, live()[0]))
+		require.Empty(t, live())
+		require.Equal(t, id, raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant", rec))
+		again := itemOf(t, a, a.aliceToken, id)
+		require.Nil(t, again.ClearedAt)
+		require.Nil(t, again.Action, "its earlier approval is forgotten")
+		require.Nil(t, again.ActedBy)
+		require.Empty(t, again.Operations)
+		require.Equal(t, []string{string(incidents.ActionGrantAccess)}, again.Actions)
+		// Approved again, it grants again.
+		require.Equal(t, billing.IncidentActionCompleted, grant(id).Done[0].Outcome)
+		require.Len(t, live(), 1, "access is granted again")
+	})
+}
+
 func TestIncidentConsole(t *testing.T) {
-	t.Run("OR-J38-S145/console-incidents-filter-by-state-severity-type-and-need", func(t *testing.T) {
+	t.Run("OR-J38-S150/console-incidents-filter-by-state-severity-type-and-need", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database := incidentDB(t, a.world)
 		fixture := map[string]any{
@@ -106,15 +208,25 @@ func TestIncidentConsole(t *testing.T) {
 			"repairing": raised(t, a, incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck, Repairing: true}, incidents.Item{Key: "operation-1"}).String(),
 			"messages":  raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited}).String(),
 			"resolved":  raised(t, a, incidents.Incident{Type: incidents.LedgerUnbooked}, incidents.Item{Key: "event-1"}).String(),
+			"snoozed":   raised(t, a, incidents.Incident{Type: incidents.ProviderUnapplied}, incidents.Item{Key: "fact-1"}).String(),
 		}
 		clearItem(t, a.world, database, incidents.LedgerUnbooked, "event-1")
+		// A person took one; another was snoozed when it resolved.
+		for path, body := range map[string]any{
+			"/v1/merchant/incidents/" + fixture["messages"].(string) + "/acknowledge": nil,
+			"/v1/merchant/incidents/" + fixture["snoozed"].(string) + "/snooze":       billing.SnoozeIncidentParams{Until: ptr(a.clock.Now().Add(24 * time.Hour))},
+		} {
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, body)
+			require.Equal(t, http.StatusOK, status, "%s: %s", path, raw)
+		}
+		clearItem(t, a.world, database, incidents.ProviderUnapplied, "fact-1")
 		fixture["tokens"] = map[string]string{"staff": consoleStaff(t, a, "console-incidents", billing.MerchantConfigRead)}
 		counts := consoleBrowser(t, a, fixture, nil, "console-incidents-filter-by-state-severity-type-and-need")
 		require.NotZero(t, counts["GET /v1/merchant/incidents"])
 		require.Empty(t, writes(counts), "filtering writes nothing")
 	})
 
-	t.Run("OR-J38-S146/console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed", func(t *testing.T) {
+	t.Run("OR-J38-S151/console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		body := func(sub uuid.UUID) []byte {
 			raw, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub).String(), "amount": "15000000", "currency": "USD"})
@@ -122,7 +234,10 @@ func TestIncidentConsole(t *testing.T) {
 			return raw
 		}
 		first, second := "subscription:"+uuid.NewString(), "subscription:"+uuid.NewString()
-		id := raised(t, a, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused, Evidence: []byte(`{"refused":2}`)},
+		// Evidence names amounts in several currencies: one beside its own,
+		// one in its object's, one in the enclosing object's.
+		evidence := []byte(`{"refused":2,"currency":"USD","amount":"1000000","expected_amount":"2000000","expected_currency":"EUR","lines":[{"amount":"500000"}]}`)
+		id := raised(t, a, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused, Evidence: evidence},
 			incidents.Item{Key: first, Body: body(uuid.New())}, incidents.Item{Key: second, Body: body(uuid.New())})
 		staff := consoleStaff(t, a, "console-incident", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "incident": id.String(), "items": []string{first, second}},
@@ -135,7 +250,7 @@ func TestIncidentConsole(t *testing.T) {
 		require.Equal(t, billing.IncidentOpen, f.State)
 	})
 
-	t.Run("OR-J38-S147/console-hold-releases-the-count-it-holds", func(t *testing.T) {
+	t.Run("OR-J38-S152/console-hold-releases-the-count-it-holds", func(t *testing.T) {
 		w := newPendingWorld(t)
 		waiting := w.held(t, w.a.aliceToken)
 		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
@@ -152,7 +267,7 @@ func TestIncidentConsole(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J38-S148/console-incident-dismissed-with-a-reason", func(t *testing.T) {
+	t.Run("OR-J38-S153/console-incident-dismissed-with-a-reason", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		id := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited})
 		staff := consoleStaff(t, a, "console-dismiss", billing.MerchantConfigRead, billing.MerchantConfigManage)
@@ -166,8 +281,11 @@ func TestIncidentConsole(t *testing.T) {
 		require.NotNil(t, f.ResolvedBy, "it names who dismissed it")
 	})
 
-	t.Run("OR-J38-S149/console-deployment-incidents-are-roots-alone", func(t *testing.T) {
-		a := newAuthorityWorld(t)
+	t.Run("OR-J38-S154/console-deployment-incidents-are-roots-alone", func(t *testing.T) {
+		var rootReader iam.Role
+		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
+			rootReader = c.Roles.Root.Role("incident-reader", mustPermission(t, string(billing.RootConfigRead)))
+		})
 		database := incidentDB(t, a.world)
 		row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.ReplicasDisagree, Merchant: uuid.Nil,
 			Action: "run one version on every process", Evidence: []byte(`{"disagree_on":"OpenRails version"}`)})
@@ -176,6 +294,15 @@ func TestIncidentConsole(t *testing.T) {
 		mine := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited})
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 		staff := consoleStaff(t, a, "console-merchant", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		// A root reader who manages the merchant's configuration.
+		user := authtest.NewUser(t, a.auth)
+		role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "console-root-reader",
+			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage))}})
+		require.NoError(t, err)
+		_, err = a.auth.SetGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.UserSubject(user.ID), role.Name)
+		require.NoError(t, err)
+		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), rootReader)
+		reader := signIn(t, a.auth, user).AccessToken
 		access := func(token string) billing.AdminAccess {
 			t.Helper()
 			status, raw := a.request(t, http.MethodGet, "/v1/admin/access", token, nil)
@@ -184,11 +311,13 @@ func TestIncidentConsole(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &out))
 			return out
 		}
-		require.True(t, access(a.aliceToken).DeploymentIncidents, "root reads the deployment's incidents")
-		require.False(t, access(staff).DeploymentIncidents, "a merchant's staff do not")
+		require.Equal(t, billing.AccessUpdate, access(a.aliceToken).DeploymentIncidents, "root manages the deployment's incidents")
+		require.Equal(t, billing.AccessRead, access(reader).DeploymentIncidents, "a root reader reads them")
+		require.Equal(t, billing.AccessUpdate, access(reader).MerchantConfig)
+		require.Equal(t, billing.AccessNone, access(staff).DeploymentIncidents, "a merchant's staff do neither")
 		require.Equal(t, billing.AccessUpdate, access(staff).MerchantConfig)
 
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"root": a.aliceToken, "staff": staff},
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"root": a.aliceToken, "reader": reader, "staff": staff},
 			"deployment": deployment.String(), "merchant": mine.String()}, nil, "console-deployment-incidents-are-roots-alone")
 		require.NotZero(t, counts["GET /v1/merchant/incidents/"+deployment.String()+"/items"], "root opened it")
 		require.Empty(t, writes(counts), "looking writes nothing")

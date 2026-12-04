@@ -578,9 +578,28 @@ products:
 		dismissed := duplicatePair(thirdSub, w.keptSub)
 
 		// Approving cancels and refunds: it also needs customer support's manage.
+		// Cancel is a person canceling the approval's held operations.
+		cancel := func(ctx context.Context) (any, error) {
+			items, err := invoke[*billing.ListPage[billing.IncidentItem]](ctx, w.a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range items.Items {
+				if item.Key != w.subject() || len(item.Operations) == 0 {
+					continue
+				}
+				status, raw, err := w.a.do(ctx, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+					billing.CancelProviderIntentsParams{IDs: item.Operations, Reason: "not now"}, nil)
+				if err == nil && status != http.StatusOK {
+					err = fmt.Errorf("cancel: %d %s", status, raw)
+				}
+				return nil, err
+			}
+			return nil, errors.New("no approved record holds operations")
+		}
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
 			"incident": found[0].ID.String(), "approve": w.subject(), "dismiss": dismissed, "customer": w.kept.customer.String(), "kept": w.keptSub.String()},
-			nil, "console-incident-records-cancel-and-refund-or-dismiss-one-by-one")
+			map[string]consoleAction{"cancel": cancel}, "console-incident-records-cancel-and-refund-or-dismiss-one-by-one")
 		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"], "a dismissal clears its record")
 		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/actions/cancel_and_refund"], "the approval cancels and refunds the other")
 
@@ -591,8 +610,8 @@ products:
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
-		// The approved item names who approved it and stays open until its
-		// held refunds run.
+		// The approved item names who approved it and stays open; its held
+		// work canceled, it is offered again.
 		open, items := w.duplicates(t, "")
 		require.Len(t, open, 1)
 		require.Len(t, items, 2)
@@ -607,7 +626,9 @@ products:
 			require.Equal(t, string(incidents.ActionCancelAndRefund), *item.Action)
 			require.NotNil(t, item.ActedBy)
 			require.NotEmpty(t, item.Operations, "it clears once its refunds run")
-			require.Nil(t, item.ClearedAt, "read-only: its refund waits")
+			require.Nil(t, item.ClearedAt, "its work did not run")
+			require.True(t, item.ActionFailed, "its operations were canceled")
+			require.Equal(t, []string{string(incidents.ActionCancelAndRefund)}, item.Actions, "offered again")
 		}
 	})
 

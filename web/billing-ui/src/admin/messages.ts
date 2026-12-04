@@ -1572,4 +1572,7 @@ export const billingAdminMessages = {
   "What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits.":
     "What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits.",
   "What would happen": "What would happen",
+  "Not acknowledged": "Not acknowledged",
+  ": its work did not complete. Approve it again, or dismiss it.":
+    ": its work did not complete. Approve it again, or dismiss it.",
 } as const

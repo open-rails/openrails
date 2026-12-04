@@ -19,6 +19,7 @@ import { useAdminServices } from "#orck/admin/context"
 import {
   useAdminUpdates,
   useCatalogWrites,
+  useDeploymentIncidentUpdates,
   useMerchantConfig,
   useMerchantConfigUpdates,
   usePendingActionsUpdates,
@@ -170,6 +171,15 @@ function IncidentDetail() {
   )
 }
 
+// useIncidentUpdates reports whether the caller acknowledges, snoozes,
+// dismisses and resolves the incident: a merchant's with configuration's
+// manage, the deployment's with its root: twin.
+function useIncidentUpdates(incident: Incident): boolean {
+  const merchant = useMerchantConfigUpdates()
+  const deployment = useDeploymentIncidentUpdates()
+  return incident.deployment ? deployment : merchant
+}
+
 // useActionGrant reports whether the caller may approve an action: the
 // incident route's configuration manage and the action's own permission.
 function useActionGrant(): (action: string) => boolean {
@@ -183,8 +193,8 @@ function useActionGrant(): (action: string) => boolean {
 }
 
 type Asked =
-  | { kind: "action"; action: string; item?: string }
-  | { kind: "dismiss"; item?: string }
+  | { kind: "action"; action: string; item?: IncidentItem }
+  | { kind: "dismiss"; item?: IncidentItem }
   | { kind: "resolve" }
 
 // IncidentControls is what a person does with the incident as a whole:
@@ -196,7 +206,7 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
   const { text } = useAdminUI()
   const { adminMutations, toast, toastApiError } = useAdminServices()
   const queryClient = useQueryClient()
-  const canUpdate = useMerchantConfigUpdates()
+  const canUpdate = useIncidentUpdates(f)
   const catalogWrites = useCatalogWrites()
   const may = useActionGrant()
   const acknowledge = useMutation(
@@ -319,12 +329,12 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
 
 // IncidentItems pages the records the incident is about: the open ones while
 // it is open, every one once it closed. Each open record offers the actions
-// it takes (its actions) and its dismissal; one approved shows who approved
-// it until its operations run.
+// it takes now (its actions: none while approved work runs, again once it
+// failed) and its dismissal.
 function IncidentItems({ incident }: { incident: Incident }) {
   const { adminQueries } = useAdminServices()
   const { text } = useAdminUI()
-  const canUpdate = useMerchantConfigUpdates()
+  const canUpdate = useIncidentUpdates(incident)
   const may = useActionGrant()
   const open = incident.state === "open"
   const pages = useCursorPages(incident.id, 25)
@@ -353,7 +363,7 @@ function IncidentItems({ incident }: { incident: Incident }) {
         </p>
       ) : (
         rows.map((item) => {
-          const undecided = !item.cleared_at && !item.action
+          const actions = item.actions.filter(may)
           return (
             <div
               key={item.key}
@@ -373,15 +383,15 @@ function IncidentItems({ incident }: { incident: Incident }) {
                   </p>
                   <ItemState item={item} />
                 </div>
-                {undecided && (
+                {!item.cleared_at && (actions.length > 0 || dismissible) && (
                   <div className="flex flex-wrap items-center gap-1">
-                    {item.actions.filter(may).map((action) => (
+                    {actions.map((action) => (
                       <Button
                         key={action}
                         size="sm"
                         variant="destructive"
                         onClick={() =>
-                          setAsked({ kind: "action", action, item: item.key })
+                          setAsked({ kind: "action", action, item })
                         }
                       >
                         {text(actionLabel(action))}
@@ -391,9 +401,7 @@ function IncidentItems({ incident }: { incident: Incident }) {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() =>
-                          setAsked({ kind: "dismiss", item: item.key })
-                        }
+                        onClick={() => setAsked({ kind: "dismiss", item })}
                       >
                         <AdminMessage id={"Dismiss"} />
                       </Button>
@@ -426,7 +434,7 @@ function IncidentItems({ incident }: { incident: Incident }) {
 }
 
 // ItemState is what became of a record: dismissed, approved and waiting for
-// its operations, or cleared.
+// its operations or failed, or cleared.
 function ItemState({ item }: { item: IncidentItem }) {
   const { text } = useAdminUI()
   if (item.dismissed_at)
@@ -438,11 +446,19 @@ function ItemState({ item }: { item: IncidentItem }) {
     )
   if (item.action)
     return (
-      <p className="text-xs" data-item-state="approved">
+      <p
+        className={`text-xs ${item.action_failed ? "text-destructive" : ""}`}
+        data-item-state={item.action_failed ? "failed" : "approved"}
+      >
         {text(actionLabel(item.action))}
         {text(" approved by ")}
         {item.acted_by ?? "—"} · {formatDate(item.acted_at)}
-        {!item.cleared_at && text(": it clears once its operations have run.")}
+        {!item.cleared_at &&
+          text(
+            item.action_failed
+              ? ": its work did not complete. Approve it again, or dismiss it."
+              : ": it clears once its operations have run."
+          )}
       </p>
     )
   if (item.cleared_at)
@@ -455,9 +471,13 @@ function ItemState({ item }: { item: IncidentItem }) {
   return null
 }
 
+// REASON_BYTES is the longest reason the server takes, in UTF-8 bytes.
+const REASON_BYTES = 1024
+
 // AskedDialog asks a person why before they approve an action, dismiss the
 // incident or a record of it, or resolve it; an action first says what it
-// does, a hold's release how many operations it releases.
+// does and shows the record it acts on, a hold's release how many
+// operations it releases.
 function AskedDialog({
   incident: f,
   asked,
@@ -521,7 +541,7 @@ function AskedDialog({
           id: f.id,
           action: asked.action,
           reason: trimmed,
-          items: asked.item ? [asked.item] : undefined,
+          items: asked.item ? [asked.item.key] : undefined,
           expect: asked.action === "release_held" ? count : undefined,
         })
         const outcome = outcomeText(result.done)
@@ -533,7 +553,7 @@ function AskedDialog({
         await dismissal.mutateAsync({
           id: f.id,
           reason: trimmed,
-          item: asked.item,
+          item: asked.item?.key,
         })
         toast.success(
           text(asked.item ? "Record dismissed" : "Incident dismissed")
@@ -558,7 +578,9 @@ function AskedDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
             {f.label}
-            {asked.kind !== "resolve" && asked.item ? ` · ${asked.item}` : ""}
+            {asked.kind !== "resolve" && asked.item
+              ? ` · ${asked.item.key}`
+              : ""}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 text-sm">
@@ -570,6 +592,16 @@ function AskedDialog({
               {text(count === 1 ? " operation." : " operations.")}
             </p>
           )}
+          {asked.kind === "action" &&
+            asked.item?.body &&
+            Object.keys(asked.item.body).length > 0 && (
+              <div
+                className="max-h-64 overflow-y-auto rounded-md border p-2"
+                data-testid="action-record"
+              >
+                <Body value={asked.item.body} />
+              </div>
+            )}
           {provider && controls?.writes === "readonly" && (
             <p className="font-medium" data-testid="writes-note">
               <AdminMessage
@@ -587,8 +619,11 @@ function AskedDialog({
           <Textarea
             id={adminId("incident-reason")}
             value={reason}
-            maxLength={1024}
-            onChange={(event) => setReason(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value
+              if (new TextEncoder().encode(next).length <= REASON_BYTES)
+                setReason(next)
+            }}
           />
         </div>
         <DialogFooter>
@@ -628,24 +663,41 @@ function outcomeText(done: IncidentActionDone[]) {
 }
 
 // Body is a record's redacted body or an incident's evidence, as fields: an
-// amount beside its currency as money, a total by currency as money, an
-// instant as a date, and a customer's, subscription's, payment's or
-// invoice's id as a link to its page.
-function Body({ value }: { value: Record<string, unknown> }) {
-  const currency = typeof value.currency === "string" ? value.currency : ""
+// amount as money in its currency (a <prefix>_amount's <prefix>_currency
+// beside it, else its object's currency, else the nearest enclosing one), a
+// total by currency as money, an instant as a date, and a customer's,
+// subscription's, payment's or invoice's id as a link to its page.
+function Body({
+  value,
+  inherited = "",
+}: {
+  value: Record<string, unknown>
+  inherited?: string
+}) {
+  const own = typeof value.currency === "string" ? value.currency : inherited
   const fields = Object.entries(value).filter(
     ([, v]) => v !== null && v !== "" && v !== undefined
   )
   return (
     <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 gap-y-0.5 text-xs">
-      {fields.map(([name, v]) => (
-        <React.Fragment key={name}>
-          <dt className="text-muted-foreground">{name}</dt>
-          <dd className="min-w-0 [overflow-wrap:anywhere]" data-field={name}>
-            <Field name={name} value={v} currency={currency} />
-          </dd>
-        </React.Fragment>
-      ))}
+      {fields.map(([name, v]) => {
+        const sibling = name.endsWith("_amount")
+          ? value[name.slice(0, -"amount".length) + "currency"]
+          : undefined
+        return (
+          <React.Fragment key={name}>
+            <dt className="text-muted-foreground">{name}</dt>
+            <dd className="min-w-0 [overflow-wrap:anywhere]" data-field={name}>
+              <Field
+                name={name}
+                value={v}
+                currency={typeof sibling === "string" ? sibling : own}
+                inherited={own}
+              />
+            </dd>
+          </React.Fragment>
+        )
+      })}
     </dl>
   )
 }
@@ -654,17 +706,24 @@ function Field({
   name,
   value,
   currency,
+  inherited,
 }: {
   name: string
   value: unknown
   currency: string
+  inherited: string
 }): React.ReactNode {
   if (Array.isArray(value))
     return value.length ? (
       <ol className="grid gap-1">
         {value.map((v, i) => (
           <li key={i} className="border-l pl-2">
-            <Field name={name} value={v} currency={currency} />
+            <Field
+              name={name}
+              value={v}
+              currency={currency}
+              inherited={inherited}
+            />
           </li>
         ))}
       </ol>
@@ -677,7 +736,7 @@ function Field({
       return Object.entries(entries)
         .map(([c, amount]) => formatNativeAmount(String(amount), c))
         .join(" + ")
-    return <Body value={entries} />
+    return <Body value={entries} inherited={inherited} />
   }
   const text = String(value)
   if (currency && /(^|_)amount$/.test(name) && /^-?\d+$/.test(text))

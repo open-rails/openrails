@@ -45,8 +45,9 @@ export function IncidentsPage() {
 
 // Incidents lists the merchant's incidents, or a root operator's deployment's,
 // filtered in the URL: state (open unless named), severity, type (one, or a
-// prefix ending in ".*"), needs_person=1, snoozed=1 and scope=deployment. A
-// grouped notice links ?type=<type>; each row opens its incident's page.
+// prefix ending in ".*"), needs_person=1, acknowledged=0, snoozed=1 and
+// scope=deployment. A grouped notice links ?type=<type>, the bell's View all
+// needs_person=1&acknowledged=0; each row opens its incident's page.
 function Incidents() {
   const { text, id: adminId } = useAdminUI()
   const { adminQueries } = useAdminServices()
@@ -59,6 +60,7 @@ function Incidents() {
   const severity = params.get("severity") ?? ""
   const type = params.get("type") ?? ""
   const needsPerson = params.get("needs_person") === "1"
+  const unacknowledged = params.get("acknowledged") === "0"
   const snoozed = state === "open" && params.get("snoozed") === "1"
   const filter: IncidentFilter = {
     scope: deployment ? "deployment" : undefined,
@@ -66,6 +68,7 @@ function Incidents() {
     severity: severity || undefined,
     type: type || undefined,
     needs_person: needsPerson || undefined,
+    acknowledged: unacknowledged ? false : undefined,
     include_snoozed: snoozed || undefined,
   }
   const pages = useUrlCursor(25)
@@ -84,7 +87,8 @@ function Incidents() {
     setParams(next)
   }
   const rows = data?.data ?? []
-  const filtered = severity || type || needsPerson || state !== "open"
+  const filtered =
+    severity || type || needsPerson || unacknowledged || state !== "open"
 
   return (
     <div className="flex flex-col gap-4">
@@ -174,6 +178,14 @@ function Incidents() {
           onClick={() => set("needs_person", needsPerson ? "" : "1")}
         >
           <AdminMessage id={"Needs a person"} />
+        </Button>
+        <Button
+          size="sm"
+          variant={unacknowledged ? "default" : "outline"}
+          aria-pressed={unacknowledged}
+          onClick={() => set("acknowledged", unacknowledged ? "" : "0")}
+        >
+          <AdminMessage id={"Not acknowledged"} />
         </Button>
         {state === "open" && (
           <Button
