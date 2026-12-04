@@ -18,7 +18,7 @@ SELECT key,
        COALESCE(value_property, '')::text AS value_property,
        COALESCE(aggregation, '')::text AS aggregation,
        COALESCE(unit, '')::text AS unit,
-       group_by
+       dimensions
 FROM billing.catalog_meters
 WHERE merchant_id = $1::uuid
 ORDER BY key
@@ -30,7 +30,7 @@ type ListCatalogMetersRow struct {
 	ValueProperty string
 	Aggregation   string
 	Unit          string
-	GroupBy       []byte
+	Dimensions    []byte
 }
 
 // Declarative catalog definitions: the meter/rate-card sync behind catalog
@@ -50,7 +50,7 @@ func (q *Queries) ListCatalogMeters(ctx context.Context, merchantID uuid.UUID) (
 			&i.ValueProperty,
 			&i.Aggregation,
 			&i.Unit,
-			&i.GroupBy,
+			&i.Dimensions,
 		); err != nil {
 			return nil, err
 		}

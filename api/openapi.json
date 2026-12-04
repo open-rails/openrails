@@ -15588,7 +15588,7 @@
               }
             ]
           },
-          "group_by": {
+          "dimensions": {
             "oneOf": [
               {
                 "type": "object",
@@ -22769,7 +22769,7 @@
           "unit": {
             "type": "string"
           },
-          "group_by": {
+          "dimensions": {
             "oneOf": [
               {
                 "type": "object",
@@ -22827,7 +22827,7 @@
           "value_property",
           "aggregation",
           "unit",
-          "group_by",
+          "dimensions",
           "billing_supported",
           "price_id",
           "revision",
@@ -27920,7 +27920,7 @@
           "unit": {
             "type": "string"
           },
-          "group_by": {
+          "dimensions": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
@@ -30655,7 +30655,7 @@
               "unique_count"
             ]
           },
-          "group_by": {
+          "dimensions": {
             "oneOf": [
               {
                 "type": "object",
@@ -30696,7 +30696,7 @@
           "event_type",
           "value_property",
           "aggregation",
-          "group_by",
+          "dimensions",
           "filter",
           "included",
           "price"

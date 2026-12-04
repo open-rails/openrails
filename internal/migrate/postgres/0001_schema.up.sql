@@ -703,14 +703,14 @@ CREATE TABLE billing.catalog_meters (
     value_property text,
     aggregation text CHECK (aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest')),
     unit text,
-    group_by jsonb NOT NULL,
+    dimensions jsonb NOT NULL,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     PRIMARY KEY (merchant_id, key)
 );
 COMMENT ON TABLE billing.catalog_meters IS 'Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.';
 COMMENT ON COLUMN billing.catalog_meters.event_type IS 'The usage event type; defaults to key.';
-COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate.';
-COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name to event property, for matrix pricing.';
+COMMENT ON COLUMN billing.catalog_meters.value_property IS 'The event property holding the quantity to aggregate: a key or a JSONPath; value when the meter names none, NULL for a count.';
+COMMENT ON COLUMN billing.catalog_meters.dimensions IS 'Dimension name to the event property it reads (a key or a JSONPath), for filters and matrix pricing.';
 COMMENT ON COLUMN billing.catalog_meters.revision IS 'Advances on every change to the meter definition.';
 
 CREATE INDEX catalog_meters_event_type_idx ON billing.catalog_meters (merchant_id, COALESCE(NULLIF(event_type, ''::text), key));

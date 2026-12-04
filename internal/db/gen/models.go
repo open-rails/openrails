@@ -134,12 +134,12 @@ type BillingCatalogMeter struct {
 	UpdatedAt  time.Time
 	// The usage event type; defaults to key.
 	EventType *string
-	// The event property holding the quantity to aggregate.
+	// The event property holding the quantity to aggregate: a key or a JSONPath; value when the meter names none, NULL for a count.
 	ValueProperty *string
 	Aggregation   *string
 	Unit          *string
-	// Dimension name to event property, for matrix pricing.
-	GroupBy []byte
+	// Dimension name to the event property it reads (a key or a JSONPath), for filters and matrix pricing.
+	Dimensions []byte
 	// Advances on every change to the meter definition.
 	Revision int64
 }

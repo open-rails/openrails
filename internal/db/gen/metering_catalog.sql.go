@@ -18,7 +18,7 @@ SELECT key,
        COALESCE(value_property, '') AS value_property,
        COALESCE(aggregation, '') AS aggregation,
        COALESCE(unit, '') AS unit,
-       group_by
+       dimensions
 FROM billing.catalog_meters
 WHERE merchant_id = $1
   AND key = $2
@@ -36,7 +36,7 @@ type GetUsageMeterForUpdateRow struct {
 	ValueProperty string
 	Aggregation   string
 	Unit          string
-	GroupBy       []byte
+	Dimensions    []byte
 }
 
 func (q *Queries) GetUsageMeterForUpdate(ctx context.Context, arg GetUsageMeterForUpdateParams) (GetUsageMeterForUpdateRow, error) {
@@ -48,7 +48,7 @@ func (q *Queries) GetUsageMeterForUpdate(ctx context.Context, arg GetUsageMeterF
 		&i.ValueProperty,
 		&i.Aggregation,
 		&i.Unit,
-		&i.GroupBy,
+		&i.Dimensions,
 	)
 	return i, err
 }
@@ -60,7 +60,7 @@ SELECT meter.key,
        COALESCE(meter.value_property, '') AS value_property,
        COALESCE(meter.aggregation, '') AS aggregation,
        COALESCE(meter.unit, '') AS unit,
-       meter.group_by,
+       meter.dimensions,
        meter.revision,
        meter.created_at,
        meter.updated_at,
@@ -85,7 +85,7 @@ type GetUsageMeterWithCatalogRow struct {
 	ValueProperty      string
 	Aggregation        string
 	Unit               string
-	GroupBy            []byte
+	Dimensions         []byte
 	Revision           int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -102,7 +102,7 @@ func (q *Queries) GetUsageMeterWithCatalog(ctx context.Context, arg GetUsageMete
 		&i.ValueProperty,
 		&i.Aggregation,
 		&i.Unit,
-		&i.GroupBy,
+		&i.Dimensions,
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -118,7 +118,7 @@ SELECT meter.key,
        COALESCE(meter.value_property, '') AS value_property,
        COALESCE(meter.aggregation, '') AS aggregation,
        COALESCE(meter.unit, '') AS unit,
-       meter.group_by,
+       meter.dimensions,
        meter.revision,
        meter.created_at,
        meter.updated_at,
@@ -146,7 +146,7 @@ type ListUsageMetersWithCatalogRow struct {
 	ValueProperty      string
 	Aggregation        string
 	Unit               string
-	GroupBy            []byte
+	Dimensions         []byte
 	Revision           int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -169,7 +169,7 @@ func (q *Queries) ListUsageMetersWithCatalog(ctx context.Context, arg ListUsageM
 			&i.ValueProperty,
 			&i.Aggregation,
 			&i.Unit,
-			&i.GroupBy,
+			&i.Dimensions,
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -198,7 +198,7 @@ func (q *Queries) LockUsageMeterKey(ctx context.Context, lockKey string) error {
 
 const upsertUsageMeter = `-- name: UpsertUsageMeter :execrows
 INSERT INTO billing.catalog_meters
-    (merchant_id, key, event_type, value_property, aggregation, unit, group_by)
+    (merchant_id, key, event_type, value_property, aggregation, unit, dimensions)
 VALUES (
     $1, $2,
     NULLIF($3::text, ''), NULLIF($4::text, ''),
@@ -207,9 +207,9 @@ VALUES (
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET event_type = EXCLUDED.event_type,
     value_property = EXCLUDED.value_property, aggregation = EXCLUDED.aggregation,
-    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now(),
-    revision = CASE WHEN ROW(catalog_meters.event_type, catalog_meters.value_property, catalog_meters.aggregation, catalog_meters.unit, catalog_meters.group_by)
-        IS DISTINCT FROM ROW(EXCLUDED.event_type, EXCLUDED.value_property, EXCLUDED.aggregation, EXCLUDED.unit, EXCLUDED.group_by)
+    unit = EXCLUDED.unit, dimensions = EXCLUDED.dimensions, updated_at = now(),
+    revision = CASE WHEN ROW(catalog_meters.event_type, catalog_meters.value_property, catalog_meters.aggregation, catalog_meters.unit, catalog_meters.dimensions)
+        IS DISTINCT FROM ROW(EXCLUDED.event_type, EXCLUDED.value_property, EXCLUDED.aggregation, EXCLUDED.unit, EXCLUDED.dimensions)
         THEN catalog_meters.revision + 1 ELSE catalog_meters.revision END
 `
 
@@ -220,7 +220,7 @@ type UpsertUsageMeterParams struct {
 	ValueProperty string
 	Aggregation   string
 	Unit          string
-	GroupBy       []byte
+	Dimensions    []byte
 }
 
 func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterParams) (int64, error) {
@@ -231,7 +231,7 @@ func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterPara
 		arg.ValueProperty,
 		arg.Aggregation,
 		arg.Unit,
-		arg.GroupBy,
+		arg.Dimensions,
 	)
 	if err != nil {
 		return 0, err
