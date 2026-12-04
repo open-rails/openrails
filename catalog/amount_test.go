@@ -149,31 +149,34 @@ func TestDocumentAmountRefusals(t *testing.T) {
 	price := func(body string) string {
 		return "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\nproducts:\n  api:\n    display_name: API\n    prices:\n      p: " + body + "\n"
 	}
-	for document, refusal := range map[string]string{
-		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`):                                                       `unit_amount "1000" needs a currency: write "0.001 USD"`,
-		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 1000}}}}`):                                                         `unit_amount "1000" needs a currency: write "0.001 USD"`,
-		price(`{kind: metered, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`):                                                                      `product "api": price "p": a metered price with amounts names its currency: declare the price's currency`,
-		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 0.001 EUR}}}}`):                                                    `"0.001 EUR" is in EUR, but its price is in USD`,
-		price(`{kind: metered, metered: {meter: calls, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: 10, unit_amount: 1 USD}, {up_to: null, unit_amount: 1 EUR}]}}}}`): "is in EUR, but its price is in USD",
-		price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 0.0000001 USD}}}}`):                                                "at most 6 decimal places",
-		price(`{kind: fixed, currency: USD, fixed: {unit_amount: "9990000"}}`):                                                                                                              `unit_amount "9990000" needs a currency: write "9.99 USD"`,
-		price(`{kind: fixed, currency: EUR, fixed: {amount: 9.99 USD}}`):                                                                                                                    `"9.99 USD" is in USD, but its price is in EUR`,
-		price(`{kind: fixed, fixed: {amount: 0 USD, customer_amount: {min_amount: "1000000", max_amount: 5 USD}}}`):                                                                         `customer_amount.min_amount "1000000" needs a currency: write "1 USD"`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, amount: \"10000000\"}}\n":                                                                 `credit_grant: credits are the merchant's own unit, never a currency (USD)`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, amount: 10 CREDITS}}\n":                                                               `credit_grant takes its currency from its amount: write amount: "10 CREDITS", with no separate currency`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: GOLD, amount: 10 CREDITS}}\n":                                                                  `"10 CREDITS" is in CREDITS, but its credit grant is in GOLD`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 25 USD}}\n":                                                                                      `credit_grant.amount "25 USD": credits are the merchant's own unit, never a currency`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n":                                                                `only a from_payment grant takes one`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 GOLD}}\n":                                           `is in a currency, never a merchant's unit`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 0 USD}}\n":                                            `unit_price must be positive`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n":                                                `credits are the merchant's own unit, never a currency (USD)`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true}}\n":                                                               `a from_payment grant names what one unit costs`,
-		"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USDC}}\n":                                           `is a stablecoin`,
-		"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: \"5000000\", reset: {kind: month}}\n":                                                               `capacity "5000000" needs a currency: write "5 USD"`,
-		"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: 5 EUR, reset: {kind: month}}\n":                                                                     `"5 EUR" is in EUR, but its limit is in USD`,
+	for _, tc := range []struct {
+		document string
+		refusal  string
+	}{
+		{price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`), `unit_amount "1000" needs a currency: write "0.001 USD"`},
+		{price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 1000}}}}`), `unit_amount "1000" needs a currency: write "0.001 USD"`},
+		{price(`{kind: metered, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: "1000"}}}}`), `product "api": price "p": a metered price with amounts names its currency: declare the price's currency`},
+		{price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 0.001 EUR}}}}`), `"0.001 EUR" is in EUR, but its price is in USD`},
+		{price(`{kind: metered, metered: {meter: calls, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: 10, unit_amount: 1 USD}, {up_to: null, unit_amount: 1 EUR}]}}}}`), "is in EUR, but its price is in USD"},
+		{price(`{kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: 0.0000001 USD}}}}`), "at most 6 decimal places"},
+		{price(`{kind: fixed, currency: USD, fixed: {unit_amount: "9990000"}}`), `unit_amount "9990000" needs a currency: write "9.99 USD"`},
+		{price(`{kind: fixed, currency: EUR, fixed: {amount: 9.99 USD}}`), `"9.99 USD" is in USD, but its price is in EUR`},
+		{price(`{kind: fixed, fixed: {amount: 0 USD, customer_amount: {min_amount: "1000000", max_amount: 5 USD}}}`), `customer_amount.min_amount "1000000" needs a currency: write "1 USD"`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, amount: \"10000000\"}}\n", `credit_grant: credits are the merchant's own unit, never a currency (USD)`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, amount: 10 CREDITS}}\n", `credit_grant takes its currency from its amount: write amount: "10 CREDITS", with no separate currency`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: GOLD, amount: 10 CREDITS}}\n", `"10 CREDITS" is in CREDITS, but its credit grant is in GOLD`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 25 USD}}\n", `credit_grant.amount "25 USD": credits are the merchant's own unit, never a currency`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n", `only a from_payment grant takes one`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 GOLD}}\n", `is in a currency, never a merchant's unit`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 0 USD}}\n", `unit_price must be positive`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n", `credits are the merchant's own unit, never a currency (USD)`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true}}\n", `a from_payment grant names what one unit costs`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USDC}}\n", `is a stablecoin`},
+		{"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: \"5000000\", reset: {kind: month}}\n", `capacity "5000000" needs a currency: write "5 USD"`},
+		{"schema_version: 1\nlimits:\n  spend: {meter: rated-spend, unit: USD, capacity: 5 EUR, reset: {kind: month}}\n", `"5 EUR" is in EUR, but its limit is in USD`},
 	} {
-		_, err := ParseApplicationYAML([]byte(document))
-		require.ErrorContains(t, err, refusal, document)
+		_, err := ParseApplicationYAML([]byte(tc.document))
+		require.ErrorContains(t, err, tc.refusal, tc.document)
 	}
 }
 

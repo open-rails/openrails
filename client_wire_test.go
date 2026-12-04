@@ -272,7 +272,14 @@ func wireValid(v reflect.Value, depth int) {
 		return
 	}
 	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface:
+	case reflect.Pointer:
+		if !v.IsNil() {
+			if v.Elem().Kind() == reflect.Slice && v.Elem().IsNil() && v.Elem().CanSet() {
+				v.Elem().Set(reflect.MakeSlice(v.Elem().Type(), 0, 0))
+			}
+			wireValid(v.Elem(), depth-1)
+		}
+	case reflect.Interface:
 		if !v.IsNil() {
 			wireValid(v.Elem(), depth-1)
 		}
@@ -343,7 +350,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)
-			wireValid(reflect.ValueOf(v), 8)
+			wireValid(reflect.ValueOf(v), 12)
 			raw, err := json.Marshal(v)
 			if err != nil {
 				t.Skipf("filled values do not encode: %v", err)
