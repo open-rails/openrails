@@ -13,7 +13,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -57,7 +59,7 @@ func ListProviderReads(r *httprequest.Request) {
 		if p.Status == billing.PSPStatusArchived {
 			continue
 		}
-		read, err := providerRead(ctx, q, id.UUID(), p, progress[p.ID.UUID()], now)
+		read, err := providerRead(ctx, q, r.State.Rails, id.UUID(), p, progress[p.ID.UUID()], now)
 		if err != nil {
 			r.InternalError("list provider reads", err)
 			return
@@ -68,8 +70,8 @@ func ListProviderReads(r *httprequest.Request) {
 }
 
 // providerRead is one PSP's catch-up, from its counts, and its daily read.
-func providerRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p billing.PSP, row gen.ProviderReadProgressRow, now time.Time) (billing.ProviderRead, error) {
-	out := billing.ProviderRead{PSP: p, Readable: readable(p.Rail)}
+func providerRead(ctx context.Context, q *gen.Queries, reg *rails.Registry, merchantID uuid.UUID, p billing.PSP, row gen.ProviderReadProgressRow, now time.Time) (billing.ProviderRead, error) {
+	out := billing.ProviderRead{PSP: p, Readable: readable(reg, p.Rail)}
 	out.CatchUp = billing.ProviderCatchUp{Read: row.Done, Total: row.Done + row.Waiting, Queued: row.Queued}
 	if row.Queued > 0 {
 		next, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: merchantID, PspID: p.ID.UUID()})
@@ -100,8 +102,11 @@ func providerRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p b
 }
 
 // readable reports whether OpenRails reads rail's subscriptions and
-// transactions at the provider.
-func readable(rail billing.Rail) bool { return rail == billing.RailNMI }
+// transactions at the provider via a registered ReaderProvider capability.
+func readable(reg *rails.Registry, rail billing.Rail) bool {
+	_, ok := rails.As[reconcile.ReaderProvider](reg, models.Rail(rail))
+	return ok
+}
 
 // CreateProviderRead handles POST /v1/merchant/provider-reads: the console's Read
 // now, of subscriptions or customers named, or of a window of transactions.
@@ -128,7 +133,7 @@ func CreateProviderRead(r *httprequest.Request) {
 		r.ErrorCode(billing.CodePSPNotFound, "PSP not found")
 		return
 	}
-	if !readable(billing.Rail(scope.Rail)) {
+	if !readable(r.State.Rails, billing.Rail(scope.Rail)) {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "OpenRails does not read this provider's subscriptions or transactions yet").WithParam("psp"))
 		return
 	}

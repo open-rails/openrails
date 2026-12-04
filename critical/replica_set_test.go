@@ -574,8 +574,8 @@ func TestWithoutLeases(t *testing.T) {
 		// A sandbox account's DataLink is not paced: a paced refresh queued
 		// while it was is left with nothing to read.
 		rt := engine.Graph(w.engine).Runtime
-		refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
-			StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Verifier: worldVerifier(w), Log: slog.Default()}
+		refresh := &riverjobs.ProviderRefreshWorker{Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
+			Verifier: worldVerifier(w), Log: slog.Default()}
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)

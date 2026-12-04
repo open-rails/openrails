@@ -40,6 +40,10 @@ func (f *CCBillFetcher) Name() string { return string(ProviderCCBill) }
 // Paced reports whether the account's DataLink answers once an hour.
 func (f *CCBillFetcher) Paced() bool { return f.DataLink.Paced() }
 
+// PacingInterval reports the minimum interval between DataLink requests on a
+// paced account.
+func (f *CCBillFetcher) PacingInterval() time.Duration { return ccbill.DataLinkInterval }
+
 func (f *CCBillFetcher) Capabilities() Capabilities {
 	return Capabilities{
 		Subscriptions: true,

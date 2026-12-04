@@ -49,6 +49,9 @@ func (e *PacedError) Error() string {
 
 func (e *PacedError) Unwrap() error { return ErrDataLinkPaced }
 
+// PacedWait reports how long this pacing hold waits before the next request.
+func (e *PacedError) PacedWait() time.Duration { return max(e.Wait, time.Second) }
+
 // PacedFor reports how long err waits for a DataLink slot.
 func PacedFor(err error) (time.Duration, bool) {
 	var paced *PacedError

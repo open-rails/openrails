@@ -25,7 +25,7 @@ func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, _ ra
 		return nil, fmt.Errorf("secret secret_key: %w", err)
 	}
 	fetcher := reconcile.NewStripeFetcher(key)
-	fetcher.HTTPClient = r.deps.StripeClients.ReadOnlyClient(30 * time.Second)
+	fetcher.HTTPClient = r.stripeClients().ReadOnlyClient(30 * time.Second)
 	return &importSource{fetcher: fetcher}, nil
 }
 

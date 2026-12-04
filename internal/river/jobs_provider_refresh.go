@@ -15,20 +15,18 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -88,7 +86,7 @@ func RequestProviderRefresh(ctx context.Context, database *db.DB, id billing.Mer
 // reads provider events in bounded windows with durable watermarks. Fetchers
 // and probers use the merchant's own configured PSP accounts.
 type ProviderRefreshWorker struct {
-	StripeClients *stripeapi.Factory
+	Rails *rails.Registry
 	WorkerDefaults[ProviderRefreshRequestArgs]
 	DB     *db.DB
 	Config *billing.Config
@@ -100,13 +98,8 @@ type ProviderRefreshWorker struct {
 	// Contacts supplies customer emails for identity matching.
 	Contacts identity.Directory
 
-	NMIClients *railresolve.NMIFactory
-	// Endpoints are the loopback fakes the pulls reach (Deps.ProviderEndpoints).
-	Endpoints config.ProviderEndpoints
-	// DataLinkPacing paces live CCBill accounts' DataLink requests;
 	// WireDataLink adjusts each DataLink client a pass arms (test seam).
-	DataLinkPacing ccbill.Pacing
-	WireDataLink   func(*ccbill.DataLinkClient)
+	WireDataLink func(*ccbill.DataLinkClient)
 	// Verifier reads the unverified rows, every rail's; nil reads none.
 	Verifier *reconcile.Verifier
 	// Positive usage-invoice recovery does not authorize provider or lifecycle writes.
@@ -188,16 +181,19 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 	// Fetchers and per-subscription probers arm per merchant, inside its scope.
 	// A rail that cannot arm is absent for that merchant (its WARN names
 	// merchant/rail/secret); the other rails keep pulling.
+	reg := w.Rails
+	if reg == nil && w.Verifier != nil {
+		reg = w.Verifier.Builder.Rails
+	}
 	builder := reconcile.MerchantFetcherBuilder{
-		StripeClients:  w.StripeClients,
-		Config:         w.Config,
-		Endpoints:      w.Endpoints,
-		Merchants:      w.Merchants,
-		DB:             w.DB,
-		NMIClients:     w.NMIClients,
-		DataLinkPacing: w.DataLinkPacing,
-		WireDataLink:   w.WireDataLink,
-		Log:            w.Log,
+		Rails:     reg,
+		Config:    w.Config,
+		Merchants: w.Merchants,
+		DB:        w.DB,
+		Log:       w.Log,
+	}
+	if w.WireDataLink != nil {
+		builder.WireClient = w.WireDataLink
 	}
 
 	err := w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
@@ -391,18 +387,11 @@ func (w *ProviderRefreshWorker) runEventRefresh(ctx context.Context, mid uuid.UU
 	return result
 }
 
-// refreshProviders selects the pull lanes to run, sorted: the armed fetchers
-// whose rail is production-ready.
+// refreshProviders selects the armed pull lanes to run, sorted.
 func refreshProviders(fetchers map[reconcile.Provider]reconcile.RailFetcher) []reconcile.Provider {
-	allowed := map[reconcile.Provider]bool{
-		reconcile.ProviderNMI:    true,
-		reconcile.ProviderStripe: true,
-		reconcile.ProviderCCBill: true,
-		reconcile.ProviderSolana: true,
-	}
 	providers := make([]reconcile.Provider, 0, len(fetchers))
 	for provider := range fetchers {
-		if allowed[provider] {
+		if provider != "" {
 			providers = append(providers, provider)
 		}
 	}
@@ -458,16 +447,20 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	if !until.Before(horizon) {
 		until, chain = horizon, reconcile.ChainEnd
 	}
+	var scope reconcile.FetchScope
+	if until.Before(horizon) {
+		scope |= reconcile.FetchScopeSkipPlanDiscovery
+	}
 	params := reconcile.RunParams{
-		Mode:                    mode,
-		Mutations:               mutations,
-		Providers:               []reconcile.Provider{provider},
-		PSPs:                    map[reconcile.Provider]reconcile.PSPBinding{provider: binding},
-		PSPCoverage:             coverage,
-		Since:                   since,
-		Until:                   until,
-		Chain:                   chain,
-		SkipSolanaPlanDiscovery: provider == reconcile.ProviderSolana && until.Before(horizon),
+		Mode:        mode,
+		Mutations:   mutations,
+		Providers:   []reconcile.Provider{provider},
+		PSPs:        map[reconcile.Provider]reconcile.PSPBinding{provider: binding},
+		PSPCoverage: coverage,
+		Since:       since,
+		Until:       until,
+		Chain:       chain,
+		Scope:       scope,
 	}
 	if provider == reconcile.ProviderStripe {
 		w.runReversals(ctx, engine, params, provider, pspID, horizon, now, &out)
@@ -572,16 +565,17 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 		w.Log.WarnContext(ctx, "Provider Refresh: load watermark failed", logx.Err(err), "provider", provider)
 		return out, 0
 	}
+	interval := reconcile.PacingInterval(fetcher)
 	params := reconcile.RunParams{Mode: reconcile.ModeEnforce, Mutations: mutations, Providers: []reconcile.Provider{provider},
 		PSPs: map[reconcile.Provider]reconcile.PSPBinding{provider: binding}, PSPCoverage: coverage, Since: since, Until: since}
-	if horizon.Sub(since) > 2*ccbill.DataLinkInterval {
+	if horizon.Sub(since) > 2*interval {
 		params.Until, params.TransactionsOnly = since.Add(min(pacedRefreshWindow, horizon.Sub(since))), true
 	}
 	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete) //openrails:pull the provider refresh job, until PSP imports replace it
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Now = func() time.Time { return now }
 	res, err := engine.Run(ctx, params)
-	if wait, paced := ccbill.PacedFor(err); paced {
+	if wait, paced := reconcile.PacedWait(err); paced {
 		w.Log.DebugContext(ctx, "Provider Refresh: paced account waits for its next request", "provider", provider, "psp_id", binding.ID, "wait", wait)
 		return out, wait
 	}
@@ -613,7 +607,7 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 		w.Log.WarnContext(ctx, "Provider Refresh: advance watermark failed", logx.Err(err), "provider", provider)
 		return out, 0
 	}
-	return out, ccbill.DataLinkInterval
+	return out, interval
 }
 
 // runReversals reads the PSP's refunds and disputes before its full read, which

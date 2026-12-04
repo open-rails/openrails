@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,30 +14,29 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
-// Once a day each armed NMI PSP's new transactions are read forward from its
-// transactions mark, NMI's transaction search by last change a thousand a
-// page, and placed and recorded as the history read places them: money
-// facts are recorded, a renewal charge renews its live subscription, and
-// anything that would end access is decided as a read decides it, through
-// the cancel gate. The reads are paced and write nothing to the provider. A
-// PSP never read starts its mark at its first read. The read then walks the
-// PSP's live roster, once a day (walkRosterDaily).
+// Once a day each armed PSP on a rail with a TransactionsProvider has its new
+// transactions read forward from its transactions mark and placed and recorded
+// as the history read places them: money facts are recorded, a renewal charge
+// renews its live subscription, and anything that would end access is decided
+// as a read decides it, through the cancel gate. The reads are paced and write
+// nothing to the provider. A PSP never read starts its mark at its first read.
+// The read then walks the PSP's live roster, once a day (walkRosterDaily).
 
 // KindPSPTransactions reads one PSP's new transactions; with no PSP it is the
-// daily pass that queues every armed NMI PSP's.
+// daily pass that queues every armed TransactionsProvider PSP's read.
 const KindPSPTransactions = "openrails.psp_transactions"
 
 // PSPTransactionsInterval is the daily read's cadence.
 const PSPTransactionsInterval = 24 * time.Hour
 
-// transactionsOverlap re-reads the end of the last window: NMI indexes a
-// transaction some time after it happens, and recording is idempotent.
+// transactionsOverlap re-reads the end of the last window: providers may index
+// a transaction some time after it happens, and recording is idempotent.
 const transactionsOverlap = time.Hour
 
 // PSPTransactionsArgs names one PSP; none is the daily pass. From and To,
@@ -81,14 +79,21 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 		switch {
 		case arming == PSPArmingUnavailable:
 			return fmt.Errorf("psp transactions %s: %w", psp, ErrPSPConfigUnavailable)
-		case arming != PSPArmed || provider != ProviderNMI:
+		case arming != PSPArmed:
 			return nil
 		}
-		client, _ := NMIReader(armed)
-		if client == nil {
+		tp, ok := rails.As[TransactionsProvider](v.Builder.Rails, models.Rail(provider))
+		if !ok {
 			return nil
 		}
-		if err := nmiNewTransactions(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, now); err != nil {
+		if err := tp.ReadNewTransactions(ctx, TransactionsReadRequest{
+			Armed:      armed,
+			DB:         v.DB,
+			Lifecycle:  v.lifecycle(),
+			MerchantID: mid.UUID(),
+			PSPID:      psp,
+			Now:        now,
+		}); err != nil {
 			return err
 		}
 		// Once a day its live roster is walked for schedules the book lacks.
@@ -97,38 +102,6 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 		}
 		return nil
 	})
-}
-
-// nmiNewTransactions reads NMI's transactions changed in [mark - overlap,
-// now) and records them.
-func nmiNewTransactions(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) error {
-	q := d.Gen(ctx)
-	setMark := func(at time.Time, rows *int32) error {
-		return q.UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp, WatermarkAt: at, RowsRead: rows})
-	}
-	mark, marked, err := transactionsMarkOf(ctx, q, merchantID, psp)
-	if err != nil {
-		return err
-	}
-	if !marked {
-		// Never read: what happens from now is read from now.
-		return setMark(now, nil)
-	}
-	from := mark.Add(-transactionsOverlap)
-	filter := nmi.QueryFilter{StartDate: from.Format(nmi.QueryTimeFormat), EndDate: now.Add(-time.Second).Format(nmi.QueryTimeFormat)}
-	var txns []nmi.QueryTransaction
-	if err := client.PageTransactions(ctx, filter, time.Time{}, func(page []nmi.QueryTransaction) error {
-		txns = append(txns, page...)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("nmi transactions [%s, %s): %w", from.Format(time.RFC3339), now.Format(time.RFC3339), err)
-	}
-	if err := recordNMIHistory(ctx, d, lc, client, merchantID, psp, txns, false, now); err != nil {
-		return err
-	}
-	d.Log.InfoContext(ctx, "psp transactions: NMI read", "psp_id", psp, "from", from, "through", now, "transactions", len(txns))
-	rows := int32(min(len(txns), math.MaxInt32))
-	return setMark(now, &rows)
 }
 
 // transactionsMarkOf is the instant through which the PSP's new transactions
@@ -146,7 +119,7 @@ const MaxReadWindow = 92 * 24 * time.Hour
 
 // ReadTransactionsWindow reads the PSP's transactions changed in [from, to)
 // again and records them, as the daily read records its own; recording is
-// idempotent and the daily read's mark does not move. Only NMI is read.
+// idempotent and the daily read's mark does not move.
 func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, from, to time.Time) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
@@ -155,29 +128,26 @@ func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.Merch
 		switch {
 		case arming == PSPArmingUnavailable:
 			return fmt.Errorf("psp transactions %s: %w", psp, ErrPSPConfigUnavailable)
-		case arming != PSPArmed || provider != ProviderNMI:
+		case arming != PSPArmed:
 			return nil
 		}
-		client, _ := NMIReader(armed)
-		if client == nil {
+		tp, ok := rails.As[TransactionsProvider](v.Builder.Rails, models.Rail(provider))
+		if !ok {
 			return nil
 		}
 		to = minTime(to, now)
 		if !from.Before(to) {
 			return nil
 		}
-		filter := nmi.QueryFilter{StartDate: from.Format(nmi.QueryTimeFormat), EndDate: to.Add(-time.Second).Format(nmi.QueryTimeFormat)}
-		var txns []nmi.QueryTransaction
-		if err := client.PageTransactions(ctx, filter, time.Time{}, func(page []nmi.QueryTransaction) error {
-			txns = append(txns, page...)
-			return nil
-		}); err != nil {
-			return fmt.Errorf("nmi transactions [%s, %s): %w", from.Format(time.RFC3339), to.Format(time.RFC3339), err)
-		}
-		if err := recordNMIHistory(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, txns, false, now); err != nil {
-			return err
-		}
-		v.Log.InfoContext(ctx, "psp transactions: NMI window read", "psp_id", psp, "from", from, "to", to, "transactions", len(txns))
-		return nil
+		return tp.ReadTransactionsWindow(ctx, TransactionsWindowRequest{
+			Armed:      armed,
+			DB:         v.DB,
+			Lifecycle:  v.lifecycle(),
+			MerchantID: mid.UUID(),
+			PSPID:      psp,
+			From:       from,
+			To:         to,
+			Now:        now,
+		})
 	})
 }

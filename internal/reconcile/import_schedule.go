@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -30,7 +31,7 @@ var (
 // so later books map onto it by source id, and a read of it is queued. Call
 // it in the read's transaction; a read that finds no schedule calls
 // ImportUnreadable instead.
-func ResolveImportedSchedule(ctx context.Context, d *db.DB, merchantID, subscriptionID uuid.UUID, scheduleID string, now time.Time) error {
+func ResolveImportedSchedule(ctx context.Context, d *db.DB, reg *rails.Registry, merchantID, subscriptionID uuid.UUID, scheduleID string, now time.Time) error {
 	q := d.Gen(ctx)
 	rec, err := q.GetImportRecordOf(ctx, gen.GetImportRecordOfParams{MerchantID: merchantID, ObjectID: subscriptionID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -68,7 +69,7 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, merchantID, subscrip
 	if err := q.SetImportScheduleResolved(ctx, gen.SetImportScheduleResolvedParams{MerchantID: merchantID, ObjectID: subscriptionID, ProviderRef: scheduleID}); err != nil {
 		return err
 	}
-	_, err = QueueImportReads(ctx, d, merchantID, []uuid.UUID{subscriptionID}, now)
+	_, err = QueueImportReads(ctx, d, reg, merchantID, []uuid.UUID{subscriptionID}, now)
 	return err
 }
 
@@ -104,7 +105,7 @@ func importCharges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, su
 // ImportUnreadable. It stamps, ends and cancels nothing. Each settles in its
 // own transaction, which takes it off the queue; one that failed, readErr
 // included, answers its error.
-func resolveSchedules(ctx context.Context, d *db.DB, subs []*models.Subscription, charges map[uuid.UUID]string, schedules map[string]string, readErr error, now time.Time) map[uuid.UUID]error {
+func resolveSchedules(ctx context.Context, d *db.DB, reg *rails.Registry, subs []*models.Subscription, charges map[uuid.UUID]string, schedules map[string]string, readErr error, now time.Time) map[uuid.UUID]error {
 	out := make(map[uuid.UUID]error, len(subs))
 	for _, sub := range subs {
 		charge := charges[sub.ID]
@@ -126,7 +127,7 @@ func resolveSchedules(ctx context.Context, d *db.DB, subs []*models.Subscription
 			case known && schedule == "":
 				why = chargeUnnamedReason
 			case known:
-				err := ResolveImportedSchedule(ctx, txdb, sub.MerchantID, sub.ID, schedule, now)
+				err := ResolveImportedSchedule(ctx, txdb, reg, sub.MerchantID, sub.ID, schedule, now)
 				switch {
 				case errors.Is(err, ErrScheduleHeld):
 					why = scheduleHeldReason

@@ -36,7 +36,7 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 		// If the account is paced, the regular transaction pull reads the gap.
 		if since, ok := missedCycles(sub, snap); ok && r.fetcher != nil && !Paced(r.fetcher) {
 			snap, err = r.fetcher.Fetch(ctx, FetchParams{Since: since, Until: now, ObservedAt: now, SubscriptionID: sub.RailSubscriptionID,
-				CustomerID: snap.Subscriptions[0].CustomerID, PspID: r.psp.String(), SkipSolanaPlanDiscovery: true})
+				CustomerID: snap.Subscriptions[0].CustomerID, PspID: r.psp.String(), Scope: FetchScopeSkipPlanDiscovery})
 			if err != nil {
 				read.Err = fmt.Errorf("%s history read: %w", r.provider, err)
 				continue

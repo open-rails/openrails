@@ -14,7 +14,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // A PSP's transaction history is read once, after its import's subscriptions
@@ -63,15 +65,20 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		case arming != PSPArmed:
 			wait = time.Hour
 			return nil
-		case provider != ProviderNMI:
-			return nil
 		}
-		client, _ := NMIReader(armed)
-		if client == nil {
+		hp, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider))
+		if !ok {
 			return nil
 		}
 		var err error
-		wait, err = nmiHistoryStep(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, now)
+		wait, err = hp.StepHistory(ctx, HistoryStepRequest{
+			Armed:      armed,
+			DB:         v.DB,
+			Lifecycle:  v.lifecycle(),
+			MerchantID: mid.UUID(),
+			PSPID:      psp,
+			Now:        now,
+		})
 		return err
 	})
 	if until, ok := BackoffUntil(err); ok {
