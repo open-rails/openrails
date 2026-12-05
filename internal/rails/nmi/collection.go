@@ -62,14 +62,9 @@ func (r *Rail) PrepareCollection(ctx context.Context, target rails.PSPTarget, re
 	if req.AmountCents <= 0 {
 		return nil, errors.New("nmi collection: amount must be positive")
 	}
-	if req.Mandate == nil || strings.TrimSpace(req.Mandate.InitialTransactionID) == "" {
-		return nil, errors.New("nmi collection: stored-credential mandate is required")
-	}
-	initiator := charge.InitiatorMerchant
-	agreement := charge.AgreementUnscheduled
-	if req.CustomerInitiated {
-		initiator = charge.InitiatorCustomer
-		agreement = charge.AgreementCardOnFile
+	flow, err := charge.Collection(req.Initiator, req.Mandate)
+	if err != nil {
+		return nil, fmt.Errorf("nmi collection: %w", err)
 	}
 	chargeReq := charge.Request{
 		Instrument: charge.Instrument{
@@ -82,11 +77,7 @@ func (r *Rail) PrepareCollection(ctx context.Context, target rails.PSPTarget, re
 		Currency:    currency,
 		Description: req.Description,
 		OrderRef:    req.IdempotencyKey,
-		Context: charge.Context{
-			Initiator: initiator,
-			Agreement: agreement,
-			Cites:     req.Mandate,
-		},
+		Context:     flow,
 	}
 	charger := NewDirectCharger(client)
 	return func(ctx context.Context) (rails.CollectionChargeResult, error) {
