@@ -767,7 +767,7 @@ products:
 		// each, and PostgreSQL stores nothing of it; the rate allowances
 		// counted it in Redis.
 		require.Empty(t, storedBalances(t, w, customer))
-		require.EqualValues(t, 40, readUsage(t, w, w.alpha.MerchantID()).Units)
+		require.EqualValues(t, 40*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).Units)
 		// The rate allowance drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "rate").Used)

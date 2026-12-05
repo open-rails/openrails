@@ -105,10 +105,11 @@ func TestUsageEvents(t *testing.T) {
 		event := walletInput(customer, "batch-row-1", 3)
 		event.Timestamp = w.clock.Now()
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		// Its copy was taken five days ago and its window rolled up since.
-		ageUsage(t, w, "id = 'batch-row-1'", 5*24*time.Hour)
+		// Its copy was taken 36 hours ago and its window rolled up since: a
+		// new store's first rollup reaches back no further than LedgerKept.
+		ageUsage(t, w, "id = 'batch-row-1'", 36*time.Hour)
 		rollUp(t, w)
-		w.clock.Advance(5 * 24 * time.Hour)
+		w.clock.Advance(36 * time.Hour)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		require.EqualValues(t, 1, storedCopies(t, w, "batch-row-1"))
 		rollUp(t, w)
