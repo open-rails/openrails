@@ -46,7 +46,6 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("converge: rail client not configured (stripe): %w", err)
 	}
-	prober.HTTPClient = r.stripeClients().ReadOnlyClient(0)
 	svc := &StripeConvergeService{
 		DB:                           env.DB,
 		Clock:                        env.Clock,

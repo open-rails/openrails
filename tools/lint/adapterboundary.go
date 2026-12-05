@@ -36,7 +36,10 @@ var adapterboundary = &analysis.Analyzer{
 var vendorAPIHosts = []string{
 	"api.stripe.com",
 	"secure.nmi.com",
+	"secure.networkmerchants.com",
+	"sandbox.nmi.com",
 	"datalink.ccbill.com",
+	"api.ccbill.com",
 }
 
 // vendorIntegrationOwners maps each restricted vendor integration under

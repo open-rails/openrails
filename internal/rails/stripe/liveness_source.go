@@ -100,7 +100,7 @@ func NewStripeLivenessProber(ctx context.Context, src railresolve.Source, client
 	}
 	return &HTTPStripeLivenessProber{
 		SecretKey:  secretKey,
-		HTTPClient: clients.ReadOnlyClient(30 * time.Second),
+		HTTPClient: clients.ReadOnlyClient(0),
 	}, nil
 }
 

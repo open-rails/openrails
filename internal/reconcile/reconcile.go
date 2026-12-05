@@ -173,7 +173,7 @@ type RemoteTransaction struct {
 	// PlacedInvoice is the cycle invoice a backfill placed the receipt on:
 	// its attempt names it, so a replay binds it there.
 	PlacedInvoice                  *uuid.UUID   `json:"-"`
-	ProviderBill                   ProviderBill `json:"provider_bill,omitempty"`
+	ProviderBill                   ProviderBill `json:"-"`
 	NextBillingAt                  *time.Time   `json:"next_billing_at,omitempty"`
 	BillPeriodStart, BillPeriodEnd *time.Time   `json:"-"`
 	// PaymentMetadata annotates the payment a backfill records.

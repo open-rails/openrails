@@ -303,7 +303,7 @@ func (s *StripeService) CancelSubscription(ctx context.Context, subscriptionID s
 	values := url.Values{}
 	values.Set("cancel_at_period_end", "true")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.stripe.com/v1/subscriptions/"+subscriptionID, strings.NewReader(values.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stripeapi.APIBase+"/v1/subscriptions/"+subscriptionID, strings.NewReader(values.Encode()))
 	if err != nil {
 		return err
 	}
@@ -342,7 +342,7 @@ func (s *StripeService) EndSubscription(ctx context.Context, subscriptionID stri
 	if subscriptionID == "" {
 		return errors.New("subscription_id is required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "https://api.stripe.com/v1/subscriptions/"+url.PathEscape(subscriptionID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, stripeapi.APIBase+"/v1/subscriptions/"+url.PathEscape(subscriptionID), nil)
 	if err != nil {
 		return err
 	}
