@@ -87,6 +87,7 @@ type fakeMigrationDBState struct {
 	sub            gen.BillingSubscription
 	pushIntent     *gen.BillingProviderIntent
 	pushedStripe   []uuid.UUID
+	untagged       bool
 	txDepth        int
 	progressWrites map[string]string
 	enqueued       []enqueuedIntentCall
@@ -158,20 +159,17 @@ func (tx *fakeMigrationTx) Query(_ context.Context, sql string, args ...any) (pg
 		var rows [][]any
 		if tx.state.pushIntent != nil {
 			p := tx.state.pushIntent
-			hasSent := false
-			if len(p.ResultEvidence) > 0 {
-				var ev map[string]json.RawMessage
-				if json.Unmarshal(p.ResultEvidence, &ev) == nil {
-					_, hasSent = ev["push_sent_at"]
-				}
-			}
-			if p.Status == intents.StatusSucceeded || p.Status == intents.StatusInFlight || hasSent {
-				rows = append(rows, []any{tx.state.sub.ID})
+			var ev map[string]json.RawMessage
+			_ = json.Unmarshal(p.ResultEvidence, &ev)
+			_, sent := ev["push_sent_at"]
+			_, tagged := ev["schedule_tagged"]
+			if p.Status == intents.StatusSucceeded || sent {
+				rows = append(rows, []any{tx.state.sub.ID, tagged})
 			}
 			return &fakeRows{data: rows}, nil
 		}
 		for _, id := range tx.state.pushedStripe {
-			rows = append(rows, []any{id})
+			rows = append(rows, []any{id, !tx.state.untagged})
 		}
 		return &fakeRows{data: rows}, nil
 	case strings.Contains(sql, "ListPricesWithProductByIDs"):
@@ -816,107 +814,56 @@ func TestPriceMigrationCancelPopulatesRailReleaseRequiredWhenUnwired(t *testing.
 	require.Empty(t, h.pushes.releases)
 }
 
-func TestPriceMigrationReleaseLegacyUntaggedSchedules(t *testing.T) {
-	t.Run("releases untagged schedule matching target price", func(t *testing.T) {
-		h := newMigrationReleaseHarness(t, controls.Full)
-		_, err := h.svc.Cancel(h.ctx, billing.PriceMigrationID(h.state.migration.ID))
-		require.NoError(t, err)
+// A schedule without the move's key may be the merchant's own, even one
+// whose second phase bills the migration's price: the release leaves it.
+func TestPriceMigrationReleaseLeavesAnUntaggedSchedule(t *testing.T) {
+	h := newMigrationReleaseHarness(t, controls.Full)
+	_, err := h.svc.Cancel(h.ctx, billing.PriceMigrationID(h.state.migration.ID))
+	require.NoError(t, err)
 
-		// Serve the schedule without openrails_price_migration metadata (legacy shape).
-		stripMetadata := func(req *http.Request, serve func() *http.Response) (*http.Response, error) {
-			resp := serve()
-			raw, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if err != nil {
-				return resp, err
-			}
-			var obj map[string]any
-			if json.Unmarshal(raw, &obj) == nil {
-				obj["metadata"] = map[string]any{}
-				if b, mErr := json.Marshal(obj); mErr == nil {
-					raw = b
-				}
-			}
-			resp.Body = io.NopCloser(strings.NewReader(string(raw)))
-			resp.ContentLength = int64(len(raw))
-			return resp, nil
-		}
-		h.mock.Intercept(func(req *http.Request) bool {
-			return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/subscription_schedules/"+h.scheduleID)
-		}, stripMetadata)
-
-		payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
-		require.NoError(t, err)
-		intentRow := gen.BillingProviderIntent{
-			ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
-			IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
-			PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
-			IdempotencyKey: fmt.Sprintf("price_migration_release:%s:%s", h.state.migration.ID, h.state.sub.ID),
-			Origin:         string(intents.OriginAdmin),
-		}
-
-		out := h.handler.Execute(h.ctx, intentRow)
-		require.Equal(t, intents.OutcomeSucceeded, out.Class, "reason=%s", out.Reason)
-		require.Equal(t, "released", out.Evidence["resolution"])
-		require.Len(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"), 1)
-		require.Nil(t, h.mock.Subscription(h.remoteSub)["schedule"])
+	start := h.state.sub.CurrentPeriodStartsAt.Unix()
+	end := h.state.sub.CurrentPeriodEndsAt.Unix()
+	body := fmt.Sprintf(`{"id":%q,"status":"active","subscription":%q,"metadata":{},"phases":[{"start_date":%d,"end_date":%d,"items":[{"price":"price_old","quantity":1}]},{"start_date":%d,"end_date":%d,"items":[{"price":"price_new","quantity":1}]}]}`,
+		h.scheduleID, h.remoteSub, start, end, end, end+2592000)
+	h.mock.Intercept(func(req *http.Request) bool {
+		return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/subscription_schedules/"+h.scheduleID)
+	}, func(req *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Request:    req,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
 	})
 
-	for _, tc := range []struct {
-		name string
-		body func(scheduleID, remoteSub string, start, end int64) string
-	}{
-		{
-			name: "refuses untagged schedule targeting different price",
-			body: func(scheduleID, remoteSub string, start, end int64) string {
-				return fmt.Sprintf(`{"id":%q,"status":"active","subscription":%q,"metadata":{},"phases":[{"start_date":%d,"end_date":%d,"items":[{"price":"price_old","quantity":1}]},{"start_date":%d,"end_date":%d,"items":[{"price":"price_other","quantity":1}]}]}`,
-					scheduleID, remoteSub, start, end, end, end+2592000)
-			},
-		},
-		{
-			name: "refuses untagged schedule with fewer than two phases",
-			body: func(scheduleID, remoteSub string, start, end int64) string {
-				return fmt.Sprintf(`{"id":%q,"status":"active","subscription":%q,"metadata":{},"phases":[{"start_date":%d,"end_date":%d,"items":[{"price":"price_old","quantity":1}]}]}`,
-					scheduleID, remoteSub, start, end)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newMigrationReleaseHarness(t, controls.Full)
-			_, err := h.svc.Cancel(h.ctx, billing.PriceMigrationID(h.state.migration.ID))
-			require.NoError(t, err)
-
-			start := h.state.sub.CurrentPeriodStartsAt.Unix()
-			end := h.state.sub.CurrentPeriodEndsAt.Unix()
-			body := tc.body(h.scheduleID, h.remoteSub, start, end)
-			h.mock.Intercept(func(req *http.Request) bool {
-				return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/subscription_schedules/"+h.scheduleID)
-			}, func(req *http.Request, _ func() *http.Response) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Request:    req,
-					Body:       io.NopCloser(strings.NewReader(body)),
-				}, nil
-			})
-
-			payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
-			require.NoError(t, err)
-			intentRow := gen.BillingProviderIntent{
-				ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
-				IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
-				PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
-				IdempotencyKey: fmt.Sprintf("price_migration_release:%s:%s", h.state.migration.ID, h.state.sub.ID),
-				Origin:         string(intents.OriginAdmin),
-			}
-
-			out := h.handler.Execute(h.ctx, intentRow)
-			require.Equal(t, intents.OutcomeSucceeded, out.Class)
-			require.Equal(t, "schedule_owned_by_other", out.Evidence["resolution"])
-			require.Empty(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"))
-			require.Equal(t, h.scheduleID, h.mock.Subscription(h.remoteSub)["schedule"])
-		})
+	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
+	require.NoError(t, err)
+	intentRow := gen.BillingProviderIntent{
+		ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
+		IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
+		PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
+		IdempotencyKey: fmt.Sprintf("price_migration_release:%s:%s", h.state.migration.ID, h.state.sub.ID),
+		Origin:         string(intents.OriginAdmin),
 	}
+
+	out := h.handler.Execute(h.ctx, intentRow)
+	require.Equal(t, intents.OutcomeSucceeded, out.Class, "reason=%s", out.Reason)
+	require.Equal(t, "schedule_owned_by_other", out.Evidence["resolution"])
+	require.Empty(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"))
+	require.Equal(t, h.scheduleID, h.mock.Subscription(h.remoteSub)["schedule"])
+}
+
+// A schedule its push did not tag is the merchant's to release: the cancel
+// lists it and queues nothing.
+func TestPriceMigrationCancelListsAnUntaggedPush(t *testing.T) {
+	h := newMigrationReleaseHarness(t, controls.Full)
+	h.state.untagged = true
+
+	res, err := h.svc.Cancel(h.ctx, billing.PriceMigrationID(h.state.migration.ID))
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Canceled)
+	require.Equal(t, []billing.SubscriptionID{billing.SubscriptionID(h.state.sub.ID)}, res.RailReleaseRequired)
+	require.Empty(t, h.pushes.releases)
 }
 
 func TestPriceMigrationReleaseSkipsOtherPriceMigrationSchedule(t *testing.T) {
@@ -959,7 +906,7 @@ func TestPriceMigrationReleaseSkipsOtherPriceMigrationSchedule(t *testing.T) {
 }
 
 func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
-	t.Run("in_flight push queues release and CheckRelevance waits until push finishes", func(t *testing.T) {
+	t.Run("a sending push queues a release that waits until the push finishes", func(t *testing.T) {
 		h := newMigrationReleaseHarness(t, controls.Full)
 		pushKey := fmt.Sprintf("price_migration_push:%s:%s", h.state.migration.ID, h.state.sub.ID)
 		h.state.pushIntent = &gen.BillingProviderIntent{
@@ -972,13 +919,14 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 			PspID:          &h.state.pspID,
 			IdempotencyKey: pushKey,
 			Status:         intents.StatusInFlight,
+			ResultEvidence: []byte(`{"push_sent_at":"2026-12-10T11:59:00Z","schedule_tagged":true}`),
 			Origin:         string(intents.OriginAdmin),
 		}
 
 		res, err := h.svc.Cancel(h.ctx, billing.PriceMigrationID(h.state.migration.ID))
 		require.NoError(t, err)
 		require.Empty(t, res.RailReleaseRequired)
-		require.Len(t, h.pushes.releases, 1, "Cancel must queue release when paired push is in_flight")
+		require.Len(t, h.pushes.releases, 1, "Cancel must queue release when paired push recorded that it is sending")
 
 		payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 		require.NoError(t, err)
@@ -1004,6 +952,27 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 		require.True(t, rel.Until.IsZero())
 	})
 
+	t.Run("an in_flight push not yet sending queues nothing: it finds the cancel before it sends", func(t *testing.T) {
+		h := newMigrationReleaseHarness(t, controls.Full)
+		h.state.pushIntent = &gen.BillingProviderIntent{
+			ID:             uuid.New(),
+			MerchantID:     h.state.merchantID,
+			Rail:           string(models.RailStripe),
+			IntentType:     intents.TypePriceMigrationPush,
+			SubscriptionID: &h.state.sub.ID,
+			PriceID:        &h.state.toPrice.ID,
+			PspID:          &h.state.pspID,
+			IdempotencyKey: fmt.Sprintf("price_migration_push:%s:%s", h.state.migration.ID, h.state.sub.ID),
+			Status:         intents.StatusInFlight,
+			Origin:         string(intents.OriginAdmin),
+		}
+
+		res, err := h.svc.Cancel(h.ctx, billing.PriceMigrationID(h.state.migration.ID))
+		require.NoError(t, err)
+		require.Empty(t, res.RailReleaseRequired)
+		require.Empty(t, h.pushes.releases)
+	})
+
 	t.Run("failed_retryable push with push_sent_at queues release and runs immediately", func(t *testing.T) {
 		h := newMigrationReleaseHarness(t, controls.Full)
 		pushKey := fmt.Sprintf("price_migration_push:%s:%s", h.state.migration.ID, h.state.sub.ID)
@@ -1017,7 +986,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 			PspID:          &h.state.pspID,
 			IdempotencyKey: pushKey,
 			Status:         intents.StatusFailedRetryable,
-			ResultEvidence: []byte(`{"push_sent_at":"2026-12-10T11:59:00Z"}`),
+			ResultEvidence: []byte(`{"push_sent_at":"2026-12-10T11:59:00Z","schedule_tagged":true}`),
 			Origin:         string(intents.OriginAdmin),
 		}
 

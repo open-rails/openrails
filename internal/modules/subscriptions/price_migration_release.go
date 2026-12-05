@@ -117,16 +117,7 @@ func (s *PriceMigrationService) ReleaseMove(ctx context.Context, migrationID, su
 	if isStripeScheduleReleased(sched, sub.RailSubscriptionID) {
 		return MoveRelease{Resolution: "already_released", ScheduleID: scheduleID, Status: sched.Status}, nil
 	}
-	targetStripePriceID := ""
-	if sched.PriceMigrationKey == "" && sched.TierChangeKey == "" && s.prices != nil {
-		target, err := s.prices.GetByID(ctx, m.ToPriceID)
-		if err != nil {
-			return MoveRelease{ScheduleID: scheduleID}, err
-		}
-		targetStripePriceID, _ = target.ForPSP(sub.PspID).GetStripeConfig()
-	}
-	migrationKey := m.ID.String() + ":" + sub.ID.String()
-	if !scheduleOwnedByMigration(sched, migrationKey, targetStripePriceID) {
+	if !scheduleOwnedByMove(sched, m.ID, sub.ID) {
 		return MoveRelease{Resolution: "schedule_owned_by_other", ScheduleID: scheduleID, Status: sched.Status}, nil
 	}
 	if beforeRelease != nil {
@@ -199,16 +190,7 @@ func (s *PriceMigrationService) VerifyReleaseMove(ctx context.Context, migration
 	if isStripeScheduleReleased(sched, sub.RailSubscriptionID) {
 		return MoveRelease{Resolution: "released", ScheduleID: scheduleID, Status: sched.Status}, nil
 	}
-	targetStripePriceID := ""
-	if sched.PriceMigrationKey == "" && sched.TierChangeKey == "" && s.prices != nil {
-		target, err := s.prices.GetByID(ctx, m.ToPriceID)
-		if err != nil {
-			return MoveRelease{ScheduleID: scheduleID}, err
-		}
-		targetStripePriceID, _ = target.ForPSP(sub.PspID).GetStripeConfig()
-	}
-	migrationKey := m.ID.String() + ":" + sub.ID.String()
-	if !scheduleOwnedByMigration(sched, migrationKey, targetStripePriceID) {
+	if !scheduleOwnedByMove(sched, m.ID, sub.ID) {
 		return MoveRelease{Resolution: "schedule_owned_by_other", ScheduleID: scheduleID, Status: sched.Status}, nil
 	}
 	return MoveRelease{StillActive: true, ScheduleID: scheduleID, Status: sched.Status}, nil
@@ -222,12 +204,8 @@ func isStripeScheduleReleased(sched rails.StripeScheduleState, railSubscriptionI
 	return sched.SubscriptionID == "" || sched.SubscriptionID != railSubscriptionID
 }
 
-func scheduleOwnedByMigration(sched rails.StripeScheduleState, migrationKey, targetStripePriceID string) bool {
-	if sched.TierChangeKey != "" {
-		return false
-	}
-	if sched.PriceMigrationKey != "" {
-		return sched.PriceMigrationKey == migrationKey
-	}
-	return targetStripePriceID != "" && len(sched.Phases) >= 2 && sched.Phases[1].PriceID == targetStripePriceID
+// scheduleOwnedByMove: only a schedule carrying the move's key is the move's;
+// an untagged one may be the merchant's own.
+func scheduleOwnedByMove(sched rails.StripeScheduleState, migration, subscription uuid.UUID) bool {
+	return sched.TierChangeKey == "" && sched.PriceMigrationKey == migration.String()+":"+subscription.String()
 }
