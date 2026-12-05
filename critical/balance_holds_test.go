@@ -26,8 +26,15 @@ func balanceHold(customer billing.CustomerID, amount int64) []billing.UsageHold 
 // reads it: what other streams hold, never the observer's own.
 func balanceView(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID) billing.ViewAllowance {
 	t.Helper()
-	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{walletView(customer)}})
-	line := lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance)
+	return balanceLineOf(t, w, observer, walletView(customer))
+}
+
+// balanceLineOf is the balance line of view's customer in its currency, as
+// the observer's view reads it.
+func balanceLineOf(t *testing.T, w *world, observer billing.UsageStreamID, view billing.ViewParams) billing.ViewAllowance {
+	t.Helper()
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{view}})
+	line := lineOf(t, viewOf(t, out, view.CustomerID), catalog.BalanceAllowance)
 	require.Equal(t, line.Capacity-line.Used-line.Held, line.Remaining)
 	return line
 }
