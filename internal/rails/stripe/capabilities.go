@@ -303,10 +303,14 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	if err != nil {
 		return rails.HostedCheckoutResult{}, err
 	}
-	if len(req.Lines) == 0 || req.Lines[0].UnitAmount < 0 || strings.TrimSpace(req.Lines[0].Name) == "" || req.OrderID == "" {
+	if len(req.Lines) == 0 || req.OrderID == "" {
 		return rails.HostedCheckoutResult{}, errors.New("invalid invoice purchase price")
 	}
-	line := req.Lines[0]
+	for _, line := range req.Lines {
+		if line.UnitAmount < 0 || strings.TrimSpace(line.Name) == "" {
+			return rails.HostedCheckoutResult{}, errors.New("invalid invoice purchase price")
+		}
+	}
 	values := url.Values{}
 	values.Set("mode", "payment")
 	values.Set("success_url", req.SuccessURL)
@@ -317,10 +321,17 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	} else if email := strings.TrimSpace(req.CustomerEmail); email != "" {
 		values.Set("customer_email", email)
 	}
-	values.Set("line_items[0][price_data][currency]", strings.ToLower(req.Currency))
-	values.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(int64(line.UnitAmount), 10))
-	values.Set("line_items[0][price_data][product_data][name]", line.Name)
-	values.Set("line_items[0][quantity]", "1")
+	for i, line := range req.Lines {
+		prefix := fmt.Sprintf("line_items[%d]", i)
+		qty := line.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		values.Set(prefix+"[price_data][currency]", strings.ToLower(req.Currency))
+		values.Set(prefix+"[price_data][unit_amount]", strconv.FormatInt(int64(line.UnitAmount), 10))
+		values.Set(prefix+"[price_data][product_data][name]", line.Name)
+		values.Set(prefix+"[quantity]", strconv.FormatInt(qty, 10))
+	}
 	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", req.UserID)
 	if req.OperationID != uuid.Nil {
@@ -382,7 +393,7 @@ func (r *Rail) stripeCheckoutSessionOp(ctx context.Context, target rails.PSPTarg
 	if err != nil {
 		return rails.HostedCheckoutSession{}, err
 	}
-	method, path := http.MethodGet, stripeapi.APIBase+"/v1/checkout/sessions/"+id
+	method, path := http.MethodGet, stripeapi.APIBase+"/v1/checkout/sessions/"+url.PathEscape(id)
 	if expire {
 		method, path = http.MethodPost, path+"/expire"
 	}
@@ -513,6 +524,9 @@ func (r *Rail) PushPriceMigration(ctx context.Context, target rails.PSPTarget, r
 	sub := req.Subscription
 	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
 		return &rails.PriceMigrationBlockedError{Reason: "rail_push_failed", Detail: "subscription's current period start is unknown"}
+	}
+	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
+		return &rails.PriceMigrationBlockedError{Reason: "rail_push_failed", Detail: "subscription's current period end is unknown"}
 	}
 	ctx = r.scopedContext(ctx, target)
 	return r.requestService().ScheduleSubscriptionPriceChange(

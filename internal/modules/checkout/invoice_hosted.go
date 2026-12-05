@@ -103,6 +103,12 @@ func (s *CollectionService) payHosted(ctx context.Context, in InvoicePayInput, t
 			(in.Hosted.PSPID != uuid.Nil && in.Hosted.PSPID != pspOf(prior))) {
 			return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
 		}
+		if stripeHostedIncomplete(prior) {
+			if err := s.requireProviderWrites(ctx); err != nil {
+				return InvoiceCharge{}, err
+			}
+			return InvoiceCharge{}, s.completeStripeHostedAttempt(ctx, mid, in, target, prior)
+		}
 		return InvoiceCharge{}, nil
 	case !db.IsNotFound(err):
 		return InvoiceCharge{}, err
@@ -152,11 +158,7 @@ func (s *CollectionService) payHosted(ctx context.Context, in InvoicePayInput, t
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	session, err := purchase.createStripeCheckoutSession(db.WithPSPID(ctx, option.PSPID), stripeCheckoutParams{
-		InlinePrice: stripeCheckoutInlinePrice{Name: target.items, Currency: target.currency, AmountMinor: moneyutil.Cents(minor)},
-		SuccessURL:  returnURL, CancelURL: returnURL, UserID: target.customer.String(), CustomerEmail: userEmail(in.User),
-		OperationID: billing.ProviderIntentID(attemptID).String(), InvoiceID: target.publicID, IdempotencyKey: "order:" + attemptID.String(),
-	})
+	session, err := s.createStripeHostedSession(ctx, mid, in, target, attemptID, option.PSPID, returnURL, target.currency, moneyutil.Cents(minor))
 	if err != nil {
 		// No page to send the customer to: the invoice takes another payment.
 		failure := &billing.PaymentFailure{Reason: "processing_error", Message: "The payment page could not be opened. Try again."}
@@ -167,12 +169,78 @@ func (s *CollectionService) payHosted(ctx context.Context, in InvoicePayInput, t
 		}
 		return InvoiceCharge{Failed: true}, nil
 	}
+	return InvoiceCharge{}, s.persistStripeHostedSession(ctx, mid, attemptID, session)
+}
+
+// stripeHostedIncomplete reports a Stripe Checkout collection still waiting in
+// requires_action whose Checkout Session id or URL was never persisted (for
+// example, if MergeCollectionRailState failed after startHostedAttempt).
+func stripeHostedIncomplete(attempt gen.BillingProviderIntent) bool {
+	return stripeCheckoutCollection(attempt) &&
+		attempt.Status == string(billing.PaymentIntentRequiresAction) &&
+		(railStateText(attempt.RailState, "checkout_session_id") == "" || railStateText(attempt.RailState, "checkout_url") == "")
+}
+
+func (s *CollectionService) createStripeHostedSession(ctx context.Context, mid billing.MerchantID, in InvoicePayInput, target payable, attemptID, pspID uuid.UUID, returnURL, currency string, minor moneyutil.Cents) (stripeCheckoutSession, error) {
+	purchase := s.purchaseService
+	if purchase == nil {
+		return stripeCheckoutSession{}, errors.New("hosted invoice payment is unavailable")
+	}
+	pspCtx := db.WithPSPID(ctx, pspID)
+	customerID := ""
+	if vault, ok := rails.As[rails.CardVaultAdapter](purchase.RailsRegistry, models.RailStripe); ok {
+		user := in.User
+		if user == nil {
+			user = &CustomerIdentity{ID: target.customer.String()}
+		} else if strings.TrimSpace(user.ID) == "" {
+			cp := *user
+			cp.ID = target.customer.String()
+			user = &cp
+		}
+		resolved, err := resolveStripeCustomerWith(pspCtx, s.db, vault, rails.PSPTarget{MerchantID: mid, ID: pspID, Rail: models.RailStripe}, user)
+		if err != nil {
+			return stripeCheckoutSession{}, err
+		}
+		customerID = resolved
+	}
+	return purchase.createStripeCheckoutSession(pspCtx, stripeCheckoutParams{
+		InlinePrice: stripeCheckoutInlinePrice{Name: target.items, Currency: currency, AmountMinor: minor},
+		SuccessURL:  returnURL, CancelURL: returnURL, UserID: target.customer.String(), CustomerID: customerID, CustomerEmail: userEmail(in.User),
+		OperationID: billing.ProviderIntentID(attemptID).String(), InvoiceID: target.publicID, IdempotencyKey: "order:" + attemptID.String(),
+	})
+}
+
+func (s *CollectionService) completeStripeHostedAttempt(ctx context.Context, mid billing.MerchantID, in InvoicePayInput, target payable, prior gen.BillingProviderIntent) error {
+	returnURL := railStateText(prior.RailState, "return_url")
+	if returnURL == "" {
+		returnURL = strings.TrimSpace(in.Hosted.ReturnURL)
+	}
+	currency := target.currency
+	if prior.Currency != nil && *prior.Currency != "" {
+		currency = *prior.Currency
+	}
+	total := target.total
+	if prior.Amount != nil {
+		total = *prior.Amount
+	}
+	minor, err := moneyutil.NativeToRailMinorExact(currency, total)
+	if err != nil {
+		return invoices.ErrOptionMissing
+	}
+	session, err := s.createStripeHostedSession(ctx, mid, in, target, prior.ID, pspOf(prior), returnURL, currency, moneyutil.Cents(minor))
+	if err != nil {
+		return err
+	}
+	return s.persistStripeHostedSession(ctx, mid, prior.ID, session)
+}
+
+func (s *CollectionService) persistStripeHostedSession(ctx context.Context, mid billing.MerchantID, attemptID uuid.UUID, session stripeCheckoutSession) error {
 	state, err := json.Marshal(map[string]any{"checkout_session_id": session.ID, "checkout_url": session.URL})
 	if err != nil {
-		return InvoiceCharge{}, err
+		return err
 	}
 	_, err = s.db.Gen(ctx).MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now()})
-	return InvoiceCharge{}, err
+	return err
 }
 
 func (s *CollectionService) startHostedAttempt(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, id uuid.UUID, kind string, option InvoiceOption, state []byte, ttl time.Duration) error {
@@ -353,7 +421,7 @@ func (s *CollectionService) abandonInvoiceHosted(ctx context.Context, attempt ge
 	if err != nil {
 		return err
 	}
-	if session.Status == "complete" && session.PaymentStatus == "paid" {
+	if session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required") {
 		return s.SettleInvoiceHosted(ctx, attempt.ID, session.ID, session.PaymentIntent, session.Currency, session.AmountTotal)
 	}
 	return nil
