@@ -29,11 +29,11 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 | Caller | Routes |
 |---|---|
 | Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection`, `POST …/pay`, `POST …/confirm` |
-| Merchant application | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `GET /v1/app/invoices/{id}/collection`, `POST …/void` |
-| Staff | `GET /v1/admin/invoices`, `GET /v1/admin/invoices/{id}`, `POST /v1/admin/payments` |
+| Merchant application | `POST /v1/invoices/preview`, `POST /v1/invoices`, `GET /v1/invoices/{id}/collection`, `POST …/void` |
+| Staff | `GET /v1/invoices`, `GET /v1/invoices/{id}`, `POST /v1/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/app/invoices/preview`, `POST /v1/app/invoices/{id}/void`, `GET /v1/app/invoices/{id}/collection`, `GET /v1/admin/invoices` and `POST /v1/admin/payments`.
+- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/invoices/preview`, `POST /v1/invoices/{id}/void`, `GET /v1/invoices/{id}/collection`, `GET /v1/invoices` and `POST /v1/payments`.
 - See the [integration guide](../client.md#invoices-and-checkout) and [provider intents](../standalone.md#provider-intents).
 
 ## Guarantees
@@ -109,7 +109,7 @@ Checks:
 `/v1/me` routes act on the authenticated customer. Paying needs an interactive customer credential or a pay URL tied to that exact invoice and checkout origin. The application routes require `merchant:invoices:manage` or `root:invoices:manage`. Staff invoice reads use customer-support permissions. Invoice queries use the merchant scope.
 
 Checks:
-- Each `/v1/app` route in `internal/http/routes/invoices.go` has `Permission: needInvoices`.
+- Each programmatic (`Group: App`) route in `internal/http/routes/invoices.go` has `Permission: needInvoices`.
 - `payURLScope` refuses another invoice's `{id}` and saved cards the URL does not offer.
 - OR-J03-S01 to S03: a secret pays its invoice only; API and checkout authority stay apart.
 - OR-J01-S17: a personal access token reads the invoice but cannot pay it; the session pays.
@@ -138,10 +138,10 @@ Checks:
 - `payURLPayment` checks the hosted link's decline limit before payment.
 
 ### 9. Destructive-action safeguards
-`POST /v1/app/invoices/{id}/void` closes an issued bill without moving money. `POST /v1/admin/payments` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
+`POST /v1/invoices/{id}/void` closes an issued bill without moving money. `POST /v1/payments` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
 
 Checks:
-- The `POST /v1/admin/payments` route declares `Limit: middleware.AdminOperationOffChannel`.
+- The `POST /v1/payments` route declares `Limit: middleware.AdminOperationOffChannel`.
 - `RecordRemittance` replays a repeated `transaction_id` and refuses changed terms.
 
 ## Tests

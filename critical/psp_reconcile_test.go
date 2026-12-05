@@ -134,7 +134,7 @@ func TestPSPReconcile(t *testing.T) {
 
 		// An API key acts on no incident and applies nothing: a person does.
 		key := iw.alphaKey.Secret
-		for _, path := range []string{"/v1/merchant/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
+		for _, path := range []string{"/v1/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge", "/v1/psp-imports/" + imp.ID.String() + "/apply"} {
 			status, raw := iw.request(t, http.MethodPost, path, key, map[string]any{"reason": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", path, raw)
 			require.Contains(t, string(raw), billing.CodePersonRequired)
@@ -153,11 +153,11 @@ func TestPSPReconcile(t *testing.T) {
 		require.Equal(t, billing.PSPImportPulling, busy.Status)
 		iw.nmi.QueryUnavailable(false)
 		iw.await(t, busy.ID, billing.PSPImportPulled)
-		status, raw := iw.request(t, http.MethodPost, "/v1/merchant/psp-imports/"+busy.ID.String()+"/apply", iw.aliceToken, nil)
+		status, raw := iw.request(t, http.MethodPost, "/v1/psp-imports/"+busy.ID.String()+"/apply", iw.aliceToken, nil)
 		require.Equal(t, http.StatusAccepted, status, "a person applies: %s", raw)
 		iw.await(t, busy.ID, billing.PSPImportApplied)
 
-		status, _ = iw.request(t, http.MethodPost, "/v1/merchant/psps/refresh", iw.aliceToken, nil)
+		status, _ = iw.request(t, http.MethodPost, "/v1/psps/refresh", iw.aliceToken, nil)
 		require.Equal(t, http.StatusMethodNotAllowed, status, "no refresh route: the pull is a PSP import (/psps/{id} takes no POST)")
 		require.Equal(t, billing.PSPImportRead, iw.records(t, busy.ID)[alice].State, "what a read settled stays settled")
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1, "nothing lands twice")

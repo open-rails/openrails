@@ -1,7 +1,7 @@
 // Package recommend is what an incident item's action acts on: the
 // incident action it is for and that action's params, carried in the item's
 // body (or the incident's evidence) under EvidenceKey. Approving the action
-// (POST /v1/merchant/incidents/{id}/actions/{action}) reads them. A leaf
+// (POST /v1/incidents/{id}/actions/{action}) reads them. A leaf
 // package (no cycles).
 package recommend
 

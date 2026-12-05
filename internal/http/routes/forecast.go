@@ -9,7 +9,7 @@ import (
 // controls open; a hold's incident releases or discards what waits
 // (ActOnIncident).
 var forecastRoutes = []Route{
-	{Method: GET, Path: "/v1/merchant/forecast", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetForecast", Level: LevelRead, Permission: needPendingActionsRead,
+	{Method: GET, Path: "/v1/pending-actions", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetForecast", Level: LevelRead, Permission: needPendingActionsRead,
 		Doc: "GetForecast is everything OpenRails would do for the merchant at params.At (now when none) were its writes full, " +
 			"its rebills released and its destructive actions armed, computed from its current data without writing anything: " +
 			"the charges, ends, provider writes, messages and changes the billing pass would decide and the provider operations " +

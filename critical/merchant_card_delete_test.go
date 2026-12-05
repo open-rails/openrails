@@ -83,7 +83,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methods+" WHERE merchant_id = $1 AND rail_customer_ref = $2", a.alpha.MerchantID().UUID(), vaultID).Scan(&methodID))
 				id := billing.PaymentMethodID(methodID)
 				customerPath := "/v1/me/payment-methods/" + id.String()
-				adminPath := "/v1/admin/customers/" + customer.String() + "/payment-methods/" + id.String()
+				adminPath := "/v1/customers/" + customer.String() + "/payment-methods/" + id.String()
 				for _, request := range []struct{ path, token string }{{customerPath, a.aliceToken}, {customerPath, a.aliceToken}, {adminPath, a.alphaKey.Secret}} {
 					status, raw := a.request(t, http.MethodDelete, request.path, request.token, nil)
 					require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -156,7 +156,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &method))
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "card-reader", Role: a.reader})
 		require.NoError(t, err)
-		path := "/v1/admin/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
+		path := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 		for _, check := range []struct {
 			token  string
 			status int
@@ -164,7 +164,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, check.token, nil)
 			require.Equal(t, check.status, status, string(raw))
 		}
-		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+billing.CustomerID(uuid.MustParse(a.bob.ID)).String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodDelete, "/v1/customers/"+billing.CustomerID(uuid.MustParse(a.bob.ID)).String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, 404, status, string(raw))
 		kept, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -232,7 +232,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				return next(), nil
 			})
 
-			path := "/v1/admin/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
+			path := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			removal := readCardRemoval(t, raw)
@@ -423,7 +423,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.NoError(t, err)
 			journal.core.ClearIntercepts()
 			a.clock.Advance(time.Hour)
-			staffPath := "/v1/admin/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
+			staffPath := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 			status, raw = a.request(t, http.MethodDelete, staffPath, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusNoContent, status, string(raw))
 			require.Empty(t, journal.core.Vaults(), "the original key can still remove the card")
@@ -597,7 +597,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
-		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodDelete, "/v1/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		var live int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "mandates"}.Sanitize()+" WHERE merchant_id = $1 AND payment_method_id = $2 AND status NOT IN ('revoked', 'ended')",

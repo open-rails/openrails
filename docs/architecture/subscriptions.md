@@ -83,8 +83,8 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 
 ## Interfaces
 
-- Go: `Subscriptions.List`, `Subscriptions.Get`, `Subscriptions.Cancel`; every other staff route below is HTTP-only (`POST /v1/admin/subscriptions/{id}/change`, …).
-- `/v1/admin/subscriptions`: `GET`, `GET /{id}`, `GET /{id}/history`,
+- Go: `Subscriptions.List`, `Subscriptions.Get`, `Subscriptions.Cancel`; every other staff route below is HTTP-only (`POST /v1/subscriptions/{id}/change`, …).
+- `/v1/subscriptions`: `GET`, `GET /{id}`, `GET /{id}/history`,
   `GET /{id}/change/options`, `PUT /{id}/payment-method`, `POST` on
   `/{id}/cancel`, `/{id}/resume`, `/{id}/change`, `/{id}/change/preview`.
 - `/v1/me/subscriptions`: `GET`, `GET /{id}`, `GET /{id}/change/options`,

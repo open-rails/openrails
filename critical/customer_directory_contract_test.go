@@ -618,7 +618,7 @@ func TestCustomerDirectory(t *testing.T) {
 			} else {
 				a = newAuthorityWorld(t, profile)
 			}
-			for _, path := range []string{"/v1/app/scim/v2/Users", "/v1/merchant/provisioning-tokens"} {
+			for _, path := range []string{"/v1/scim/v2/Users", "/v1/provisioning-tokens"} {
 				status, raw := a.request(t, "POST", path, a.alphaKey.Secret, map[string]any{"externalId": uuid.NewString(), "userName": "pushed"})
 				require.Equal(t, http.StatusNotFound, status, path+": "+string(raw))
 			}

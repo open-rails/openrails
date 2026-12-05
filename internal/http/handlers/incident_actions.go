@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 )
 
-// ActOnIncident handles POST /v1/merchant/incidents/{id}/actions/{action}: a
+// ActOnIncident handles POST /v1/incidents/{id}/actions/{action}: a
 // person approves one of the open incident's actions, saying why. It needs
 // the action's own permission pair (can), re-checks the facts it acts on
 // before anything is sent (incident_facts_moved when they moved), and
@@ -69,7 +69,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 // IncidentActionRoutes are the routes whose operation limit an action spends, as
 // running their effect.
 var IncidentActionRoutes = map[incidents.Action]string{
-	incidents.ActionGrantAccess: "POST /v1/admin/product-access",
+	incidents.ActionGrantAccess: "POST /v1/product-access",
 }
 
 // incidentActionWeight is how many operations an incident action spends

@@ -307,7 +307,7 @@ func TestAllowances(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		body := strict(customer, "", "translation-vote")
 		consume := func(key string) (int, billing.Consumption) {
-			status, raw := a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body, map[string]string{"Idempotency-Key": key})
+			status, raw := a.request(t, http.MethodPost, "/v1/consumptions", a.alphaKey.Secret, body, map[string]string{"Idempotency-Key": key})
 			var out billing.Consumption
 			if status < 300 {
 				require.NoError(t, json.Unmarshal(raw, &out), string(raw))
@@ -321,7 +321,7 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, first.ID, again.ID)
 		same(t, first.ConsumedAt, again.ConsumedAt)
 		require.Equal(t, catalog.Decimal("1"), voteLine(t, a.alphaRemote, customer).Used, "once")
-		status, _ = a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body)
+		status, _ = a.request(t, http.MethodPost, "/v1/consumptions", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusBadRequest, status, "the Idempotency-Key is required")
 		_, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", strict(customer, "vote", "translation-request"))
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)

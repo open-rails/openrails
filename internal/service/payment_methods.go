@@ -27,7 +27,7 @@ import (
 
 // CustomerPaymentMethods is the customer's cards among ids, newest first,
 // ended agreements included, as GET
-// /v1/admin/customers/{customer_id}/payment-methods naming ids answers them.
+// /v1/customers/{customer_id}/payment-methods naming ids answers them.
 func (s *Service) CustomerPaymentMethods(ctx context.Context, customer billing.CustomerID, ids []billing.PaymentMethodID) ([]billing.PaymentMethod, error) {
 	if customer.IsZero() {
 		return nil, errCustomerID

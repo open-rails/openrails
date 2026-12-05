@@ -45,8 +45,8 @@ func TestImportPreviewBrowser(t *testing.T) {
 				return n, nil
 			},
 		}, "console-previews-a-book-and-applies-the-reviewed-file")
-		require.Equal(t, 1, counts["POST /v1/merchant/billing-import/preview"])
-		require.Equal(t, 1, counts["POST /v1/merchant/billing-import"])
+		require.Equal(t, 1, counts["POST /v1/billing-import/preview"])
+		require.Equal(t, 1, counts["POST /v1/billing-import"])
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2", member.schedule))
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", refused.RailSubscriptionID))
 		require.Empty(t, c.p.core.Calls(), "neither step writes to NMI")

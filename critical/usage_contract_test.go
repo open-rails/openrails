@@ -127,7 +127,7 @@ func TestUsageContracts(t *testing.T) {
 		// it sees none of the first merchant's events.
 		foreign := syncUsage(t, a.betaRemote, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{usageInput(billing.CustomerID(uuid.New()), "beta-own", 1)}})
 		require.Empty(t, foreign.Refused)
-		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: stream, Events: items})
+		status, raw = a.request(t, http.MethodPost, "/v1/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 
 		report := func(token string) billing.Usage {

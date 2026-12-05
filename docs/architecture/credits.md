@@ -59,11 +59,11 @@ What is owed is stored, so its alert is judged in the transaction that moves it 
 
 ## Interfaces
 
-- Go: `Customers.Credit`, `Customers.Get` (`billing.Wallet` per currency, with its `billing.Receivable`); HTTP: `GET /v1/admin/wallet-grants`, `GET /v1/admin/wallet-grants/{id}`, `GET /v1/admin/customers/{customer_id}/wallet`, `GET /v1/admin/customers/{customer_id}/wallet/transactions`; spending through a gate's usage (`POST /v1/app/usage/sync`) and running charges.
-- HTTP: `POST /v1/admin/wallet-grants` (`merchant:customer:manage`); `GET /v1/admin/wallet-grants`,
-  `GET /v1/admin/wallet-grants/{id}` (`merchant:customer:read`); the customer's
+- Go: `Customers.Credit`, `Customers.Get` (`billing.Wallet` per currency, with its `billing.Receivable`); HTTP: `GET /v1/wallet-grants`, `GET /v1/wallet-grants/{id}`, `GET /v1/customers/{customer_id}/wallet`, `GET /v1/customers/{customer_id}/wallet/transactions`; spending through a gate's usage (`POST /v1/usage/sync`) and running charges.
+- HTTP: `POST /v1/wallet-grants` (`merchant:customer:manage`); `GET /v1/wallet-grants`,
+  `GET /v1/wallet-grants/{id}` (`merchant:customer:read`); the customer's
   `GET /v1/me/wallet/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
-  `POST /v1/app/usage/sync` (`merchant:usage:manage`).
+  `POST /v1/usage/sync` (`merchant:usage:manage`).
 - Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: its `amount`, which a document writes with its currency or unit, or `currency`, `from_payment` and, in a unit, `unit_price`; `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`), `receivable.high` (`billing.ReceivableHostEvent`).
 - Error codes: `wallet_grant_not_found`, `currency_unsupported`, `idempotency_key_reused`,
@@ -102,7 +102,7 @@ Staff routes need `merchant:customer:read` or `manage`, usage syncs `merchant:us
 
 Checks:
 - Each query in `internal/db/queries/wallet_grants.sql`, `wallets.sql`, `receivables.sql` and `purchased_credits.sql` filters `merchant_id`, but for the due-work probes marked `CROSS-MERCHANT`.
-- `GET /v1/admin/wallet-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
+- `GET /v1/wallet-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
   `wallet_grant_not_found`.
 - OR-J22-S01 reads the customer through another merchant and sees nothing.
 
@@ -131,10 +131,10 @@ Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
-Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's wallet reads and its low-balance line are in no bucket.
+Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's wallet reads and its low-balance line are in no bucket.
 
 Checks:
-- `POST /v1/admin/wallet-grants` carries `Limit: middleware.AdminOperationGrant` in
+- `POST /v1/wallet-grants` carries `Limit: middleware.AdminOperationGrant` in
   `internal/http/routes/credits.go`.
 - Only staff grant credits through the admin route.
 

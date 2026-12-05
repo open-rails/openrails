@@ -36,7 +36,7 @@ func TestActOnIncidentHTTPValidation(t *testing.T) {
 	call := func(id, action, body string) (int, api.ErrorResponse) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/v1/merchant/incidents/"+id+"/actions/"+action, strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/v1/incidents/"+id+"/actions/"+action, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.SetPathValue("id", id)
 		req.SetPathValue("action", action)
@@ -78,6 +78,6 @@ func TestActOnIncidentHTTPValidation(t *testing.T) {
 	})
 
 	t.Run("grant_access route limit mapping preserved", func(t *testing.T) {
-		require.Equal(t, "POST /v1/admin/product-access", IncidentActionRoutes[incidents.ActionGrantAccess])
+		require.Equal(t, "POST /v1/product-access", IncidentActionRoutes[incidents.ActionGrantAccess])
 	})
 }

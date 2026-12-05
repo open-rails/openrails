@@ -272,7 +272,7 @@ products:
 		require.Equal(t, map[string]json.RawMessage{"secrets.secret_key": json.RawMessage(`"changed"`)}, rotated.Fields)
 		require.Greater(t, *rotated.Revision, *made.Revision)
 
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/changes", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/changes", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"secrets.secret_key":"changed"`)
 		assertNoPSPSecrets(t, json.RawMessage(raw))
@@ -392,7 +392,7 @@ products:
 		requireCode(t, err, billing.CodeInvalidParam)
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
-		list := "/v1/merchant/changes?" + url.Values{"object_type": {"product"}}.Encode()
+		list := "/v1/changes?" + url.Values{"object_type": {"product"}}.Encode()
 		// Alpha declares the issuer both people signed in at, which binds their
 		// sessions to alpha: alice owns it, bob holds no role there.
 		for _, check := range []struct {

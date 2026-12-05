@@ -369,7 +369,7 @@ const maxResponseBytes = 1 << 20
 
 // responseLimit is the longest answer the client reads of method and path.
 func responseLimit(method, path string) int64 {
-	if method == http.MethodPost && path == "/v1/app/usage/sync" {
+	if method == http.MethodPost && path == "/v1/usage/sync" {
 		return billing.MaxSyncResponseBytes
 	}
 	return maxResponseBytes

@@ -144,7 +144,17 @@ func cachedRead[T any](ctx context.Context, c *Client, op *readOp, params any) (
 // readChanges are the writes that change cached reads: a handle's own HTTP
 // write at one of these paths drops what its transport holds for the
 // merchant; in process the engine announces each change (OnMerchantChange).
-var readChanges = []string{"/v1/catalog/", "/v1/merchant/configuration", "/v1/merchant/billing-archive"}
+var readChanges = []string{
+	"/v1/catalog/",
+	"/v1/products",
+	"/v1/prices",
+	"/v1/provider-prices",
+	"/v1/meters",
+	"/v1/allowances",
+	"/v1/price-migrations",
+	"/v1/configuration",
+	"/v1/billing-archive",
+}
 
 // reads serves one transport's cached reads for each merchant it reaches.
 type reads struct {

@@ -1,6 +1,6 @@
 import { useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
-// The dispute program standings (GET /v1/metrics/dispute-programs): each card
+// The dispute program standings (GET /v1/dispute-programs): each card
 // PSP's ratio in each monitoring program for the month holding at, projected
 // over the month, against the program's levels.
 import { useQuery } from "@tanstack/react-query"

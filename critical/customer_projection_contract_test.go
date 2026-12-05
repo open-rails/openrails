@@ -66,7 +66,7 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.Equal(t, decCredits(12_000_000), walletIn(t, page.Items[0].Wallets, walletUnit).Balance)
 		_, err = w.beta.Customers().Get(t.Context(), customer)
 		require.ErrorIs(t, err, billing.ErrNotFound)
-		status, raw := w.request(t, http.MethodGet, "/v1/admin/customers/"+customer.String(), w.Merchants["alpha"].Key, nil)
+		status, raw := w.request(t, http.MethodGet, "/v1/customers/"+customer.String(), w.Merchants["alpha"].Key, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var response map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(raw, &response))

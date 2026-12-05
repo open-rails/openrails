@@ -117,11 +117,11 @@ Tables: `invoices` (the case: `next_collection_attempt_at`, `dunning_*`, `due_at
 
 ## Interfaces
 
-- **Go:** `Subscriptions.List` (`SubscriptionListParams.Dunning`, giving `billing.SubscriptionDunning`); **HTTP:** `GET /v1/admin/renewals`, `GET /v1/admin/payment-attempts`, `GET /v1/admin/invoices`, `POST /v1/admin/invoices/{id}/waive-balance`, `POST /v1/admin/invoices/{id}/mark-uncollectible`, `GET /v1/merchant/incidents`, and `Merchant.Update` (`DunningPolicy`, `ResumedAttemptsPerDay`, `ArrearsGraceDays`, `UsageBilling` with each currency's `DelinquencyFloor`).
-- **Staff:** `GET /v1/admin/subscriptions?dunning=true` (each case's `dunning`: attempts, retries left, next or final attempt, last decline, the renewal's `amount` and `currency`, `resumed`), `GET /v1/admin/subscriptions/dunning-plan` (`subscriptions.ResumedBacklogPlan`: the resumed cases waiting for a first attempt in budget order, then the overdue NMI renewals no read has settled, each with its budget day or ending unpaid past the cutoff; the console's Subscriptions › Dunning page shows it while collection is held), `POST /v1/admin/subscriptions/{id}/cancel` with `stop_dunning` (ends a case now as `expired`: access ends, its provider stop held while destructive provider actions are disarmed; `AdminSubscriptionService.StopDunning`), `GET /v1/admin/renewals`,
-  `GET /v1/admin/payment-attempts`, `GET /v1/admin/invoices?overdue=true`,
-  `POST /v1/admin/invoices/{id}/waive-balance`, `…/mark-uncollectible`,
-  `PATCH /v1/merchant/configuration`.
+- **Go:** `Subscriptions.List` (`SubscriptionListParams.Dunning`, giving `billing.SubscriptionDunning`); **HTTP:** `GET /v1/renewals`, `GET /v1/payment-attempts`, `GET /v1/invoices`, `POST /v1/invoices/{id}/waive-balance`, `POST /v1/invoices/{id}/mark-uncollectible`, `GET /v1/incidents`, and `Merchant.Update` (`DunningPolicy`, `ResumedAttemptsPerDay`, `ArrearsGraceDays`, `UsageBilling` with each currency's `DelinquencyFloor`).
+- **Staff:** `GET /v1/subscriptions?dunning=true` (each case's `dunning`: attempts, retries left, next or final attempt, last decline, the renewal's `amount` and `currency`, `resumed`), `GET /v1/subscriptions/dunning-plan` (`subscriptions.ResumedBacklogPlan`: the resumed cases waiting for a first attempt in budget order, then the overdue NMI renewals no read has settled, each with its budget day or ending unpaid past the cutoff; the console's Subscriptions › Dunning page shows it while collection is held), `POST /v1/subscriptions/{id}/cancel` with `stop_dunning` (ends a case now as `expired`: access ends, its provider stop held while destructive provider actions are disarmed; `AdminSubscriptionService.StopDunning`), `GET /v1/renewals`,
+  `GET /v1/payment-attempts`, `GET /v1/invoices?overdue=true`,
+  `POST /v1/invoices/{id}/waive-balance`, `…/mark-uncollectible`,
+  `PATCH /v1/configuration`.
 - **Customer:** `POST /v1/me/subscriptions/{id}/retry-now`,
   `POST /v1/me/invoices/{id}/pay` ([invoices and checkout](invoices.md)).
 - **Notices:** `payment_method_failed`, `payment_method_update_required`,

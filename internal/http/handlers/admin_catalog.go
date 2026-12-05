@@ -9,7 +9,7 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-// Catalog handlers serve the merchant's catalog routes (/v1/catalog); the
+// Catalog handlers serve the merchant's catalog routes; the
 // merchant the request is bound to selects the catalog they act on.
 
 func newAdminBillingService(r *httprequest.Request) (*billingservice.Service, bool) {

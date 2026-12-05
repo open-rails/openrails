@@ -69,7 +69,7 @@ func vaultMerchantAmounts(t *testing.T) {
 		}
 		return map[string]any{"billing_day": 1, "currencies": []any{entry}}
 	}
-	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+	status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{
 		"balance_notices": map[string]any{"due_amounts": []any{map[string]any{"currency": "USD", "amount": "5"}}},
 		"usage_billing":   terms("20", "USD"),
 	})
@@ -88,7 +88,7 @@ func vaultMerchantAmounts(t *testing.T) {
 	require.NotContains(t, written, "currency")
 	state := merchantConfigState(t, a)
 	require.Equal(t, "5", state["balance_notices"].(map[string]any)["due_amounts"].([]any)[0].(map[string]any)["amount"], "the API reads major-unit decimals")
-	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"usage_billing": terms("20")})
+	status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"usage_billing": terms("20")})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), "currency")
 

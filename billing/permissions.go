@@ -63,7 +63,7 @@ const (
 	MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"
 	RootPendingActionsManage     Permission = "root:pending-actions:manage"
 
-	// The programmatic routes' (/v1/app). The content gate.
+	// The programmatic routes'. The content gate.
 	MerchantEntitlementsRead Permission = "merchant:entitlements:read"
 	RootEntitlementsRead     Permission = "root:entitlements:read"
 	// Catalog reads: products, prices, meters, allowances and price migrations.

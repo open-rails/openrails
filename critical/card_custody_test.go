@@ -188,7 +188,7 @@ func TestCardCustody(t *testing.T) {
 			return next(), nil
 		})
 
-		path := "/v1/admin/customers/" + card.CustomerID.String() + "/payment-methods/" + card.ID.String()
+		path := "/v1/customers/" + card.CustomerID.String() + "/payment-methods/" + card.ID.String()
 		status, raw := a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		first := readCardRemoval(t, raw)

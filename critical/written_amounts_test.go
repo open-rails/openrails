@@ -281,7 +281,7 @@ func catalogStaffReadUnits(t *testing.T) {
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	staff := consoleStaff(t, a, "catalog-reader", billing.MerchantCatalogRead)
-	status, raw := a.request(t, http.MethodGet, "/v1/catalog/units", staff, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/units", staff, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var units billing.ListPage[billing.MerchantCurrency]
 	require.NoError(t, json.Unmarshal(raw, &units))
@@ -295,6 +295,6 @@ func catalogStaffReadUnits(t *testing.T) {
 	require.Equal(t, "Gold coins", declared["GOLD"].Name)
 	require.Equal(t, "G", declared["GOLD"].Symbol)
 	require.Zero(t, declared["GOLD"].Scale)
-	status, raw = a.request(t, http.MethodGet, "/v1/merchant/configuration", staff, nil)
+	status, raw = a.request(t, http.MethodGet, "/v1/configuration", staff, nil)
 	require.Equal(t, http.StatusForbidden, status, string(raw))
 }

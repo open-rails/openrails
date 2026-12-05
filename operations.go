@@ -16,12 +16,12 @@ import (
 // service call that route's handler makes.
 
 const (
-	routeProducts      = "GET /v1/catalog/products"
-	routePrices        = "GET /v1/catalog/prices"
-	routeCheck         = "POST /v1/app/entitlements/check"
-	routeConfiguration = "GET /v1/merchant/configuration"
-	routeStartCharge   = "POST /v1/app/running-charges"
-	routeStopCharge    = "POST /v1/app/running-charges/{reference}/stop"
+	routeProducts      = "GET /v1/products"
+	routePrices        = "GET /v1/prices"
+	routeCheck         = "POST /v1/entitlements/check"
+	routeConfiguration = "GET /v1/configuration"
+	routeStartCharge   = "POST /v1/running-charges"
+	routeStopCharge    = "POST /v1/running-charges/{reference}/stop"
 )
 
 // paged pages a list route for *params, each page read by direct in
@@ -81,7 +81,7 @@ func (g Catalog) ListPrices(ctx context.Context, params billing.PriceListParams)
 
 // PreviewMigration is what Migrate would do, writing nothing.
 func (g Catalog) PreviewMigration(ctx context.Context, params billing.CreatePriceMigrationParams) (*billing.PriceMigrationPreview, error) {
-	return call(ctx, g.c, "POST /v1/catalog/price-migrations/preview", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.PriceMigrationPreview, error) {
+	return call(ctx, g.c, "POST /v1/price-migrations/preview", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.PriceMigrationPreview, error) {
 		return s.PreviewPriceMigration(ctx, params)
 	})
 }
@@ -89,7 +89,7 @@ func (g Catalog) PreviewMigration(ctx context.Context, params billing.CreatePric
 // Migrate moves the subscribers of a price, or of every version of a price
 // key, to another price at their renewals.
 func (g Catalog) Migrate(ctx context.Context, params billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
-	return call(ctx, g.c, "POST /v1/catalog/price-migrations", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.PriceMigration, error) {
+	return call(ctx, g.c, "POST /v1/price-migrations", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.PriceMigration, error) {
 		return s.CreatePriceMigration(ctx, params)
 	})
 }
@@ -117,13 +117,13 @@ func (g Access) Check(ctx context.Context, params billing.CheckEntitlementsParam
 // List lists the keys customers hold at params.At: those params.CustomerIDs
 // names, or the holders of the one key params.Entitlements names.
 func (g Access) List(ctx context.Context, params billing.EntitlementListParams) iter.Seq2[billing.CustomerEntitlement, error] {
-	return paged(ctx, g.c, "GET /v1/admin/entitlements", &params, &params.Cursor, (*service.Service).ListEntitlements)
+	return paged(ctx, g.c, "GET /v1/entitlements", &params, &params.Cursor, (*service.Service).ListEntitlements)
 }
 
 // Grant grants products free (comps and trials), across customers, all or
 // none. A retry with idempotencyKey answers the same grants.
 func (g Access) Grant(ctx context.Context, idempotencyKey string, grants []billing.CreateProductAccessParams) ([]billing.ProductAccessGrant, error) {
-	out, err := call(ctx, g.c, "POST /v1/admin/product-access", nil, idempotencyKey, billing.CreateProductAccessBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateProductAccessBatchResult, error) {
+	out, err := call(ctx, g.c, "POST /v1/product-access", nil, idempotencyKey, billing.CreateProductAccessBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateProductAccessBatchResult, error) {
 		granted, err := s.GrantProductAccess(ctx, idempotencyKey, grants)
 		return billing.CreateProductAccessBatchResult{Items: granted}, err
 	})
@@ -132,7 +132,7 @@ func (g Access) Grant(ctx context.Context, idempotencyKey string, grants []billi
 
 // Revoke ends a grant; one not yet started is removed. Again changes nothing.
 func (g Access) Revoke(ctx context.Context, id billing.ProductAccessID, params billing.RevokeProductAccessParams) error {
-	_, err := call(ctx, g.c, "POST /v1/admin/product-access/{id}/revoke", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (struct{}, error) {
+	_, err := call(ctx, g.c, "POST /v1/product-access/{id}/revoke", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (struct{}, error) {
 		return none(s.RevokeProductAccess(ctx, id, params))
 	})
 	return err
@@ -140,7 +140,7 @@ func (g Access) Revoke(ctx context.Context, id billing.ProductAccessID, params b
 
 // ListGrants lists grants, newest first: the one to revoke.
 func (g Access) ListGrants(ctx context.Context, params billing.ProductAccessListParams) iter.Seq2[billing.ProductAccessGrant, error] {
-	return paged(ctx, g.c, "GET /v1/admin/product-access", &params, &params.Cursor, (*service.Service).ListProductAccess)
+	return paged(ctx, g.c, "GET /v1/product-access", &params, &params.Cursor, (*service.Service).ListProductAccess)
 }
 
 // Customers is the merchant's customers: their accounts and credit.
@@ -152,7 +152,7 @@ func (c *Client) Customers() Customers { return Customers{c} }
 // Get reads a customer: key, contact, settings, default card and, per
 // currency, balance and payment summary.
 func (g Customers) Get(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
-	return call(ctx, g.c, "GET /v1/admin/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Customer, error) {
+	return call(ctx, g.c, "GET /v1/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Customer, error) {
 		return s.GetCustomer(ctx, id)
 	})
 }
@@ -160,7 +160,7 @@ func (g Customers) Get(ctx context.Context, id billing.CustomerID) (*billing.Cus
 // Ensure makes the customers OpenRails has not billed yet, so they are
 // listed and read like any other. Again changes nothing.
 func (g Customers) Ensure(ctx context.Context, ids []billing.CustomerID) error {
-	_, err := call(ctx, g.c, "POST /v1/admin/customers", nil, "", billing.EnsureCustomersParams{CustomerIDs: ids}, func(ctx context.Context, s *service.Service) (struct{}, error) {
+	_, err := call(ctx, g.c, "POST /v1/customers", nil, "", billing.EnsureCustomersParams{CustomerIDs: ids}, func(ctx context.Context, s *service.Service) (struct{}, error) {
 		return none(s.EnsureCustomers(ctx, ids))
 	})
 	return err
@@ -169,7 +169,7 @@ func (g Customers) Ensure(ctx context.Context, ids []billing.CustomerID) error {
 // Update changes the key and settings params names, making a customer not
 // billed yet.
 func (g Customers) Update(ctx context.Context, id billing.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
-	return call(ctx, g.c, "PATCH /v1/admin/customers/{customer_id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.CustomerSettingsResult, error) {
+	return call(ctx, g.c, "PATCH /v1/customers/{customer_id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.CustomerSettingsResult, error) {
 		return s.UpdateCustomer(ctx, id, params)
 	})
 }
@@ -178,7 +178,7 @@ func (g Customers) Update(ctx context.Context, id billing.CustomerID, params bil
 // canceled as an account deletion, then its personal data is erased. Its
 // billing records stay.
 func (g Customers) Delete(ctx context.Context, id billing.CustomerID) error {
-	_, err := call(ctx, g.c, "DELETE /v1/admin/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (struct{}, error) {
+	_, err := call(ctx, g.c, "DELETE /v1/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (struct{}, error) {
 		return none(s.DeleteCustomer(ctx, id))
 	})
 	return err
@@ -187,7 +187,7 @@ func (g Customers) Delete(ctx context.Context, id billing.CustomerID) error {
 // Credit grants prepaid credit across customers, all or none: top-ups the
 // host sells itself. A grant's SourceID makes its retry answer it again.
 func (g Customers) Credit(ctx context.Context, grants []billing.CreateWalletGrantParams) ([]billing.WalletGrant, error) {
-	out, err := call(ctx, g.c, "POST /v1/admin/wallet-grants", nil, "", billing.CreateWalletGrantBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateWalletGrantBatchResult, error) {
+	out, err := call(ctx, g.c, "POST /v1/wallet-grants", nil, "", billing.CreateWalletGrantBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateWalletGrantBatchResult, error) {
 		credited, err := s.CreateWalletGrants(ctx, grants)
 		return billing.CreateWalletGrantBatchResult{Items: credited}, err
 	})
@@ -212,12 +212,12 @@ func (c *Client) Subscriptions() Subscriptions { return Subscriptions{c} }
 
 // List lists subscriptions, newest first.
 func (g Subscriptions) List(ctx context.Context, params billing.SubscriptionListParams) iter.Seq2[billing.Subscription, error] {
-	return paged(ctx, g.c, "GET /v1/admin/subscriptions", &params, &params.Cursor, (*service.Service).ListSubscriptions)
+	return paged(ctx, g.c, "GET /v1/subscriptions", &params, &params.Cursor, (*service.Service).ListSubscriptions)
 }
 
 // Get reads a subscription.
 func (g Subscriptions) Get(ctx context.Context, id billing.SubscriptionID) (*billing.Subscription, error) {
-	return call(ctx, g.c, "GET /v1/admin/subscriptions/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Subscription, error) {
+	return call(ctx, g.c, "GET /v1/subscriptions/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Subscription, error) {
 		return s.GetSubscription(ctx, id)
 	})
 }
@@ -226,7 +226,7 @@ func (g Subscriptions) Get(ctx context.Context, id billing.SubscriptionID) (*bil
 // end, at once with params.RevokeAccess; params.StopDunning ends one in
 // dunning.
 func (g Subscriptions) Cancel(ctx context.Context, id billing.SubscriptionID, params billing.CancelSubscriptionParams) (*billing.Subscription, error) {
-	return call(ctx, g.c, "POST /v1/admin/subscriptions/{id}/cancel", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.Subscription, error) {
+	return call(ctx, g.c, "POST /v1/subscriptions/{id}/cancel", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.Subscription, error) {
 		return s.CancelSubscription(ctx, id, params)
 	})
 }
@@ -240,7 +240,7 @@ func (c *Client) Checkouts() Checkouts { return Checkouts{c} }
 // Preview prices a purchase for one customer: per-line refusals, the total
 // and what can pay it.
 func (g Checkouts) Preview(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
-	return call(ctx, g.c, "POST /v1/app/checkout-sessions/preview", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Preview, error) {
+	return call(ctx, g.c, "POST /v1/checkout-sessions/preview", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Preview, error) {
 		return s.PreviewMerchantCheckoutSession(ctx, params)
 	})
 }
@@ -248,7 +248,7 @@ func (g Checkouts) Preview(ctx context.Context, params billing.PreviewParams) (*
 // Create prepares a purchase with its PayURL. A retry with idempotencyKey
 // answers the same session.
 func (g Checkouts) Create(ctx context.Context, idempotencyKey string, params billing.CreateCheckoutSessionParams) (*billing.CheckoutSession, error) {
-	return call(ctx, g.c, "POST /v1/app/checkout-sessions", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
+	return call(ctx, g.c, "POST /v1/checkout-sessions", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
 		out, _, err := s.CreateMerchantCheckoutSession(ctx, params, idempotencyKey)
 		return out, err
 	})
@@ -256,7 +256,7 @@ func (g Checkouts) Create(ctx context.Context, idempotencyKey string, params bil
 
 // Get reads a purchase: verify it at success_url before fulfilling.
 func (g Checkouts) Get(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
-	return call(ctx, g.c, "GET /v1/admin/checkout-sessions/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
+	return call(ctx, g.c, "GET /v1/checkout-sessions/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
 		return s.GetMerchantCheckoutSession(ctx, id)
 	})
 }
@@ -273,7 +273,7 @@ func (c *Client) Invoices() Invoices { return Invoices{c} }
 // units is paid from the balance at once. A retry with idempotencyKey answers
 // it.
 func (g Invoices) Create(ctx context.Context, idempotencyKey string, params billing.CreateInvoiceParams) (*billing.Invoice, error) {
-	return call(ctx, g.c, "POST /v1/app/invoices", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
+	return call(ctx, g.c, "POST /v1/invoices", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
 		out, _, err := s.CreateMerchantInvoice(ctx, params, idempotencyKey)
 		return out, err
 	})
@@ -281,7 +281,7 @@ func (g Invoices) Create(ctx context.Context, idempotencyKey string, params bill
 
 // Get reads an invoice.
 func (g Invoices) Get(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
-	return call(ctx, g.c, "GET /v1/admin/invoices/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
+	return call(ctx, g.c, "GET /v1/invoices/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
 		return s.GetMerchantInvoice(ctx, id)
 	})
 }
@@ -294,7 +294,7 @@ func (c *Client) Payments() Payments { return Payments{c} }
 
 // Get reads a payment with its refunds.
 func (g Payments) Get(ctx context.Context, id billing.PaymentID) (*billing.Payment, error) {
-	return call(ctx, g.c, "GET /v1/admin/payments/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
+	return call(ctx, g.c, "GET /v1/payments/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
 		return s.GetPayment(ctx, id)
 	})
 }
@@ -303,7 +303,7 @@ func (g Payments) Get(ctx context.Context, id billing.PaymentID) (*billing.Payme
 // confirmed it, "pending" while it settles on its own. A retry with
 // idempotencyKey answers the same refund.
 func (g Payments) Refund(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error) {
-	return call(ctx, g.c, "POST /v1/admin/payments/{id}/refunds", []string{id.String()}, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
+	return call(ctx, g.c, "POST /v1/payments/{id}/refunds", []string{id.String()}, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
 		out, _, err := s.RefundPayment(ctx, idempotencyKey, id, params)
 		return out, err
 	})
@@ -342,14 +342,14 @@ func (g Charges) Stop(ctx context.Context, reference string, params billing.Stop
 
 // Get reads a charge: what it has charged so far.
 func (g Charges) Get(ctx context.Context, reference string) (*billing.RunningCharge, error) {
-	return call(ctx, g.c, "GET /v1/app/running-charges/{reference}", []string{reference}, "", nil, func(ctx context.Context, s *service.Service) (*billing.RunningCharge, error) {
+	return call(ctx, g.c, "GET /v1/running-charges/{reference}", []string{reference}, "", nil, func(ctx context.Context, s *service.Service) (*billing.RunningCharge, error) {
 		return s.GetRunningCharge(ctx, reference)
 	})
 }
 
 // List lists charges, newest first: params.Depleted finds those to stop.
 func (g Charges) List(ctx context.Context, params billing.RunningChargeListParams) iter.Seq2[billing.RunningCharge, error] {
-	return paged(ctx, g.c, "GET /v1/app/running-charges", &params, &params.Cursor, (*service.Service).ListRunningCharges)
+	return paged(ctx, g.c, "GET /v1/running-charges", &params, &params.Cursor, (*service.Service).ListRunningCharges)
 }
 
 // Usage is the merchant's usage events, sent in batches. A Gate sends its
@@ -365,7 +365,7 @@ func (c *Client) Usage() Usage { return Usage{c} }
 // retry of a batch whose answer was lost is safe; an event with no id is
 // given one, and its retry counts again.
 func (g Usage) Create(ctx context.Context, params billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error) {
-	return call(ctx, g.c, "POST /v1/app/usage/events", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.CreateUsageEventsResult, error) {
+	return call(ctx, g.c, "POST /v1/usage/events", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.CreateUsageEventsResult, error) {
 		return s.CreateUsageEvents(ctx, params, func(billing.CustomerID) bool { return true })
 	})
 }
@@ -383,7 +383,7 @@ func (g Merchant) Get(ctx context.Context) (*billing.MerchantConfigurationState,
 
 // Update changes the settings params names.
 func (g Merchant) Update(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error) {
-	return call(ctx, g.c, "PATCH /v1/merchant/configuration", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantConfigurationState, error) {
+	return call(ctx, g.c, "PATCH /v1/configuration", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantConfigurationState, error) {
 		return s.UpdateMerchantConfiguration(ctx, params)
 	})
 }
@@ -392,7 +392,7 @@ func (g Merchant) Update(ctx context.Context, params billing.UpdateMerchantConfi
 // its provider writes, whether its rebills are held, whether its
 // destructive actions are armed, and the last change.
 func (g Merchant) GetControls(ctx context.Context) (*billing.MerchantControls, error) {
-	return call(ctx, g.c, "GET /v1/merchant/controls", nil, "", nil, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
+	return call(ctx, g.c, "GET /v1/controls", nil, "", nil, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
 		return s.MerchantControls(ctx)
 	})
 }
@@ -402,7 +402,7 @@ func (g Merchant) GetControls(ctx context.Context) (*billing.MerchantControls, e
 // only a person's credential changes them (person_required otherwise); in
 // process, the host or the person it acts for.
 func (g Merchant) UpdateControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
-	return call(ctx, g.c, "PATCH /v1/merchant/controls", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
+	return call(ctx, g.c, "PATCH /v1/controls", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
 		return s.UpdateMerchantControls(ctx, params)
 	})
 }
@@ -410,7 +410,7 @@ func (g Merchant) UpdateControls(ctx context.Context, params billing.UpdateMerch
 // Import lands a book declared from the host's legacy billing, keyed by its
 // source ids, so a retry changes nothing.
 func (g Merchant) Import(ctx context.Context, book billing.DeclaredBilling) (*billing.BillingImportResult, error) {
-	return call(ctx, g.c, "POST /v1/merchant/billing-import", nil, "", book, func(ctx context.Context, s *service.Service) (*billing.BillingImportResult, error) {
+	return call(ctx, g.c, "POST /v1/billing-import", nil, "", book, func(ctx context.Context, s *service.Service) (*billing.BillingImportResult, error) {
 		return s.ImportBilling(ctx, book, false)
 	})
 }
@@ -423,7 +423,7 @@ func (c *Client) Events() eventlog.Reader {
 			return eventlog.Page{}, err
 		}
 		params := billing.EventListParams{After: q.After, Types: q.Types, Limit: q.Limit}
-		p, err := call(ctx, c, "GET /v1/app/events", nil, "", params, func(ctx context.Context, s *service.Service) (billing.EventPage, error) {
+		p, err := call(ctx, c, "GET /v1/events", nil, "", params, func(ctx context.Context, s *service.Service) (billing.EventPage, error) {
 			return s.ListEvents(ctx, params)
 		})
 		var status *billing.StatusError
@@ -446,26 +446,26 @@ func (c *Client) Events() eventlog.Reader {
 // The gate's own calls.
 
 func (c *Client) syncUsage(ctx context.Context, params billing.SyncUsageParams) (*billing.SyncUsageResult, error) {
-	return call(ctx, c, "POST /v1/app/usage/sync", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.SyncUsageResult, error) {
+	return call(ctx, c, "POST /v1/usage/sync", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.SyncUsageResult, error) {
 		return s.SyncUsage(ctx, params, func(billing.CustomerID) bool { return true })
 	})
 }
 
 func (c *Client) customerAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
-	return call(ctx, c, "GET /v1/app/allowances", nil, "", billing.CustomerAllowanceListParams{CustomerID: customer}, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.CustomerAllowance], error) {
+	return call(ctx, c, "GET /v1/customers/{customer_id}/allowances", []string{customer.String()}, "", nil, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.CustomerAllowance], error) {
 		return s.ListCustomerAllowances(ctx, customer)
 	})
 }
 
 func (c *Client) consume(ctx context.Context, params billing.AdmitParams) (*billing.Consumption, error) {
-	return call(ctx, c, "POST /v1/app/consumptions", nil, params.RequestID, params, func(ctx context.Context, s *service.Service) (*billing.Consumption, error) {
+	return call(ctx, c, "POST /v1/consumptions", nil, params.RequestID, params, func(ctx context.Context, s *service.Service) (*billing.Consumption, error) {
 		out, _, err := s.Consume(ctx, params.RequestID, params)
 		return out, err
 	})
 }
 
 func (c *Client) reverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
-	return call(ctx, c, "POST /v1/app/consumptions/{id}/reverse", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Consumption, error) {
+	return call(ctx, c, "POST /v1/consumptions/{id}/reverse", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Consumption, error) {
 		return s.ReverseConsumption(ctx, id)
 	})
 }

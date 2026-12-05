@@ -24,7 +24,7 @@ const MaxCustomerKeyBytes = 255
 // omitted; a term or limit it has none of is the merchant's. A null
 // InvoiceProfile invoices at net 0, charged automatically. Who changed a
 // term, limit or suspension and why is the customer's changes
-// (GET /v1/admin/customers/{customer_id}/changes).
+// (GET /v1/customers/{customer_id}/changes).
 type CustomerSettings struct {
 	UsageBilling    []UsageBillingAccount `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit         `json:"credit_limits"`

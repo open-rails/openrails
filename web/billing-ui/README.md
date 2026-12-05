@@ -151,7 +151,7 @@ To put billing's navigation and bell in the shell, wrap it in `BillingAdminProvi
 
 - `auth` supplies `authFetch`; the component stores no tokens. Mount it for the
   signed-in person and remount when that changes. Each page shows only to whoever
-  holds its permission (`GET /v1/admin/access`); the API checks every request.
+  holds its permission (`GET /v1/access`); the API checks every request.
 - `merchant` fixes the merchant; the shell switches it (`AdminShell`'s `merchants` and `onMerchantChange`). `settingsTabs`, `customerPanels` and `userHref` add your content.
 - Keep each prop the same object while it holds (memoize `navigation` and your
   callbacks): a new one re-renders every billing page.

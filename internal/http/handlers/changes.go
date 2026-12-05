@@ -7,7 +7,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ListChanges handles GET /v1/merchant/changes: the merchant's configuration
+// ListChanges handles GET /v1/changes: the merchant's configuration
 // history, newest first.
 func ListChanges(r *httprequest.Request) {
 	var params billing.LogListParams

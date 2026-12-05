@@ -421,7 +421,7 @@ func TestCheckoutFunnel(t *testing.T) {
 
 		// Neither the invoice nor its archived row holds the address; the export
 		// comes last, as it leaves the merchant's writes readonly.
-		staff, raw := a.request(t, http.MethodGet, "/v1/admin/checkout-sessions/"+invoice.ID.String(), a.alphaKey.Secret, nil)
+		staff, raw := a.request(t, http.MethodGet, "/v1/checkout-sessions/"+invoice.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, staff, string(raw))
 		require.NotContains(t, string(raw), client)
 		table, archived := "", 0

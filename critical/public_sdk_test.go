@@ -255,7 +255,7 @@ func TestPublicSDK(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		// A malformed query value is refused before any handler, the same way
 		// on every route.
-		for _, path := range []string{"/v1/admin/invoices?overdue=maybe", "/v1/admin/payment-attempts?since=yesterday", "/v1/admin/invoices?ids=in_nonsense"} {
+		for _, path := range []string{"/v1/invoices?overdue=maybe", "/v1/payment-attempts?since=yesterday", "/v1/invoices?ids=in_nonsense"} {
 			status, raw := a.request(t, http.MethodGet, path, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusBadRequest, status, path+": "+string(raw))
 			require.Contains(t, string(raw), `"code":"invalid_query"`, path)

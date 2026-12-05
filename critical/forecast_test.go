@@ -334,7 +334,7 @@ func forecastIntent(t *testing.T, f *billing.Forecast, id billing.ProviderIntent
 // names them.
 func (w *pendingWorld) held(t *testing.T, token string) map[billing.SubscriptionID]billing.ForecastItem {
 	t.Helper()
-	status, raw := w.a.request(t, http.MethodGet, "/v1/merchant/forecast", token, nil)
+	status, raw := w.a.request(t, http.MethodGet, "/v1/pending-actions", token, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var f billing.Forecast
 	require.NoError(t, json.Unmarshal(raw, &f))
@@ -352,7 +352,7 @@ func (w *pendingWorld) act(t *testing.T, control string, action incidents.Action
 	t.Helper()
 	found := incidentsOf(t, w.a.alpha, incidents.HoldControls, control, "")
 	require.Len(t, found, 1, "the merchant's %s writes hold what waits", control)
-	status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/incidents/"+found[0].ID.String()+"/actions/"+string(action), w.a.aliceToken, params)
+	status, raw := w.a.request(t, http.MethodPost, "/v1/incidents/"+found[0].ID.String()+"/actions/"+string(action), w.a.aliceToken, params)
 	var out billing.IncidentActionResult
 	if status == http.StatusOK {
 		require.NoError(t, json.Unmarshal(raw, &out))
@@ -528,7 +528,7 @@ func TestPendingActions(t *testing.T) {
 		hold := openControlsHold(t, a)
 		authtest.GrantRole(t, a.auth, a.alphaGroup, iam.UserSubject(a.bob.ID), a.reader)
 		body := billing.IncidentActionParams{Operations: []billing.ProviderIntentID{billing.ProviderIntentID(uuid.New())}, Reason: "attempt"}
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/forecast", a.bobToken, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/pending-actions", a.bobToken, nil)
 		require.Equal(t, http.StatusForbidden, status, "the forecast as a customer-support viewer: %s", raw)
 		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
 		for _, action := range []incidents.Action{incidents.ActionReleaseHeld, incidents.ActionDiscardHeld} {
@@ -542,9 +542,9 @@ func TestPendingActions(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, status, "%s by the merchant's owner reaches the operation: %s", action, raw)
 			require.Contains(t, string(raw), `"param":"operations"`)
 		}
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/forecast", a.alphaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/pending-actions", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, "reading the forecast is not a person's alone: %s", raw)
-		status, raw = a.request(t, http.MethodGet, "/v1/admin/access", a.aliceToken, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/access", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var access billing.AdminAccess
 		require.NoError(t, json.Unmarshal(raw, &access))

@@ -17,7 +17,7 @@ func forecaster(r *httprequest.Request) (*forecast.Forecaster, bool) {
 	return r.State.Forecaster(), true
 }
 
-// GetForecast handles GET /v1/merchant/forecast: what OpenRails would do for
+// GetForecast handles GET /v1/pending-actions: what OpenRails would do for
 // the merchant were its controls open, written nowhere.
 func GetForecast(r *httprequest.Request) {
 	f, ok := forecaster(r)

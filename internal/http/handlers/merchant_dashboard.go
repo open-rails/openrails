@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
-// GetMerchantDashboard handles GET /v1/metrics/dashboard: the saved widget
+// GetMerchantDashboard handles GET /v1/dashboard: the saved widget
 // layout, or the seeded default template when the merchant has none.
 func GetMerchantDashboard(r *httprequest.Request) {
 	svc := r.State.DashboardService
@@ -27,7 +27,7 @@ func GetMerchantDashboard(r *httprequest.Request) {
 	r.JSON(http.StatusOK, d)
 }
 
-// PutMerchantDashboard handles PUT /v1/merchant/dashboard: full-replace of the
+// PutMerchantDashboard handles PUT /v1/dashboard: full-replace of the
 // widget layout. Every widget query passes the metrics compiler before
 // persisting; errors return widget-indexed and ALL AT ONCE.
 func PutMerchantDashboard(r *httprequest.Request) {

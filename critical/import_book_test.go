@@ -199,7 +199,7 @@ func TestImportBook(t *testing.T) {
 		}
 		preview := func() billing.BillingImportResult {
 			t.Helper()
-			status, raw := c.a.request(t, http.MethodPost, "/v1/merchant/billing-import/preview", c.a.alphaKey.Secret, book)
+			status, raw := c.a.request(t, http.MethodPost, "/v1/billing-import/preview", c.a.alphaKey.Secret, book)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var result billing.BillingImportResult
 			require.NoError(t, json.Unmarshal(raw, &result))

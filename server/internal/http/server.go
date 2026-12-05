@@ -205,7 +205,7 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	s.registerStandaloneMetaRoutes(mux)
 	// Canonical: /v1/*
 	s.registerUserRoutes(mux)
-	// Merchant/support routes live only under `/v1/admin/*`.
+	// Staff, programmatic, and merchant-config routes live directly under `/v1/*`.
 	s.registerMerchantActionRoutes(mux)
 
 	// Selective AuthKit route mounting (authhttp.MountHandler). In

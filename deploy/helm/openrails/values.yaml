@@ -88,7 +88,7 @@ ports:
 # GET /metrics (dependency up/down, abuse-state fallbacks, per-job-kind
 # health), on its own ClusterIP Service (<fullname>-metrics) so it is never
 # public; the ingress never routes it. Not the merchant dashboard's business
-# metrics, which are the /v1/metrics API on ports.http.
+# metrics (/v1/metrics/query, /v1/dashboard, etc.) on ports.http.
 metrics:
   enabled: true
   port: 9090

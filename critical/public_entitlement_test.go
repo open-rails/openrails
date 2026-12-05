@@ -688,7 +688,7 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 
 	check := func(params billing.CheckEntitlementsParams, headers map[string]string) billing.EntitlementCheck {
 		t.Helper()
-		status, raw := a.request(t, http.MethodPost, "/v1/app/entitlements/check", a.alphaKey.Secret, params, headers)
+		status, raw := a.request(t, http.MethodPost, "/v1/entitlements/check", a.alphaKey.Secret, params, headers)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var out billing.EntitlementCheck
 		require.NoError(t, json.Unmarshal(raw, &out))
@@ -696,7 +696,7 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 	}
 	params := billing.CheckEntitlementsParams{CustomerID: grant.CustomerID, Entitlements: []string{"library:read", "movie:rental", "never:granted"}}
 	// Unasked, both fields are present and null.
-	status, raw := a.request(t, http.MethodPost, "/v1/app/entitlements/check", a.alphaKey.Secret, params, nil)
+	status, raw := a.request(t, http.MethodPost, "/v1/entitlements/check", a.alphaKey.Secret, params, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	require.Contains(t, string(raw), `"evaluated_at":null`)
 	require.Contains(t, string(raw), `"valid_until":null`)

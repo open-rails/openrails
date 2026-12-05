@@ -520,7 +520,7 @@ func TestServerFixture(t *testing.T) {
 				var p billing.CreateProductParams
 				require.NoError(t, json.Unmarshal(cmd.Body, &p))
 				var value *billing.Product
-				err := embedded.Send(t.Context(), clients[cmd.Merchant], "POST /v1/catalog/products", nil, "", p, &value)
+				err := embedded.Send(t.Context(), clients[cmd.Merchant], "POST /v1/products", nil, "", p, &value)
 				result.Result = value
 				if err != nil {
 					result.Error = err.Error()

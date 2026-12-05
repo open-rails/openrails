@@ -139,10 +139,10 @@ func TestHostedCheckout(t *testing.T) {
 		serveCheckoutPage(t, page, a.engine)
 		invoice, secret := hostPayInvoice(t, a, "embedded", true)
 		for _, token := range []string{secret, a.alphaKey.Secret, a.aliceToken} {
-			status, _, raw := hostPageRequest(t, page, "GET", "/v1/admin/customers", token, nil)
+			status, _, raw := hostPageRequest(t, page, "GET", "/v1/customers", token, nil)
 			require.Equal(t, 404, status, string(raw))
 		}
-		status, raw := a.request(t, "GET", "/v1/admin/customers", secret, nil)
+		status, raw := a.request(t, "GET", "/v1/customers", secret, nil)
 		require.Equal(t, 401, status, string(raw))
 		status, headers, raw := hostPageRequest(t, page, "GET", "/pay/"+invoice.ID.String(), "", nil, map[string]string{"Origin": "https://evil.critical.invalid"})
 		require.Equal(t, 200, status, string(raw))

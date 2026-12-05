@@ -10,7 +10,7 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-// ListPSPs handles GET /v1/merchant/psps.
+// ListPSPs handles GET /v1/psps.
 func ListPSPs(r *httprequest.Request) {
 	var params billing.PSPListParams
 	if !bindList(r, &params, &params.PageRequest) {
@@ -21,14 +21,14 @@ func ListPSPs(r *httprequest.Request) {
 	})
 }
 
-// GetPSP handles GET /v1/merchant/psps/{id}.
+// GetPSP handles GET /v1/psps/{id}.
 func GetPSP(r *httprequest.Request) {
 	answerPSP(r, http.StatusOK, func(svc *billingservice.Service) (*billing.PSP, error) {
 		return svc.GetPSP(r.Request.Context(), pspIDParam(r))
 	})
 }
 
-// CreatePSP handles POST /v1/merchant/psps.
+// CreatePSP handles POST /v1/psps.
 func CreatePSP(r *httprequest.Request) {
 	var req billing.CreatePSPParams
 	if !r.BindJSON(&req) {
@@ -39,7 +39,7 @@ func CreatePSP(r *httprequest.Request) {
 	})
 }
 
-// UpdatePSP handles PATCH /v1/merchant/psps/{id}.
+// UpdatePSP handles PATCH /v1/psps/{id}.
 func UpdatePSP(r *httprequest.Request) {
 	var req billing.UpdatePSPParams
 	if !r.BindJSON(&req) {

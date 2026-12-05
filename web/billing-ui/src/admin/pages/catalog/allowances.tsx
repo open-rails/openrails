@@ -104,7 +104,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
   const allowances = useQuery({
     queryKey: [...queryRoot(), "catalog", "allowances"],
     queryFn: ({ signal }) => collectCursorPages(
-      (cursor) => api<ListPage<Allowance>>("/catalog/allowances", { query: { limit: 200, cursor }, signal }),
+      (cursor) => api<ListPage<Allowance>>("/allowances", { query: { limit: 200, cursor }, signal }),
       signal,
     ),
   })
@@ -123,7 +123,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
         preserve_overage_at_reset: value.preserveOverage || undefined,
         expected_revision: value.revision,
       }
-      return api<Allowance>(`/catalog/allowances/${encodeURIComponent(value.key)}`, { method: "PUT", body })
+      return api<Allowance>(`/allowances/${encodeURIComponent(value.key)}`, { method: "PUT", body })
     },
     onSuccess: () => {
       setDraft(undefined)

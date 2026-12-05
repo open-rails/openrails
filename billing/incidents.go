@@ -82,7 +82,7 @@ type Incident struct {
 	Action         *string        `json:"action"`
 	Evidence       map[string]any `json:"evidence"`
 	// Actions are what a person may approve on it
-	// (POST /v1/merchant/incidents/{id}/actions/{action}).
+	// (POST /v1/incidents/{id}/actions/{action}).
 	Actions    []string   `json:"actions"`
 	ResolvedAt *time.Time `json:"resolved_at"`
 	ResolvedBy *string    `json:"resolved_by"`

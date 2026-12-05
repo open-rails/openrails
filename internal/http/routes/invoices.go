@@ -10,7 +10,7 @@ import (
 // the checkout origin (create with a pay URL), pays, confirms after
 // next_action, cancels and reads; paying needs the customer in person and an Idempotency-Key, and
 // a failed payment answers 402 card_error with the invoice. The merchant's
-// backend creates unpaid invoices for a customer to pay (/v1/app/invoices);
+// backend creates unpaid invoices for a customer to pay (/v1/invoices);
 // staff inspect them, record external payments, waive usage debt or mark it
 // uncollectible. Staff never initiate saved-card collection.
 var (
@@ -44,16 +44,16 @@ var invoicesRoutes = []Route{
 		Responses: []Reply{{200, handlers.SolanaPayGetResponse{}}}, Errors: codes("invoice_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetInvoiceSolanaPay)},
 	{Method: POST, Path: "/v1/invoices/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantInvoice, When: FeatureSolana,
 		Request: handlers.SolanaPayPostRequest{}, Responses: []Reply{{200, handlers.SolanaPayPostResponse{}}}, Errors: codes("invalid_param", "invoice_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.PostInvoiceSolanaPay)},
-	{Method: POST, Path: "/v1/app/invoices/preview", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "PreviewInvoice", Level: LevelRead,
+	{Method: POST, Path: "/v1/invoices/preview", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "PreviewInvoice", Level: LevelRead,
 		Doc: "PreviewInvoice prices lines for one customer, as a merchant invoice would freeze them: per-line " +
 			"refusals, the total and what can pay it.",
 		Request: billing.PreviewParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: invoiceLineErrors, Handler: h(handlers.PreviewMerchantInvoice)},
-	{Method: GET, Path: "/v1/app/invoices/{id}/collection", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "GetInvoiceCollection", IdempotencyKey: true,
+	{Method: GET, Path: "/v1/invoices/{id}/collection", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "GetInvoiceCollection", IdempotencyKey: true,
 		Doc: "GetInvoiceCollection reads the collection one payment request made on the invoice, by idempotencyKey, " +
 			"its original POST /me/invoices/{id}/pay Idempotency-Key. It does not look up renewal or usage " +
 			"collections, retry or perform a provider write.",
 		Responses: []Reply{{200, billing.Collection{}}}, Errors: codes("idempotency_key_required", "invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetInvoiceCollection)},
-	{Method: POST, Path: "/v1/app/invoices", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "CreateInvoice", IdempotencyKey: true,
+	{Method: POST, Path: "/v1/invoices", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "CreateInvoice", IdempotencyKey: true,
 		Doc: "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site " +
 			"(POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). With collection_method charge_automatically " +
 			"the customer's default card is charged at once, and a decline retried on your dunning policy; it waits for a " +
@@ -62,21 +62,21 @@ var invoicesRoutes = []Route{
 			"when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
 		Request: billing.CreateInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}, {201, billing.Invoice{}}},
 		Errors: codes("already_owned", "embed_origins_required", "entitlement_required", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "insufficient_credits", "invalid_param", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable"), Handler: h(handlers.CreateMerchantInvoice)},
-	{Method: POST, Path: "/v1/app/invoices/{id}/void", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "VoidInvoice",
+	{Method: POST, Path: "/v1/invoices/{id}/void", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "VoidInvoice",
 		Doc:       "VoidInvoice voids an open invoice you issued.",
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("invoice_not_voidable", "resource_not_found", "service_unavailable"), Handler: h(handlers.VoidMerchantInvoice)},
-	{Method: GET, Path: "/v1/admin/invoices", Group: Admin, Auth: AuthMerchant, Name: "ListInvoices", Level: LevelRead,
+	{Method: GET, Path: "/v1/invoices", Group: Admin, Auth: AuthMerchant, Name: "ListInvoices", Level: LevelRead,
 		Doc: "ListInvoices is one page of the merchant's invoices, newest first. Status paid with PriceID answers " +
 			"whether a customer bought a price.",
 		Query: billing.InvoiceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Invoice]{}}}, Errors: codes("invalid_cursor", "invalid_query", "service_unavailable"), Handler: h(handlers.ListInvoices)},
-	{Method: GET, Path: "/v1/admin/invoices/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetInvoice", Level: LevelRead,
+	{Method: GET, Path: "/v1/invoices/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetInvoice", Level: LevelRead,
 		Doc:       "GetInvoice reads one invoice. Staff never pay, so it carries no next_action.",
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoiceReadErrors, Handler: h(handlers.GetInvoice)},
-	{Method: POST, Path: "/v1/admin/invoices/{id}/waive-balance", Group: Admin, Auth: AuthMerchant, Name: "WaiveInvoiceBalance", Level: LevelUpdate,
+	{Method: POST, Path: "/v1/invoices/{id}/waive-balance", Group: Admin, Auth: AuthMerchant, Name: "WaiveInvoiceBalance", Level: LevelUpdate,
 		Doc: "WaiveInvoiceBalance forgives the unpaid balance of a usage invoice. Existing payments remain recorded. " +
 			"Repeating it changes nothing.",
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: usageActionErrors, Handler: h(handlers.WaiveInvoiceBalance)},
-	{Method: POST, Path: "/v1/admin/invoices/{id}/mark-uncollectible", Group: Admin, Auth: AuthMerchant, Name: "MarkInvoiceUncollectible", Level: LevelUpdate,
+	{Method: POST, Path: "/v1/invoices/{id}/mark-uncollectible", Group: Admin, Auth: AuthMerchant, Name: "MarkInvoiceUncollectible", Level: LevelUpdate,
 		Doc: "MarkInvoiceUncollectible stops scheduled collection while retaining the debt. A customer payment can " +
 			"reopen it. Repeating it changes nothing.",
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: usageActionErrors, Handler: h(handlers.MarkInvoiceUncollectible)},

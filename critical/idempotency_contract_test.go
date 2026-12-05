@@ -21,12 +21,12 @@ func TestRequestIdempotency(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		grant := billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}}}
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, grant)
+		status, raw := a.request(t, http.MethodPost, "/v1/product-access", a.alphaKey.Secret, grant)
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_required"`)
 		var granted []billing.ProductAccessGrant
 		for range 2 {
-			status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-once"})
+			status, raw = a.request(t, http.MethodPost, "/v1/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-once"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var out billing.CreateProductAccessBatchResult
 			require.NoError(t, json.Unmarshal(raw, &out))
@@ -39,13 +39,13 @@ func TestRequestIdempotency(t *testing.T) {
 		require.Len(t, windows.Items, 1, "a refused request and a retry grant nothing more")
 		changed := grant.Items[0]
 		changed.Hours = ptr(720)
-		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{changed}}, map[string]string{"Idempotency-Key": "comp-once"})
+		status, raw = a.request(t, http.MethodPost, "/v1/product-access", a.alphaKey.Secret, billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{changed}}, map[string]string{"Idempotency-Key": "comp-once"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
 		other := grant.Items[0]
 		other.CustomerID = billing.CustomerID(uuid.New())
 		batch := billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{grant.Items[0], other}}
-		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, batch, map[string]string{"Idempotency-Key": "comp-once"})
+		status, raw = a.request(t, http.MethodPost, "/v1/product-access", a.alphaKey.Secret, batch, map[string]string{"Idempotency-Key": "comp-once"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
 		windows, err = invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{other.CustomerID}, ProductIDs: []billing.ProductID{product.ID}})
@@ -56,7 +56,7 @@ func TestRequestIdempotency(t *testing.T) {
 		require.Len(t, queued, 1)
 		require.Equal(t, "scheduled", queued[0].Status)
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), queued[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn before it starts"}))
-		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-queued"})
+		status, raw = a.request(t, http.MethodPost, "/v1/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-queued"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"resource_conflict"`)
 		windows, err = invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
@@ -65,7 +65,7 @@ func TestRequestIdempotency(t *testing.T) {
 		require.Equal(t, granted[0].ID, windows.Items[0].ID)
 		_, err = a.alpha.Access().Grant(t.Context(), "comp-pair", batch.Items)
 		require.NoError(t, err)
-		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-pair"})
+		status, raw = a.request(t, http.MethodPost, "/v1/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-pair"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
 		var statuses [3]int
@@ -76,7 +76,7 @@ func TestRequestIdempotency(t *testing.T) {
 		for i := range statuses {
 			wg.Go(func() {
 				<-start
-				statuses[i], raws[i], errs[i] = a.do(t.Context(), http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, batch, map[string]string{"Idempotency-Key": "comp-race"})
+				statuses[i], raws[i], errs[i] = a.do(t.Context(), http.MethodPost, "/v1/product-access", a.alphaKey.Secret, batch, map[string]string{"Idempotency-Key": "comp-race"})
 			})
 		}
 		close(start)

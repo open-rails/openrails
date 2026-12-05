@@ -43,7 +43,7 @@ func raised(t *testing.T, a *authorityWorld, in incidents.Incident, items ...inc
 // listed are the ids a list of alpha's incidents answers token with query.
 func listed(t *testing.T, a *authorityWorld, token, query string) []billing.IncidentID {
 	t.Helper()
-	status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=100&"+query, token, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/incidents?limit=100&"+query, token, nil)
 	require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 	var page billing.ListPage[billing.Incident]
 	require.NoError(t, json.Unmarshal(raw, &page))
@@ -64,14 +64,14 @@ func TestIncidentFilters(t *testing.T) {
 			incidents.Item{Key: "operation-1"})
 		closed := raised(t, a, incidents.Incident{Type: incidents.LedgerUnbooked}, incidents.Item{Key: "event-1"})
 		// Snoozed when it resolves: closed, it is snoozed no more.
-		status, raw := a.request(t, http.MethodPost, "/v1/merchant/incidents/"+closed.String()+"/snooze", a.aliceToken,
+		status, raw := a.request(t, http.MethodPost, "/v1/incidents/"+closed.String()+"/snooze", a.aliceToken,
 			billing.SnoozeIncidentParams{Until: ptr(a.clock.Now().Add(24 * time.Hour))})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		clearItem(t, a.world, database, incidents.LedgerUnbooked, "event-1")
 		resolved := incidentByID(t, a.alpha, closed)
 		require.Equal(t, billing.IncidentResolved, resolved.State)
 		require.Nil(t, resolved.SnoozedUntil)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+taken.String()+"/acknowledge", a.aliceToken, nil)
+		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+taken.String()+"/acknowledge", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		// Every open one, unfiltered.
@@ -104,7 +104,7 @@ func TestIncidentFilters(t *testing.T) {
 		}
 		require.Contains(t, ids, config)
 		require.NotContains(t, ids, taken)
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/incidents?acknowledged=perhaps", a.aliceToken, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/incidents?acknowledged=perhaps", a.aliceToken, nil)
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 	})
 }
@@ -112,7 +112,7 @@ func TestIncidentFilters(t *testing.T) {
 // itemOf is incident id's one item as token reads it over HTTP.
 func itemOf(t *testing.T, a *authorityWorld, token string, id billing.IncidentID) billing.IncidentItem {
 	t.Helper()
-	status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents/"+id.String()+"/items?include_cleared=true", token, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/incidents/"+id.String()+"/items?include_cleared=true", token, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var page billing.ListPage[billing.IncidentItem]
 	require.NoError(t, json.Unmarshal(raw, &page))
@@ -138,7 +138,7 @@ func newOrphanedSchedule(t *testing.T, canceled bool) *orphanedSchedule {
 	o := &orphanedSchedule{a: a, p: p, sub: nmiMembershipOn(t, a, p, catalog.Field[int]{})}
 	o.schedule = *o.sub.RailSubscriptionID
 	armDestructive(t, a, true)
-	status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+o.sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+	status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+o.sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	require.Len(t, o.stops(t), 1)
 	if canceled {
@@ -170,7 +170,7 @@ func providerStops(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) 
 // cancel cancels ops as alice, before they run.
 func (o *orphanedSchedule) cancel(t *testing.T, ops []billing.ProviderIntentID) {
 	t.Helper()
-	status, raw := o.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", o.a.aliceToken, billing.CancelProviderIntentsParams{IDs: ops, Reason: "not now"})
+	status, raw := o.a.request(t, http.MethodPost, "/v1/provider-intents/cancel", o.a.aliceToken, billing.CancelProviderIntentsParams{IDs: ops, Reason: "not now"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
@@ -231,7 +231,7 @@ func TestIncidentItemActions(t *testing.T) {
 		require.False(t, waiting.ActionFailed)
 		// A person cancels the waiting refund: the approval failed, and the
 		// record is offered again.
-		status, raw := a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken,
+		status, raw := a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken,
 			billing.CancelProviderIntentsParams{IDs: waiting.Operations, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		failed := itemOf(t, a, a.aliceToken, incident)
@@ -263,7 +263,7 @@ func TestIncidentItemActions(t *testing.T) {
 		// A dismissed incident offers nothing on a record it holds open.
 		other := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
 		require.Equal(t, refund, itemOf(t, a, a.aliceToken, other).Actions)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+other.String()+"/dismiss", a.aliceToken,
+		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+other.String()+"/dismiss", a.aliceToken,
 			billing.DismissIncidentParams{Reason: "settled with the customer"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Empty(t, itemOf(t, a, a.aliceToken, other).Actions)
@@ -337,11 +337,11 @@ func TestIncidentItemActions(t *testing.T) {
 		remote := *sub.RailSubscriptionID
 		// Canceled here, its stop canceled before it runs; then Stripe cancels
 		// the subscription itself. Stripe still answers it, as canceled.
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		stops := providerStops(t, a, sub.ID)
 		require.NotEmpty(t, stops)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{IDs: stops, Reason: "not now"})
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{IDs: stops, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		accounts.accounts["sk_test_old"].core.CancelSubscription(remote)
 		psp := sub.PSPID.UUID()
@@ -455,8 +455,8 @@ func TestIncidentConsole(t *testing.T) {
 		clearItem(t, a.world, database, incidents.LedgerUnbooked, "event-1")
 		// A person took one; another was snoozed when it resolved.
 		for path, body := range map[string]any{
-			"/v1/merchant/incidents/" + fixture["messages"].(string) + "/acknowledge": nil,
-			"/v1/merchant/incidents/" + fixture["snoozed"].(string) + "/snooze":       billing.SnoozeIncidentParams{Until: ptr(a.clock.Now().Add(24 * time.Hour))},
+			"/v1/incidents/" + fixture["messages"].(string) + "/acknowledge": nil,
+			"/v1/incidents/" + fixture["snoozed"].(string) + "/snooze":       billing.SnoozeIncidentParams{Until: ptr(a.clock.Now().Add(24 * time.Hour))},
 		} {
 			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, body)
 			require.Equal(t, http.StatusOK, status, "%s: %s", path, raw)
@@ -464,7 +464,7 @@ func TestIncidentConsole(t *testing.T) {
 		clearItem(t, a.world, database, incidents.ProviderUnapplied, "fact-1")
 		fixture["tokens"] = map[string]string{"staff": consoleStaff(t, a, "console-incidents", billing.MerchantConfigRead)}
 		counts := consoleBrowser(t, a, fixture, nil, "console-incidents-filter-by-state-severity-type-and-need")
-		require.NotZero(t, counts["GET /v1/merchant/incidents"])
+		require.NotZero(t, counts["GET /v1/incidents"])
 		require.Empty(t, writes(counts), "filtering writes nothing")
 	})
 
@@ -484,8 +484,8 @@ func TestIncidentConsole(t *testing.T) {
 		staff := consoleStaff(t, a, "console-incident", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "incident": id.String(), "items": []string{first, second}},
 			nil, "console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+id.String()+"/acknowledge"])
-		require.Equal(t, 2, counts["POST /v1/merchant/incidents/"+id.String()+"/snooze"], "snoozed, then woken")
+		require.Equal(t, 1, counts["POST /v1/incidents/"+id.String()+"/acknowledge"])
+		require.Equal(t, 2, counts["POST /v1/incidents/"+id.String()+"/snooze"], "snoozed, then woken")
 		f := incidentByID(t, a.alpha, id)
 		require.NotNil(t, f.AcknowledgedAt)
 		require.Nil(t, f.SnoozedUntil, "woken")
@@ -500,7 +500,7 @@ func TestIncidentConsole(t *testing.T) {
 		require.Len(t, hold, 1)
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": w.a.aliceToken}, "hold": hold[0].ID.String(), "operations": len(waiting)},
 			nil, "console-hold-releases-the-count-it-holds")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+hold[0].ID.String()+"/actions/release_held"])
+		require.Equal(t, 1, counts["POST /v1/incidents/"+hold[0].ID.String()+"/actions/release_held"])
 		for id, item := range w.held(t, w.a.aliceToken) {
 			require.Empty(t, item.Blockers, "%s is released", id)
 			by, why, _ := pendingDecision(t, w.a, *item.Intent)
@@ -517,7 +517,7 @@ func TestIncidentConsole(t *testing.T) {
 		require.Len(t, hold, 1)
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": w.a.aliceToken}, "hold": hold[0].ID.String(), "operations": len(waiting)},
 			nil, "console-hold-discards-the-count-it-holds")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+hold[0].ID.String()+"/actions/discard_held"])
+		require.Equal(t, 1, counts["POST /v1/incidents/"+hold[0].ID.String()+"/actions/discard_held"])
 		recovery := waiting[w.schedule.ID]
 		require.Equal(t, "superseded", merchantIntents(t, w.a)[recovery.Intent.UUID()].Status, "discarded, the recovery never runs")
 		_, _, reason := pendingDecision(t, w.a, *recovery.Intent)
@@ -534,7 +534,7 @@ func TestIncidentConsole(t *testing.T) {
 		staff := consoleStaff(t, a, "console-dismiss", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "incident": id.String()},
 			nil, "console-incident-dismissed-with-a-reason")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+id.String()+"/dismiss"], "a blank reason sends nothing")
+		require.Equal(t, 1, counts["POST /v1/incidents/"+id.String()+"/dismiss"], "a blank reason sends nothing")
 		f := incidentByID(t, a.alpha, id)
 		require.Equal(t, billing.IncidentDismissed, f.State)
 		require.NotNil(t, f.Reason)
@@ -566,7 +566,7 @@ func TestIncidentConsole(t *testing.T) {
 		reader := signIn(t, a.auth, user).AccessToken
 		access := func(token string) billing.AdminAccess {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/admin/access", token, nil)
+			status, raw := a.request(t, http.MethodGet, "/v1/access", token, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var out billing.AdminAccess
 			require.NoError(t, json.Unmarshal(raw, &out))
@@ -580,7 +580,7 @@ func TestIncidentConsole(t *testing.T) {
 
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"root": a.aliceToken, "reader": reader, "staff": staff},
 			"deployment": deployment.String(), "merchant": mine.String()}, nil, "console-deployment-incidents-are-roots-alone")
-		require.NotZero(t, counts["GET /v1/merchant/incidents/"+deployment.String()+"/items"], "root opened it")
+		require.NotZero(t, counts["GET /v1/incidents/"+deployment.String()+"/items"], "root opened it")
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
 }

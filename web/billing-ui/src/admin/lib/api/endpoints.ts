@@ -230,7 +230,7 @@ export function createEndpoints(client: AdminClient) {
     cursor: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Customer>>("/admin/customers", {
+    api<ListPage<Customer>>("/customers", {
       query: {
         search: filter.search,
         members: filter.members || undefined,
@@ -248,7 +248,7 @@ export function createEndpoints(client: AdminClient) {
     cursor?: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<SharedCard>>("/admin/shared-cards", {
+    api<ListPage<SharedCard>>("/shared-cards", {
       query: { ...filter, limit, cursor },
       signal,
     })
@@ -256,14 +256,14 @@ export function createEndpoints(client: AdminClient) {
   // getCustomer is one customer: settings, and per currency its balance,
   // arrears and collection card. Its lists are their own routes.
   const getCustomer = (customerId: string, signal?: AbortSignal) =>
-    api<Customer>(`/admin/customers/${customerId}`, { signal })
+    api<Customer>(`/customers/${customerId}`, { signal })
 
   const listCustomerEntitlements = (
     customerId: string,
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<CustomerEntitlement>>("/admin/entitlements", {
+    api<ListPage<CustomerEntitlement>>("/entitlements", {
       query: { customer_id: customerId, ...page },
       signal,
     })
@@ -273,7 +273,7 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<RawProductAccessGrant>>("/admin/product-access", {
+    api<ListPage<RawProductAccessGrant>>("/product-access", {
       query: { customer_id: customerId, ...page },
       signal,
     })
@@ -285,7 +285,7 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<LogEntry>>(`/admin/customers/${customerId}/changes`, {
+    api<ListPage<LogEntry>>(`/customers/${customerId}/changes`, {
       query: { ...page },
       signal,
     })
@@ -296,14 +296,14 @@ export function createEndpoints(client: AdminClient) {
     signal?: AbortSignal
   ) =>
     api<ListPage<PaymentMethod>>(
-      `/admin/customers/${customerId}/payment-methods`,
+      `/customers/${customerId}/payment-methods`,
       { query: { ...page }, signal }
     )
 
   // grantProductAccess grants one product free; the customer holds its keys
   // while the grant is live.
   const grantProductAccess = (customerId: string, grant: ProductGrant) =>
-    api<{ items: RawProductAccessGrant[] }>(`/admin/product-access`, {
+    api<{ items: RawProductAccessGrant[] }>(`/product-access`, {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: {
@@ -323,7 +323,7 @@ export function createEndpoints(client: AdminClient) {
   // revokeProductAccess takes a product back; the window keeps its row and the
   // reason.
   const revokeProductAccess = (grantId: string, reason: string) =>
-    api<void>(`/admin/product-access/${grantId}/revoke`, {
+    api<void>(`/product-access/${grantId}/revoke`, {
       method: "POST",
       body: { reason },
     })
@@ -334,16 +334,16 @@ export function createEndpoints(client: AdminClient) {
     cursor?: string,
     signal?: AbortSignal
   ) =>
-    api<CursorEnvelope<AdminSubscription>>("/admin/subscriptions", {
+    api<CursorEnvelope<AdminSubscription>>("/subscriptions", {
       query: { ...filters, limit, ...(cursor ? { cursor } : {}) },
       signal,
     })
 
   const getSubscription = (id: string, signal?: AbortSignal) =>
-    api<AdminSubscription>(`/admin/subscriptions/${id}`, { signal })
+    api<AdminSubscription>(`/subscriptions/${id}`, { signal })
 
   const getDunningPlan = (signal?: AbortSignal) =>
-    api<DunningPlan>("/admin/subscriptions/dunning-plan", { signal })
+    api<DunningPlan>("/subscriptions/dunning-plan", { signal })
 
   const cancelSubscription = (
     id: string,
@@ -351,7 +351,7 @@ export function createEndpoints(client: AdminClient) {
     revokeAccess: boolean,
     stopDunning = false
   ) =>
-    api<AdminSubscription>(`/admin/subscriptions/${id}/cancel`, {
+    api<AdminSubscription>(`/subscriptions/${id}/cancel`, {
       method: "POST",
       body: stopDunning
         ? { reason, revoke_access: true, stop_dunning: true }
@@ -359,7 +359,7 @@ export function createEndpoints(client: AdminClient) {
     })
 
   const resumeSubscription = (id: string) =>
-    api<AdminSubscription>(`/admin/subscriptions/${id}/resume`, {
+    api<AdminSubscription>(`/subscriptions/${id}/resume`, {
       method: "POST",
     })
 
@@ -368,14 +368,14 @@ export function createEndpoints(client: AdminClient) {
     id: string,
     paymentMethodId: string | null
   ) =>
-    api<AdminSubscription>(`/admin/subscriptions/${id}/payment-method`, {
+    api<AdminSubscription>(`/subscriptions/${id}/payment-method`, {
       method: "PUT",
       body: { payment_method_id: paymentMethodId },
     })
 
   const listSubscriptionChangeOptions = (id: string, signal?: AbortSignal) =>
     api<ListPage<SubscriptionChangeOption>>(
-      `/admin/subscriptions/${id}/change/options`,
+      `/subscriptions/${id}/change/options`,
       { signal }
     )
 
@@ -384,7 +384,7 @@ export function createEndpoints(client: AdminClient) {
     change: ChangeSubscriptionParams
   ) =>
     api<SubscriptionChangePreview>(
-      `/admin/subscriptions/${id}/change/preview`,
+      `/subscriptions/${id}/change/preview`,
       {
         method: "POST",
         body: change,
@@ -398,7 +398,7 @@ export function createEndpoints(client: AdminClient) {
     change: ChangeSubscriptionParams,
     idempotencyKey: string
   ) =>
-    api<SubscriptionChange>(`/admin/subscriptions/${id}/change`, {
+    api<SubscriptionChange>(`/subscriptions/${id}/change`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
       body: change,
@@ -409,13 +409,13 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Payment>>("/admin/payments", {
+    api<ListPage<Payment>>("/payments", {
       query: { ...filters, ...page },
       signal,
     })
 
   const getPayment = (id: string, signal?: AbortSignal) =>
-    api<Payment>(`/admin/payments/${id}`, { signal })
+    api<Payment>(`/payments/${id}`, { signal })
 
   // refundPayment answers the refund: succeeded, or pending (202) while the
   // rail settles it. A retry with the same key returns the same refund.
@@ -431,7 +431,7 @@ export function createEndpoints(client: AdminClient) {
       reason: reason || undefined,
       keep_access: keepAccess,
     }
-    return api<Payment>(`/admin/payments/${id}/refunds`, {
+    return api<Payment>(`/payments/${id}/refunds`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
       body,
@@ -443,26 +443,26 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<PaymentAttempt>>("/admin/payment-attempts", {
+    api<ListPage<PaymentAttempt>>("/payment-attempts", {
       query: { ...filters, ...page },
       signal,
     })
 
   const getPaymentAttempt = (id: string, signal?: AbortSignal) =>
-    api<PaymentAttempt>(`/admin/payment-attempts/${id}`, { signal })
+    api<PaymentAttempt>(`/payment-attempts/${id}`, { signal })
 
   const listRenewals = (
     filters: CycleFilters,
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Renewal>>("/admin/renewals", {
+    api<ListPage<Renewal>>("/renewals", {
       query: { ...filters, ...page },
       signal,
     })
 
   const getRenewal = (id: string, signal?: AbortSignal) =>
-    api<Renewal>(`/admin/renewals/${id}`, { signal })
+    api<Renewal>(`/renewals/${id}`, { signal })
 
   // getSubscriptionHistory is a page of what was recorded of a subscription,
   // newest first: its transitions, attempts, changes and operations.
@@ -472,7 +472,7 @@ export function createEndpoints(client: AdminClient) {
     signal?: AbortSignal
   ) =>
     api<SubscriptionHistory>(
-      `/admin/subscriptions/${encodeURIComponent(id)}/history`,
+      `/subscriptions/${encodeURIComponent(id)}/history`,
       { query: { ...page }, signal }
     )
 
@@ -484,21 +484,21 @@ export function createEndpoints(client: AdminClient) {
     archived?: boolean,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Product>>("/catalog/products", {
+    api<ListPage<Product>>("/products", {
       query: { limit, cursor, archived },
       signal,
     })
 
   const getProduct = (id: string, signal?: AbortSignal) =>
-    api<Product>(`/catalog/products/${id}`, { signal })
+    api<Product>(`/products/${id}`, { signal })
 
   const createProduct = (body: ProductRequest) =>
-    api<Product>("/catalog/products", { method: "POST", body })
+    api<Product>("/products", { method: "POST", body })
 
   // updateProduct is a merge patch: omitted fields stay, null clears
   // description and tier_group; entitlements: [] clears the granted keys.
   const updateProduct = (id: string, body: UpdateProductParams) =>
-    api<Product>(`/catalog/products/${id}`, {
+    api<Product>(`/products/${id}`, {
       method: "PATCH",
       body,
     })
@@ -508,18 +508,18 @@ export function createEndpoints(client: AdminClient) {
     cursor?: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Meter>>("/catalog/meters", {
+    api<ListPage<Meter>>("/meters", {
       query: { limit, cursor },
       signal,
     })
 
   const getUsageMeter = (key: string, signal?: AbortSignal) =>
-    api<Meter>(`/catalog/meters/${encodeURIComponent(key)}`, {
+    api<Meter>(`/meters/${encodeURIComponent(key)}`, {
       signal,
     })
 
   const putUsageMeter = (key: string, body: UsageMeterRequest) =>
-    api<Meter>(`/catalog/meters/${encodeURIComponent(key)}`, {
+    api<Meter>(`/meters/${encodeURIComponent(key)}`, {
       method: "PUT",
       body,
     })
@@ -530,7 +530,7 @@ export function createEndpoints(client: AdminClient) {
     productId?: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Price>>("/catalog/prices", {
+    api<ListPage<Price>>("/prices", {
       query: { limit, cursor, product_id: productId },
       signal,
     })
@@ -538,7 +538,7 @@ export function createEndpoints(client: AdminClient) {
   // A price that declares the key of a live price with other terms becomes
   // its new version and archives the old one.
   const createPrice = (body: CreatePriceParams) =>
-    api<Price>("/catalog/prices", { method: "POST", body })
+    api<Price>("/prices", { method: "POST", body })
 
   // getPrice returns the price with its state on each linked PSP. verify
   // reads its verification instead, which also reads the provider's copy and
@@ -546,14 +546,14 @@ export function createEndpoints(client: AdminClient) {
   // opt-in.
   const getPrice = (id: string, verify = false, signal?: AbortSignal) =>
     api<Price>(
-      `/catalog/prices/${encodeURIComponent(id)}${verify ? "/verification" : ""}`,
+      `/prices/${encodeURIComponent(id)}${verify ? "/verification" : ""}`,
       { signal }
     )
 
   // updatePrice archives or restores a price, or changes its PSP links
   // (a PSP set to null is unlinked).
   const updatePrice = (id: string, body: UpdatePriceParams) =>
-    api<Price>(`/catalog/prices/${encodeURIComponent(id)}`, {
+    api<Price>(`/prices/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body,
     })
@@ -562,7 +562,7 @@ export function createEndpoints(client: AdminClient) {
   // when the key moved to which price.
   const getPriceHistory = (priceId: string, signal?: AbortSignal) =>
     api<ListPage<PriceKeyMovement>>(
-      `/catalog/prices/${encodeURIComponent(priceId)}/history`,
+      `/prices/${encodeURIComponent(priceId)}/history`,
       {
         query: { limit: PAGE_MAX },
         signal,
@@ -576,7 +576,7 @@ export function createEndpoints(client: AdminClient) {
   // version's subscribers. It never writes. Sent no effective_at, it
   // answers the server's now as effective_at: the wizard's clock.
   const previewPriceMigration = (productKey: string, priceKey: string) =>
-    api<PriceMigrationPreview>("/catalog/price-migrations/preview", {
+    api<PriceMigrationPreview>("/price-migrations/preview", {
       method: "POST",
       body: { product_key: productKey, price_key: priceKey },
     })
@@ -589,7 +589,7 @@ export function createEndpoints(client: AdminClient) {
     toPriceId: string,
     effectiveAt: string
   ) =>
-    api<PriceMigration>("/catalog/price-migrations", {
+    api<PriceMigration>("/price-migrations", {
       method: "POST",
       body: {
         product_key: productKey,
@@ -606,13 +606,13 @@ export function createEndpoints(client: AdminClient) {
     limit = 20,
     signal?: AbortSignal
   ) =>
-    api<CursorEnvelope<PriceMigration>>("/catalog/price-migrations", {
+    api<CursorEnvelope<PriceMigration>>("/price-migrations", {
       query: { product_key: productKey, price_key: priceKey, limit },
       signal,
     })
 
   const cancelPriceMigration = (id: string) =>
-    api<PriceMigrationCancel>(`/catalog/price-migrations/${id}/cancel`, {
+    api<PriceMigrationCancel>(`/price-migrations/${id}/cancel`, {
       method: "POST",
     })
 
@@ -624,7 +624,7 @@ export function createEndpoints(client: AdminClient) {
   // listUnits reads the merchant's own units: catalog staff price in them
   // without reading its configuration.
   const listUnits = (signal?: AbortSignal) =>
-    api<ListPage<MerchantCurrency>>("/catalog/units", { signal })
+    api<ListPage<MerchantCurrency>>("/units", { signal })
 
   // --- Ops ---
 
@@ -634,7 +634,7 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Incident>>("/merchant/incidents", {
+    api<ListPage<Incident>>("/incidents", {
       query: { ...filter, ...page },
       signal,
     })
@@ -642,7 +642,7 @@ export function createEndpoints(client: AdminClient) {
   // getIncident reads one incident: the merchant's, or with root the
   // deployment's.
   const getIncident = (id: string, signal?: AbortSignal) =>
-    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}`, { signal })
+    api<Incident>(`/incidents/${encodeURIComponent(id)}`, { signal })
 
   // listIncidentItems pages the records an incident is about: the open ones,
   // or every one with includeCleared.
@@ -652,18 +652,18 @@ export function createEndpoints(client: AdminClient) {
     signal?: AbortSignal
   ) =>
     api<ListPage<IncidentItem>>(
-      `/merchant/incidents/${encodeURIComponent(id)}/items`,
+      `/incidents/${encodeURIComponent(id)}/items`,
       { query: { ...page }, signal }
     )
 
   const acknowledgeIncident = (id: string) =>
-    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/acknowledge`, {
+    api<Incident>(`/incidents/${encodeURIComponent(id)}/acknowledge`, {
       method: "POST",
     })
 
   // snoozeIncident hides an incident until until; null wakes it.
   const snoozeIncident = (id: string, until: string | null) =>
-    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/snooze`, {
+    api<Incident>(`/incidents/${encodeURIComponent(id)}/snooze`, {
       method: "POST",
       body: { until },
     })
@@ -671,13 +671,13 @@ export function createEndpoints(client: AdminClient) {
   // dismissIncident accepts an incident with why, or dismisses one item of
   // it, never raised again.
   const dismissIncident = (id: string, body: DismissIncidentParams) =>
-    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/dismiss`, {
+    api<Incident>(`/incidents/${encodeURIComponent(id)}/dismiss`, {
       method: "POST",
       body,
     })
 
   const resolveIncident = (id: string, body: ResolveIncidentParams) =>
-    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/resolve`, {
+    api<Incident>(`/incidents/${encodeURIComponent(id)}/resolve`, {
       method: "POST",
       body,
     })
@@ -691,7 +691,7 @@ export function createEndpoints(client: AdminClient) {
     body: IncidentActionParams
   ) =>
     api<IncidentActionResult>(
-      `/merchant/incidents/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
+      `/incidents/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
       { method: "POST", body }
     )
 
@@ -700,19 +700,19 @@ export function createEndpoints(client: AdminClient) {
   // getForecast is what the merchant's controls hold now, computed as if they
   // were open; it writes nothing.
   const getForecast = (signal?: AbortSignal) =>
-    api<Forecast>("/merchant/forecast", { signal })
+    api<Forecast>("/pending-actions", { signal })
 
   // --- Settings ---
 
   const getMerchantConfiguration = (signal?: AbortSignal) =>
-    api<MerchantConfigurationState>("/merchant/configuration", { signal })
+    api<MerchantConfigurationState>("/configuration", { signal })
 
   // Merges the fields it names. expected_revision is the revision the form
   // read; a configuration changed since is refused with revision_mismatch.
   const updateMerchantConfiguration = (
     body: UpdateMerchantConfigurationParams
   ) =>
-    api<MerchantConfigurationState>("/merchant/configuration", {
+    api<MerchantConfigurationState>("/configuration", {
       method: "PATCH",
       body,
     })
@@ -720,30 +720,30 @@ export function createEndpoints(client: AdminClient) {
   // The operator controls: provider writes, the rebill brake and
   // destructive arming. A change needs a person and a reason.
   const getMerchantControls = (signal?: AbortSignal) =>
-    api<MerchantControls>("/merchant/controls", { signal })
+    api<MerchantControls>("/controls", { signal })
 
   const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
-    api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
+    api<MerchantControls>("/controls", { method: "PATCH", body })
 
   // Each PSP still carrying work and its link to its provider.
   const listConnections = (signal?: AbortSignal) =>
-    api<ListPage<Connection>>("/merchant/connections", { signal })
+    api<ListPage<Connection>>("/connections", { signal })
 
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
-    api<ListPage<PSP>>("/merchant/psps?limit=500", { signal })
+    api<ListPage<PSP>>("/psps?limit=500", { signal })
 
   const listCustodians = (signal?: AbortSignal) =>
-    api<{ data: Custodian[] }>("/merchant/custodians", { signal })
+    api<{ data: Custodian[] }>("/custodians", { signal })
 
   const deleteCustomerPaymentMethod = (customer: string, method: string) =>
     api<void>(
-      `/admin/customers/${encodeURIComponent(customer)}/payment-methods/${encodeURIComponent(method)}`,
+      `/customers/${encodeURIComponent(customer)}/payment-methods/${encodeURIComponent(method)}`,
       { method: "DELETE" }
     )
 
   const putCustodian = (key: string, body: SetCustodianParams) =>
-    api<Custodian>(`/merchant/custodians/${encodeURIComponent(key)}`, {
+    api<Custodian>(`/custodians/${encodeURIComponent(key)}`, {
       method: "PUT",
       body,
     })
@@ -755,13 +755,13 @@ export function createEndpoints(client: AdminClient) {
   // Credentials are write-only and checked with the provider before anything
   // is stored.
   const createPSP = (body: CreatePSPParams) =>
-    api<PSP>("/merchant/psps", { method: "POST", body })
+    api<PSP>("/psps", { method: "POST", body })
 
   // Changes settings, rotates credentials (omitted ones keep their values) or
   // archives the PSP: the rail's last active PSP needs allow_last
   // (409 psp_last_active). expected_revision refuses a PSP changed since.
   const updatePSP = (id: string, body: UpdatePSPParams) =>
-    api<PSP>(`/merchant/psps/${encodeURIComponent(id)}`, {
+    api<PSP>(`/psps/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body,
     })
@@ -773,7 +773,7 @@ export function createEndpoints(client: AdminClient) {
     body: { price_id: string; psp?: string },
     signal?: AbortSignal
   ) =>
-    api<PSPRoutingPreview>("/merchant/psps/routing-preview", {
+    api<PSPRoutingPreview>("/psps/routing-preview", {
       method: "POST",
       body,
       signal,
@@ -787,11 +787,11 @@ export function createEndpoints(client: AdminClient) {
   // getAdminAccess is what the signed-in staff member may use of each staff
   // route group that is mounted: the console's areas.
   const getAdminAccess = (signal?: AbortSignal) =>
-    api<AdminAccess>("/admin/access", { signal })
+    api<AdminAccess>("/access", { signal })
 
   // updateCustomer returns the customer's ID and saved settings.
   const updateCustomer = (customerId: string, params: UpdateCustomerParams) =>
-    api<CustomerSettingsResult>(`/admin/customers/${customerId}`, {
+    api<CustomerSettingsResult>(`/customers/${customerId}`, {
       method: "PATCH",
       body: params,
     })

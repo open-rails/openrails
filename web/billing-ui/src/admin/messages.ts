@@ -97,7 +97,7 @@ export const billingAdminMessages = {
   ".": ".",
   ". Currency and interval stay locked to the current price.":
     ". Currency and interval stay locked to the current price.",
-  "/app/usage/sync": "/app/usage/sync",
+  "/usage/sync": "/usage/sync",
   "1 day": "1 day",
   "30 days": "30 days",
   "365 days": "365 days",

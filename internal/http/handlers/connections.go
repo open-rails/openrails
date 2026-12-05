@@ -11,7 +11,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
-// ListConnections handles GET /v1/merchant/connections: each PSP still
+// ListConnections handles GET /v1/connections: each PSP still
 // carrying work, with how its webhooks arrive and what waits for a read of
 // it.
 func ListConnections(r *httprequest.Request) {

@@ -18,45 +18,45 @@ import (
 // a refusal is a *billing.StatusError. No *openrails.Client operation
 // offers them. The caller authorizes and audits each call.
 
-// ListPSPs is one page of the merchant's PSPs, as GET /v1/merchant/psps.
+// ListPSPs is one page of the merchant's PSPs, as GET /v1/psps.
 func (s *Server) ListPSPs(ctx context.Context, merchant billing.MerchantID, params billing.PSPListParams) (*billing.ListPage[billing.PSP], error) {
-	return do(ctx, s, "GET /v1/merchant/psps", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.ListPage[billing.PSP], error) {
+	return do(ctx, s, "GET /v1/psps", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.ListPage[billing.PSP], error) {
 		return svc.ListPSPs(ctx, params)
 	})
 }
 
-// CreatePSP arms a PSP, as POST /v1/merchant/psps: its credentials checked
+// CreatePSP arms a PSP, as POST /v1/psps: its credentials checked
 // with the provider, then written to the merchant's configuration in Vault.
 func (s *Server) CreatePSP(ctx context.Context, merchant billing.MerchantID, params billing.CreatePSPParams) (*billing.PSP, error) {
-	return do(ctx, s, "POST /v1/merchant/psps", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.PSP, error) {
+	return do(ctx, s, "POST /v1/psps", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.PSP, error) {
 		return svc.CreatePSP(ctx, params)
 	})
 }
 
 // UpdatePSP changes a PSP's settings, rotates its credentials or archives
-// it, as PATCH /v1/merchant/psps/{id}. Another merchant's PSP is
+// it, as PATCH /v1/psps/{id}. Another merchant's PSP is
 // psp_not_found.
 func (s *Server) UpdatePSP(ctx context.Context, merchant billing.MerchantID, id billing.PSPID, params billing.UpdatePSPParams) (*billing.PSP, error) {
-	return do(ctx, s, "PATCH /v1/merchant/psps/{id}", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.PSP, error) {
+	return do(ctx, s, "PATCH /v1/psps/{id}", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.PSP, error) {
 		return svc.UpdatePSP(ctx, id, params)
 	})
 }
 
 // WalletPaymentMethods is the customer's cards among ids, newest first, as
-// GET /v1/admin/customers/{customer_id}/payment-methods naming ids.
+// GET /v1/customers/{customer_id}/payment-methods naming ids.
 func (s *Server) WalletPaymentMethods(ctx context.Context, merchant billing.MerchantID, customer billing.CustomerID, ids []billing.PaymentMethodID) ([]billing.PaymentMethod, error) {
-	return do(ctx, s, "GET /v1/admin/customers/{customer_id}/payment-methods", merchant, nil, func(ctx context.Context, svc *service.Service) ([]billing.PaymentMethod, error) {
+	return do(ctx, s, "GET /v1/customers/{customer_id}/payment-methods", merchant, nil, func(ctx context.Context, svc *service.Service) ([]billing.PaymentMethod, error) {
 		return svc.CustomerPaymentMethods(ctx, customer, ids)
 	})
 }
 
 // RemoveWalletPaymentMethod removes the customer's card once its holder
-// confirms it, as DELETE /v1/admin/customers/{customer_id}/payment-methods/{id};
+// confirms it, as DELETE /v1/customers/{customer_id}/payment-methods/{id};
 // a retry answers the confirmed removal. A nil invoker is the host's own
 // work; a person's removal spends their destructive-action and
 // administrative limits, as their own request would.
 func (s *Server) RemoveWalletPaymentMethod(ctx context.Context, merchant billing.MerchantID, customer billing.CustomerID, id billing.PaymentMethodID, invoker *auth.Invoker) error {
-	_, err := do(ctx, s, "DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}", merchant, invoker, func(ctx context.Context, svc *service.Service) (struct{}, error) {
+	_, err := do(ctx, s, "DELETE /v1/customers/{customer_id}/payment-methods/{id}", merchant, invoker, func(ctx context.Context, svc *service.Service) (struct{}, error) {
 		return struct{}{}, svc.DeletePaymentMethod(ctx, customer, id)
 	})
 	return err
@@ -64,10 +64,10 @@ func (s *Server) RemoveWalletPaymentMethod(ctx context.Context, merchant billing
 
 // WalletPaymentReceipt is the collection the customer's pay request with
 // Idempotency-Key key made on the merchant's invoice, as GET
-// /v1/app/invoices/{id}/collection. Another merchant's invoice is
+// /v1/invoices/{id}/collection. Another merchant's invoice is
 // resource_not_found.
 func (s *Server) WalletPaymentReceipt(ctx context.Context, merchant billing.MerchantID, invoice billing.InvoiceID, key string) (*billing.Collection, error) {
-	return do(ctx, s, "GET /v1/app/invoices/{id}/collection", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.Collection, error) {
+	return do(ctx, s, "GET /v1/invoices/{id}/collection", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.Collection, error) {
 		return svc.GetInvoiceCollection(ctx, nil, invoice, key)
 	})
 }

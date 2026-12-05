@@ -22,7 +22,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 ## Interfaces
 
 - Go: `Client.Events` (an `eventlog.Reader`), `Server.ListEvents`.
-- HTTP: `GET /v1/app/events` (`merchant:events:read`).
+- HTTP: `GET /v1/events` (`merchant:events:read`).
 - Configuration: `settings.balance_notices`; the event log keeps 90 days (`retention.EventLog`).
 - Jobs: `openrails.balance_deadline`, `openrails.credit_expiry`, `openrails.cleanup_expired_data`, `openrails.event_notice`.
 - Push: a merchant document's `event_notices` (`billing.EventNoticesConfig`); hosts verify with `openrails.VerifyEventNotice`.
@@ -44,14 +44,14 @@ Checks:
 - The stored payloads (`hostevents.Balance`, `hostevents.Invoice`, …) hold `int64` fields; `billing`'s same-named payloads hold `catalog.Decimal`.
 
 ### 4. Access control and tenant isolation
-`GET /v1/app/events` checks `needEvents`. `eventlog.List` refuses a merchant other than the context's, every per-merchant query names `merchant_id`, and a cursor binds its merchant. `eventlog.Append` refuses a fact whose merchant differs from the context's scoped merchant.
+`GET /v1/events` checks `needEvents`. `eventlog.List` refuses a merchant other than the context's, every per-merchant query names `merchant_id`, and a cursor binds its merchant. `eventlog.Append` refuses a fact whose merchant differs from the context's scoped merchant.
 
 Checks:
 - `eventlog.List` returns an error when `merchant.FromContext` differs from its merchant.
 - Every query in `event_log.sql` except the deployment-wide prune and discovery names `merchant_id`.
 
 ### 5. Contracts match the code
-`GET /v1/app/events` is one catalog entry (`internal/http/routes/ops.go`) that generates its `Client` method, OpenAPI and TypeScript types; the in-process and remote `Client` both send it through `Client.send`. `billing.Event`, `EventPage` and `EventListParams` are in `api/go.txt`. A fact carries a `version` for payload changes.
+`GET /v1/events` is one catalog entry (`internal/http/routes/ops.go`) that generates its `Client` method, OpenAPI and TypeScript types; the in-process and remote `Client` both send it through `Client.send`. `billing.Event`, `EventPage` and `EventListParams` are in `api/go.txt`. A fact carries a `version` for payload changes.
 
 Checks:
 - `go -C tools run ./contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.

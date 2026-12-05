@@ -21,7 +21,7 @@ port: 3053
 # The metrics listener: the operator's Prometheus GET /metrics (dependency
 # up/down, abuse-state fallbacks, per-job-kind health), on its own port so it
 # is never public. Unset serves none; the Helm chart sets 9090. Not the
-# merchant dashboard's business metrics, which are the /v1/metrics API on port.
+# merchant dashboard's business metrics (/v1/metrics/query, /v1/dashboard, etc.) on port.
 # metrics_port: 9090
 # On SIGTERM readiness fails at once, serving continues for 5s, then in-flight
 # requests and workers finish within 20s.
@@ -154,7 +154,7 @@ captcha:
 
 # Every route group is served. Each route checks its permission, the
 # merchant:<resource>:<action> name in the merchant's own group or the root:
-# name on root; /v1/app takes a merchant's application credential, never a
+# name on root; programmatic routes take a merchant's application credential, never a
 # person.
 
 # The standalone staff console defaults to /admin. Set disabled to true for

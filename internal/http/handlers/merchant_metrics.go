@@ -139,7 +139,7 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 	}
 }
 
-// MerchantRevenueReport handles GET /v1/metrics/revenue-report: an
+// MerchantRevenueReport handles GET /v1/revenue-report: an
 // accounting month's revenue figures, read on the deployment's clock.
 func MerchantRevenueReport(r *httprequest.Request) {
 	svc := r.State.MetricsService

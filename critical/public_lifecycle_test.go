@@ -130,7 +130,7 @@ func TestPublicLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		_, localErr := withTx(t, w.alpha, tx).Charges().Stop(t.Context(), "closed-owner", billing.StopRunningChargeParams{})
 		require.NoError(t, tx.Rollback(t.Context()))
-		status, raw := a.request(t, "POST", "/v1/catalog/products", a.alphaKey.Secret, billing.CreateProductParams{Key: "after-network-close", DisplayName: "Must not commit over mounted HTTP"})
+		status, raw := a.request(t, "POST", "/v1/products", a.alphaKey.Secret, billing.CreateProductParams{Key: "after-network-close", DisplayName: "Must not commit over mounted HTTP"})
 		t.Logf("after Close: warm read=%v; write=%v; batched cache=%v; uncached read=%v; local transaction=%v", readErr, writeErr, batchErr, uncachedErr, localErr)
 		require.ErrorIs(t, readErr, billing.ErrUnreachable, "closed handles cannot serve cached state")
 		require.ErrorIs(t, writeErr, billing.ErrUnreachable, "closed handles cannot commit new mutations")

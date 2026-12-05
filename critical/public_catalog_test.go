@@ -324,7 +324,7 @@ products:
 		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team"})
 		require.NoError(t, err)
 		input := billing.CreatePriceParams{ProductID: product.ID, Key: "seats", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 10}}}
-		status, raw := a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, input)
+		status, raw := a.request(t, http.MethodPost, "/v1/prices", a.alphaKey.Secret, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var first billing.Price
 		require.NoError(t, json.Unmarshal(raw, &first))
@@ -333,7 +333,7 @@ products:
 		require.Equal(t, input.Quantity, first.Quantity)
 
 		input.Quantity = &catalog.Quantity{Min: 1, Max: 50}
-		status, raw = a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, input)
+		status, raw = a.request(t, http.MethodPost, "/v1/prices", a.alphaKey.Secret, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var second billing.Price
 		require.NoError(t, json.Unmarshal(raw, &second))
@@ -398,7 +398,7 @@ products:
 	})
 	t.Run("OR-J05-S15/product-creates-retry-by-content-including-concurrently", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		const path = "/v1/catalog/products"
+		const path = "/v1/products"
 		input := billing.CreateProductParams{Key: "retry-prod", DisplayName: "Retry"}
 		status, raw := a.request(t, http.MethodPost, path, a.alphaKey.Secret, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -494,7 +494,7 @@ products:
 		require.Len(t, receipt.Changes, 2)
 		require.Empty(t, receipt.Failed)
 
-		path := "/v1/catalog/meters/" + url.PathEscape("Mixed Case")
+		path := "/v1/meters/" + url.PathEscape("Mixed Case")
 		status, raw := a.request(t, http.MethodGet, path, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var meter billing.Meter
@@ -638,7 +638,7 @@ products:
 			_, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"meters":{%q:{"event_type":"x","aggregation":"count"}}}`, key)))
 			require.Error(t, err)
 			for _, method := range []string{http.MethodGet, http.MethodPut} {
-				status, raw := a.request(t, method, "/v1/catalog/meters/"+url.PathEscape(key), a.alphaKey.Secret, billing.SetMeterParams{EventType: "x", Aggregation: catalog.AggregationCount})
+				status, raw := a.request(t, method, "/v1/meters/"+url.PathEscape(key), a.alphaKey.Secret, billing.SetMeterParams{EventType: "x", Aggregation: catalog.AggregationCount})
 				require.Equal(t, http.StatusBadRequest, status, string(raw))
 				var failure struct {
 					Error billing.ErrorDetails `json:"error"`

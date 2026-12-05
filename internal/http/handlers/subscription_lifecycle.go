@@ -423,7 +423,7 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 }
 
 // writeMerchantSubscription answers the subscription as GET
-// /v1/admin/subscriptions/{id} serves it.
+// /v1/subscriptions/{id} serves it.
 func writeMerchantSubscription(r *httprequest.Request, id uuid.UUID) {
 	svc, ok := billingService(r)
 	if !ok {
