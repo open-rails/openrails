@@ -106,14 +106,24 @@ func writeVaultDoc(t *testing.T, a *authorityWorld, name string, data map[string
 }
 
 // editVaultDoc rewrites alpha's document name in Vault directly with edit,
-// announces it, and returns its version.
+// announces it, and returns its version. Something has written it: OpenRails
+// writes none until a configuration edit (servedMerchantDoc).
 func editVaultDoc(t *testing.T, a *authorityWorld, name string, edit func(map[string]any)) int64 {
 	t.Helper()
 	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", name))
 	require.NoError(t, err)
+	require.NotNil(t, held, "alpha's %s document is not in Vault", name)
 	data := held.Data["data"].(map[string]any)
 	edit(data)
 	return writeVaultDoc(t, a, name, data)
+}
+
+// servedMerchantDoc has OpenRails write alpha's merchant document to Vault
+// with a configuration edit, which then serves.
+func servedMerchantDoc(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Alpha"})
+	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
 // vaultVersion is the newest version Vault holds of alpha's document name.

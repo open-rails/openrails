@@ -61,10 +61,10 @@ balance_notices:
 }
 
 // A configuration edit in native units, with its currencies, is kept in Vault
-// written ("5 USD") with none beside the amounts, and reads back native. An
-// operator's integer amount refuses the document, naming the written amount,
-// while the served revision keeps serving; over the API a policy with a cap
-// and no currency is refused.
+// written ("5 USD") with none beside the amounts, and reads back native; over
+// the API a policy with a cap and no currency is refused. An operator's
+// integer amount refuses the document, naming the written amount, while the
+// served revision keeps serving.
 func vaultMerchantAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
@@ -83,7 +83,14 @@ func vaultMerchantAmounts(t *testing.T) {
 	require.NotContains(t, policy, "policy_currency")
 	state := merchantConfigState(t, a)
 	require.Equal(t, "5000000", state["trust_tiers"].([]any)[0].(map[string]any)["requirements"].([]any)[0].(map[string]any)["net_paid_amount"], "the API reads native units")
+	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
+		"billing_policy": map[string]any{"outstanding_cap_amount": "20000000"},
+	})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	require.Contains(t, string(raw), "policy_currency")
 
+	// Edits come first: once a refused revision is newest, an edit not
+	// naming it answers revision_mismatch before it is judged.
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
 		doc["billing_policy"].(map[string]any)["outstanding_cap_amount"] = "30000000"
 	})
@@ -96,12 +103,6 @@ func vaultMerchantAmounts(t *testing.T) {
 	}
 	require.Contains(t, reason, `outstanding_cap_amount "30000000" needs a currency: write "30 USD"`)
 	require.Equal(t, "20000000", merchantConfigState(t, a)["billing_policy"].(map[string]any)["outstanding_cap_amount"], "the served revision keeps serving")
-
-	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"billing_policy": map[string]any{"outstanding_cap_amount": "20000000"},
-	})
-	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	require.Contains(t, string(raw), "policy_currency")
 }
 
 // An earlier build's Vault document, a trust tier's amount native beside its
@@ -114,6 +115,8 @@ func vaultMerchantAmounts(t *testing.T) {
 func rewriteNativeAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	ctx := t.Context()
+	// The edit makes OpenRails' document an earlier build's.
+	servedMerchantDoc(t, a)
 	window := map[string]any{"key": "day", "window_seconds": 86400, "limit": "5000000"}
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
 		doc["trust_tiers"] = []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}}

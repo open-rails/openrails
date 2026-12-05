@@ -169,7 +169,8 @@ products:
 // in a currency the API made still writes a catalog the Go client decodes,
 // and applying it back is refused naming the fix.
 func creditGrantInUnit(t *testing.T) {
-	a := newAuthorityWorld(t, func(w *world) {
+	// Writes full: the top-up is sold at the end.
+	a := newAuthorityWorld(t, fullWrites, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
 		setCfgMerchant(&w.cfg, "alpha", m)
