@@ -112,7 +112,8 @@ const creditLookback = eventstore.CreditRowsKept
 // customers and what decides what they owe, read once: the allowances, the
 // customers' readers and anchors, the grants of the windows from from (the
 // window now falls in and every stamped window), the allowances' versions and
-// the customers' levels over time. Views and the issuer read it alike.
+// the customers' levels over time, from from or further back. Views and the
+// issuer read it alike.
 type creditBook struct {
 	defs     []allowances.Definition
 	readers  map[uuid.UUID]allowances.Customer
@@ -126,10 +127,12 @@ type creditBook struct {
 
 // readCredit reads the credit book of the customers in unit at now: defs
 // are the unit's credit allowances, stamps the windows the customers' usage
-// was stamped in, by customer and allowance.
+// was stamped in, by customer and allowance. With kept, the levels reach back
+// to every window that ended at or after it (creditBook.heldEnded).
 func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, defs []allowances.Definition, customers []uuid.UUID, unit string, now time.Time,
-	stamps map[uuid.UUID]map[string][]time.Time) (*creditBook, error) {
+	stamps map[uuid.UUID]map[string][]time.Time, kept time.Time) (*creditBook, error) {
 	b := &creditBook{defs: defs, anchors: map[uuid.UUID]map[string]allowances.Anchors{}, from: now, now: now}
+	levelsFrom := now
 	var err error
 	if b.readers, err = s.allowanceReaders(ctx, q, merchantID, customers, defs, now); err != nil {
 		return nil, err
@@ -147,6 +150,12 @@ func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uui
 			for _, at := range stamps[c][d.Key] {
 				b.from = earlier(b.from, at)
 			}
+			if !kept.IsZero() && !allowances.Never(d.UsagePeriod) {
+				if w, err = allowances.CreditWindow(d, a, kept.Add(-time.Microsecond)); err != nil {
+					return nil, err
+				}
+				levelsFrom = earlier(levelsFrom, w.StartsAt)
+			}
 		}
 	}
 	if b.grants, err = readCreditGrants(ctx, q, merchantID, customers, unit, b.from); err != nil {
@@ -159,7 +168,7 @@ func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uui
 	if b.versions, err = allowances.LoadVersions(ctx, q, merchantID, keys); err != nil {
 		return nil, err
 	}
-	if b.history, err = s.levelHistory(ctx, q, merchantID, customers, b.from); err != nil {
+	if b.history, err = s.levelHistory(ctx, q, merchantID, customers, earlier(b.from, levelsFrom)); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -173,6 +182,32 @@ func (b *creditBook) current(c uuid.UUID, d allowances.Definition) (allowances.W
 // level is d at the most the customer's levels gave it in w so far.
 func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Window) allowances.Definition {
 	return b.readers[c].CreditLevel(d, b.versions[d.Key], b.history[c], w, b.now)
+}
+
+// endedLevel is an ended window of allowance key and the most the
+// customer's levels gave it there.
+type endedLevel struct {
+	key    string
+	window allowances.Window
+	level  int64
+}
+
+// heldEnded are d's windows that ended by now, at or after kept, in which
+// the customer's levels gave it credit: no other ended window can owe it any.
+// The book's levels reach back to them (readCredit with kept).
+func (b *creditBook) heldEnded(c uuid.UUID, d allowances.Definition, kept time.Time) ([]endedLevel, error) {
+	if allowances.Never(d.UsagePeriod) {
+		return nil, nil
+	}
+	var out []endedLevel
+	a := b.anchors[c][d.Key]
+	w, err := allowances.CreditWindow(d, a, kept.Add(-time.Microsecond))
+	for ; err == nil && w.EndsAt != nil && !w.EndsAt.After(b.now); w, err = allowances.CreditWindow(d, a, *w.EndsAt) {
+		if level := b.level(c, d, w).Amount; level > 0 {
+			out = append(out, endedLevel{d.Key, w, level})
+		}
+	}
+	return out, err
 }
 
 // IssueAllowanceCredit issues, in q's transaction at now, the grants the
@@ -253,7 +288,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if !current && len(stamps) == 0 {
 		return false, nil
 	}
-	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps})
+	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps}, time.Time{})
 	if err != nil {
 		return false, err
 	}
@@ -523,37 +558,72 @@ func (s *Service) allowanceCreditDefs(ctx context.Context, q *gen.Queries, merch
 	kept := now.Add(-creditLookback)
 	store := s.eventStore(q)
 	queued := map[uuid.UUID]bool{}
-	stamps := map[uuid.UUID]map[string][]time.Time{}
+	var queuedIDs []uuid.UUID
 	if store != nil {
-		queuedRows, err := q.ListQueuedUsageAccounts(ctx, gen.ListQueuedUsageAccountsParams{MerchantID: merchantID, Currency: unit, CustomerIds: customers})
-		if err != nil {
+		var err error
+		if queuedIDs, err = q.ListQueuedUsageAccounts(ctx, gen.ListQueuedUsageAccountsParams{MerchantID: merchantID, Currency: unit, CustomerIds: customers}); err != nil {
 			return nil, err
 		}
-		if len(queuedRows) > 0 {
-			queuedIDs := make([]billing.CustomerID, len(queuedRows))
-			for i, c := range queuedRows {
-				queued[c] = true
-				queuedIDs[i] = billing.CustomerID(c)
-			}
-			rows, err := store.CreditUsage(ctx, queuedIDs, kept)
+		for _, c := range queuedIDs {
+			queued[c] = true
+		}
+	}
+	// An ended window adds owed credit only for a queued customer's usage
+	// stamped in it, and only while its levels gave it more than it issued.
+	// The book reads levels back to the oldest window kept; only the grants
+	// of windows a level gave credit in are read further back, and only the
+	// stamps of customers with one still short are read from the store.
+	var back time.Time
+	if len(queuedIDs) > 0 {
+		back = kept
+	}
+	b, err := s.readCredit(ctx, q, merchantID, defs, customers, unit, now, nil, back)
+	if err != nil {
+		return nil, err
+	}
+	held := map[uuid.UUID][]endedLevel{}
+	from := b.from
+	for _, c := range queuedIDs {
+		for _, d := range b.defs {
+			ws, err := b.heldEnded(c, d, kept)
 			if err != nil {
 				return nil, err
 			}
-			for _, r := range rows {
-				if r.Units <= 0 || !defKeys[r.Key] || r.EndsAt == nil || r.EndsAt.After(now) || r.EndsAt.Before(kept) {
-					continue
-				}
-				c := r.CustomerID.UUID()
-				if stamps[c] == nil {
-					stamps[c] = map[string][]time.Time{}
-				}
-				stamps[c][r.Key] = append(stamps[c][r.Key], r.StartsAt)
+			for _, w := range ws {
+				held[c] = append(held[c], w)
+				from = earlier(from, w.window.StartsAt)
 			}
 		}
 	}
-	b, err := s.readCredit(ctx, q, merchantID, defs, customers, unit, now, stamps)
-	if err != nil {
-		return nil, err
+	if from.Before(b.from) {
+		older, err := readCreditGrants(ctx, q, merchantID, slices.Collect(maps.Keys(held)), unit, from)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(b.grants, older)
+	}
+	var owing []billing.CustomerID
+	for _, c := range queuedIDs {
+		if slices.ContainsFunc(held[c], func(w endedLevel) bool { return w.level > issuedLevel(inWindow(b.grants[c][w.key], w.window.StartsAt)) }) {
+			owing = append(owing, billing.CustomerID(c))
+		}
+	}
+	stamps := map[uuid.UUID]map[string][]time.Time{}
+	if len(owing) > 0 {
+		rows, err := store.CreditUsage(ctx, owing, kept)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.Units <= 0 || !defKeys[r.Key] || r.EndsAt == nil || r.EndsAt.After(now) || r.EndsAt.Before(kept) {
+				continue
+			}
+			c := r.CustomerID.UUID()
+			if stamps[c] == nil {
+				stamps[c] = map[string][]time.Time{}
+			}
+			stamps[c][r.Key] = append(stamps[c][r.Key], r.StartsAt)
+		}
 	}
 	endedGrants, err := q.ListEndedAllowanceWalletGrants(ctx, gen.ListEndedAllowanceWalletGrantsParams{
 		MerchantID: merchantID, CustomerIds: customers, Currency: unit, AsOf: now,
@@ -617,8 +687,15 @@ func (s *Service) allowanceCreditDefs(ctx context.Context, q *gen.Queries, merch
 		for _, e := range byBounds {
 			entries = append(entries, *e)
 		}
-		entriesByCustomer[c] = entries
-		if store == nil || !queued[c] {
+		var cutoffs []time.Time
+		if store != nil && queued[c] {
+			for _, e := range entries {
+				if e.endsAt.After(e.startsAt) {
+					cutoffs = append(cutoffs, e.startsAt, e.endsAt)
+				}
+			}
+		}
+		if len(cutoffs) == 0 {
 			owed, lapsing, lapseDue := resolveEndedCredit(entries, nil, now)
 			o := out[c]
 			o.owed = satAdd(o.owed, owed)
@@ -627,40 +704,16 @@ func (s *Service) allowanceCreditDefs(ctx context.Context, q *gen.Queries, merch
 			out[c] = o
 			continue
 		}
-		var cutoffs []time.Time
-		for _, e := range entries {
-			if e.endsAt.After(e.startsAt) {
-				cutoffs = append(cutoffs, e.startsAt, e.endsAt)
-			}
-		}
 		slices.SortFunc(cutoffs, time.Time.Compare)
-		cutoffs = slices.CompactFunc(cutoffs, time.Time.Equal)
-		cutoffsByCustomer[c] = cutoffs
+		entriesByCustomer[c] = entries
+		cutoffsByCustomer[c] = slices.CompactFunc(cutoffs, time.Time.Equal)
 	}
-	pendingByCustomer := make(map[uuid.UUID]map[time.Time]int64, len(cutoffsByCustomer))
-	for round := 0; ; round++ {
-		cuts := map[uuid.UUID]time.Time{}
-		for c, cutoffs := range cutoffsByCustomer {
-			if round < len(cutoffs) {
-				cuts[c] = cutoffs[round]
-			}
-		}
-		if len(cuts) == 0 {
-			break
-		}
-		pending, err := s.pendingBefore(ctx, q, merchantID, unit, cuts, now)
-		if err != nil {
-			return nil, err
-		}
-		for c, cut := range cuts {
-			if pendingByCustomer[c] == nil {
-				pendingByCustomer[c] = map[time.Time]int64{}
-			}
-			pendingByCustomer[c][cut] = pending[c]
-		}
+	pending, err := s.pendingBefore(ctx, q, merchantID, unit, cutoffsByCustomer, now)
+	if err != nil {
+		return nil, err
 	}
 	for c := range cutoffsByCustomer {
-		owed, lapsing, lapseDue := resolveEndedCredit(entriesByCustomer[c], pendingByCustomer[c], now)
+		owed, lapsing, lapseDue := resolveEndedCredit(entriesByCustomer[c], pending[c], now)
 		o := out[c]
 		o.owed = satAdd(o.owed, owed)
 		o.lapsing = satAdd(o.lapsing, lapsing)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -343,51 +344,12 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		w.clock.advanceTo(third.Add(time.Hour))
 		grantAllowanceProduct(t, w.alpha, unopened, "pro", 24*30)
 
-		customerWallet := func(c billing.CustomerID) billing.Wallet {
-			t.Helper()
-			got, err := w.alpha.Customers().Get(t.Context(), c)
-			require.NoError(t, err)
-			for _, wl := range got.Wallets {
-				if wl.Currency == walletUnit {
-					return wl
-				}
-			}
-			t.Fatalf("customer %s missing %s wallet", c, walletUnit)
-			return billing.Wallet{}
-		}
-		listWallets := func() map[billing.CustomerID]billing.Wallet {
-			t.Helper()
-			page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{PageRequest: billing.PageRequest{Limit: 50}})
-			require.NoError(t, err)
-			out := map[billing.CustomerID]billing.Wallet{}
-			for _, c := range page.Items {
-				for _, wl := range c.Wallets {
-					if wl.Currency == walletUnit {
-						out[c.ID] = wl
-					}
-				}
-			}
-			return out
-		}
-		assertCustomerReads := func(listed map[billing.CustomerID]billing.Wallet, c billing.CustomerID, avail, pending, bal int64, msg string) {
-			t.Helper()
-			walletBalance(t, w.alpha, c, avail, pending, bal)
-			for label, wl := range map[string]billing.Wallet{"GetCustomer": customerWallet(c), "ListCustomers": listed[c]} {
-				require.Equal(t, catalog.Currency(walletUnit), wl.Currency, "%s %s", label, msg)
-				require.Equal(t, decCredits(avail), wl.AvailableAmount, "%s available: %s", label, msg)
-				require.Equal(t, decCredits(pending), wl.PendingAmount, "%s pending: %s", label, msg)
-				require.Equal(t, decCredits(bal), wl.Balance, "%s balance: %s", label, msg)
-			}
-			require.Equal(t, decCredits(avail), creditsLineOf(t, w, c).Remaining, "view: %s", msg)
-			require.Equal(t, decCredits(avail), creditsAllowance(t, w, c).Remaining, "allowances: %s", msg)
-		}
-
-		listed := listWallets()
-		assertCustomerReads(listed, stale, 100*credit, 30*credit, 130*credit, "two-window-old grant counted only for its 30 pending calls beside week 3")
-		assertCustomerReads(listed, idle, 100*credit, 0, 100*credit, "two-window-old unused grant excluded beside week 3")
-		assertCustomerReads(listed, lost, 0, 0, 0, "two-window-old grant with no current entitlement excluded")
-		assertCustomerReads(listed, gateOnly, 100*credit, 30*credit, 130*credit, "two-window-old unissued stamped window covers its own 30 calls")
-		assertCustomerReads(listed, unopened, 100*credit, 0, 100*credit, "unopened customer counts current-window allowance")
+		listed := listedCreditsWallets(t, w)
+		creditReadsAgree(t, w, listed, stale, 100*credit, 30*credit, 130*credit, "two-window-old grant counted only for its 30 pending calls beside week 3")
+		creditReadsAgree(t, w, listed, idle, 100*credit, 0, 100*credit, "two-window-old unused grant excluded beside week 3")
+		creditReadsAgree(t, w, listed, lost, 0, 0, 0, "two-window-old grant with no current entitlement excluded")
+		creditReadsAgree(t, w, listed, gateOnly, 100*credit, 30*credit, 130*credit, "two-window-old unissued stamped window covers its own 30 calls")
+		creditReadsAgree(t, w, listed, unopened, 100*credit, 0, 100*credit, "unopened customer counts current-window allowance")
 		for _, c := range []billing.CustomerID{stale, idle, lost} {
 			require.Zero(t, issuedCredits(t, w, c)[0].expired, "staff and view reads wrote nothing")
 		}
@@ -407,6 +369,52 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		require.Len(t, issuedLost, 1)
 		require.EqualValues(t, 100*credit, issuedLost[0].expired)
 		walletBalance(t, w.alpha, lost, 0, 0, 0)
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S186/three-ended-weeks-each-pay-only-their-own-pending-calls-in-every-read", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		spread, single, steady := creditCustomer(), creditCustomer(), creditCustomer()
+		for _, c := range []billing.CustomerID{spread, single, steady} {
+			grantAllowanceProduct(t, w.alpha, c, "pro", 24*60)
+			ownRead(t, w, c)
+		}
+		settleUsage(t, w.alpha, newStream(), callUse(single, "s186-single", 30))
+
+		// spread's and steady's second weeks issue a minute in, before the
+		// first's lapse; spread's third week never issues. steady issues each
+		// week and lapses the one before.
+		second, third, fourth := week.AddDate(0, 0, 7), week.AddDate(0, 0, 14), week.AddDate(0, 0, 21)
+		w.clock.advanceTo(second.Add(time.Minute))
+		ownRead(t, w, spread)
+		ownRead(t, w, steady)
+		w.clock.advanceTo(third.Add(time.Minute))
+		ownRead(t, w, steady)
+
+		// In the third week spread's calls of each week sync, the first two
+		// weeks' late: 10, 40 and 70 calls.
+		w.clock.advanceTo(third.Add(time.Hour))
+		for i, n := range []int64{10, 40, 70} {
+			e := callUse(spread, fmt.Sprintf("s186-week-%d", i+1), n)
+			if at := week.AddDate(0, 0, 7*i).Add(10 * time.Hour); at.Before(third) {
+				e.Timestamp, e.AdmittedAt = at, ptr(at)
+			}
+			settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), e)
+		}
+		w.clock.advanceTo(fourth.Add(time.Minute))
+		ownRead(t, w, steady)
+		w.clock.advanceTo(fourth.Add(30 * time.Minute))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), callUse(steady, "s186-steady", 25))
+
+		// An hour into the fourth week no pass has run. spread's first two
+		// weeks' grants pay only their own 10 and 40 calls, and its third
+		// week's unissued credit its own 70: no week pays another's.
+		w.clock.advanceTo(fourth.Add(time.Hour))
+		listed := listedCreditsWallets(t, w)
+		creditReadsAgree(t, w, listed, spread, 100*credit, 120*credit, 220*credit, "three ended weeks each pay their own calls beside week 4")
+		creditReadsAgree(t, w, listed, single, 100*credit, 30*credit, 130*credit, "a three-week-old grant pays its own 30 calls")
+		creditReadsAgree(t, w, listed, steady, 75*credit, 25*credit, 100*credit, "a week that issued in full pays nothing of the next's calls")
+		require.Len(t, issuedCredits(t, w, spread), 2, "the reads issued nothing")
 		booksAudited(t, w)
 	})
 
@@ -1208,6 +1216,54 @@ func creditInvoiceLines(t *testing.T, w *world, customer billing.CustomerID) []l
 
 // creditsAllowance is the customer's CREDITS balance line as its allowances
 // list it.
+// customerCreditsWallet is the customer's CREDITS wallet as GetCustomer
+// reads it.
+func customerCreditsWallet(t *testing.T, w *world, customer billing.CustomerID) billing.Wallet {
+	t.Helper()
+	got, err := w.alpha.Customers().Get(t.Context(), customer)
+	require.NoError(t, err)
+	for _, wl := range got.Wallets {
+		if wl.Currency == walletUnit {
+			return wl
+		}
+	}
+	t.Fatalf("customer %s missing %s wallet", customer, walletUnit)
+	return billing.Wallet{}
+}
+
+// listedCreditsWallets are the CREDITS wallets of one ListCustomers page,
+// by customer.
+func listedCreditsWallets(t *testing.T, w *world) map[billing.CustomerID]billing.Wallet {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{PageRequest: billing.PageRequest{Limit: 50}})
+	require.NoError(t, err)
+	out := map[billing.CustomerID]billing.Wallet{}
+	for _, c := range page.Items {
+		for _, wl := range c.Wallets {
+			if wl.Currency == walletUnit {
+				out[c.ID] = wl
+			}
+		}
+	}
+	return out
+}
+
+// creditReadsAgree checks GetWallet, GetCustomer, a ListCustomers page
+// (listed), a gate's view and the allowances read count the customer's
+// CREDITS alike.
+func creditReadsAgree(t *testing.T, w *world, listed map[billing.CustomerID]billing.Wallet, customer billing.CustomerID, avail, pending, bal int64, msg string) {
+	t.Helper()
+	walletBalance(t, w.alpha, customer, avail, pending, bal)
+	for label, wl := range map[string]billing.Wallet{"GetCustomer": customerCreditsWallet(t, w, customer), "ListCustomers": listed[customer]} {
+		require.Equal(t, catalog.Currency(walletUnit), wl.Currency, "%s %s", label, msg)
+		require.Equal(t, decCredits(avail), wl.AvailableAmount, "%s available: %s", label, msg)
+		require.Equal(t, decCredits(pending), wl.PendingAmount, "%s pending: %s", label, msg)
+		require.Equal(t, decCredits(bal), wl.Balance, "%s balance: %s", label, msg)
+	}
+	require.Equal(t, decCredits(avail), creditsLineOf(t, w, customer).Remaining, "view: %s", msg)
+	require.Equal(t, decCredits(avail), creditsAllowance(t, w, customer).Remaining, "allowances: %s", msg)
+}
+
 func creditsAllowance(t *testing.T, w *world, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
 	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)

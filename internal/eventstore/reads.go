@@ -515,60 +515,208 @@ GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
 // which must still be kept (EventsKept): a caller cuts an older at to its
 // quarter hour.
 func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
-	return s.UsageBeforeEach(ctx, map[billing.CustomerID]time.Time{customer: at}, currency, periodsFrom)
+	out, err := s.UsageBeforeEach(ctx, map[billing.CustomerID][]time.Time{customer: {at}}, currency, periodsFrom)
+	if err != nil {
+		return nil, err
+	}
+	return out[customer][0], nil
 }
 
-// UsageBeforeEach is UsageBefore for several customers, each before its own
-// instant, read together: the same reads for any number of customers and
-// instants, up to customerChunk of them.
-func (s *Store) UsageBeforeEach(ctx context.Context, cuts map[billing.CustomerID]time.Time, currency string, periodsFrom time.Time) ([]PeriodUsage, error) {
+// UsageBeforeEach is UsageBefore for several customers, each before each of
+// its own instants: out[c][i] is what occurred before cuts[c][i]. History and
+// the raw events are each read once for up to instantChunk instants, every
+// row tagged with the span between the read's instants it falls in; what
+// occurred before an instant sums the spans before it.
+func (s *Store) UsageBeforeEach(ctx context.Context, cuts map[billing.CustomerID][]time.Time, currency string, periodsFrom time.Time) (map[billing.CustomerID][][]PeriodUsage, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	customers := slices.SortedFunc(maps.Keys(cuts), func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
-	var out []PeriodUsage
-	for chunk := range slices.Chunk(customers, customerChunk) {
-		// History before each customer's quarter hour; the raw events of
-		// that quarter hour before its instant.
-		buckets, tails := map[time.Time][]billing.CustomerID{}, map[[2]time.Time][]billing.CustomerID{}
-		for _, c := range chunk {
-			at := cuts[c].UTC()
-			bucket := at.Truncate(HistoryBucket)
-			buckets[bucket] = append(buckets[bucket], c)
-			if at.After(bucket) {
-				tails[[2]time.Time{bucket, at}] = append(tails[[2]time.Time{bucket, at}], c)
-			}
+	out := make(map[billing.CustomerID][][]PeriodUsage, len(cuts))
+	var customers []billing.CustomerID
+	for c, at := range cuts {
+		out[c] = make([][]PeriodUsage, len(at))
+		if len(at) > 0 {
+			customers = append(customers, c)
 		}
-		var before []string
-		for _, bucket := range slices.SortedFunc(maps.Keys(buckets), time.Time.Compare) {
-			before = append(before, fmt.Sprintf("customer_id IN (%s) AND bucket_at < %s", customerList(buckets[bucket]), timeLiteral(bucket)))
+	}
+	slices.SortFunc(customers, func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
+	for len(customers) > 0 {
+		n, instants := 1, len(cuts[customers[0]])
+		for n < len(customers) && instants+len(cuts[customers[n]]) <= instantChunk {
+			instants += len(cuts[customers[n]])
+			n++
 		}
-		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
-		rows, err := s.usagePositions(ctx, who, currency, periodsFrom, anyOf(before))
-		if err != nil {
+		if err := s.usageBeforeChunk(ctx, mid, customers[:n], cuts, currency, periodsFrom, out); err != nil {
 			return nil, err
 		}
-		out = append(out, rows...)
-		if len(tails) == 0 {
-			continue
+		customers = customers[n:]
+	}
+	return out, nil
+}
+
+// instantChunk bounds the instants one UsageBeforeEach read names: each adds
+// an edge and a condition naming its customer, well inside ClickHouse's
+// max_query_size.
+const instantChunk = 500
+
+// usageBeforeChunk is UsageBeforeEach of customers, into out.
+func (s *Store) usageBeforeChunk(ctx context.Context, mid string, customers []billing.CustomerID, cuts map[billing.CustomerID][]time.Time, currency string,
+	periodsFrom time.Time, out map[billing.CustomerID][][]PeriodUsage) error {
+	// History's quarter hours before each instant's, up to each customer's
+	// last; the raw events of an instant's quarter hour before it.
+	last, tails := map[time.Time][]billing.CustomerID{}, map[[2]time.Time][]billing.CustomerID{}
+	var buckets, edges []time.Time
+	for _, c := range customers {
+		var latest time.Time
+		for _, at := range cuts[c] {
+			at = at.UTC()
+			bucket := at.Truncate(HistoryBucket)
+			buckets = append(buckets, bucket)
+			if bucket.After(latest) {
+				latest = bucket
+			}
+			if span := [2]time.Time{bucket, at}; at.After(bucket) && !slices.Contains(tails[span], c) {
+				tails[span] = append(tails[span], c)
+				edges = append(edges, bucket, at)
+			}
 		}
+		last[latest] = append(last[latest], c)
+	}
+	buckets, edges = sortedInstants(buckets), sortedInstants(edges)
+	var before []string
+	for _, bucket := range slices.SortedFunc(maps.Keys(last), time.Time.Compare) {
+		before = append(before, fmt.Sprintf("customer_id IN (%s) AND bucket_at < %s", customerList(last[bucket]), timeLiteral(bucket)))
+	}
+	who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(customers))
+	history, err := s.historySpans(ctx, who, currency, periodsFrom, anyOf(before), buckets)
+	if err != nil {
+		return err
+	}
+	raw := map[billing.CustomerID][]spanRow{}
+	if len(tails) > 0 {
 		var during []string
 		for _, span := range slices.SortedFunc(maps.Keys(tails), func(a, b [2]time.Time) int { return cmp.Or(a[0].Compare(b[0]), a[1].Compare(b[1])) }) {
 			during = append(during, fmt.Sprintf("customer_id IN (%s) AND occurred_at >= %s AND occurred_at < %s", customerList(tails[span]), timeLiteral(span[0]), timeLiteral(span[1])))
 		}
-		sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
-       charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
+		sql := fmt.Sprintf(`SELECT customer_id, toUInt32(arrayCount(x -> x <= occurred_at, %s)) AS edge, currency, period_starts_at, charges.meter AS meter,
+       charges.cell AS cell, charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE %s AND currency = %s AND period_starts_at >= %s AND (%s) AND outcome != 'refused'
-GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, who, stringLiteral(currency), timeLiteral(periodsFrom), anyOf(during))
-		raw, err := s.periodRows(ctx, "read usage events", sql)
-		if err != nil {
-			return nil, err
+GROUP BY customer_id, edge, currency, period_starts_at, meter, cell, price_id`, timeArray(edges), who, stringLiteral(currency), timeLiteral(periodsFrom), anyOf(during))
+		if raw, err = s.rawSpans(ctx, sql); err != nil {
+			return err
 		}
-		out = append(out, raw...)
 	}
-	return out, nil
+	// A row's edge counts the read's instants at or before it: history's
+	// before bucket k are edges 0 to k, raw events in [bucket, at) those
+	// after bucket's through at's.
+	index := func(ts []time.Time, at time.Time) int {
+		i, _ := slices.BinarySearchFunc(ts, at, time.Time.Compare)
+		return i
+	}
+	for _, c := range customers {
+		for i, at := range cuts[c] {
+			at = at.UTC()
+			bucket := at.Truncate(HistoryBucket)
+			rows := spanSums(history[c], 0, index(buckets, bucket))
+			if at.After(bucket) {
+				rows = append(rows, spanSums(raw[c], index(edges, bucket)+1, index(edges, at))...)
+			}
+			out[c][i] = rows
+		}
+	}
+	return nil
+}
+
+// spanRow is what of one line's usage fell in one span of a read's
+// instants: edge counts those at or before it.
+type spanRow struct {
+	edge             int
+	line             PeriodUsage
+	quantity, stated *big.Int
+}
+
+// spanSums are rows' lines summed over edges from through to, in the order
+// read.
+func spanSums(rows []spanRow, from, to int) []PeriodUsage {
+	type sums struct{ quantity, stated big.Int }
+	totals := map[PeriodUsage]*sums{}
+	var order []PeriodUsage
+	for _, r := range rows {
+		if r.edge < from || r.edge > to {
+			continue
+		}
+		t := totals[r.line]
+		if t == nil {
+			t = &sums{}
+			totals[r.line] = t
+			order = append(order, r.line)
+		}
+		t.quantity.Add(&t.quantity, r.quantity)
+		t.stated.Add(&t.stated, r.stated)
+	}
+	out := make([]PeriodUsage, 0, len(order))
+	for _, k := range order {
+		k.Quantity, k.Stated, k.Overflow = periodSums(&totals[k].quantity, &totals[k].stated)
+		out = append(out, k)
+	}
+	return out
+}
+
+// historySpans are usagePositions' rows by customer, each tagged with the
+// edges at or before its quarter hour.
+func (s *Store) historySpans(ctx context.Context, who, currency string, periodsFrom time.Time, before string, edges []time.Time) (map[billing.CustomerID][]spanRow, error) {
+	out := map[billing.CustomerID][]spanRow{}
+	var customer uuid.UUID
+	var edge uint32
+	var p PeriodUsage
+	var quantity, stated big.Int
+	err := s.readRollup(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
+		return `SELECT merchant_id, customer_id, toUInt32(arrayCount(x -> x <= bucket_at, ` + timeArray(edges) + `)) AS edge, currency, period_starts_at, meter, cell, price_id,
+       sum(quantity), sum(stated), max(rolled_through)
+FROM (` + src + `) WHERE ` + orMark(positionsFilter(who, currency, periodsFrom, before)) + ` GROUP BY merchant_id, customer_id, edge, currency, period_starts_at, meter, cell, price_id`
+	}, []any{&customer, &edge, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
+		c := billing.CustomerID(customer)
+		line := PeriodUsage{CustomerID: c, Currency: p.Currency, PeriodStartsAt: p.PeriodStartsAt.UTC(), Meter: p.Meter, Cell: p.Cell, PriceID: p.PriceID}
+		out[c] = append(out[c], spanRow{edge: int(edge), line: line, quantity: new(big.Int).Set(&quantity), stated: new(big.Int).Set(&stated)})
+	})
+	return out, err
+}
+
+// rawSpans are a raw events read's rows by customer: customer, edge, then a
+// line and its sums.
+func (s *Store) rawSpans(ctx context.Context, sql string) (map[billing.CustomerID][]spanRow, error) {
+	out := map[billing.CustomerID][]spanRow{}
+	err := s.query(ctx, "read usage events", sql, func(rows interface{ Scan(...any) error }) error {
+		var customer uuid.UUID
+		var edge uint32
+		var p PeriodUsage
+		quantity, stated := new(big.Int), new(big.Int)
+		if err := rows.Scan(&customer, &edge, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, quantity, stated); err != nil {
+			return err
+		}
+		c := billing.CustomerID(customer)
+		line := PeriodUsage{CustomerID: c, Currency: p.Currency, PeriodStartsAt: p.PeriodStartsAt.UTC(), Meter: p.Meter, Cell: p.Cell, PriceID: p.PriceID}
+		out[c] = append(out[c], spanRow{edge: int(edge), line: line, quantity: quantity, stated: stated})
+		return nil
+	})
+	return out, err
+}
+
+// sortedInstants are ts in order, once each.
+func sortedInstants(ts []time.Time) []time.Time {
+	slices.SortFunc(ts, time.Time.Compare)
+	return slices.CompactFunc(ts, time.Time.Equal)
+}
+
+// timeArray is a ClickHouse array of instants.
+func timeArray(ts []time.Time) string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = timeLiteral(t)
+	}
+	return "[" + strings.Join(out, ", ") + "]"
 }
 
 // anyOf is the disjunction of conditions.
@@ -593,33 +741,22 @@ func (s *Store) UsagePositions(ctx context.Context, customer billing.CustomerID,
 // usagePositions are UsagePositions of the customers who selects, of the
 // quarter hours before selects.
 func (s *Store) usagePositions(ctx context.Context, who, currency string, periodsFrom time.Time, before string) ([]PeriodUsage, error) {
+	return s.periodTotals(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
+		return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
+FROM (` + src + `) WHERE ` + orMark(positionsFilter(who, currency, periodsFrom, before)) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
+	})
+}
+
+// positionsFilter selects usagePositions' rows: who's priced usage of
+// currency (any when empty) in the periods from periodsFrom, of the quarter
+// hours before selects.
+func positionsFilter(who, currency string, periodsFrom time.Time, before string) string {
 	w := []string{who, "meter != ''", "period_starts_at >= " + timeLiteral(periodsFrom),
 		"bucket_at >= " + timeLiteral(periodsFrom.Truncate(HistoryBucket)), before}
 	if currency != "" {
 		w = append(w, "currency = "+stringLiteral(currency))
 	}
-	filter := strings.Join(w, " AND ")
-	return s.periodTotals(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
-		return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
-FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
-	})
-}
-
-func (s *Store) periodRows(ctx context.Context, what, sql string) ([]PeriodUsage, error) {
-	var out []PeriodUsage
-	err := s.query(ctx, what, sql, func(rows interface{ Scan(...any) error }) error {
-		var r PeriodUsage
-		var customer uuid.UUID
-		var quantity, stated big.Int
-		if err := rows.Scan(&customer, &r.Currency, &r.PeriodStartsAt, &r.Meter, &r.Cell, &r.PriceID, &quantity, &stated); err != nil {
-			return err
-		}
-		r.CustomerID, r.PeriodStartsAt = billing.CustomerID(customer), r.PeriodStartsAt.UTC()
-		r.Quantity, r.Stated, r.Overflow = periodSums(&quantity, &stated)
-		out = append(out, r)
-		return nil
-	})
-	return out, err
+	return strings.Join(w, " AND ")
 }
 
 func customerList(customers []billing.CustomerID) string {
