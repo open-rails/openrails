@@ -287,7 +287,8 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- name: NextInvoiceNumber :one
 -- The merchant's next invoice number, taken under its counter's row lock,
 -- which the transaction holds until it ends: numbers follow one another in
--- commit order, and a rollback takes none.
+-- commit order, and a rollback takes none. Its caller holds the invoice
+-- customer's spend lock (LockCustomerForSpend) first, as every caller does.
 INSERT INTO billing.invoice_counters AS c (merchant_id, last_number)
 VALUES (sqlc.arg(merchant_id)::uuid, 1)
 ON CONFLICT (merchant_id) DO UPDATE SET last_number = c.last_number + 1

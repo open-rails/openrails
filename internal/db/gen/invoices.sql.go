@@ -1268,7 +1268,8 @@ RETURNING c.last_number AS number
 
 // The merchant's next invoice number, taken under its counter's row lock,
 // which the transaction holds until it ends: numbers follow one another in
-// commit order, and a rollback takes none.
+// commit order, and a rollback takes none. Its caller holds the invoice
+// customer's spend lock (LockCustomerForSpend) first, as every caller does.
 func (q *Queries) NextInvoiceNumber(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, nextInvoiceNumber, merchantID)
 	var number int64

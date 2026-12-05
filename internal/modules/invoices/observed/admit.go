@@ -91,6 +91,9 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err := db.EnsureCustomerRowQ(ctx, q, merchantID, b.CustomerID); err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: b.CustomerID}); err != nil {
+		return gen.BillingInvoice{}, false, err
+	}
 	number, err := q.NextInvoiceNumber(ctx, merchantID)
 	if err != nil {
 		return gen.BillingInvoice{}, false, err

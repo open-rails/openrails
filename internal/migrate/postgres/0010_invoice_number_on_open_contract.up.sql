@@ -15,10 +15,12 @@ CREATE TABLE billing.invoice_counters (
 COMMENT ON TABLE billing.invoice_counters IS 'Each merchant''s invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row''s lock, held until its transaction ends: a merchant''s numbers follow one another in commit order, and a rolled-back finalization takes none.';
 COMMENT ON COLUMN billing.invoice_counters.last_number IS 'The last number issued; every numbered invoice of the merchant is at most this.';
 
--- Writers wait until this commits; readers do not. Unnumbered finalized
--- invoices take numbers past their merchant's highest, in creation order, and
--- each merchant's counter starts at its highest; numbered invoices keep theirs.
-LOCK TABLE billing.invoices IN SHARE ROW EXCLUSIVE MODE;
+-- The ALTER below needs ACCESS EXCLUSIVE: take it first, as a weaker lock
+-- upgraded later could deadlock with a reader about to write. Unnumbered
+-- finalized invoices take numbers past their merchant's highest, in creation
+-- order, and each merchant's counter starts at its highest; numbered invoices
+-- keep theirs.
+LOCK TABLE billing.invoices IN ACCESS EXCLUSIVE MODE;
 WITH highest AS (
     SELECT merchant_id, max(number) AS number
     FROM billing.invoices
@@ -42,8 +44,8 @@ FROM (SELECT merchant_id, number FROM highest UNION ALL SELECT merchant_id, numb
 GROUP BY merchant_id;
 
 -- One ALTER validates both checks in one scan. NOT VALID and a later VALIDATE
--- would gain nothing in this one transaction: the ALTER's ACCESS EXCLUSIVE
--- lock is held until it commits.
+-- would gain nothing in this one transaction: its ACCESS EXCLUSIVE lock is
+-- held until it commits.
 ALTER TABLE billing.invoices
     DROP CONSTRAINT invoices_number_check,
     DROP CONSTRAINT invoices_paid_check,

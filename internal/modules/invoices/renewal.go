@@ -77,6 +77,9 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 	} else if !db.IsNotFound(err) {
 		return gen.BillingInvoice{}, err
 	}
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: r.CustomerID}); err != nil {
+		return gen.BillingInvoice{}, err
+	}
 	number, err := q.NextInvoiceNumber(ctx, merchantID)
 	if err != nil {
 		return gen.BillingInvoice{}, err

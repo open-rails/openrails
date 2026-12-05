@@ -19,7 +19,7 @@ func TestInvoiceNumberOnOpenMigrationRewrite(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Contains(t, relocated, "CREATE TABLE tenant_billing.invoice_counters (")
-	require.Contains(t, relocated, "LOCK TABLE tenant_billing.invoices IN SHARE ROW EXCLUSIVE MODE;")
+	require.Contains(t, relocated, "LOCK TABLE tenant_billing.invoices IN ACCESS EXCLUSIVE MODE;")
 	require.Contains(t, relocated, "INSERT INTO tenant_billing.invoice_counters (merchant_id, last_number)")
 	require.Contains(t, relocated, "ALTER TABLE tenant_billing.invoices\n")
 	require.Contains(t, relocated, "DROP SEQUENCE tenant_billing.invoice_number_seq;")

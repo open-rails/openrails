@@ -292,9 +292,12 @@ func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscriptio
 			Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(cycleHours) * time.Hour)}
 		// The declined period's renewal invoice carries the dunning case;
 		// a later pull of it settles that invoice.
-		if _, err := invoices.OpenRenewal(ctx, h.DB.Gen(ctx), row.MerchantID, invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
-			PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
-			PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}, h.now()); err != nil {
+		if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := invoices.OpenRenewal(ctx, h.DB.NewWithPgxTx(tx).Gen(ctx), row.MerchantID, invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
+				PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
+				PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}, h.now())
+			return err
+		}); err != nil {
 			return crankOutcome{}, fmt.Errorf("solana crank: open the renewal invoice: %w", err)
 		}
 		if err := h.Lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{
