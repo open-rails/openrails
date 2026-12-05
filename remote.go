@@ -363,9 +363,22 @@ type clientResponse struct {
 	body   []byte
 }
 
+// maxResponseBytes is the longest answer the client reads of any route but
+// a stream's sync, which may answer billing.MaxSyncResponseBytes.
+const maxResponseBytes = 1 << 20
+
+// responseLimit is the longest answer the client reads of method and path.
+func responseLimit(method, path string) int64 {
+	if method == http.MethodPost && path == "/v1/app/usage/sync" {
+		return billing.MaxSyncResponseBytes
+	}
+	return maxResponseBytes
+}
+
 // doRaw issues a single authed request and returns (response, body) for 2xx and
 // the verdict statuses the caller wants to interpret; the caller decides what
-// is an error. Transport failures wrap ErrUnreachable.
+// is an error. Transport failures wrap ErrUnreachable; an answer longer than
+// its route's limit is ErrResponseTooLarge.
 func (c *Client) doRaw(ctx context.Context, method, path string, body any, headers http.Header) (*clientResponse, error) {
 	var rdr io.Reader
 	var raw []byte
@@ -383,12 +396,13 @@ func (c *Client) doRaw(ctx context.Context, method, path string, body any, heade
 	}
 	var response *clientResponse
 	err := c.withHTTPResponse(ctx, method, path, rdr, headers, func(resp *http.Response) error {
-		out, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		limit := responseLimit(method, path)
+		out, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
 			return fmt.Errorf("%w: read response: %w", billing.ErrUnreachable, err)
 		}
-		if len(out) > 1<<20 {
-			return fmt.Errorf("%w: response exceeds 1 MiB", billing.ErrUnreachable)
+		if int64(len(out)) > limit {
+			return fmt.Errorf("%w: %s %s answered more than %d bytes", billing.ErrResponseTooLarge, method, path, limit)
 		}
 		response = &clientResponse{status: resp.StatusCode, header: resp.Header, body: out}
 		return nil

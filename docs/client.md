@@ -739,7 +739,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 }
 ```
 
-- A transport failure is not proof the request was rejected: it may have committed. Retry a financial operation with the same idempotency key and terms; the client never retries one for you. `errors.Is(err, billing.ErrUnreachable)` matches a lost response and any 5xx; `errors.As` tells them apart.
+- A transport failure is not proof the request was rejected: it may have committed. Retry a financial operation with the same idempotency key and terms; the client never retries one for you. `errors.Is(err, billing.ErrUnreachable)` matches a lost response and any 5xx; `errors.As` tells them apart. An answer longer than the client reads (1 MiB; a gate's sync `billing.MaxSyncResponseBytes`) is `billing.ErrResponseTooLarge`: the server acted, so retry the same way, asking for less.
 - A provider's refusal is `402` with `billing.ErrPaymentRefused`: `card_declined` with `metadata.decline_reason` (`billing.DeclineReasonFrom`) and the buyer-facing failure (`billing.PaymentFailureFrom`), or `payment_method_stale`. `payment_provider_rejected` (502) is a gateway or configuration problem another card will not fix. `409 payment_duplicate_refused` asks you to wait a few minutes.
 - `insufficient_credits` (402) is the balance denial; other 402s are not. `idempotency_key_reused` (422) is a key resent with other terms.
 - `403 merchant_unresolved` is a valid credential bound to no live merchant: fix the credential. `401 credential_expired`: get a new token, retry once. `403 captcha_required`: solve and send `X-Captcha-Token`.

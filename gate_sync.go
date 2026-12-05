@@ -40,6 +40,10 @@ type gateState struct {
 	// waiters the waits their answers close.
 	wanted  map[string]billing.ViewParams
 	waiters map[string]*viewWait
+	// viewLimit and eventLimit bound what a sync asks for and carries:
+	// halved after an answer too long to read, they hold while syncs fill
+	// them, and one answered that did not lifts its own.
+	viewLimit, eventLimit int
 	// active is anything done since the last sync; holding is a last sync
 	// that reported usage holds; deferred a last sync that left its usage to
 	// the next to answer waiting requests sooner.
@@ -87,12 +91,13 @@ type viewWait struct {
 	err      error
 	waited   bool
 	deferred int
+	since    time.Time
 }
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	return &gateState{c: c, outbox: outbox, stream: newStreamID(),
 		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.AllowanceSet{}, prices: map[priceKey]*pricing{},
-		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
+		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, viewLimit: billing.MaxSyncViews, eventLimit: billing.MaxUsageEvents, tickets: map[*Ticket]struct{}{},
 		queues: map[billing.UsageStreamID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 }
@@ -187,7 +192,7 @@ func (g *gateState) serve(attrs string, p billing.AdmitParams) *viewWait {
 func (g *gateState) waitLocked(attrs string) *viewWait {
 	w := g.waiters[attrs]
 	if w == nil {
-		w = &viewWait{done: make(chan struct{})}
+		w = &viewWait{done: make(chan struct{}), since: time.Now()}
 		g.waiters[attrs] = w
 	}
 	return w
@@ -753,8 +758,8 @@ func (g *gateState) syncOnce() {
 	// which carries it, so every other sync at worst does. A full batch is
 	// carried anyway: behind a backlog, settling comes first. What a sync
 	// leaves is neither sent nor settled, never lost or counted twice.
-	head := headLocked(g.queues[g.stream], billing.MaxUsageEvents)
-	coldOnly := !closing && !g.deferred && len(head) < billing.MaxUsageEvents && g.coldLocked()
+	head := headLocked(g.queues[g.stream], g.eventLimit)
+	coldOnly := !closing && !g.deferred && len(head) < g.eventLimit && g.coldLocked()
 	g.deferred = coldOnly
 	if coldOnly {
 		head = nil
@@ -779,15 +784,9 @@ func (g *gateState) syncOnce() {
 		resend = resend || e.sends > 0
 		e.sends++
 	}
-	var keys []string
-	var views []billing.ViewParams
-	for k, vp := range g.wanted {
-		if len(views) == billing.MaxSyncViews {
-			break
-		}
-		keys, views = append(keys, k), append(views, vp)
-		delete(g.wanted, k)
-	}
+	keys, views := g.askLocked()
+	full := len(usage) == g.eventLimit
+	limits := [2]int{g.viewLimit, g.eventLimit}
 	g.active = false
 	g.mu.Unlock()
 
@@ -809,7 +808,9 @@ func (g *gateState) syncOnce() {
 			break
 		}
 	}
-	more := fresh && err == nil || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || len(usage) == billing.MaxUsageEvents)
+	// An answer too long to read is asked again at once, smaller.
+	smaller := limits != [2]int{g.viewLimit, g.eventLimit} && errors.Is(err, billing.ErrResponseTooLarge)
+	more := fresh && err == nil || smaller || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || full)
 	g.mu.Unlock()
 	if more {
 		g.poke()
@@ -829,6 +830,58 @@ func (g *gateState) coldLocked() bool {
 	return false
 }
 
+// askLocked takes the views a sync asks for off wanted, at most viewLimit:
+// first those requests wait on, longest waiting first, then the rest.
+func (g *gateState) askLocked() ([]string, []billing.ViewParams) {
+	var waited, rest []string
+	for k := range g.wanted {
+		if w := g.waiters[k]; w != nil && w.waited {
+			waited = append(waited, k)
+		} else {
+			rest = append(rest, k)
+		}
+	}
+	slices.SortFunc(waited, func(a, b string) int { return g.waiters[a].since.Compare(g.waiters[b].since) })
+	keys := slices.Concat(waited, rest)
+	keys = keys[:min(len(keys), g.viewLimit, billing.MaxSyncViews)]
+	views := make([]billing.ViewParams, len(keys))
+	for i, k := range keys {
+		views[i] = g.wanted[k]
+		delete(g.wanted, k)
+	}
+	return keys, views
+}
+
+// shrinkLocked follows an answer too long to read: the next syncs ask for
+// half the views this one did or, asking one or none, carry half its events.
+func (g *gateState) shrinkLocked(views, events int) {
+	if views > 1 {
+		g.viewLimit = max(1, min(g.viewLimit, views)/2)
+	} else if events > 0 {
+		g.eventLimit = max(1, min(g.eventLimit, events)/2)
+	}
+}
+
+// liftLocked follows an answered sync: a limit it did not fill is lifted,
+// the events' only by a sync that carried some.
+func (g *gateState) liftLocked(views, events int) {
+	if views < g.viewLimit {
+		g.viewLimit = billing.MaxSyncViews
+	}
+	if events > 0 && events < g.eventLimit {
+		g.eventLimit = billing.MaxUsageEvents
+	}
+}
+
+// requeueLocked asks a failed sync's views again.
+func (g *gateState) requeueLocked(keys []string, views []billing.ViewParams) {
+	for i, k := range keys {
+		if _, ok := g.wanted[k]; !ok {
+			g.wanted[k] = views[i]
+		}
+	}
+}
+
 // apply takes in the answer of sync number build, or its failure: the events
 // it carried (head) leave the views they were counted in at the moment the
 // same views are replaced, and the requests waiting for a view are answered.
@@ -838,24 +891,32 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 	}
 	g.mu.Lock()
 	if err != nil {
-		down := unreachable(err)
-		if down {
-			// Asked again once OpenRails answers; a refusal is not.
-			for i, k := range keys {
-				if _, ok := g.wanted[k]; !ok {
-					g.wanted[k] = params.Views[i]
-				}
+		switch down := unreachable(err); {
+		case errors.Is(err, billing.ErrResponseTooLarge):
+			// OpenRails answered, more than the client reads: nothing of it
+			// is known, and OpenRails is not down. Its views are asked
+			// again, fewer at a time, while their requests wait; its events
+			// are resent.
+			g.requeueLocked(keys, params.Views)
+			g.shrinkLocked(len(params.Views), len(head))
+			g.failLocked(err, false, sent)
+			g.answerWaitersLocked(nil, nil, keys, nil)
+		default:
+			if down {
+				// Asked again once OpenRails answers; a refusal is not.
+				g.requeueLocked(keys, params.Views)
+				err = unavailable(err)
 			}
-			err = unavailable(err)
+			g.failLocked(err, down, sent)
+			g.answerWaitersLocked(keys, nil, nil, g.failure)
 		}
-		g.failLocked(err, down, sent)
-		g.answerWaitersLocked(keys, nil, nil, g.failure)
 		g.applied = build
 		g.writing++
 		g.mu.Unlock()
 		return nil
 	}
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
+	g.liftLocked(len(params.Views), len(head))
 	g.gates, g.holding = res.Gates, len(params.Holds) > 0
 	g.streamClosed = g.streamClosed || params.Close
 	acks, settled := g.settleLocked(g.stream, head, res.Refused)
@@ -1155,7 +1216,7 @@ func (g *gateState) resendEarlier() {
 // or moved anything, and false when OpenRails could not be reached.
 func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool) {
 	g.mu.Lock()
-	head := headLocked(g.queues[stream], billing.MaxUsageEvents)
+	head := headLocked(g.queues[stream], g.eventLimit)
 	usage := make([]billing.UsageEvent, len(head))
 	for i, e := range head {
 		usage[i] = e.item
@@ -1176,11 +1237,14 @@ func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool)
 	g.mu.Lock()
 	g.writing++
 	switch {
+	case errors.Is(err, billing.ErrResponseTooLarge):
+		g.shrinkLocked(0, len(head))
 	case err != nil:
 		if code, ok := billing.ErrorCodeFrom(err); ok && code == billing.CodeUsageStreamNotFound {
 			moved = g.takeLocked(stream)
 		}
 	default:
+		g.liftLocked(g.viewLimit, len(head))
 		acks, _ = g.settleLocked(stream, head, res.Refused)
 	}
 	g.mu.Unlock()
@@ -1241,8 +1305,9 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 			return errors.Join(refused...)
 		}
 		// Closing rides out OpenRails being unreachable until its bound:
-		// captured usage is never dropped for a transient failure.
-		if attempted && failure != nil && (!closing || !down) {
+		// captured usage is never dropped for a transient failure. An
+		// answer too long to read is asked again smaller at once.
+		if attempted && failure != nil && !errors.Is(failure, billing.ErrResponseTooLarge) && (!closing || !down) {
 			return failure
 		}
 		if time.Since(kicked) >= allowances.SyncInterval {
@@ -1330,7 +1395,7 @@ func (g *gateState) closeStream(ctx context.Context) error {
 		switch {
 		case closed:
 			return nil
-		case tried && failure != nil && !down:
+		case tried && failure != nil && !down && !errors.Is(failure, billing.ErrResponseTooLarge):
 			return failure
 		}
 		if wait := allowances.SyncInterval - time.Since(kicked); wait > 0 {

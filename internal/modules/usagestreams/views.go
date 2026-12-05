@@ -3,6 +3,7 @@ package usagestreams
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -65,7 +66,6 @@ type viewing struct {
 	defs   []allowances.Definition
 	meters map[string]allowances.Meter
 	builds map[viewKey]*viewBuild
-	order  []viewKey
 	rates  map[viewKey]int64
 	spends map[uuid.UUID]allowances.SpendFunc
 	// ownLimits are the viewed customers' own amounts on the merchant's
@@ -161,27 +161,46 @@ func (v *viewing) answer() error {
 		return err
 	}
 	v.usage.readHolds(ctx, keys)
-	var priced []pricingKey
+	prices, err := v.prices(keys)
+	if err != nil {
+		return err
+	}
+	// The envelope is counted first and sent whole: views take what it
+	// leaves of the reply.
+	out := newReply(r.result)
+	answered := map[viewKey]bool{}
+	priced := map[pricingKey]bool{}
 	failed := map[viewKey]error{}
-	refuse := func(i int, err error) {
+	// refuse answers view i with err, unless the refusal does not fit.
+	refuse := func(i int, err error) bool {
 		status, details := Details(err)
 		if _, coded := asCoded(err); !coded {
 			details.Message = "the view could not be resolved"
 		}
-		r.result.RefusedViews = append(r.result.RefusedViews, billing.ViewRefusal{Index: i, Status: status, Error: &details})
+		refusal := billing.ViewRefusal{Index: i, Status: status, Error: &details}
+		if !out.take(jsonSize(refusal) + 1) {
+			return false
+		}
+		r.result.RefusedViews = append(r.result.RefusedViews, refusal)
+		return true
 	}
+	// The views past the work budget or the reply's are answered null and
+	// asked again.
 	for i, vp := range r.p.Views {
 		if time.Since(r.began) > workBudget {
-			// The rest are answered null and asked again.
 			break
 		}
 		if err := r.checkView(vp); err != nil {
-			refuse(i, prefixParam(err, fmt.Sprintf("views[%d]", i)))
+			if !refuse(i, prefixParam(err, fmt.Sprintf("views[%d]", i))) {
+				break
+			}
 			continue
 		}
 		k := viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}
 		if err := failed[k]; err != nil {
-			refuse(i, err)
+			if !refuse(i, err) {
+				break
+			}
 			continue
 		}
 		b, err := v.build(k)
@@ -190,7 +209,9 @@ func (v *viewing) answer() error {
 				return err
 			}
 			failed[k] = err
-			refuse(i, err)
+			if !refuse(i, err) {
+				break
+			}
 			continue
 		}
 		eventType := strings.TrimSpace(deref(vp.EventType))
@@ -199,42 +220,91 @@ func (v *viewing) answer() error {
 			if !isolated(err) {
 				return err
 			}
-			refuse(i, err)
+			if !refuse(i, err) {
+				break
+			}
 			continue
 		}
+		// The set takes the place of its null; the customer's view and
+		// pricing come with its first answer.
+		size := jsonSize(set) - len("null")
+		if !answered[k] {
+			size += jsonSize(b.view) + 1
+		}
+		p := pricingKey{k.customer, k.currency, eventType}
+		var pricing *billing.ViewPricing
+		if eventType != "" && !priced[p] {
+			pr, err := v.pricing(prices, p)
+			if err != nil {
+				return err
+			}
+			pricing = &pr
+			size += jsonSize(pr) + 1
+		}
+		if !out.take(size) {
+			break
+		}
 		r.result.AllowanceSets[i] = set
-		if p := (pricingKey{k.customer, k.currency, eventType}); eventType != "" && !slices.Contains(priced, p) {
-			priced = append(priced, p)
+		if !answered[k] {
+			answered[k] = true
+			r.result.Views = append(r.result.Views, b.view)
 		}
-	}
-	for _, k := range v.order {
-		r.result.Views = append(r.result.Views, v.builds[k].view)
-	}
-	if len(priced) == 0 {
-		return nil
-	}
-	var customers []uuid.UUID
-	var eventTypes []string
-	for _, p := range priced {
-		if !slices.Contains(customers, p.customer) {
-			customers = append(customers, p.customer)
+		if pricing != nil {
+			priced[p] = true
+			r.result.Pricing = append(r.result.Pricing, *pricing)
 		}
-		if !slices.Contains(eventTypes, p.eventType) {
-			eventTypes = append(eventTypes, p.eventType)
-		}
-	}
-	prices, err := v.ledger.PricesInForce(ctx, v.q, customers, eventTypes)
-	if err != nil {
-		return err
-	}
-	for _, p := range priced {
-		out, err := v.pricing(prices, p)
-		if err != nil {
-			return err
-		}
-		r.result.Pricing = append(r.result.Pricing, out)
 	}
 	return nil
+}
+
+// prices are the cards in force for every customer and event type the views
+// ask for, read once before any is answered.
+func (v *viewing) prices(keys []viewKey) (*ledger.PricesInForce, error) {
+	var customers []uuid.UUID
+	for _, k := range keys {
+		if !slices.Contains(customers, k.customer) {
+			customers = append(customers, k.customer)
+		}
+	}
+	var eventTypes []string
+	for _, vp := range v.run.p.Views {
+		if et := strings.TrimSpace(deref(vp.EventType)); et != "" && !slices.Contains(eventTypes, et) {
+			eventTypes = append(eventTypes, et)
+		}
+	}
+	if len(customers) == 0 || len(eventTypes) == 0 {
+		return nil, nil
+	}
+	return v.ledger.PricesInForce(v.ctx, v.q, customers, eventTypes)
+}
+
+// reply is what a sync's answer takes of billing.MaxSyncResponseBytes: its
+// envelope (stream, gates, the events' refusals and a null for each view
+// asked), counted whole whatever its length, then each view answered while
+// it fits. A value's length is its JSON as it stands, never shorter than the
+// wire form the route writes.
+type reply struct{ used int }
+
+func newReply(envelope *billing.SyncUsageResult) *reply {
+	return &reply{used: jsonSize(envelope) + 1}
+}
+
+// take counts n more bytes when they fit.
+func (p *reply) take(n int) bool {
+	if p.used+n > billing.MaxSyncResponseBytes {
+		return false
+	}
+	p.used += n
+	return true
+}
+
+// jsonSize is v's length as JSON.
+func jsonSize(v any) int {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return billing.MaxSyncResponseBytes + 1
+	}
+	return len(raw)
 }
 
 // pricingKey is a customer's requests of one event type in one currency: a
@@ -337,7 +407,6 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	}
 
 	v.builds[k] = b
-	v.order = append(v.order, k)
 	return b, nil
 }
 

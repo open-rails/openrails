@@ -91,13 +91,14 @@ products:
 
 // gateWire is a remote gate's transport to OpenRails: it counts stream
 // syncs, can be cut, can lose a sync's reply after the server answered, and
-// can watch each sync (watch answers whether to lose that sync's reply).
+// can watch each sync with its reply and the reply's length (watch answers
+// whether to lose that sync's reply).
 type gateWire struct {
 	http.RoundTripper
 	syncs     atomic.Int64
 	down      atomic.Bool
 	dropReply atomic.Int64
-	watch     func(billing.SyncUsageParams, *billing.SyncUsageResult) bool
+	watch     func(billing.SyncUsageParams, *billing.SyncUsageResult, int) bool
 	hold      atomic.Pointer[syncHold]
 }
 
@@ -177,7 +178,7 @@ func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 		if err := json.Unmarshal(body, &out); err != nil {
 			return nil, err
 		}
-		lose = w.watch(params, &out)
+		lose = w.watch(params, &out, len(body))
 	}
 	if lose || w.dropReply.Load() > 0 {
 		if !lose {
