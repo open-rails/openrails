@@ -28,9 +28,8 @@ type Limit struct {
 const MaxLimits = 32
 
 // NormalizeLimits validates a merchant's limits, by key. A limit on a meter
-// counts it per window of at most a day, rolling or at a rate; one on
-// rated-spend caps spend in a real currency over any window but a first
-// use's.
+// counts it per window of at most a day; one on rated-spend caps spend in a
+// real currency over any window.
 func NormalizeLimits(in map[string]billing.Limit) ([]Limit, error) {
 	if len(in) > MaxLimits {
 		return nil, fmt.Errorf("limits: at most %d", MaxLimits)
@@ -65,7 +64,7 @@ func NormalizeLimits(in map[string]billing.Limit) ([]Limit, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s.amount: %w", at, err)
 		}
-		period, err := l.UsagePeriod.Normalized()
+		period, err := catalog.UsagePeriod{Interval: l.UsagePeriod.Interval, Kind: l.UsagePeriod.Kind}.Normalized()
 		if err != nil {
 			return nil, fmt.Errorf("%s.%w", at, err)
 		}
@@ -75,11 +74,8 @@ func NormalizeLimits(in map[string]billing.Limit) ([]Limit, error) {
 		}
 		// A limit's windows are an allowance's: the engine classifies them.
 		def := lim.Definition()
-		switch {
-		case spends == catalog.SpendsMeter && !def.Throttle():
-			return nil, fmt.Errorf("%s.usage_period: a limit on a meter counts per window of at most a day, on the clock, rolling or at a rate", at)
-		case period.FirstUse():
-			return nil, fmt.Errorf("%s.usage_period: a limit resets by the clock or subscription, not at first use", at)
+		if spends == catalog.SpendsMeter && !def.Throttle() {
+			return nil, fmt.Errorf("%s.usage_period: a limit on a meter counts per window of at most a day", at)
 		}
 		out = append(out, lim)
 	}

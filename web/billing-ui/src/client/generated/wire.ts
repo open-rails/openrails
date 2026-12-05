@@ -1300,7 +1300,12 @@ export type InvoiceUsage = {
 export type Limit = {
   meter: string
   amount: string
-  usage_period: UsagePeriod
+  usage_period: LimitPeriod
+}
+
+export type LimitPeriod = {
+  interval: string
+  kind?: "fixed" | "rate" | "rolling"
 }
 
 export type LineParams = {

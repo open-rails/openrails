@@ -22059,13 +22059,32 @@
             "type": "string"
           },
           "usage_period": {
-            "$ref": "#/components/schemas/UsagePeriod"
+            "$ref": "#/components/schemas/LimitPeriod"
           }
         },
         "required": [
           "meter",
           "amount",
           "usage_period"
+        ]
+      },
+      "LimitPeriod": {
+        "type": "object",
+        "properties": {
+          "interval": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "rate",
+              "rolling"
+            ]
+          }
+        },
+        "required": [
+          "interval"
         ]
       },
       "LineParams": {

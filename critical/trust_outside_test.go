@@ -293,7 +293,7 @@ func holdEntitlementProduct(t *testing.T, c *openrails.Client, customer billing.
 func merchantLimits(t *testing.T) {
 	w := newWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.Limits = map[string]billing.Limit{"calls-per-minute": {Meter: "api-calls", Amount: "2", UsagePeriod: catalog.UsagePeriod{Interval: "1 minute"}}}
+		m.Limits = map[string]billing.Limit{"calls-per-minute": {Meter: "api-calls", Amount: "2", UsagePeriod: billing.LimitPeriod{Interval: "1 minute"}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	applyAllowances(t, w.alpha, "schema_version: 1\nmeters:\n  api-calls: {event_type: api-call, aggregation: count}\n")

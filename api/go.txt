@@ -2421,7 +2421,10 @@ pkg openrails/billing, type InvoiceUsage struct, Tax map[string]any `json:"tax"`
 pkg openrails/billing, type Limit struct
 pkg openrails/billing, type Limit struct, Amount catalog.AllowanceAmount `json:"amount"`
 pkg openrails/billing, type Limit struct, Meter string `json:"meter"`
-pkg openrails/billing, type Limit struct, UsagePeriod catalog.UsagePeriod `json:"usage_period"`
+pkg openrails/billing, type Limit struct, UsagePeriod LimitPeriod `json:"usage_period"`
+pkg openrails/billing, type LimitPeriod struct
+pkg openrails/billing, type LimitPeriod struct, Interval string `json:"interval"`
+pkg openrails/billing, type LimitPeriod struct, Kind catalog.UsagePeriodKind `json:"kind,omitempty"`
 pkg openrails/billing, type LineParams struct
 pkg openrails/billing, type LineParams struct, Amount *int64 `json:"amount,omitempty,string"`
 pkg openrails/billing, type LineParams struct, PriceID PriceID `json:"price_id"`

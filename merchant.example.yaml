@@ -271,12 +271,10 @@ limits:
     meter: ""
     # Amount is the most each window admits: the meter's units ("100"), or spend in a real currency ("50 USD").
     amount: ""
-    # UsagePeriod is its window: on a meter at most a day, on the clock, rolling or at a rate.
+    # UsagePeriod is its window: on a meter at most a day.
     usage_period:
-      # Interval is how long a window lasts, in words ("1 minute", "1 month"), or billing_period.
+      # Interval is how long a window lasts, in words ("1 minute", "1 hour", "1 day").
       interval: ""
-      # Anchor is where windows start: calendar (the default), subscription or first_use.
-      anchor: ""
       # Kind is the window's shape: fixed (the default), rolling or rate.
       kind: ""
 # Messages is the merchant's messages document: which event types send its customers a message.
