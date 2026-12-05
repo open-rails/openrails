@@ -96,7 +96,7 @@ func writeQuantity(path string, value any) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return FormatQuantity(n), nil
+	return string(FormatQuantity(n)), nil
 }
 
 // meteredQuantities converts a metered price tree's quantities with convert.
