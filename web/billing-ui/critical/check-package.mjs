@@ -85,8 +85,467 @@ try {
   assert.notEqual(restoredFr, frClient)
   await restoredFr.getConfig()
   assert.deepEqual(seenLanguages, ["fr", null, null, "fr"])
+
+  // Verify the 6 /v1/me/* methods and standardized 402 handling against mock fetch.
+  const calls = []
+  const sampleSubscription = {
+    id: "sub_1",
+    status: "active",
+  }
+  const sampleInvoice = {
+    id: "inv_1",
+    customer_id: "cus_1",
+    origin: "checkout",
+    collection_method: "charge_automatically",
+    status: "open",
+    currency: "USD",
+    total: "10000000",
+    lines: [],
+    payment: { status: "requires_payment_method" },
+    created_at: "2026-01-01T00:00:00Z",
+  }
+  const sampleSession = {
+    id: "cs_1",
+    customer_id: "cus_1",
+    origin: "customer",
+    status: "open",
+    revision: 1,
+    invoice_id: null,
+    currency: "USD",
+    total: "10000000",
+    lines: [],
+    payment: { status: "requires_payment_method" },
+    expires_at: "2026-01-02T00:00:00Z",
+    created_at: "2026-01-01T00:00:00Z",
+  }
+  const sampleAgreement = {
+    id: "agr_1",
+    kind: "recurring",
+    status: "active",
+    currency: "USD",
+    payment_method_id: "pm_1",
+    card: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2030 },
+    subscription: {
+      id: "sub_1",
+      product: "Pro",
+      amount: "10000000",
+      billing_interval_hours: null,
+      billing_interval_months: 1,
+      next_charge_at: "2026-02-01T00:00:00Z",
+    },
+    accepted_at: "2026-01-01T00:00:00Z",
+    ended_at: null,
+  }
+  let retryAttempt = 0
+  const apiClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    fetch: async (input, init) => {
+      const headers = new Headers(init.headers)
+      calls.push({
+        url: input,
+        method: init.method ?? "GET",
+        idempotencyKey: headers.get("Idempotency-Key"),
+        body: init.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      const parsedUrl = new URL(input)
+      const pathname = parsedUrl.pathname
+      if (pathname === "/v1/me/agreements" && (init.method ?? "GET") === "GET") {
+        return new Response(
+          JSON.stringify({ data: [sampleAgreement], next_cursor: "agr_next" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/agreements/agr_1/revoke" && init.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            agreement: { ...sampleAgreement, status: "revoked" },
+            subscription: sampleSubscription,
+            usage_invoices: [sampleInvoice],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/subscriptions/sub_1/retry-now" && init.method === "POST") {
+        retryAttempt += 1
+        return new Response(
+          JSON.stringify({
+            subscription: sampleSubscription,
+            status: retryAttempt === 1 ? "processing" : "succeeded",
+            replayed: retryAttempt > 1,
+          }),
+          {
+            status: retryAttempt === 1 ? 202 : 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      }
+      if (pathname === "/v1/me/wallet/transactions" && (init.method ?? "GET") === "GET") {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "wtx_1",
+                customer_id: "cus_1",
+                currency: "USD",
+                type: "deposit",
+                amount: "5000000",
+                ending_balance: "5000000",
+                wallet_grant_id: "wg_1",
+                invoker: null,
+                resource: null,
+                source: "checkout",
+                source_id: "cs_1",
+                invoice_id: "inv_1",
+                created_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            next_cursor: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/access-tenure" && (init.method ?? "GET") === "GET") {
+        return new Response(
+          JSON.stringify({
+            as_of: "2026-01-01T00:00:00Z",
+            seconds: { pro: 86400, library: 3600 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/stripe/billing-portal-sessions" && init.method === "POST") {
+        return new Response(
+          JSON.stringify({ url: "https://billing.stripe.com/session/test" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/invoices/inv_1/pay" && init.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            error: {
+              type: "card_error",
+              code: "card_declined",
+              message: "Card declined.",
+              invoice: sampleInvoice,
+            },
+          }),
+          { status: 402, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/checkout-sessions/cs_1/pay" && init.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            error: {
+              type: "card_error",
+              code: "payment_failed",
+              message: "Payment failed.",
+              checkout_session: sampleSession,
+            },
+          }),
+          { status: 402, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      throw new Error(`unexpected mock request ${init.method ?? "GET"} ${input}`)
+    },
+  })
+
+  const agreements = await apiClient.listAgreements({ limit: 10, cursor: "cur_1" })
+  assert.equal(agreements.data.length, 1)
+  assert.equal(agreements.next_cursor, "agr_next")
+
+  const revoked = await apiClient.revokeAgreement("agr_1")
+  assert.equal(revoked.agreement.status, "revoked")
+  assert.equal(revoked.usage_invoices.length, 1)
+
+  const retry202 = await apiClient.retrySubscriptionNow("sub_1", {
+    paymentMethodId: "pm_1",
+    idempotencyKey: "idem_retry_1",
+  })
+  assert.equal(retry202.status, "processing")
+  assert.equal(retry202.replayed, false)
+  const retry200 = await apiClient.retrySubscriptionNow("sub_1", {
+    idempotencyKey: "idem_retry_1",
+  })
+  assert.equal(retry200.status, "succeeded")
+  assert.equal(retry200.replayed, true)
+
+  const walletTxs = await apiClient.listWalletTransactions({
+    currency: "USD",
+    limit: 25,
+    cursor: "wcur_1",
+  })
+  assert.equal(walletTxs.data[0].id, "wtx_1")
+  assert.equal(walletTxs.next_cursor, null)
+
+  const tenure = await apiClient.getAccessTenure({
+    entitlements: ["pro", "library"],
+    at: "2026-01-01T00:00:00Z",
+  })
+  assert.deepEqual(tenure.seconds, { pro: 86400, library: 3600 })
+
+  const portal = await apiClient.createStripeBillingPortalSession()
+  assert.equal(portal.url, "https://billing.stripe.com/session/test")
+
+  const failedInv = await apiClient.payInvoice("inv_1", {
+    payment: { payment_method_id: "pm_1" },
+    expectedTotal: "10000000",
+    idempotencyKey: "idem_inv_1",
+  })
+  assert.equal(failedInv.invoice.id, "inv_1")
+  assert.equal(failedInv.error?.status, 402)
+  assert.equal(failedInv.error?.code, "card_declined")
+
+  const failedCs = await apiClient.payCheckoutSession("cs_1", {
+    payment: { payment_method_id: "pm_1" },
+    expectedTotal: "10000000",
+    idempotencyKey: "idem_cs_1",
+  })
+  assert.equal(failedCs.session.id, "cs_1")
+  assert.equal(failedCs.error?.status, 402)
+  assert.equal(failedCs.error?.code, "payment_failed")
+
+  assert.deepEqual(
+    calls.slice(0, 7).map((c) => [c.method, c.url, c.idempotencyKey, c.body]),
+    [
+      ["GET", "https://example.test/v1/me/agreements?limit=10&cursor=cur_1", null, undefined],
+      ["POST", "https://example.test/v1/me/agreements/agr_1/revoke", null, undefined],
+      [
+        "POST",
+        "https://example.test/v1/me/subscriptions/sub_1/retry-now",
+        "idem_retry_1",
+        { payment_method_id: "pm_1" },
+      ],
+      [
+        "POST",
+        "https://example.test/v1/me/subscriptions/sub_1/retry-now",
+        "idem_retry_1",
+        {},
+      ],
+      [
+        "GET",
+        "https://example.test/v1/me/wallet/transactions?limit=25&cursor=wcur_1&currency=USD",
+        null,
+        undefined,
+      ],
+      [
+        "GET",
+        "https://example.test/v1/me/access-tenure?entitlement=pro&entitlement=library&at=2026-01-01T00%3A00%3A00Z",
+        null,
+        undefined,
+      ],
+      ["POST", "https://example.test/v1/me/stripe/billing-portal-sessions", null, undefined],
+    ]
+  )
+
+  // Verify per-resource invalidation helpers in @openrails/billing-ui/react.
+  const reactEntry = await import(
+    pathToFileURL(path.join(packed, "dist/react.js")).href
+  )
+  const v0 = reactEntry.initialBillingVersions()
+  for (const resource of reactEntry.BILLING_RESOURCES) {
+    assert.equal(v0[resource], 0)
+  }
+  const afterPmAdd = reactEntry.bumpBillingVersions(
+    v0,
+    reactEntry.resourcesForChange({
+      type: "payment_method.added",
+      paymentMethodId: "pm_1",
+    })
+  )
+  assert.equal(afterPmAdd.paymentMethods, 1)
+  assert.equal(afterPmAdd.agreements, 1)
+  assert.equal(afterPmAdd.subscriptions, 0)
+  assert.equal(afterPmAdd.payments, 0)
+  assert.equal(afterPmAdd.invoices, 0)
+  assert.equal(afterPmAdd.usage, 0)
+  assert.equal(afterPmAdd.entitlements, 0)
+  assert.equal(afterPmAdd.allowances, 0)
+  assert.equal(afterPmAdd.wallet, 0)
+
+  const afterPmDefault = reactEntry.bumpBillingVersions(
+    v0,
+    reactEntry.resourcesForChange({
+      type: "payment_method.default_changed",
+      paymentMethodId: "pm_1",
+    })
+  )
+  assert.equal(afterPmDefault.paymentMethods, 1)
+  assert.equal(afterPmDefault.subscriptions, 1)
+  assert.equal(afterPmDefault.agreements, 1)
+  assert.equal(afterPmDefault.invoices, 0)
+  assert.equal(afterPmDefault.usage, 0)
+
+  const afterAll = reactEntry.bumpBillingVersions(v0)
+  for (const resource of reactEntry.BILLING_RESOURCES) {
+    assert.equal(afterAll[resource], 1)
+  }
+  assert.equal(reactEntry.bumpBillingVersions(v0, []), v0)
+
+  // Verify CSP nonce injection (SSR safety, first injection, and existing tag backfill)
+  // and localized country names + locale parity in @openrails/billing-ui.
+  const mainEntry = await import(
+    pathToFileURL(path.join(packed, "dist/index.js")).href
+  )
+  assert.doesNotThrow(() => mainEntry.installBillingStyles("ssr-nonce"))
+
+  const elementsById = new Map()
+  const appendedOrder = []
+  const origDocument = globalThis.document
+  globalThis.document = {
+    getElementById: (id) => elementsById.get(id) ?? null,
+    createElement: (tag) => {
+      const attrs = new Map()
+      return {
+        tagName: tag.toUpperCase(),
+        id: "",
+        nonce: "",
+        textContent: "",
+        setAttribute: (k, v) => attrs.set(k, v),
+        getAttribute: (k) => attrs.get(k) ?? null,
+      }
+    },
+    head: {
+      appendChild: (node) => {
+        // Capture nonce & textContent at insertion time to verify CSP ordering.
+        appendedOrder.push({
+          id: node.id,
+          nonce: node.nonce,
+          hasCss: typeof node.textContent === "string" && node.textContent.length > 0,
+          marker: node.getAttribute("data-billing-ui"),
+        })
+        elementsById.set(node.id, node)
+        return node
+      },
+    },
+  }
+  try {
+    mainEntry.installBillingStyles("csp-nonce-1")
+    assert.equal(appendedOrder.length, 1)
+    assert.deepEqual(appendedOrder[0], {
+      id: "billing-ui-styles",
+      nonce: "csp-nonce-1",
+      hasCss: true,
+      marker: "",
+    })
+    // Existing nonce is preserved on subsequent calls.
+    mainEntry.installBillingStyles("csp-nonce-other")
+    assert.equal(elementsById.get("billing-ui-styles").nonce, "csp-nonce-1")
+
+    // Existing style tag without a nonce is replaced with a fresh <style>
+    // element whose nonce & CSS are set before insertion (replaceWith path).
+    elementsById.clear()
+    const replacedEvents = []
+    const staleWithReplace = {
+      id: "billing-ui-styles",
+      nonce: "",
+      textContent: "",
+      replaceWith: (next) => {
+        replacedEvents.push({
+          id: next.id,
+          nonce: next.nonce,
+          hasCss: typeof next.textContent === "string" && next.textContent.length > 0,
+          marker: next.getAttribute("data-billing-ui"),
+        })
+        elementsById.set(next.id, next)
+      },
+    }
+    elementsById.set("billing-ui-styles", staleWithReplace)
+    mainEntry.installBillingStyles("csp-nonce-2")
+    assert.equal(replacedEvents.length, 1)
+    assert.deepEqual(replacedEvents[0], {
+      id: "billing-ui-styles",
+      nonce: "csp-nonce-2",
+      hasCss: true,
+      marker: "",
+    })
+    assert.notEqual(elementsById.get("billing-ui-styles"), staleWithReplace)
+    assert.equal(elementsById.get("billing-ui-styles").nonce, "csp-nonce-2")
+
+    // Existing style tag without a nonce falls back to removeChild + appendChild
+    // when replaceWith is unavailable.
+    elementsById.clear()
+    const removedNodes = []
+    const fallbackParent = {
+      removeChild: (node) => {
+        removedNodes.push(node)
+        elementsById.delete(node.id)
+      },
+      appendChild: (node) => {
+        appendedOrder.push({
+          id: node.id,
+          nonce: node.nonce,
+          hasCss: typeof node.textContent === "string" && node.textContent.length > 0,
+          marker: node.getAttribute("data-billing-ui"),
+        })
+        elementsById.set(node.id, node)
+        return node
+      },
+    }
+    const staleNoReplace = {
+      id: "billing-ui-styles",
+      nonce: "",
+      textContent: "",
+      parentNode: fallbackParent,
+    }
+    elementsById.set("billing-ui-styles", staleNoReplace)
+    mainEntry.installBillingStyles("csp-nonce-3")
+    assert.deepEqual(removedNodes, [staleNoReplace])
+    assert.equal(appendedOrder.length, 2)
+    assert.deepEqual(appendedOrder[1], {
+      id: "billing-ui-styles",
+      nonce: "csp-nonce-3",
+      hasCss: true,
+      marker: "",
+    })
+    assert.notEqual(elementsById.get("billing-ui-styles"), staleNoReplace)
+    assert.equal(elementsById.get("billing-ui-styles").nonce, "csp-nonce-3")
+  } finally {
+    globalThis.document = origDocument
+  }
+
+  const deCountries = mainEntry.countryOptions("de")
+  const enCountries = mainEntry.countryOptions("en")
+  const jaCountries = mainEntry.countryOptions("ja")
+  const fallbackCountries = mainEntry.countryOptions("invalid_locale_!!!")
+  assert.equal(deCountries.find((c) => c.code === "DE")?.name, "Deutschland")
+  assert.equal(enCountries.find((c) => c.code === "DE")?.name, "Germany")
+  assert.equal(jaCountries.find((c) => c.code === "JP")?.name, "日本")
+  assert.equal(fallbackCountries.find((c) => c.code === "DE")?.name, "Germany")
+
+  // Verify locale dictionary parity for cart, embeddedPayment, and cardForm across all locales.
+  const enLocale = (
+    await import(pathToFileURL(path.join(packed, "dist/locales/en.js")).href)
+  ).en
+  function collectLeaves(node, prefix = "") {
+    const out = []
+    for (const [k, v] of Object.entries(node)) {
+      const next = prefix ? `${prefix}.${k}` : k
+      if (typeof v === "string") out.push(next)
+      else if (v && typeof v === "object") out.push(...collectLeaves(v, next))
+    }
+    return out
+  }
+  const requiredSections = ["cart", "embeddedPayment", "cardForm"]
+  for (const code of ["de", "es", "ja", "ko", "zh"]) {
+    const mod = await import(
+      pathToFileURL(path.join(packed, `dist/locales/${code}.js`)).href
+    )
+    const bundle = mod[code]
+    for (const section of requiredSections) {
+      for (const leaf of collectLeaves(enLocale[section], section)) {
+        const value = leaf.split(".").reduce((acc, part) => acc?.[part], bundle)
+        assert.equal(
+          typeof value,
+          "string",
+          `locale ${code} missing key ${leaf}`
+        )
+        assert.ok(value.length > 0, `locale ${code} has empty key ${leaf}`)
+      }
+    }
+  }
+
   console.log(
-    "Packed SDK exports, declarations, assets and exact-money public import passed."
+    "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation and client routes passed."
   )
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

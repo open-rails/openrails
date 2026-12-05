@@ -6,6 +6,7 @@
 import type * as React from "react"
 
 import { Label } from "#orck/components/ui/label"
+import { useMessages } from "#orck/i18n/context"
 import type { CardEntryState } from "#orck/lib/card-entry"
 import type { CollectFieldErrors } from "#orck/lib/collect"
 import { SupportedCardBrands } from "#orck/components/card-brands"
@@ -49,6 +50,7 @@ export function CardFields({
   // cheaply, so switching to a stored card must not unmount them.
   hidden?: boolean
 }) {
+  const { t } = useMessages()
   return (
     <div
       className={cn("grid gap-3", hidden && "hidden")}
@@ -60,7 +62,7 @@ export function CardFields({
             htmlFor={ids.number}
             className="text-[13px] font-medium text-foreground"
           >
-            Card number
+            {t("cardForm.cardNumber")}
           </Label>
           <SupportedCardBrands active={brand} />
         </div>
@@ -82,7 +84,7 @@ export function CardFields({
             htmlFor={ids.expiry}
             className="text-[13px] font-medium text-foreground"
           >
-            Expiry
+            {t("cardForm.expiry")}
           </Label>
           {preview ? (
             <div id={ids.expiry} className={PREVIEW_FIELD}>
@@ -101,11 +103,11 @@ export function CardFields({
             htmlFor={ids.cvv}
             className="text-[13px] font-medium text-foreground"
           >
-            CVC
+            {t("cardForm.cvc")}
           </Label>
           {preview ? (
             <div id={ids.cvv} className={PREVIEW_FIELD}>
-              CVC
+              {t("cardForm.cvc")}
             </div>
           ) : (
             <div
@@ -147,6 +149,7 @@ export function NativeCardFields({
   disabled?: boolean
   hidden?: boolean
 }) {
+  const { t } = useMessages()
   const errors = { ...card.fieldErrors, ...fieldErrors }
   const field = (
     id: string,
@@ -184,7 +187,7 @@ export function NativeCardFields({
             htmlFor={ids.number}
             className="text-[13px] font-medium text-foreground"
           >
-            Card number
+            {t("cardForm.cardNumber")}
           </Label>
           <SupportedCardBrands />
         </div>
@@ -200,7 +203,7 @@ export function NativeCardFields({
             htmlFor={ids.expiry}
             className="text-[13px] font-medium text-foreground"
           >
-            Expiry
+            {t("cardForm.expiry")}
           </Label>
           {field(ids.expiry, "expiry", errors.expiry, {
             autoComplete: "cc-exp",
@@ -213,11 +216,11 @@ export function NativeCardFields({
             htmlFor={ids.cvv}
             className="text-[13px] font-medium text-foreground"
           >
-            CVC
+            {t("cardForm.cvc")}
           </Label>
           {field(ids.cvv, "cvc", errors.cvv, {
             autoComplete: "cc-csc",
-            placeholder: "CVC",
+            placeholder: t("cardForm.cvc"),
             maxLength: 4,
           })}
         </div>

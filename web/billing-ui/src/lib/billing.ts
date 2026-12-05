@@ -1,5 +1,10 @@
 import { z } from "zod"
 
+import {
+  createTranslator,
+  defaultMessages,
+  type Translator,
+} from "../i18n/messages"
 import { postalMode, type BillingFields } from "./billing-fields"
 
 export {
@@ -30,28 +35,72 @@ const POSTAL_PLACEHOLDERS: Record<string, string> = {
   US: "12345",
 }
 
-const displayNames = new Intl.DisplayNames(["en"], { type: "region" })
+const defaultTranslator = createTranslator(defaultMessages)
 
-export const COUNTRY_OPTIONS = ISO_COUNTRY_CODES.map((code) => ({
-  code,
-  name: displayNames.of(code) ?? code,
-})).sort((left, right) => left.name.localeCompare(right.name))
+export interface CountryOption {
+  code: string
+  name: string
+}
 
-export const nameOnCardSchema = z
-  .string()
-  .trim()
-  .min(1, "Full name is required")
-  .max(200, "Full name is too long")
+const countryOptionsCache = new Map<string, readonly CountryOption[]>()
+
+function regionDisplayNames(locale?: string): Intl.DisplayNames {
+  const tag = locale?.trim()
+  try {
+    return new Intl.DisplayNames(tag ? [tag, "en"] : ["en"], {
+      type: "region",
+    })
+  } catch {
+    return new Intl.DisplayNames(["en"], { type: "region" })
+  }
+}
+
+function regionCollator(locale?: string): Intl.Collator {
+  const tag = locale?.trim()
+  try {
+    return new Intl.Collator(tag ? [tag, "en"] : ["en"])
+  } catch {
+    return new Intl.Collator(["en"])
+  }
+}
+
+/** ISO-3166-1 alpha-2 countries with names localized for `locale` (fallback `"en"`). */
+export function countryOptions(locale?: string): readonly CountryOption[] {
+  const key = locale?.trim() || "en"
+  const cached = countryOptionsCache.get(key)
+  if (cached) return cached
+  const names = regionDisplayNames(key)
+  const collator = regionCollator(key)
+  const options = ISO_COUNTRY_CODES.map((code) => ({
+    code,
+    name: names.of(code) ?? code,
+  })).sort((left, right) => collator.compare(left.name, right.name))
+  countryOptionsCache.set(key, options)
+  return options
+}
+
+export const COUNTRY_OPTIONS = countryOptions("en")
+
+export function makeNameOnCardSchema(m: Translator = defaultTranslator) {
+  return z
+    .string()
+    .trim()
+    .min(1, m.t("cardForm.validation.fullNameRequired"))
+    .max(200, m.t("cardForm.validation.fullNameTooLong"))
+}
+
+export const nameOnCardSchema = makeNameOnCardSchema()
 
 export const countryCodeSchema = z
   .string()
   .trim()
-  .regex(/^[A-Za-z]{2}$/, "Select a country")
+  .regex(/^[A-Za-z]{2}$/, defaultTranslator.t("cardForm.validation.selectCountry"))
   .transform((value) => value.toUpperCase())
 
 export function postalField(
   country: string,
-  required: boolean
+  required: boolean,
+  m: Translator = defaultTranslator
 ): {
   label: string
   placeholder: string
@@ -61,12 +110,14 @@ export function postalField(
   const code = country.trim().toUpperCase()
   const baseLabel =
     code === "US"
-      ? "ZIP code"
+      ? m.t("cardForm.zipCode")
       : code === "GB" || code === "AU" || code === "NZ"
-        ? "Postcode"
-        : "Postal code"
+        ? m.t("cardForm.postcode")
+        : m.t("cardForm.postalCode")
   return {
-    label: required ? baseLabel : `${baseLabel} (optional)`,
+    label: required
+      ? baseLabel
+      : m.t("cardForm.optionalField", { label: baseLabel }),
     placeholder: POSTAL_PLACEHOLDERS[code] ?? baseLabel,
     inputMode: code === "US" ? "numeric" : "text",
     pattern: code === "US" ? "[0-9]{5}(?:-[0-9]{4})?" : undefined,
@@ -77,12 +128,18 @@ export function postalField(
  * A card form's billing fields, as `fields` asks for them: a hidden field, or
  * an optional one left blank, is left out.
  */
-export function billingSchema(fields: BillingFields) {
+export function billingSchema(
+  fields: BillingFields,
+  m: Translator = defaultTranslator
+) {
   return z
     .object({
-      name_on_card: nameOnCardSchema,
+      name_on_card: makeNameOnCardSchema(m),
       country: z.string().trim(),
-      zip: z.string().trim().max(32, "Postal code is too long"),
+      zip: z
+        .string()
+        .trim()
+        .max(32, m.t("cardForm.validation.postalCodeTooLong")),
     })
     .superRefine((value, context) => {
       const country = fields.country === "hidden" ? "" : value.country
@@ -92,14 +149,16 @@ export function billingSchema(fields: BillingFields) {
       )
         context.addIssue({
           code: "custom",
-          message: "Select a country",
+          message: m.t("cardForm.validation.selectCountry"),
           path: ["country"],
         })
       const postal = postalMode(fields, country)
       if (postal === "required" && !value.zip)
         context.addIssue({
           code: "custom",
-          message: `${postalField(country, true).label} is required`,
+          message: m.t("cardForm.validation.fieldRequired", {
+            label: postalField(country, true, m).label,
+          }),
           path: ["zip"],
         })
       if (
@@ -110,7 +169,7 @@ export function billingSchema(fields: BillingFields) {
       )
         context.addIssue({
           code: "custom",
-          message: "Enter a valid ZIP code",
+          message: m.t("cardForm.validation.invalidZipCode"),
           path: ["zip"],
         })
     })
