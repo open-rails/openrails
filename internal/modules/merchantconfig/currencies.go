@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -67,6 +68,32 @@ func CountedScales(ctx context.Context, q *gen.Queries, merchant uuid.UUID) (map
 		out[r.Unit] = int(r.Scale)
 	}
 	return out, err
+}
+
+// WithCountedUnits is reg with each unit the merchant's grants were written
+// in that reg does not declare, at the scale they were written at: a stored
+// amount means what its scale says, declared or not, as for a restored
+// merchant before its declaration is bound.
+func WithCountedUnits(ctx context.Context, q *gen.Queries, merchant uuid.UUID, reg currency.Registry) (currency.Registry, error) {
+	counted, err := CountedScales(ctx, q, merchant)
+	if err != nil {
+		return reg, err
+	}
+	units := reg.Units()
+	for _, code := range slices.Sorted(maps.Keys(counted)) {
+		if _, ok := reg.Lookup(code); ok {
+			continue
+		}
+		u, err := currency.Unit(code, code, "", counted[code])
+		if err != nil {
+			return reg, err
+		}
+		units = append(units, u)
+	}
+	if len(units) == len(reg.Units()) {
+		return reg, nil
+	}
+	return currency.NewRegistry(units)
 }
 
 // ChangedUnits are the units held declares that next removes or rescales.

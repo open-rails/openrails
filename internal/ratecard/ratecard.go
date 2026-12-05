@@ -210,7 +210,8 @@ func PriceFromWire(w catalog.RatePrice, scale int) (RatePrice, error) {
 }
 
 // ToWire writes stored terms as the wire's decimals: money at scale,
-// quantities at catalog.UnitScale. A zero optional amount stays omitted.
+// quantities at catalog.UnitScale. A per-unit or package price is always
+// written, "0" for nothing; a zero optional amount stays omitted.
 func ToWire(t MeteredTerms, scale int) catalog.MeteredTerms {
 	return catalog.MeteredTerms{Filter: cloneFilter(t.Filter), Pricing: PriceToWire(t.Pricing, scale)}
 }
@@ -231,7 +232,7 @@ func PriceToWire(r RatePrice, scale int) catalog.RatePrice {
 	}
 	out := catalog.RatePrice{Model: r.Model}
 	if p := r.PerUnit; p != nil {
-		w := &catalog.PerUnitPrice{UnitAmount: money(p.UnitAmount), DivideBy: p.DivideBy, Round: p.Round, MaximumAmount: money(p.MaximumAmount)}
+		w := &catalog.PerUnitPrice{UnitAmount: catalog.FormatDecimal(p.UnitAmount, scale), DivideBy: p.DivideBy, Round: p.Round, MaximumAmount: money(p.MaximumAmount)}
 		if m := p.Matrix; m != nil {
 			w.Matrix = &catalog.Matrix{Dimension: m.Dimension, Cells: make(map[string]catalog.MatrixCell, len(m.Cells))}
 			for key, c := range m.Cells {
@@ -253,7 +254,7 @@ func PriceToWire(r RatePrice, scale int) catalog.RatePrice {
 		out.Tiered = w
 	}
 	if p := r.Package; p != nil {
-		out.Package = &catalog.PackagePrice{Amount: money(p.Amount), PackageSize: quantity(p.PackageSize), FreeUnits: quantity(p.FreeUnits)}
+		out.Package = &catalog.PackagePrice{Amount: catalog.FormatDecimal(p.Amount, scale), PackageSize: quantity(p.PackageSize), FreeUnits: quantity(p.FreeUnits)}
 	}
 	return out
 }

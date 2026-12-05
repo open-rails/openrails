@@ -2,10 +2,12 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -30,6 +32,9 @@ func storedTerms(reg currency.Registry, req billing.CreatePriceParams) (pricedTe
 	var err error
 	if req.Metered != nil {
 		out.metered, err = meteredTerms(reg, req)
+		return out, err
+	}
+	if err := knownCurrency(reg, req.Currency); err != nil {
 		return out, err
 	}
 	if req.FixedPriceTerms == nil {
@@ -77,4 +82,17 @@ func (t pricedTerms) id(productID uuid.UUID, key string) uuid.UUID {
 		id = uuidutil.DeterministicID(id, "quantity", strconv.Itoa(fixed.Quantity.Min), strconv.Itoa(fixed.Quantity.Max))
 	}
 	return id
+}
+
+// knownCurrency refuses (currency_unsupported) a price in a code the
+// registry holds no scale for: neither OpenRails' nor a unit the merchant
+// declares. A metered price without a currency is a dynamic one.
+func knownCurrency(reg currency.Registry, code catalogwire.Currency) error {
+	if code == "" {
+		return nil
+	}
+	if _, ok := reg.Lookup(string(code)); !ok {
+		return fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam("currency"), moneyutil.NormalizeCurrency(string(code)))
+	}
+	return nil
 }

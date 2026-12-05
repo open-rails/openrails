@@ -81,7 +81,7 @@ func writtenRateBills(t *testing.T) {
 // holds 1000, the product's 25500000. A low balance's fact is logged in
 // native units and listed as a decimal.
 func wireDecimalsStoreNative(t *testing.T) {
-	w := newWorld(t, calendarMonthsAtMonthEnd, lowAt600)
+	w := newWorld(t, lowAt600)
 	receipt, err := declare(t, w.alpha, catalogFile(t, callsCatalog))
 	require.NoError(t, err)
 	require.Empty(t, receipt.Failed)
@@ -100,6 +100,7 @@ func wireDecimalsStoreNative(t *testing.T) {
 		" WHERE merchant_id = $1 AND key = 'usd-pack'", w.alpha.MerchantID().UUID()).Scan(&stored))
 	require.Equal(t, "25500000", stored)
 
+	meterForCapture(t, w)
 	customer, _ := fundForBalance(t, w, 1000, nil)
 	spend(t, w.alpha, customer, "to-the-line", 400)
 	low := balanceFacts(t, w, customer, "balance.low")

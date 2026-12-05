@@ -214,7 +214,7 @@ func ownCollectionThreshold(t *testing.T) {
 	c, err := a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Len(t, c.Settings.UsageBilling, 1)
-	require.Equal(t, ptr(amount("10 USD")), c.Settings.UsageBilling[0].CollectionThreshold)
+	require.Equal(t, ptr(money("10 USD")), c.Settings.UsageBilling[0].CollectionThreshold)
 	changes := customerChanges(t, a, customer)
 	require.Len(t, changes, 1)
 	require.Equal(t, ptr("pays on time"), changes[0].Reason)

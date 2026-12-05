@@ -110,7 +110,7 @@ func TestSettingsFollow(t *testing.T) {
 		followed(t, fleet)
 		low := balanceFacts(t, a.world, inherits, "balance.low")
 		require.Len(t, low, 1, "under the changed line, told once")
-		require.Equal(t, "8", low[0]["low_balance_amount"])
+		require.Equal(t, "800", low[0]["low_balance_amount"], "the log stores native units")
 		require.Empty(t, balanceFacts(t, a.world, own, "balance.low"), "a customer's own line is its own")
 
 		// A follow-up River runs again tells no one twice.

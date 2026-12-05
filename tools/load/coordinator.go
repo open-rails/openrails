@@ -656,7 +656,9 @@ const loadCurrency catalog.Currency = "USD"
 
 // usdDecimal writes native units of loadCurrency as the wire's decimal;
 // usdMicros reads one back.
-func usdDecimal(micros int64) catalog.Decimal { return catalog.FormatDecimal(micros, catalog.UnitScale) }
+func usdDecimal(micros int64) catalog.Decimal {
+	return catalog.FormatDecimal(micros, catalog.UnitScale)
+}
 
 func usdMicros(d catalog.Decimal) (int64, error) {
 	if d == "" {

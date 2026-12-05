@@ -351,8 +351,9 @@ func lateFallLine(t *testing.T) {
 	require.Equal(t, [4]any{"compute", october, qty("4"), int64(-20)}, [4]any{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount},
 		"October's late usage is a negative line naming its own period")
 	require.Equal(t, [4]any{"storage", november, 5 * catalog.Unit, int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
-	require.Equal(t, decCredits(0), second.Total, "the fall exceeds the rise and credits the balance")
-	require.Equal(t, billing.InvoiceDraft, second.Status, "a zero-total draft carries forward")
+	require.Equal(t, decCredits(-5), second.Total, "the fall exceeds the rise")
+	require.Equal(t, billing.InvoicePaid, second.Status, "nothing is due")
+	require.Equal(t, int64(-5), invoicePaidAmount(t, w.alpha, second.ID), "invoice.paid tells the host the credit")
 	require.Equal(t, []int64{5}, invoiceLegs(t, w.alpha, customer, walletUnit, second.ID), "the net fall is credited")
 	walletBalance(t, w.alpha, customer, 925, 0, 925)
 }

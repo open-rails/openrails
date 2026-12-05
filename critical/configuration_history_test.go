@@ -105,7 +105,7 @@ func TestConfigurationHistory(t *testing.T) {
 		priced := objectHistory(t, a.alphaRemote, billing.LogObjectPrice, "solo:monthly")
 		require.Equal(t, []billing.LogAction{billing.LogActionCreate}, actions(priced), "a new price moves its key to it")
 		_, amount := fieldSides(t, changeOf(t, priced[0]), "unit_amount")
-		require.Equal(t, "5", amount)
+		require.Equal(t, "5000000", amount, "the history records native units")
 		require.EqualValues(t, price.Revision, *changeOf(t, priced[0]).Revision)
 		require.NotNil(t, changeOf(t, priced[0]).Move)
 		require.Equal(t, price.ID, changeOf(t, priced[0]).Move.PriceID)

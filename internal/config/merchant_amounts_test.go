@@ -58,6 +58,36 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.Equal(t, m.MerchantSettings.BalanceNotices, back.BalanceNotices)
 }
 
+// History records a merchant's settings in native units and reads them
+// back as the same decimals; an amount left unset is zero, an optional one
+// absent.
+func TestMerchantAmountsAreStoredNative(t *testing.T) {
+	settings := billing.MerchantSettings{
+		UsageBilling:   &billing.UsageBillingSettings{BillingDay: 1, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: "30"}}},
+		BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: "2.5"}}},
+	}
+	raw, err := json.Marshal(settings)
+	require.NoError(t, err)
+	var tree map[string]any
+	require.NoError(t, json.Unmarshal(raw, &tree))
+	require.NoError(t, StoredMerchantAmounts(tree))
+	usage := tree["usage_billing"].(map[string]any)["currencies"].([]any)[0].(map[string]any)
+	require.Equal(t, "30000000", usage["credit_limit"])
+	require.Equal(t, "0", usage["minimum_invoice_amount"], "an unset amount is zero")
+	require.Nil(t, usage["collection_threshold"], "an unset optional amount stays absent")
+	require.Equal(t, "2500000", tree["balance_notices"].(map[string]any)["low_amounts"].([]any)[0].(map[string]any)["amount"])
+
+	require.NoError(t, WireMerchantAmounts(tree))
+	again, err := json.Marshal(tree)
+	require.NoError(t, err)
+	var back billing.MerchantSettings
+	require.NoError(t, json.Unmarshal(again, &back))
+	require.Equal(t, catalog.Decimal("30"), back.UsageBilling.Currencies[0].CreditLimit)
+	require.Equal(t, catalog.Decimal("0"), back.UsageBilling.Currencies[0].MinimumInvoiceAmount)
+	require.Nil(t, back.UsageBilling.Currencies[0].CollectionThreshold)
+	require.Equal(t, catalog.Decimal("2.5"), back.BalanceNotices.LowAmounts[0].Amount)
+}
+
 // The integer form is refused naming the written amount it means, and so is
 // a separate currency; amounts of one entry in two currencies, or past their
 // unit's scale, are refused.

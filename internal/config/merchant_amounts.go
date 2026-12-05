@@ -130,7 +130,7 @@ func writeAmounts(tree map[string]any, native func(text string, scale int) (int6
 		delete(entry, currencyKey)
 		if code == "" {
 			for _, key := range amounts {
-				if value, ok := entry[key]; ok && value != nil {
+				if value, ok := entry[key]; ok && value != nil && value != "" {
 					return fmt.Errorf("%s.%s: an amount names its currency (%s)", at, key, currencyKey)
 				}
 			}
@@ -142,6 +142,7 @@ func writeAmounts(tree map[string]any, native func(text string, scale int) (int6
 			if !ok || value == nil {
 				continue
 			}
+			value = zeroIfEmpty(value)
 			wrote = true
 			field := at + "." + key
 			scale, isUnit := units[code]
@@ -288,6 +289,22 @@ func digitsOnly(s string) bool {
 // as its settings encode (major-unit decimals), as native units of their
 // entry's currency: the form its history records.
 func StoredMerchantAmounts(tree map[string]any) error {
+	return convertAmounts(tree, func(text string, scale int) (string, error) {
+		n, err := catalog.Decimal(text).ParseInt64(scale)
+		return strconv.FormatInt(n, 10), err
+	})
+}
+
+// WireMerchantAmounts is StoredMerchantAmounts' inverse: a recorded tree's
+// native units as the decimals its settings decode.
+func WireMerchantAmounts(tree map[string]any) error {
+	return convertAmounts(tree, func(text string, scale int) (string, error) {
+		n, err := strconv.ParseInt(text, 10, 64)
+		return string(catalog.FormatDecimal(n, scale)), err
+	})
+}
+
+func convertAmounts(tree map[string]any, convert func(text string, scale int) (string, error)) error {
 	units, err := declaredUnits(tree)
 	if err != nil {
 		return err
@@ -299,6 +316,7 @@ func StoredMerchantAmounts(tree map[string]any) error {
 			if !ok || value == nil {
 				continue
 			}
+			value = zeroIfEmpty(value)
 			scale, isUnit := units[code]
 			if !isUnit {
 				var err error
@@ -306,12 +324,21 @@ func StoredMerchantAmounts(tree map[string]any) error {
 					return fmt.Errorf("%s.%s: %w", at, key, err)
 				}
 			}
-			n, err := catalog.Decimal(strings.TrimSpace(fmt.Sprint(value))).ParseInt64(scale)
+			out, err := convert(strings.TrimSpace(fmt.Sprint(value)), scale)
 			if err != nil {
 				return fmt.Errorf("%s.%s: %w", at, key, err)
 			}
-			entry[key] = strconv.FormatInt(n, 10)
+			entry[key] = out
 		}
 		return nil
 	})
+}
+
+// zeroIfEmpty is an amount the settings hold as an empty decimal (an amount
+// field that is not optional, left unset) as zero, as an int64 held it.
+func zeroIfEmpty(value any) any {
+	if value == "" {
+		return "0"
+	}
+	return value
 }

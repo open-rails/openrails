@@ -56,9 +56,17 @@ func (q *Quote) Refused() int {
 }
 
 // Preview is the quote as the customer reads it.
+// A quote whose every line is refused names no currency: its amounts are
+// zero.
 func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error) {
 	money := moneyutil.Wire{Reg: q.Reg}
-	out := billing.Preview{Currency: catalog.Currency(q.Currency), Total: money.Amount(q.Total, q.Currency), Lines: make([]billing.PreviewLine, 0, len(q.Lines)), PaymentOptions: options}
+	amount := func(n int64, code string) catalog.Decimal {
+		if code == "" && n == 0 {
+			return "0"
+		}
+		return money.Amount(n, code)
+	}
+	out := billing.Preview{Currency: catalog.Currency(q.Currency), Total: amount(q.Total, q.Currency), Lines: make([]billing.PreviewLine, 0, len(q.Lines)), PaymentOptions: options}
 	if out.PaymentOptions == nil {
 		out.PaymentOptions = []billing.PaymentOption{}
 	}
@@ -67,7 +75,7 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		if l.Price != nil && l.Price.Currency != "" {
 			cur = l.Price.Currency
 		}
-		line := billing.PreviewLine{Quantity: l.Quantity, UnitAmount: money.Amount(l.UnitAmount, cur), Amount: money.Amount(l.Amount, cur), Ownership: l.Ownership, Refusal: l.Refusal}
+		line := billing.PreviewLine{Quantity: l.Quantity, UnitAmount: amount(l.UnitAmount, cur), Amount: amount(l.Amount, cur), Ownership: l.Ownership, Refusal: l.Refusal}
 		if l.Price != nil {
 			line.PriceID, line.BillingIntervalHours, line.BillingIntervalMonths, line.AccessDurationHours = l.Price.PublicID, l.Price.BillingIntervalHours, l.Price.BillingIntervalMonths, l.Price.AccessDurationHours
 		}

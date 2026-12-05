@@ -74,7 +74,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		refunds := res.Done[0].Execution["refunds"].([]any)
 		require.Len(t, refunds, 1, "its sale")
 		require.Equal(t, "queued", refunds[0].(map[string]any)["refund"], "CCBill refunded it; its notice books it")
-		require.Equal(t, "10", refunds[0].(map[string]any)["amount"])
+		require.Equal(t, "10000000", refunds[0].(map[string]any)["amount"], "an action's execution is native units")
 		sent := dataLink.Refunds()
 		require.Len(t, sent, 1, "DataLink refunds the subscription's one charge, which cancels it")
 		require.Equal(t, "0778899001122334481", sent[0].SubscriptionID)

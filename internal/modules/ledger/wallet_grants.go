@@ -66,18 +66,22 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 	if err != nil {
 		return billing.ListPage[billing.WalletGrant]{}, err
 	}
-	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
-	if err != nil {
-		return billing.ListPage[billing.WalletGrant]{}, err
-	}
 	if params.IDs != nil {
-		rows, err := s.db.Gen(ctx).ListWalletGrantsByIDs(ctx, gen.ListWalletGrantsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(params.IDs)})
+		listed, err := s.db.Gen(ctx).ListWalletGrantsByIDs(ctx, gen.ListWalletGrantsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(params.IDs)})
+		if err != nil {
+			return billing.ListPage[billing.WalletGrant]{}, err
+		}
+		rows := make([]gen.GetWalletGrantRow, len(listed))
+		for i, row := range listed {
+			rows[i] = gen.GetWalletGrantRow(row)
+		}
+		reg, err := s.grantRegistry(ctx, mid.UUID(), rows)
 		if err != nil {
 			return billing.ListPage[billing.WalletGrant]{}, err
 		}
 		var page billing.ListPage[billing.WalletGrant]
 		for _, row := range rows {
-			grant, err := walletGrantFromRow(reg, gen.GetWalletGrantRow(row), s.now())
+			grant, err := walletGrantFromRow(reg, row, s.now())
 			if err != nil {
 				return billing.ListPage[billing.WalletGrant]{}, err
 			}
@@ -102,17 +106,25 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 		stored := storedSourceID(params.SourceID)
 		sourceID = &stored
 	}
-	rows, err := s.db.Gen(ctx).ListCustomerWalletGrants(ctx, gen.ListCustomerWalletGrantsParams{
+	listed, err := s.db.Gen(ctx).ListCustomerWalletGrants(ctx, gen.ListCustomerWalletGrantsParams{
 		MerchantID: mid.UUID(), CustomerID: params.CustomerID.UUID(), Currency: currency, SourceID: sourceID,
 		AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
 	})
 	if err != nil {
 		return billing.ListPage[billing.WalletGrant]{}, err
 	}
+	rows := make([]gen.GetWalletGrantRow, len(listed))
+	for i, row := range listed {
+		rows[i] = gen.GetWalletGrantRow(row)
+	}
+	reg, err := s.grantRegistry(ctx, mid.UUID(), rows)
+	if err != nil {
+		return billing.ListPage[billing.WalletGrant]{}, err
+	}
 	now := s.now()
 	grants := make([]billing.WalletGrant, 0, len(rows))
 	for _, row := range rows {
-		grant, err := walletGrantFromRow(reg, gen.GetWalletGrantRow(row), now)
+		grant, err := walletGrantFromRow(reg, row, now)
 		if err != nil {
 			return billing.ListPage[billing.WalletGrant]{}, err
 		}
@@ -123,13 +135,25 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 	}), nil
 }
 
+// grantRegistry is the registry rows' amounts read in: the merchant's, and
+// when a row is in a unit its configuration does not declare (yet, as a
+// restored merchant's), that unit at the scale its grants were written at.
+func (s *Service) grantRegistry(ctx context.Context, merchantID uuid.UUID, rows []gen.GetWalletGrantRow) (currency.Registry, error) {
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return reg, err
+	}
+	for _, row := range rows {
+		if _, ok := reg.Lookup(row.Currency); !ok {
+			return merchantconfig.WithCountedUnits(ctx, s.db.Gen(ctx), merchantID, reg)
+		}
+	}
+	return reg, nil
+}
+
 // GetWalletGrant reads one of a customer's wallet grants.
 func (s *Service) GetWalletGrant(ctx context.Context, grantID uuid.UUID) (*billing.WalletGrant, error) {
 	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +161,10 @@ func (s *Service) GetWalletGrant(ctx context.Context, grantID uuid.UUID) (*billi
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrWalletGrantNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	reg, err := s.grantRegistry(ctx, mid.UUID(), []gen.GetWalletGrantRow{row})
 	if err != nil {
 		return nil, err
 	}

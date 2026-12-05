@@ -13,6 +13,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -129,9 +130,23 @@ func (w *SettingsFollowWorker) replanDunning(ctx context.Context, args merchants
 	})
 }
 
-// settingsOf is a merchant document's settings from its recorded fields.
+// settingsOf is a merchant document's settings from its recorded fields,
+// whose amounts are native units (config.WireMerchantAmounts reads them).
 func settingsOf(fields map[string]json.RawMessage) (merchantconfig.Settings, error) {
-	raw, err := json.Marshal(fields)
+	tree := make(map[string]any, len(fields))
+	for field, value := range fields {
+		decoder := json.NewDecoder(bytes.NewReader(value))
+		decoder.UseNumber()
+		var v any
+		if err := decoder.Decode(&v); err != nil {
+			return merchantconfig.Settings{}, err
+		}
+		tree[field] = v
+	}
+	if err := config.WireMerchantAmounts(tree); err != nil {
+		return merchantconfig.Settings{}, err
+	}
+	raw, err := json.Marshal(tree)
 	if err != nil {
 		return merchantconfig.Settings{}, err
 	}
