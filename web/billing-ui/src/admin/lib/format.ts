@@ -378,11 +378,11 @@ export function railLabel(rail?: string | null): string {
 // totalSpent is what a customer paid, net of refunds and chargebacks, in
 // each currency it paid in.
 export function totalSpent(customer: {
-  trust_levels: { currency: string; net_paid_amount: string }[]
+  payment_summaries: { currency: string; net_paid_amount: string }[]
 }): { currency: string; amount: string }[] {
-  return customer.trust_levels
-    .filter((t) => BigInt(t.net_paid_amount) !== 0n)
-    .map((t) => ({ currency: t.currency, amount: t.net_paid_amount }))
+  return customer.payment_summaries
+    .filter((s) => BigInt(s.net_paid_amount) !== 0n)
+    .map((s) => ({ currency: s.currency, amount: s.net_paid_amount }))
 }
 
 // timeAgo renders a compact relative time ("3m", "2h", "5d") for feeds like the

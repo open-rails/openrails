@@ -15,7 +15,7 @@ import (
 // it decodes into, and the configuration API, hold native units with their
 // entry's currency beside them. A document names no such currency: an
 // entry's amounts give it, and must agree. An entry whose currency matters
-// without an amount (a trust tier requirement of days alone) writes a zero
+// without an amount writes a zero
 // one ("0 USD"). A merchant's unit is written to catalog.UnitScale places and
 // held in the scale its document declares (currencies).
 
@@ -35,7 +35,6 @@ var merchantAmounts = []struct {
 	{"balance_notices.due_amounts[]", "currency", []string{"amount"}, false, ""},
 	{"billing_policy", "policy_currency", policyAmounts, false, ""},
 	{"billing_policy.levels[]", "policy_currency", policyAmounts, false, "billing_policy"},
-	{"trust_tiers[].requirements[]", "currency", []string{"net_paid_amount"}, true, ""},
 }
 
 var policyAmounts = []string{"outstanding_cap_amount", "collection_threshold_amount", "delinquency_amount_floor"}

@@ -35,7 +35,6 @@ import {
 } from "#orck/admin/lib/format"
 import type {
   MerchantConfigurationState,
-  TrustTier,
   UsageBillingCurrency,
 } from "#orck/client/generated/wire"
 import { useConfigurationEdit } from "./configuration-edit"
@@ -59,8 +58,7 @@ export function useUsageBillingShown(): boolean {
 }
 
 // UsageBillingTab is the merchant-wide terms of usage and credit: the
-// default credit limit per currency, and the trust tiers customers graduate
-// to by what they paid, with what each tier may spend.
+// default credit limit per currency.
 export function UsageBillingTab() {
   const { adminQueries } = useAdminServices()
   const { text } = useAdminUI()
@@ -71,7 +69,6 @@ export function UsageBillingTab() {
   const [editing, setEditing] = React.useState<UsageBillingCurrency>()
   if (!configuration) return null
   const currencies = configuration.usage_billing?.currencies ?? []
-  const tiers = configuration.trust_tiers ?? []
   return (
     <div className="grid gap-8">
       <section className="grid gap-3" data-section="default-credit-limit">
@@ -156,51 +153,6 @@ export function UsageBillingTab() {
           </p>
         )}
       </section>
-      <section className="grid gap-3" data-section="trust-tiers">
-        <div className="grid gap-1">
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Trust tiers"} />
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                "Customers reach a tier by what they paid; the billing policy's level for it sets what they may owe and spend."
-              }
-            />
-          </p>
-        </div>
-        {!tiers.length ? (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                "No trust tiers: every customer spends under the billing policy's base terms."
-              }
-            />
-          </p>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {["Tier", "Reached by"].map((h) => (
-                  <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {tiers.map((tier) => (
-                <TableRow key={tier.name} data-tier={tier.name}>
-                  <TableCell className="font-medium">{tier.name}</TableCell>
-                  <TableCell className="whitespace-normal">
-                    {requirementsText(tier, text)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </section>
       {editing && (
         <CreditLimitDialog
           key={editing.currency}
@@ -211,24 +163,6 @@ export function UsageBillingTab() {
       )}
     </div>
   )
-}
-
-// requirementsText is "USD: paid $50.00, 30 days after the first payment".
-function requirementsText(tier: TrustTier, text: (s: string) => string) {
-  return tier.requirements
-    .map((r) => {
-      const code = r.currency.toUpperCase()
-      const parts = [
-        r.net_paid_amount
-          ? `${text("paid")} ${formatSummaryAmount(r.net_paid_amount, code)}`
-          : "",
-        r.days_since_first_payment
-          ? `${r.days_since_first_payment} ${text("days after the first payment")}`
-          : "",
-      ].filter(Boolean)
-      return `${code}: ${parts.join(", ") || text("any payment")}`
-    })
-    .join(" · ")
 }
 
 // CreditLimitDialog edits one currency's default credit limit: the rest of

@@ -11,14 +11,13 @@ import (
 // it again changes nothing.
 func TestRewriteAmounts(t *testing.T) {
 	native := []byte(`{"display_name":"Shop","stale_key":1,
-		"trust_tiers":[{"name":"builder","requirements":[{"currency":"USD","net_paid_amount":"5000000"},{"currency":"EUR","days_since_first_payment":7}]}]}`)
+		"balance_notices":{"due_amounts":[{"currency":"USD","amount":"5000000"}]}}`)
 	out, changes, actions, err := RewriteDocument(native)
 	require.NoError(t, err)
 	require.Empty(t, actions)
-	require.Contains(t, changes, `trust_tiers[0].requirements[0].net_paid_amount: "5000000" -> "5 USD"`)
-	require.Contains(t, changes, `trust_tiers[0].requirements[1].net_paid_amount: (none) -> "0 EUR"`)
+	require.Contains(t, changes, `balance_notices.due_amounts[0].amount: "5000000" -> "5 USD"`)
 	require.JSONEq(t, `{"display_name":"Shop","stale_key":1,
-		"trust_tiers":[{"name":"builder","requirements":[{"net_paid_amount":"5 USD"},{"net_paid_amount":"0 EUR","days_since_first_payment":7}]}]}`, string(out))
+		"balance_notices":{"due_amounts":[{"amount":"5 USD"}]}}`, string(out))
 
 	again, changes, _, err := RewriteDocument(out)
 	require.NoError(t, err)

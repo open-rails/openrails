@@ -55,7 +55,7 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
         THEN GREATEST(a.usage_period_starts_at, EXCLUDED.usage_period_starts_at) ELSE a.usage_period_starts_at END,
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
-RETURNING merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at
+RETURNING merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at
 `
 
 type EnsureUsageBillingAccountParams struct {
@@ -87,10 +87,6 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 		&i.AmountDue,
 		&i.BillingMode,
 		&i.CreditLimit,
-		&i.AssignedTier,
-		&i.EarnedTier,
-		&i.TierNextAt,
-		&i.TierRulesGeneration,
 		&i.UsageBillingAnchor,
 		&i.UsageNextBillAt,
 		&i.UsagePeriodStartsAt,
@@ -158,6 +154,55 @@ func (q *Queries) InheritReceivableCreditLimit(ctx context.Context, arg InheritR
 		arg.Currency,
 	)
 	return err
+}
+
+const listAccountPolicyInputs = `-- name: ListAccountPolicyInputs :many
+SELECT s.customer_id, s.currency, s.credit_limit, s.usage_minimum_invoice_amount
+FROM billing.receivables s
+WHERE s.merchant_id = $1::uuid AND s.currency = ANY($2::text[])
+  AND s.billing_mode IS NOT NULL
+  AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
+ORDER BY s.customer_id, s.currency
+`
+
+type ListAccountPolicyInputsParams struct {
+	MerchantID uuid.UUID
+	Currencies []string
+	CustomerID *uuid.UUID
+}
+
+type ListAccountPolicyInputsRow struct {
+	CustomerID                uuid.UUID
+	Currency                  string
+	CreditLimit               *int64
+	UsageMinimumInvoiceAmount *int64
+}
+
+// What sets the billing policy of the merchant's accounts with settings in
+// the currencies (or one customer's): their credit settings.
+func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPolicyInputsParams) ([]ListAccountPolicyInputsRow, error) {
+	rows, err := q.db.Query(ctx, listAccountPolicyInputs, arg.MerchantID, arg.Currencies, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAccountPolicyInputsRow
+	for rows.Next() {
+		var i ListAccountPolicyInputsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.CreditLimit,
+			&i.UsageMinimumInvoiceAmount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCustomerUsageBilling = `-- name: ListCustomerUsageBilling :many

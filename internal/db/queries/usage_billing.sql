@@ -116,3 +116,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND period_starts_at < sqlc.arg(before)::timestamptz
 ORDER BY period_starts_at DESC, period_ends_at DESC
 LIMIT 1;
+
+-- name: ListAccountPolicyInputs :many
+-- What sets the billing policy of the merchant's accounts with settings in
+-- the currencies (or one customer's): their credit settings.
+SELECT s.customer_id, s.currency, s.credit_limit, s.usage_minimum_invoice_amount
+FROM billing.receivables s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.currency = ANY(sqlc.arg(currencies)::text[])
+  AND s.billing_mode IS NOT NULL
+  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+ORDER BY s.customer_id, s.currency;

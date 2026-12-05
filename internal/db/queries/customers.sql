@@ -160,3 +160,22 @@ SELECT id AS customer_id, default_payment_method_id::uuid AS default_payment_met
 FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND default_payment_method_id IS NOT NULL;
+
+-- name: ListCustomerPaymentSummaries :many
+-- Lifetime payment history per customer and currency: settled positive
+-- receipts net of succeeded refunds and chargebacks. first_paid_at is the
+-- earliest settled positive receipt.
+SELECT p.customer_id, p.currency,
+    COALESCE(sum(p.amount), 0)::bigint AS net_paid_amount,
+    COALESCE(min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL), 'epoch'::timestamptz)::timestamptz AS first_paid_at,
+    (min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL) IS NOT NULL)::boolean AS has_first_paid
+FROM billing.payments p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND p.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND p.deleted_at IS NULL
+  AND (
+    (p.reversal_kind IS NULL AND p.amount > 0)
+    OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0)
+  )
+GROUP BY p.customer_id, p.currency
+ORDER BY p.customer_id, p.currency;

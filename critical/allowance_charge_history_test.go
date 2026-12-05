@@ -19,18 +19,19 @@ import (
 )
 
 // What an allowance with overage charge includes is judged at each use's
-// instant: under the definition, catalog grants and trust tiers in force
+// instant: under the definition and catalog grants in force
 // then, from a checkpoint older than any usage still arriving, and a gate
 // prices a request against billing's own walk of the meter.
 
-// goldWeekly is 250 tokens a week, 1,000 at the gold tier; past it a token
+// goldWeekly is 250 tokens a week, 1,000 for gold holders; past it a token
 // costs a tenth of a credit.
 const goldWeekly = `schema_version: 1
 meters:
   tokens: {event_type: completion, value_property: tokens, aggregation: sum}
 allowances:
-  weekly: {meter: tokens, overage: charge, usage_period: {interval: "1 week"}, amount: "250", levels: [{tier: gold, amount: "1000"}]}
+  weekly: {meter: tokens, overage: charge, usage_period: {interval: "1 week"}, amount: "250", levels: [{entitlement: gold, amount: "1000"}]}
 products:
+  gold: {display_name: Gold, entitlements: [gold]}
   credits:
     display_name: Credits
     credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USD}
@@ -170,8 +171,8 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		}
 	})
 
-	t.Run("OR-J24-S226/a-trust-tier-includes-usage-from-when-it-was-held-losing-it-re-judges-nothing-and-gaining-it-frees-nothing-before", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+	t.Run("OR-J24-S226/an-entitlement-includes-usage-from-when-it-was-held-losing-it-re-judges-nothing-and-gaining-it-frees-nothing-before", func(t *testing.T) {
+		w := newWorld(t)
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
 		applyAllowances(t, w.alpha, goldWeekly)
@@ -179,7 +180,7 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		lost, gained := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		fund(t, w.alpha, lost, "credits", 10_000)
 		fund(t, w.alpha, gained, "credits", 10_000)
-		setCustomerTier(t, w, lost, "USD", "gold")
+		lostGrant := grantAllowanceProduct(t, w.alpha, lost, "gold", 24*7)
 
 		// At gold, 800 of the week's 1,000 are free; without it, 150 of 400
 		// are past the week's 250.
@@ -193,8 +194,8 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		// 150 stay paid. Of 100 more at 250, all are past the week's; of 400
 		// more at 1,000, all fit the 600 left.
 		at(2 * time.Hour)
-		setCustomerTier(t, w, lost, "USD", "")
-		setCustomerTier(t, w, gained, "USD", "gold")
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), lostGrant.ID, billing.RevokeProductAccessParams{Reason: "ended"}))
+		grantAllowanceProduct(t, w.alpha, gained, "gold", 24*7)
 		at(3 * time.Hour)
 		settleUsage(t, w.alpha, newStream(), tokenUse(lost, "after-gold", 100))
 		settleUsage(t, w.alpha, newStream(), tokenUse(gained, "at-gold", 400))

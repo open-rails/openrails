@@ -221,21 +221,20 @@ func TestWalkStandings(t *testing.T) {
 }
 
 // An allowance's amount is the definition and levels in force at each
-// instant: an edit, a trust tier and a catalog grant each apply from when
+// instant: an edit, product access, and a catalog grant each apply from when
 // they took effect.
 func TestStepsFromWhenInForce(t *testing.T) {
 	day := func(d int) time.Time { return monday.AddDate(0, 0, d) }
-	gold := "gold"
-	def := Definition{Key: "weekly", Meter: "tokens", Amount: 250, Overage: catalog.OverageCharge, Levels: []Level{{Tier: gold, Amount: 1000}, {Entitlement: "pro", Amount: 2000}},
+	day2 := day(2)
+	def := Definition{Key: "weekly", Meter: "tokens", Amount: 250, Overage: catalog.OverageCharge, Levels: []Level{{Entitlement: "gold", Amount: 1000}, {Entitlement: "pro", Amount: 2000}},
 		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
-	c := Customer{Tiers: []string{"default"}, TierOrder: []string{"default", gold}}
 	versions := []Version{{From: day(0), Amount: 250, Levels: def.Levels}, {From: day(3), Amount: 100, Levels: def.Levels}}
 	h := History{
-		Tiers:  []TierSet{{At: day(1), Tiers: []string{gold}}, {At: day(2), Tiers: []string{"default"}}},
-		Grants: []GrantVersion{{Tier: "", From: day(0)}, {Tier: "", Entitlements: []string{"pro"}, From: day(5)}},
+		Held:   []Held{{Entitlement: "gold", From: day(1), To: &day2}},
+		Grants: []GrantVersion{{From: day(0)}, {Entitlements: []string{"pro"}, From: day(5)}},
 	}
 	var steps []string
-	for _, s := range c.Steps(def, versions, h, day(0), day(7)) {
+	for _, s := range (Customer{}).Steps(def, versions, h, day(0), day(7)) {
 		steps = append(steps, fmt.Sprintf("%s %d", s.At.UTC().Format(time.RFC3339), s.Amount))
 	}
 	want := []string{}

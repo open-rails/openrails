@@ -12,8 +12,7 @@ var allowanceErrors = []billing.ErrorCode{billing.CodeAllowanceNotFound, billing
 // allowancesRoutes is allowances, the metered entitlements: the catalog's
 // declarations, where a customer stands on each, exact consumptions, a gate's
 // usage sync, and staff refilling an allowance. Every customer gets an
-// allowance's amount; its levels raise it by trust tier or a held boolean
-// entitlement.
+// allowance's amount; its levels raise it by a held boolean entitlement.
 var allowancesRoutes = []Route{
 	{Method: GET, Path: "/v1/catalog/allowances", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListAllowances", Level: LevelRead,
 		Doc:   "ListAllowances returns one page of the merchant's allowances, by key.",

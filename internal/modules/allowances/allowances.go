@@ -26,16 +26,13 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Level raises an allowance's amount for a customer at or above Tier, or
-// holding Entitlement: amounts in native units, rollover amounts nil to keep
-// the base's.
+// Level raises an allowance's amount for a customer holding Entitlement:
+// amounts in native units, rollover amounts nil to keep the base's.
 type Level struct {
-	Tier              string `json:"tier,omitempty"`
 	Entitlement       string `json:"entitlement,omitempty"`
 	Amount            int64  `json:"amount"`
 	MaxRolloverAmount *int64 `json:"max_rollover_amount,omitempty"`
@@ -188,20 +185,14 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads and moves one customer's allowances: its allowance balances in
 // PostgreSQL, its counters and its streams' holds in the admission store
 // (Holds, when set, already read), and its rated spend priced by Spend.
-// ExceptStream leaves one stream's holds out of what it reads as held. Tiers
-// are the trust tiers the customer's levels qualify on in every currency
-// (merchantconfig.Settings.QualifyingTiers), the default always; CurrencyTiers each
-// currency's; TierOrder the merchant's declared trust tiers, lowest first.
+// ExceptStream leaves one stream's holds out of what it reads as held.
 type Customer struct {
-	Q             *gen.Queries
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	Tiers         []string
-	CurrencyTiers map[string][]string
-	TierOrder     []string
-	Period        PeriodFunc
-	Now           time.Time
-	ExceptStream  *uuid.UUID
+	Q            *gen.Queries
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	Period       PeriodFunc
+	Now          time.Time
+	ExceptStream *uuid.UUID
 	// Spend prices a rated-spend allowance's usage (Holder.Spend).
 	Spend SpendFunc
 	// Admission counts throttles and keeps synced holds (Holder.Admission).
@@ -263,12 +254,6 @@ func SubscriptionAnchored(defs []Definition) bool {
 	return slices.ContainsFunc(defs, func(d Definition) bool { return d.UsagePeriod.Anchor == catalog.AnchorSubscription })
 }
 
-// Leveled reports whether any of defs has levels, so its readers need the
-// customers' trust tiers.
-func Leveled(defs []Definition) bool {
-	return slices.ContainsFunc(defs, func(d Definition) bool { return len(d.Levels) > 0 })
-}
-
 // Entitled is what a customer's levels read: the boolean entitlements the
 // allowances' levels name that it holds now, and when its record began
 // (nil: it has none).
@@ -277,15 +262,8 @@ type Entitled struct {
 	Since        *time.Time
 }
 
-// LoadEntitled reads, in one statement, what customers' levels read at at;
-// tiers are each customer's trust tiers, whose entitlement lists count.
-func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID, tiers map[uuid.UUID][]string) (map[uuid.UUID]Entitled, error) {
-	p := gen.ListCustomersLevelEntitlementsParams{MerchantID: merchant, CustomerIds: customers, At: at, TierCustomerIds: []uuid.UUID{}, Tiers: []string{}}
-	for _, c := range customers {
-		for _, t := range tiers[c] {
-			p.TierCustomerIds, p.Tiers = append(p.TierCustomerIds, c), append(p.Tiers, t)
-		}
-	}
+// LoadEntitled reads, in one statement, what customers' levels read at at.
+func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID) (map[uuid.UUID]Entitled, error) {
 	out := make(map[uuid.UUID]Entitled, len(customers))
 	for _, c := range customers {
 		out[c] = Entitled{Entitlements: map[string]bool{}}
@@ -293,7 +271,7 @@ func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at ti
 	if len(customers) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListCustomersLevelEntitlements(ctx, p)
+	rows, err := q.ListCustomersLevelEntitlements(ctx, gen.ListCustomersLevelEntitlementsParams{MerchantID: merchant, CustomerIds: customers, At: at})
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +310,7 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 	}
 	e := c.Entitled
 	if e == nil {
-		all, err := LoadEntitled(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID}, map[uuid.UUID][]string{c.CustomerID: c.Tiers})
+		all, err := LoadEntitled(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID})
 		if err != nil {
 			return out, err
 		}
@@ -361,7 +339,7 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 func (c Customer) resolve(def Definition, e Entitled) Definition {
 	out := def
 	for _, lv := range def.Levels {
-		if !c.qualifies(def, lv, e) {
+		if lv.Entitlement == "" || !e.Entitlements[lv.Entitlement] {
 			continue
 		}
 		out.Amount, out.MaxRolloverAmount, out.MinRolloverAmount = lv.Amount, def.MaxRolloverAmount, def.MinRolloverAmount
@@ -373,27 +351,6 @@ func (c Customer) resolve(def Definition, e Entitled) Definition {
 		}
 	}
 	return out
-}
-
-// qualifies reports a level of def the customer meets: the entitlement
-// held, or a trust tier at or above the level's in the merchant's order
-// (for rated spend its tiers in the allowance's currency, else any of its
-// tiers; an assigned tier and the one it earns both count). A tier the
-// merchant does not declare meets only a level naming it.
-func (c Customer) qualifies(def Definition, lv Level, e Entitled) bool {
-	if lv.Entitlement != "" {
-		return e.Entitlements[lv.Entitlement]
-	}
-	tiers := c.Tiers
-	if def.Restriction() {
-		if tiers = c.CurrencyTiers[def.Currency]; len(tiers) == 0 {
-			tiers = []string{merchantconfig.DefaultTrustLevel}
-		}
-	}
-	want := slices.Index(c.TierOrder, lv.Tier)
-	return slices.ContainsFunc(tiers, func(t string) bool {
-		return t == lv.Tier || want >= 0 && slices.Index(c.TierOrder, t) >= want
-	})
 }
 
 // once is c with its grants among defs read, for the reads of one

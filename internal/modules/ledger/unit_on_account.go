@@ -43,15 +43,11 @@ func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, reads *line
 	if err != nil {
 		return onAccount{}, err
 	}
-	tier, err := reads.tier(ctx, q, settings, customer, unit)
-	if err != nil {
-		return onAccount{}, err
-	}
 	held, err := reads.heldBy(ctx, s, q, settings, customer)
 	if err != nil {
 		return onAccount{}, err
 	}
-	currency := strings.ToUpper(settings.Policy.For(tier, merchantconfig.Holds(held, customer)).PolicyCurrency)
+	currency := strings.ToUpper(settings.Policy.For(merchantconfig.Holds(held, customer)).PolicyCurrency)
 	if currency == "" || IsMerchantUnit(currency) {
 		return onAccount{}, nil
 	}
@@ -243,7 +239,7 @@ func lineLeft(line int64, holds map[string]int64, spend string) int64 {
 
 // lineReads are a sync's reads of its customers' credit lines: the list
 // prices once, and each of what a line is read from (the merchant's
-// settings, trust tiers, held entitlements, receivables, collection
+// settings, held entitlements, receivables, collection
 // agreements, unposted usage, units' scales and holds) for every customer
 // in one batch, read when first asked, so a sync's statements do not grow
 // with its customers.
@@ -255,7 +251,6 @@ type lineReads struct {
 	holds     map[string]unitHolds
 
 	settings    *merchantconfig.Settings
-	tiers       map[string]map[uuid.UUID]string
 	held        map[uuid.UUID]map[string]bool
 	heldRead    bool
 	receivables map[account]gen.BillingReceivable
@@ -278,40 +273,6 @@ func (r *lineReads) settingsOf(ctx context.Context, s *Service) (merchantconfig.
 
 // named reports a customer the reads batch; another is read alone.
 func (r *lineReads) named(customer uuid.UUID) bool { return slices.Contains(r.customers, customer) }
-
-// tier is the customer's trust tier in currency: every customer's in one
-// read.
-func (r *lineReads) tier(ctx context.Context, q *gen.Queries, settings merchantconfig.Settings, customer uuid.UUID, currency string) (string, error) {
-	if !r.named(customer) {
-		return trustTier(ctx, q, settings, r.merchant, customer, currency)
-	}
-	tiers, ok := r.tiers[currency]
-	if !ok {
-		rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: r.merchant, CustomerIds: r.customers, Currency: currency})
-		if err != nil {
-			return "", err
-		}
-		tiers = make(map[uuid.UUID]string, len(rows))
-		for _, row := range rows {
-			tier, _, err := settings.EffectiveTier(row.AssignedTier, row.EarnedTier, row.TierWaiting)
-			if errors.Is(err, merchantconfig.ErrTierPending) {
-				tier, err = merchantconfig.DefaultTrustLevel, nil
-			}
-			if err != nil {
-				return "", err
-			}
-			tiers[row.CustomerID] = tier
-		}
-		if r.tiers == nil {
-			r.tiers = map[string]map[uuid.UUID]string{}
-		}
-		r.tiers[currency] = tiers
-	}
-	if tier, ok := tiers[customer]; ok {
-		return tier, nil
-	}
-	return merchantconfig.DefaultTrustLevel, nil
-}
 
 // heldBy is what the customer holds of the entitlements the billing policy's
 // levels match: every customer's in one read.

@@ -207,6 +207,65 @@ func (q *Queries) ListCustomerIDsByKey(ctx context.Context, arg ListCustomerIDsB
 	return items, nil
 }
 
+const listCustomerPaymentSummaries = `-- name: ListCustomerPaymentSummaries :many
+SELECT p.customer_id, p.currency,
+    COALESCE(sum(p.amount), 0)::bigint AS net_paid_amount,
+    COALESCE(min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL), 'epoch'::timestamptz)::timestamptz AS first_paid_at,
+    (min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL) IS NOT NULL)::boolean AS has_first_paid
+FROM billing.payments p
+WHERE p.merchant_id = $1::uuid
+  AND p.customer_id = ANY($2::uuid[])
+  AND p.deleted_at IS NULL
+  AND (
+    (p.reversal_kind IS NULL AND p.amount > 0)
+    OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0)
+  )
+GROUP BY p.customer_id, p.currency
+ORDER BY p.customer_id, p.currency
+`
+
+type ListCustomerPaymentSummariesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerPaymentSummariesRow struct {
+	CustomerID    uuid.UUID
+	Currency      string
+	NetPaidAmount int64
+	FirstPaidAt   time.Time
+	HasFirstPaid  bool
+}
+
+// Lifetime payment history per customer and currency: settled positive
+// receipts net of succeeded refunds and chargebacks. first_paid_at is the
+// earliest settled positive receipt.
+func (q *Queries) ListCustomerPaymentSummaries(ctx context.Context, arg ListCustomerPaymentSummariesParams) ([]ListCustomerPaymentSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerPaymentSummaries, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerPaymentSummariesRow
+	for rows.Next() {
+		var i ListCustomerPaymentSummariesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.NetPaidAmount,
+			&i.FirstPaidAt,
+			&i.HasFirstPaid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomers = `-- name: ListCustomers :many
 SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1

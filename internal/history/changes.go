@@ -98,13 +98,12 @@ func KeysRemoved(product string, revision *int64, keys []string) Entry {
 	return Entry{ObjectType: billing.LogObjectProduct, ObjectID: product, Action: billing.LogActionKeyRemove, Changes: Keys{Version: Version, Revision: revision, Keys: keys}}
 }
 
-// GrantObjectID is a grant's object id: default for every customer's,
-// tier:<tier> for a trust tier's.
-func GrantObjectID(tier string) string {
-	if tier == "" {
+// GrantObjectID is the catalog default grant's object id ("default").
+func GrantObjectID(key string) string {
+	if key == "" {
 		return "default"
 	}
-	return "tier:" + tier
+	return key
 }
 
 // KeyRenamed is the entry for product's key from renamed to, at revision.

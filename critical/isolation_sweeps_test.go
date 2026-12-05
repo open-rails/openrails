@@ -640,9 +640,7 @@ func TestIsolationSweeps(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "alpha-work", 3))
 		settleUsage(t, w.beta, newStream(), walletInput(customer, "beta-work", 7))
 		vote(t, w.alpha, customer, "alpha-vote")
-		_, err := w.alpha.Customers().Update(ctx, customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "gold"}}})
-		require.NoError(t, err)
-		_, err = w.alpha.Access().Grant(ctx, "alpha-pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		_, err := w.alpha.Access().Grant(ctx, "alpha-pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		// A gate at alpha holds two units of the customer's balance there.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
@@ -684,23 +682,12 @@ func TestIsolationSweeps(t *testing.T) {
 			require.Equal(t, amount, total, "usage series")
 			require.Equal(t, amount, usageChargedOn(t, client, customer, w.clock.Now())["charged"], "usage_charged filtered to the customer")
 		}
-		// Entitlements and trust.
+		// Entitlements.
 		for client, granted := range map[*openrails.Client]bool{w.alpha: true, w.beta: false} {
 			check, err := client.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"isolation-pass:owned"}})
 			require.NoError(t, err)
 			require.Equal(t, granted, check.Entitlements["isolation-pass:owned"])
 		}
-		levels := func(client *openrails.Client) []string {
-			read, err := client.Customers().Get(ctx, customer)
-			require.NoError(t, err)
-			var out []string
-			for _, level := range read.TrustLevels {
-				out = append(out, level.TrustLevel+"/"+string(level.Source))
-			}
-			return out
-		}
-		require.Contains(t, levels(w.alpha), "gold/"+string(billing.TrustLevelExplicit))
-		require.NotContains(t, levels(w.beta), "gold/"+string(billing.TrustLevelExplicit), "alpha's trust in the customer is not beta's")
 	})
 }
 

@@ -16,26 +16,23 @@ import (
 )
 
 // One billing policy: its terms apply to every customer, and each level a
-// customer qualifies for, by trust tier or held entitlement, overrides the
-// terms it names in list order. A customer's own credit limit wins.
+// customer qualifies for by held entitlement overrides the terms it names in
+// list order. A customer's own credit limit wins.
 func TestBillingPolicyLevels(t *testing.T) {
 	t.Run("OR-J23-S97/a-billing-policys-base-terms-apply-to-a-new-customer", basePolicyTerms)
-	t.Run("OR-J23-S98/each-trust-tier-level-raises-the-credit-line", tierLevels)
-	t.Run("OR-J23-S99/an-entitlement-level-listed-after-a-tier-level-overrides-it", entitlementLevelAfterTier)
+	t.Run("OR-J23-S99/a-later-entitlement-level-overrides-an-earlier-one", entitlementLevelAfterTier)
 	t.Run("OR-J23-S100/a-customers-own-credit-limit-wins-over-the-policy", ownCreditLimitWins)
-	t.Run("OR-J23-S102/a-customer-whose-entitlement-ends-falls-back-to-its-tier-level", entitlementEnds)
+	t.Run("OR-J23-S102/a-customer-whose-entitlement-ends-falls-back-to-the-earlier-level", entitlementEnds)
 	t.Run("OR-J23-S103/a-level-overrides-only-the-terms-it-names", levelMergesFieldByField)
 }
 
-// levelsPolicy lends a new customer nothing, tier-1 $50 and tier-2 $500,
-// and an enterprise customer $100,000 with 30 days' grace.
+// levelsPolicy lends a new customer nothing, starter $50 and enterprise
+// $100,000 with 30 days' grace.
 func levelsPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("tier-1", 5_000_000, 0), usdTier("tier-2", 50_000_000, 0)}
 	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(0))},
 		Levels: []billing.BillingPolicyLevel{
-			{Tier: "tier-1", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(50_000_000)), CollectionThresholdAmount: ptr(int64(20_000_000))}},
-			{Tier: "tier-2", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(500_000_000))}},
+			{Entitlement: "starter", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(50_000_000)), CollectionThresholdAmount: ptr(int64(20_000_000))}},
 			{Entitlement: "enterprise", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(100_000_000_000)), DelinquencyGraceDays: ptr(30)}},
 		}}
 	setCfgMerchant(&w.cfg, "alpha", m)
@@ -45,13 +42,6 @@ func levelsPolicy(w *world) {
 func creditLine(t *testing.T, c *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
 	return syncUsage(t, c, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}}).AllowanceSets[0].CreditLine
-}
-
-// atTier assigns the customer tier in USD.
-func atTier(t *testing.T, c *openrails.Client, customer billing.CustomerID, tier string) {
-	t.Helper()
-	_, err := c.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: tier}}})
-	require.NoError(t, err)
 }
 
 // holdEntitlement gives the customer a product granting key, for ten years.
@@ -97,20 +87,11 @@ func basePolicyTerms(t *testing.T) {
 	require.Contains(t, reason, "billing_policies: removed: one billing_policy replaces them")
 }
 
-// tier-1's level lends $50 and tier-2's, listed after, $500.
-func tierLevels(t *testing.T) {
-	a, _, customer := usageBillingWorld(t, true, levelsPolicy)
-	atTier(t, a.alpha, customer, "tier-1")
-	require.EqualValues(t, 50_000_000, creditLine(t, a.alpha, customer))
-	atTier(t, a.alpha, customer, "tier-2")
-	require.EqualValues(t, 500_000_000, creditLine(t, a.alpha, customer))
-}
-
-// A tier-1 customer is lent $50 until it holds enterprise, whose level is
-// listed after tier-1's and lends $100,000.
+// A starter customer is lent $50 until it holds enterprise, whose level is
+// listed after starter's and lends $100,000.
 func entitlementLevelAfterTier(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, true, levelsPolicy)
-	atTier(t, a.alpha, customer, "tier-1")
+	holdEntitlement(t, a.alpha, customer, "starter")
 	require.EqualValues(t, 50_000_000, creditLine(t, a.alpha, customer))
 	holdEntitlement(t, a.alpha, customer, "enterprise")
 	require.EqualValues(t, 100_000_000_000, creditLine(t, a.alpha, customer), "the later level wins")
@@ -125,23 +106,23 @@ func ownCreditLimitWins(t *testing.T) {
 	require.EqualValues(t, 7_000_000, creditLine(t, a.alpha, customer))
 }
 
-// A tier-1 customer lent $100,000 while it holds enterprise for an hour is
-// lent tier-1's $50 once the hour has passed.
+// A starter customer lent $100,000 while it holds enterprise for an hour is
+// lent starter's $50 once the hour has passed.
 func entitlementEnds(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, true, levelsPolicy)
-	atTier(t, a.alpha, customer, "tier-1")
+	holdEntitlement(t, a.alpha, customer, "starter")
 	holdEntitlementFor(t, a.alpha, customer, "enterprise", 1)
 	require.EqualValues(t, 100_000_000_000, creditLine(t, a.alpha, customer))
 	a.clock.Advance(2 * time.Hour)
-	require.EqualValues(t, 50_000_000, creditLine(t, a.alpha, customer), "back to tier-1's level")
+	require.EqualValues(t, 50_000_000, creditLine(t, a.alpha, customer), "back to starter's level")
 }
 
-// The enterprise level names a cap and grace, not a threshold: a tier-1
-// customer holding it keeps tier-1's $20 threshold, which collects $30 of
+// The enterprise level names a cap and grace, not a threshold: a starter
+// customer holding it keeps starter's $20 threshold, which collects $30 of
 // usage far below its $100,000 cap.
 func levelMergesFieldByField(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, false, levelsPolicy)
-	atTier(t, a.alpha, customer, "tier-1")
+	holdEntitlement(t, a.alpha, customer, "starter")
 	holdEntitlement(t, a.alpha, customer, "enterprise")
 	require.EqualValues(t, 100_000_000_000, creditLine(t, a.alpha, customer), "enterprise's cap")
 	oneUsage(t, a.alpha, usageInput(customer, "merged-work", 3))
@@ -151,6 +132,6 @@ func levelMergesFieldByField(t *testing.T) {
 	eventually(t, func() bool {
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
-	}, 15*time.Second, 20*time.Millisecond, "tier-1's threshold collects")
+	}, 15*time.Second, 20*time.Millisecond, "starter's threshold collects")
 	require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total)
 }
