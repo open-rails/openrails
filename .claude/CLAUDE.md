@@ -119,8 +119,11 @@ through `host-four`; these are placeholders, not customer or repository names.
   credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents, not millicents.
 - In Go an `int64`, on the wire a decimal string named `amount` beside a `currency`;
   never a currency in a field name.
+- An amount a person writes (catalog documents, merchant configuration, Vault documents) is major
+  units with its currency (`"0.001 USD"`), parsed exactly by `catalog`'s parser; stored and on the
+  HTTP API it stays int64 native units.
 - Money's record is payments and invoices with their lines' service periods; credit balances
-  are grants and an append-only `wallet_transactions` log; revenue, deferred revenue and credit
+  are `wallets` with their `wallet_grants` and an append-only `wallet_transactions` log; revenue, deferred revenue and credit
   liability are computed on read; OpenRails keeps no general ledger. No FX: money never moves
   between currencies.
 - Every provider money boundary has a test pinning the exact value sent on the wire
