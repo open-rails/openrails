@@ -74,6 +74,38 @@ func NormalizeCheckoutFallbacks(in map[string]billing.CheckoutFallback) (map[str
 	return out, nil
 }
 
+// CheckCheckoutFallbackPSPs refuses a checkout.fallbacks rule or primary that
+// names none of declared, the merchant's PSP keys: a rule matches PSP keys,
+// so a typo or a rail's name would silently never apply.
+func CheckCheckoutFallbackPSPs(rules map[string]billing.CheckoutFallback, declared []string) error {
+	if len(rules) == 0 {
+		return nil
+	}
+	keys := make(map[string]bool, len(declared))
+	for _, key := range declared {
+		keys[strings.ToLower(strings.TrimSpace(key))] = true
+	}
+	refuse := func(path, name string) error {
+		known := "none"
+		if len(keys) > 0 {
+			known = strings.Join(slices.Sorted(maps.Keys(keys)), ", ")
+		}
+		return fmt.Errorf("%s: %q is not a PSP key of the merchant (declared: %s); fallbacks name PSP keys, not rails", path, name, known)
+	}
+	for _, rawKey := range slices.Sorted(maps.Keys(rules)) {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if !keys[key] {
+			return refuse("checkout.fallbacks", key)
+		}
+		for _, primary := range rules[rawKey].For {
+			if primary = strings.ToLower(strings.TrimSpace(primary)); !keys[primary] {
+				return refuse("checkout.fallbacks."+key+".for", primary)
+			}
+		}
+	}
+	return nil
+}
+
 // checkCheckoutFallbackCycles rejects any directed cycle across fallback rules
 // (e.g. a -> b -> a or a -> b -> c -> a), which would otherwise mutually hide
 // every option in the cycle at 0 failures.
