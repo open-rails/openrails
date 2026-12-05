@@ -77,7 +77,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = k.customer
 -- name: AddWalletOverdraft :one
 -- Adds to a unit's overdraft what its usage took beyond its grants, opening
 -- the wallet at now when it had none. A real currency's never moves
--- (wallets_overdraft_unit_check): its excess is owed.
+-- (spendBalanceThenOwedTx overdraws a unit only): its excess is owed.
 INSERT INTO billing.wallets AS w (merchant_id, customer_id, currency, balance, overdraft, opened_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, 0, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
