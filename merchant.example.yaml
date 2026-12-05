@@ -208,8 +208,6 @@ psp_routing:
       price: ""
       # one_off | subscription.
       mode: ""
-      # unsupported; nonempty values are rejected.
-      country: ""
     # Prefer are purchase selectors in preference order: PSP keys ("mobius"), or a rail kind, which resolves to that rail's one armed PSP.
     prefer: []
 # DunningPolicy replaces the built-in dunning schedule.
@@ -331,7 +329,7 @@ messages:
     <key>:
       # Enabled sends the event type's message; nil keeps its default.
       enabled: false
-# Notifications are the merchant's notice endpoints: User Intelligence's producer routes in the merchant's own applications, where its customers' notices are published over HTTP, in every mode, by the customer's issuer.
+# Notifications are the merchant's notice endpoints: signed HTTP webhook producer routes in the merchant's own notification service, where its customers' notices are published over HTTP, in every mode, by the customer's issuer.
 notifications:
   # URL is the default endpoint, where the receiving host mounts its inbox handler: https, or http on a loopback host.
   url: ""

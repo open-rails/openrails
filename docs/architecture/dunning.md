@@ -79,7 +79,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 - Access while dunning is a grace grant (`dunningAccess`), unless
   `access_during_dunning` is `suspend`.
   A renewal recovered under `access_during_dunning: suspend` is backdated to its original due date, so the customer pays for the days without access.
-- A case emails its member twice at most. Its first failed attempt records the case's one payment-issue notice (`subscriptions.PaymentIssueNoticeID`, keyed by the renewal due): `payment_method_failed`, naming the amount and when it is retried, or `payment_method_update_required` when the card must be replaced; retries, and a later ask for a card in the same case (`AskForCard` after a decline's refresh), record nothing more. The end is `premium_ended` (`expired` or `non_recoverable`), naming the renewal unpaid; when the first decline ends the case, its failure notice is disabled (`resubscribe`) and the end is the one email.
+- A case emails its member twice at most. Its first failed attempt records the case's one payment-issue notice (`subscriptions.PaymentIssueNoticeID`, keyed by the renewal due): `payment_method_failed`, naming the amount and when it is retried, or `payment_method_update_required` when the card must be replaced; retries, and a later ask for a card in the same case (`AskForCard` after a decline's refresh), record nothing more. The end is `subscription_ended` (`expired` or `non_recoverable`), naming the renewal unpaid; when the first decline ends the case, its failure notice is disabled (`resubscribe`) and the end is the one email.
 
 **Due pass.** `riverjobs.DunningWorker` (`openrails.dunning`) runs in each
 hourly `openrails.billing_pass`. It reads merchant ids

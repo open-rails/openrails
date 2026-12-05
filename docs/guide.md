@@ -69,7 +69,7 @@ cfg := openrails.Config{
 	Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 	Merchants: []billing.MerchantDeclaration{{
 		MerchantDocument: merchant,
-		Issuer:           issuer, // your users, signed in at your AuthKit, are this merchant's customers and staff
+		Issuer:           issuer, // your users, signed in at your authenticator, are this merchant's customers and staff
 	}},
 }
 
@@ -77,7 +77,7 @@ cfg := openrails.Config{
 // of its own: your auth guards its routes when you mount them.
 bill, err := openrails.New(ctx, cfg, openrails.Deps{
 	Postgres: db,            // the same pool your app uses
-	UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
+	UserInfo: ak.UserInfo(), // your directory lookup: each answer is the user's current email, name and username
 })
 if err != nil {
 	return nil, nil, err
@@ -263,17 +263,17 @@ its paid access, and the keys follow the product's current entitlements.
 
 OpenRails tells customers about their billing. Each notice is a notification [event](client.md#events) whose type is on; its job is queued with the fact, so a replayed fact is told once. OpenRails hands it to the merchant's one publisher, which takes it where the customer's issuer says:
 
-- **An endpoint** the merchant document names (`notifications`, below), for the customer's issuer or by default: User Intelligence in the merchant's own application, posted signed batches. It decides how the customer hears: an inbox entry, an email or an SMS.
-- **Your publisher**, embedded: `Deps.Notifications` publishes to your own User Intelligence in process ([embedded](embedded.md#customer-notices)) for the customers it addresses.
-- **Direct**, for every other customer: OpenRails' built-in notifier emails it through `Deps.Email`, a `helpers/message` `Sender` (the server builds one from `email_smtp`), from the profile's `from_email`, to the address your directory holds (`Deps.Contacts`; with AuthKit, its client's `Contacts()`), else the one an import or the customer's verified sign-in gave it. It is the only part of OpenRails that reads a customer's contact to tell them something, and the only one that keeps any: a customer a publishing destination tells has none in OpenRails.
+- **An endpoint** the merchant document names (`notifications`, below), for the customer's issuer or by default: your notification service in the merchant's own application, posted signed batches. It decides how the customer hears: an inbox entry, an email or an SMS.
+- **Your publisher**, embedded: `Deps.Notifications` publishes to your configured notification publisher in process ([embedded](embedded.md#customer-notices)) for the customers it addresses.
+- **Direct**, for every other customer: OpenRails' built-in notifier emails it through `Deps.Email`, a `helpers/message` `Sender` (the server builds one from `email_smtp`), from the profile's `from_email`, to the address your directory holds (`Deps.Contacts`), else the one an import or the customer's verified sign-in gave it. It is the only part of OpenRails that reads a customer's contact to tell them something, and the only one that keeps any: a customer a publishing destination tells has none in OpenRails.
 
 OpenRails keeps no record of what it told.
 
-**On by default:** receipts (`one_off_purchase_completed`, `premium_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `premium_ended` when the customer, staff or failed payments ended it; `invoice_collection_stopped`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
+**On by default:** receipts (`one_off_purchase_completed`, `subscription_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `subscription_ended` when the customer, staff or failed payments ended it; `invoice_collection_stopped`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
 
 Nothing is emailed about money on a test or sandbox PSP: a publishing destination receives such a notice marked `livemode: false`, as its PSP was when the fact was recorded, and decides. Nothing is told of a one-time fact while the merchant's provider writes are readonly (nor later, once they change), and nothing is emailed to a customer without an address. A customer is emailed at most ten messages an hour; more wait for the next hour, with a `messages.rate_limited` incident. A failed send is retried; a destination the sender refuses for good is not, and a message still waiting 48 hours after its fact is dropped.
 
-Each notice is a `message.Message`: category `openrails.<event type>`, a title, plain-text body, fields and one link, in English; the sender lays it out. Every field has a stable key, and facts the default layout does not print arrive as data fields, so a sender can render its own branded template from the category and keys ([keys by category](architecture/customer-messages.md)). Published, it is a `helpers/notify` publication: kind `openrails.<event type>`, data the message without its recipient or a greeting and with the merchant's slug as its `brand`, addressed to the customer ID, its id starting with the merchant's ID; the receiver greets the customer from its own contacts. Emailed direct, it opens with "Hi" and the customer's name. A payment problem or lost access is published as state under its subscription's or invoice's key, updated as retries fail and withdrawn when it clears. A publishing destination that fails is called by one notice at a time, at most hourly, each in turn, until it takes one, and its other notices wait for that call, then go; an endpoint failing for a day raises `notices.endpoint`, a misconfigured one (refusing OpenRails' signature or producer, a blocked address, an invalid entry) at once. Changing the endpoint's configuration or resolving the incident tries them all at once. One that refuses a notice raises `notices.refused`. Pre-launch adopters rebuild their notification schema: notices published before this carry other ids and data. Pin a User Intelligence build that sends no `livemode: false` notice before taking OpenRails 0.289. While the merchant's writes are readonly, new notices wait (ongoing ones) or are not told (one-time ones); withdrawals go at once.
+Each notice is a `message.Message`: category `openrails.<event type>`, a title, plain-text body, fields and one link, in English; the sender lays it out. Every field has a stable key, and facts the default layout does not print arrive as data fields, so a sender can render its own branded template from the category and keys ([keys by category](architecture/customer-messages.md)). Published, it is a `helpers/notify` publication: kind `openrails.<event type>`, data the message without its recipient or a greeting and with the merchant's slug as its `brand`, addressed to the customer ID, its id starting with the merchant's ID; the receiver greets the customer from its own contacts. Emailed direct, it opens with "Hi" and the customer's name. A payment problem or lost access is published as state under its subscription's or invoice's key, updated as retries fail and withdrawn when it clears. A publishing destination that fails is called by one notice at a time, at most hourly, each in turn, until it takes one, and its other notices wait for that call, then go; an endpoint failing for a day raises `notices.endpoint`, a misconfigured one (refusing OpenRails' signature or producer, a blocked address, an invalid entry) at once. Changing the endpoint's configuration or resolving the incident tries them all at once. One that refuses a notice raises `notices.refused`. Pre-launch adopters rebuild their notification schema: notices published before this carry other ids and data. Ensure your notification service ignores `livemode: false` notices before taking OpenRails 0.289. While the merchant's writes are readonly, new notices wait (ongoing ones) or are not told (one-time ones); withdrawals go at once.
 
 `from_email` is checked for syntax only and becomes the From of the deployment's mail account: set it to an address that account may send for (SPF, DKIM), and let only people trusted to send as it edit it. No message sets Reply-To, so replies go to the From address.
 
@@ -282,7 +282,7 @@ Each notice is a `message.Message`: category `openrails.<event type>`, a title, 
 ```yaml guide:messages
 messages:
   events:
-    premium_renewed:
+    subscription_renewed:
       enabled: true # on: renewals send their message
     one_off_purchase_completed:
       enabled: false # off: you send receipts yourself

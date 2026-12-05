@@ -44,7 +44,7 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 	t.Helper()
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'premium_ended'", customer.UUID().String()).Scan(&n))
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'subscription_ended'", customer.UUID().String()).Scan(&n))
 	return n
 }
 
@@ -440,7 +440,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customer))
 		var erased int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'premium_ended' AND erased_at IS NOT NULL", w.alpha.MerchantID().UUID()).Scan(&erased))
+			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'subscription_ended' AND erased_at IS NOT NULL", w.alpha.MerchantID().UUID()).Scan(&erased))
 		require.NotZero(t, erased, "the deletion told the end, and the erasure erased it")
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)

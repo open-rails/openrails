@@ -7,7 +7,7 @@ export const ja: BillingUiMessageBundle = {
     collectionStoppedTitle: "自動支払いが停止されました",
 
     paymentFailed: "支払いに失敗しました",
-    membershipEnded: "プレミアム会員期間が終了しました",
+    membershipEnded: "サブスクリプションが終了しました",
     membershipDowngraded: "会員プランがダウングレードされました",
     retryScheduled:
       "この通知の作成時点では、次の支払い試行は{date}に予定されていました。",
@@ -15,8 +15,8 @@ export const ja: BillingUiMessageBundle = {
       "再度支払いを試す前に、新しい支払い方法が必要でした。",
     retryStopped: "自動支払いの再試行は予定されていませんでした。",
     retryUnknown: "この通知の作成時点では、再試行の日程は未定でした。",
-    endedAt: "プレミアムアクセスは{date}に終了しました。",
-    ended: "プレミアムアクセスが終了しました。",
+    endedAt: "サブスクリプションのアクセスは{date}に終了しました。",
+    ended: "サブスクリプションのアクセスが終了しました。",
     downgradedTo: "会員プランが{from}から{to}に変更されました。",
     downgraded: "予定されていた会員プランのダウングレードが適用されました。",
     instructions: {

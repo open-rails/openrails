@@ -25,8 +25,8 @@ import (
 type EffectOptions struct {
 	// RevokeReason labels ended access; empty derives it from the cancel type.
 	RevokeReason models.AccessRevokeReason
-	// EndedReason is the premium_ended notice's reason.
-	EndedReason PremiumEndReason
+	// EndedReason is the subscription_ended notice's reason.
+	EndedReason SubscriptionEndReason
 	// Notice is the base data of every customer notice.
 	Notice billing.NotificationData
 }

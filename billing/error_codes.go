@@ -252,7 +252,6 @@ const (
 	CodeCustomerNotFound               ErrorCode = "customer_not_found"
 	CodeCustomerKeyTaken               ErrorCode = "customer_key_taken"
 	CodeInvalidCustomerID              ErrorCode = "invalid_customer_id"
-	CodeHostEventNotFound              ErrorCode = "host_event_not_found"
 )
 
 // Catalog and metering codes.
@@ -481,7 +480,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCustomerNotFound, 404, invalid, "The customer does not exist."},
 	{CodeCustomerKeyTaken, 409, invalid, "Another customer of the merchant holds the key."},
 	{CodeInvalidCustomerID, 400, invalid, "The customer id is missing or malformed."},
-	{CodeHostEventNotFound, 404, invalid, "The host event does not exist."},
 
 	// Catalog and metering.
 	{CodeProductNotFound, 404, invalid, "The product does not exist."},

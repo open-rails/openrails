@@ -10,9 +10,9 @@ import (
 	"github.com/open-rails/helpers/message"
 )
 
-// UserInfo is an in-memory directory for a host's tests: an
-// authkit/userinfo.Lookup and a helpers/message.Contacts to pass as
-// openrails.Deps.UserInfo and Deps.Contacts in place of AuthKit. It is safe
+// UserInfo is an in-memory directory for a host's tests: a
+// userinfo.Lookup and a message.Contacts to pass as
+// openrails.Deps.UserInfo and Deps.Contacts in place of a live directory. It is safe
 // for concurrent use.
 type UserInfo struct {
 	mu   sync.Mutex

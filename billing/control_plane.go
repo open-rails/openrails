@@ -11,9 +11,9 @@ import (
 // server) offers a hosted product (merchant provisioning, the merchant
 // directory, fleet aggregates and retirement).
 
-// MerchantGroupPersona and CustomerGroupPersona are the AuthKit group personas
-// of merchant and customer permission groups. A customer's group ID is the
-// customer's user ID.
+// MerchantGroupPersona and CustomerGroupPersona are the permission group
+// personas of merchant and customer permission groups. A customer's group ID is
+// the customer's user ID.
 const (
 	MerchantGroupPersona = "merchant"
 	CustomerGroupPersona = "customer"
@@ -63,8 +63,8 @@ type ProvisionMerchantParams struct {
 // ProvisionMerchantResult reports what ProvisionMerchant ensured.
 type ProvisionMerchantResult struct {
 	MerchantID MerchantID
-	// GroupID is the merchant permission group's AuthKit ID; empty for an
-	// existing merchant without one.
+	// GroupID is the merchant permission group's ID in the configured
+	// authenticator; empty for an existing merchant without one.
 	GroupID string
 	// Created reports whether this call claimed the name.
 	Created bool

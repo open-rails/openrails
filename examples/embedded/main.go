@@ -78,7 +78,7 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 		Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 		Merchants: []billing.MerchantDeclaration{{
 			MerchantDocument: merchant,
-			Issuer:           issuer, // your users, signed in at your AuthKit, are this merchant's customers and staff
+			Issuer:           issuer, // your users, signed in at your authenticator, are this merchant's customers and staff
 		}},
 	}
 
@@ -86,7 +86,7 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 	// of its own: your auth guards its routes when you mount them.
 	bill, err := openrails.New(ctx, cfg, openrails.Deps{
 		Postgres: db,            // the same pool your app uses
-		UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
+		UserInfo: ak.UserInfo(), // your directory lookup: each answer is the user's current email, name and username
 	})
 	if err != nil {
 		return nil, nil, err

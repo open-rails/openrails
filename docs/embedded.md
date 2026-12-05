@@ -29,7 +29,7 @@ cfg := openrails.Config{
 	Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 	Merchants: []billing.MerchantDeclaration{{
 		MerchantDocument: merchant,
-		Issuer:           issuer, // your users, signed in at your AuthKit, are this merchant's customers and staff
+		Issuer:           issuer, // your users, signed in at your authenticator, are this merchant's customers and staff
 	}},
 }
 
@@ -37,7 +37,7 @@ cfg := openrails.Config{
 // of its own: your auth guards its routes when you mount them.
 bill, err := openrails.New(ctx, cfg, openrails.Deps{
 	Postgres: db,            // the same pool your app uses
-	UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
+	UserInfo: ak.UserInfo(), // your directory lookup: each answer is the user's current email, name and username
 })
 if err != nil {
 	return nil, nil, err
@@ -142,9 +142,9 @@ and closes none.
 | `Vault` | A logged-in `*vaultapi.Client` (`helpers/vault`'s session); you keep it logged in, and `Config.Vault` names its mounts. Until your session's first login sets its token, OpenRails' Vault calls (and so its probes) wait for it, up to 30 seconds after `New`. |
 | `ClickHouse` | The event store usage needs, a `driver.Conn` from `github.com/ClickHouse/clickhouse-go/v2` (native protocol). Nil turns usage off ([event store](#event-store)). |
 | `Email` | A `message.Sender` (`github.com/open-rails/helpers/message`), the direct destination of [customer notices](#customer-notices): `message/email` over `helpers/smtp` (below) or your own. It serves each customer no document endpoint and no `Notifications` channel takes. Nil sends none. Messages go to the customer's address from `Contacts`, else from your import or the verified email its credential claims. OpenRails keeps no record of what it sent. |
-| `Contacts` | Where `Email` reaches a customer: `ak.Contacts()` (AuthKit's `message.Contacts`, the value you also give User Intelligence's inbox), or your own `Recipients`. OpenRails asks it with `message.Scope{Tenant: <merchant id>, Issuer: <the customer's issuer>}` on every send and copies nothing. A customer it does not hold is sent to the contact OpenRails keeps for customers it tells direct; one with neither is held until it has an address. Nil reads only that; `New` refuses `Email` and `UserInfo` without it (`ErrContactsRequired`). |
+| `Contacts` | Where `Email` reaches a customer: your directory's `message.Contacts` implementation (the same contact source your notification service uses). OpenRails asks it with `message.Scope{Tenant: <merchant id>, Issuer: <the customer's issuer>}` on every send and copies nothing. A customer it does not hold is sent to the contact OpenRails keeps for customers it tells direct; one with neither is held until it has an address. Nil reads only that; `New` refuses `Email` and `UserInfo` without it (`ErrContactsRequired`). |
 | `Logger` | A `*slog.Logger`; nil is `slog.Default()`, read once in `New`. OpenRails never changes your logger or the default, and never logs secrets, card data or SQL arguments. At info it logs a standing state once per change and a loop's failures as one line; requests log at debug. |
-| `UserInfo` | Your directory, for the customer contacts staff read and search: `ak.UserInfo()`, or your own `Get` and `Search`. Answer only an email the person verified, as AuthKit does: a PSP import links the provider's cards and subscriptions to the customer holding the email. Without it, OpenRails knows only what your import declared and customers' verified token claims; a host without a directory implements `userinfo.Lookup` or runs AuthKit's, whose SCIM endpoint other systems push to ([customers](client.md#customers)). |
+| `UserInfo` | Your directory, for the customer contacts staff read and search (`userinfo.Lookup`: `Get` and `Search`). Answer only an email the person verified: a PSP import links the provider's cards and subscriptions to the customer holding the email. Without it, OpenRails knows only what your import declared and customers' verified token claims; a host without a directory implements `userinfo.Lookup` or connects an external directory whose SCIM endpoint other systems push to ([customers](client.md#customers)). |
 | `Notifications` | Your in-process notice destinations: each merchant's channel, the `notify.Publisher` its customer notices are published to for the customers it addresses ([customer notices](#customer-notices)). |
 | `DeploymentNotifications` | Where the deployment's own incidents are told: the inbox producer and its operators' user IDs ([customer notices](#customer-notices)). |
 | `Meter` | An OpenTelemetry `metric.MeterProvider` for the deployment's operator: `openrails.signals`, each counted signal's occurrences by `signal`, and `openrails.incidents.open`, open incidents by `type` and `severity` ([signals](architecture/incidents.md#signals-and-rules)). No instrument names a merchant, PSP or customer. Nil reports nothing. |
@@ -216,7 +216,7 @@ users they are, where merchants share it.
   then names the slug, `Issuer` and `Tenants` only, and a document beside Vault
   is refused. Without it the document is read at startup and the edit routes
   are not mounted.
-- **`Tenants`.** One AuthKit with several user bases signs every tenant's users as one issuer, and its tokens carry the tenant (`auth.Identity.TenantID`). Declare each merchant with that issuer and the UUIDs of the tenants whose users are its customers and staff: a sign-in reaches the merchant that names its tenant, and one of a tenant no merchant names is `403 merchant_unresolved`. `New` refuses a tenant two merchants of one issuer name, and an issuer several merchants declare where one names no tenants. It is configuration, read at `New`: OpenRails stores no tenant and keeps no AuthKit groups. Your `Routes.Auth` keeps other tenants' users off routes bound some other way, as it guards every route.
+- **`Tenants`.** A multi-tenant authenticator with several user bases signs every tenant's users as one issuer, and its tokens carry the tenant (`auth.Identity.TenantID`). Declare each merchant with that issuer and the UUIDs of the tenants whose users are its customers and staff: a sign-in reaches the merchant that names its tenant, and one of a tenant no merchant names is `403 merchant_unresolved`. `New` refuses a tenant two merchants of one issuer name, and an issuer several merchants declare where one names no tenants. It is configuration, read at `New`: OpenRails stores no tenant and keeps no external auth groups. Your `Routes.Auth` keeps other tenants' users off routes bound some other way, as it guards every route.
 
   ```go guide:embedded-tenants
   merchants := []billing.MerchantDeclaration{
@@ -244,7 +244,7 @@ With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that ever
 
 ## River
 
-River is required, and OpenRails owns its queue: its jobs live in the billing schema plus `_river` (`billing_river`), apart from your own River and AuthKit's. Jobs queue from `New` on, in the same transactions as the billing writes; `Start` runs OpenRails' own client, and from then on `Ready` fails while it is not running. Keep your own jobs in your own River schema. A process that only serves requests need not call `Start`, and is ready without it: what it queues waits for the replicas that do. `openrails_job_progress` fails while no process runs them.
+River is required, and OpenRails owns its queue: its jobs live in the billing schema plus `_river` (`billing_river`), apart from your own River queues. Jobs queue from `New` on, in the same transactions as the billing writes; `Start` runs OpenRails' own client, and from then on `Ready` fails while it is not running. Keep your own jobs in your own River schema. A process that only serves requests need not call `Start`, and is ready without it: what it queues waits for the replicas that do. `openrails_job_progress` fails while no process runs them.
 
 The client works the `billing` (20 workers), `psp_import` (2), `provider_refresh` (4) and `default` (10) queues and rescues a crashed job once it has run past its own timeout and 10 minutes; each worker declares its own timeout. Every kind, queue and schedule: [River jobs](river-jobs.md).
 
@@ -335,14 +335,14 @@ PSP's webhooks at `{Prefix}/v1/webhooks/{rail}/{account_id}`, or a CCBill PSP's 
 
 Embedded, your app's own sign-in is the only one: customers, staff and operators present your app's credential to your mount, and there is no second token and no OpenRails login ([authentication](authentication.md)).
 
-`Routes.Auth` is an `authkit/auth` `Authenticator`: it says who a request is and
+`Routes.Auth` is an `auth.Authenticator` (`github.com/open-rails/authkit/auth`): it says who a request is and
 whether they hold a permission in a scope; OpenRails decides what to admit and
 answers every refusal itself (401 with `WWW-Authenticate`, 403
 `permission_required` or `application_required`, 503 when your auth cannot answer).
 
-**With AuthKit**, pass `ak.Authenticator()`. Its sign-in sessions are bound
+**With an OAuth/DPoP authenticator** (such as the example app's `ak.Authenticator()`), sign-in sessions are bound
 to the browser's DPoP key (RFC 9449): the browser calls your mount with
-auth-ui's `authFetch`, which adds each request's proof, and the proof names the
+`authFetch`, which adds each request's proof, and the proof names the
 path the browser called, so mount with `Prefix` rather than behind a stripped
 prefix. Build roles from OpenRails' permission constants, so a renamed one fails
 your build:
@@ -359,13 +359,12 @@ rbac.Root.Role("operator", billingRead, billingManage, catalogManage, configMana
 ```
 
 A permission is `persona:resource:action`. Each staff or programmatic route
-admits its `merchant:` name held in the bound merchant's scope (with AuthKit, the
+admits its `merchant:` name held in the bound merchant's scope (the
 group whose id is the merchant's) or its `root:` name in the root scope (every
 merchant). Each route's pair is in the [route reference](api/routes.md); the
 groups are in [client: credentials](client.md#credentials).
 
-**Your own auth** implements the standard-library `authkit/auth` contracts and
-runs no AuthKit ([`examples/own-auth`](../examples/own-auth/auth.go)):
+**Your own auth** implements the standard-library `auth.Authenticator` contracts directly with no external auth runtime ([`examples/own-auth`](../examples/own-auth/auth.go)):
 
 - `Authenticate(r)` reads the credential live: `auth.ErrUnauthenticated` for none
   or unknown, `auth.ErrUnavailable` when your store is down.
@@ -383,7 +382,7 @@ never one the request names: its `BoundScope`, else the merchant whose `Issuer`
 signed it (and names its tenant, when it names tenants), else the OpenRails object it opens (a pay URL, a webhook signature).
 A valid credential bound to no live merchant is `403 merchant_unresolved`. With
 one merchant, declare your issuer; with several, mint sessions bound to the store
-(AuthKit's `MintAccessToken` with `Group`, or your own `BoundScope`).
+(via your authenticator's `BoundScope` or group-scoped access token).
 
 ## Calling the engine
 
@@ -435,11 +434,11 @@ snapshot.
 
 ### Customer notices
 
-OpenRails hands each customer notice to the merchant's one `notify.Publisher` (`github.com/open-rails/helpers/notify`), which takes it where the customer's issuer says: the endpoint the merchant document's `notifications` names for that issuer, else its default endpoint (a User Intelligence producer route reached over signed HTTP, in any mode: [merchant configuration](merchant-configuration.md)); else your channel in `Deps.Notifications` when it addresses the customer; else direct, emailed through `Deps.Email` ([customer messages](guide.md#customer-messages)). A publishing destination decides how the customer hears: inbox, email or SMS. OpenRails decides what is told at all, the same for every destination: nothing of an erased customer or fact, a type the merchant turns off, or a one-time fact of a readonly merchant. A customer's erasure withdraws the notices its facts made; erase the rest of what you keep of the customer when your event reader sees `customer.erased`. Call `Customers().Delete` before you delete the user from your directory: it reads the user's email then, to scrub the import records naming it, and answers `503` without erasing anything while your directory does not answer. A fact on a test PSP is published with `livemode: false`, as Stripe marks a test event, for the receiver to decide; it is never emailed direct.
+OpenRails hands each customer notice to the merchant's one `notify.Publisher` (`github.com/open-rails/helpers/notify`), which takes it where the customer's issuer says: the endpoint the merchant document's `notifications` names for that issuer, else its default endpoint (your notification service's producer route reached over signed HTTP, in any mode: [merchant configuration](merchant-configuration.md)); else your channel in `Deps.Notifications` when it addresses the customer; else direct, emailed through `Deps.Email` ([customer messages](guide.md#customer-messages)). A publishing destination decides how the customer hears: inbox, email or SMS. OpenRails decides what is told at all, the same for every destination: nothing of an erased customer or fact, a type the merchant turns off, or a one-time fact of a readonly merchant. A customer's erasure withdraws the notices its facts made; erase the rest of what you keep of the customer when your event reader sees `customer.erased`. Call `Customers().Delete` before you delete the user from your directory: it reads the user's email then, to scrub the import records naming it, and answers `503` without erasing anything while your directory does not answer. A fact on a test PSP is published with `livemode: false`, as Stripe marks a test event, for the receiver to decide; it is never emailed direct.
 
-`Deps.Notifications` publishes to your inbox through a `notify.Publisher`, such as User Intelligence's (`github.com/open-rails/user-intelligence`): kind `openrails.<event type>`, data the composed message without its recipient or a greeting (`title`, `body`, keyed `fields`, `link`, `locale`, `brand`, the merchant's slug, and `livemode`; the receiver greets the customer from its own contacts: [customer notices](architecture/customer-messages.md#how-it-works)). One publisher may serve every merchant: each notice's id starts with its merchant's ID. A receipt is told once under `<merchant-id>:event:<id>`; a payment problem, a card or authentication request, stopped collection or lost access is the current state under a fixed id, such as `<merchant-id>:subscription:<id>:payment_method_failed`: a later retry updates it in place (its `retries_left` field one fewer, unread again) and it is withdrawn when resolved. Every change is a fact in the merchant's [event log](client.md#events), and a job delivers it after the fact commits, at least once and in any order: each carries its fact's `recorded_at` in microseconds as its sequence, and the inbox ignores one older than the notice's. A publisher that fails is called by one notice at a time, at most hourly, each in turn, until it takes one, while the rest wait for that call; pin a User Intelligence build that sends no `livemode: false` notice before taking OpenRails 0.289; one that refuses it (`notify.ErrInvalid`, `notify.ErrConflict`) raises a `notices.refused` incident. OpenRails keeps no inbox state. While a merchant's writes are readonly its new ongoing notices wait, and arrive once the writes are raised; one-time ones are not told; withdrawals go at once.
+`Deps.Notifications` publishes to your inbox through a `notify.Publisher` (the configured webhook or in-process publisher): kind `openrails.<event type>`, data the composed message without its recipient or a greeting (`title`, `body`, keyed `fields`, `link`, `locale`, `brand`, the merchant's slug, and `livemode`; the receiver greets the customer from its own contacts: [customer notices](architecture/customer-messages.md#how-it-works)). One publisher may serve every merchant: each notice's id starts with its merchant's ID. A receipt is told once under `<merchant-id>:event:<id>`; a payment problem, a card or authentication request, stopped collection or lost access is the current state under a fixed id, such as `<merchant-id>:subscription:<id>:payment_method_failed`: a later retry updates it in place (its `retries_left` field one fewer, unread again) and it is withdrawn when resolved. Every change is a fact in the merchant's [event log](client.md#events), and a job delivers it after the fact commits, at least once and in any order: each carries its fact's `recorded_at` in microseconds as its sequence, and the inbox ignores one older than the notice's. A publisher that fails is called by one notice at a time, at most hourly, each in turn, until it takes one, while the rest wait for that call; ensure your notification receiver ignores `livemode: false` notices before taking OpenRails 0.289; one that refuses it (`notify.ErrInvalid`, `notify.ErrConflict`) raises a `notices.refused` incident. OpenRails keeps no inbox state. While a merchant's writes are readonly its new ongoing notices wait, and arrive once the writes are raised; one-time ones are not told; withdrawals go at once.
 
-OpenRails keeps a customer's contact (`billing.notifier_contacts`: your import's and, without `UserInfo`, the verified claims of its credential) only while its notices are emailed direct; a customer a publishing destination tells has none in OpenRails, and a merchant whose recorded `notifications` change starts publishing a customer's notices has its kept contacts forgotten an hour later, when every replica serves the change (an erasure's mark stays). Pass User Intelligence and OpenRails the same `ak.Contacts()`: each reads a customer's address from your AuthKit, a native user and one your merchant's application pushed over SCIM alike.
+OpenRails keeps a customer's contact (`billing.notifier_contacts`: your import's and, without `UserInfo`, the verified claims of its credential) only while its notices are emailed direct; a customer a publishing destination tells has none in OpenRails, and a merchant whose recorded `notifications` change starts publishing a customer's notices has its kept contacts forgotten an hour later, when every replica serves the change (an erasure's mark stays). Pass your notification service and OpenRails the same `message.Contacts` implementation: each reads a customer's address from your directory, native users and SCIM-provisioned users alike.
 
 `openrails.Notifications(publisher, merchantID, issuers...)` is one merchant's channel: `publisher` is the inbox's producer for that merchant (`inbox.Inbox.Publisher`, writing in its own transaction); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A customer it does not address, and no document endpoint takes, is emailed direct.
 

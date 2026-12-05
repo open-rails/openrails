@@ -308,12 +308,12 @@ type MerchantProfile struct {
 }
 
 // NotificationURL is the link a message about a notification event of kind
-// gives the customer: access ended (premium_ended) links to SubscribeURL;
+// gives the customer: access ended (subscription_ended) links to SubscribeURL;
 // failed or due payments, payment method updates, receipts and confirmations
 // link to BillingURL. Either falls back to SupportURL.
 func (p MerchantProfile) NotificationURL(kind string) string {
 	link := p.BillingURL
-	if kind == "premium_ended" {
+	if kind == "subscription_ended" {
 		link = p.SubscribeURL
 	}
 	if link == "" {

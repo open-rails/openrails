@@ -31,11 +31,11 @@ const (
 // was recorded since its period began. Selected from billing rows and facts,
 // never the inbox.
 func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent) error {
-	renewal := n.EventType == models.NotificationPremiumRenewed
+	renewal := n.EventType == models.NotificationSubscriptionRenewed
 	switch {
 	case n.Data.SubscriptionID.IsZero(), renewal && n.Data.PeriodStartsAt == nil:
 		return nil
-	case !renewal && n.EventType != models.NotificationPremiumStarted:
+	case !renewal && n.EventType != models.NotificationSubscriptionStarted:
 		return nil
 	}
 	subscriptionID := n.Data.SubscriptionID.UUID()
@@ -52,7 +52,7 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 		return err
 	}
 	if renewal {
-		lapsed, err := q.PremiumEndedNotificationExistsSince(ctx, gen.PremiumEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID,
+		lapsed, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID,
 			ProductID: billing.ProductID(sub.ProductID).String(), Since: *n.Data.PeriodStartsAt})
 		if err != nil || !lapsed {
 			return err

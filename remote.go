@@ -39,7 +39,7 @@ type RemoteCredential struct {
 }
 
 // AssertionKey is a merchant backend's signing key, registered with the
-// server's AuthKit as the merchant's remote application.
+// server's authenticator as the merchant's remote application.
 type AssertionKey struct {
 	// Issuer is the remote application's issuer: the assertions' iss.
 	Issuer string
@@ -49,7 +49,7 @@ type AssertionKey struct {
 	// (ES256, ES384, ES512) or Ed25519 (EdDSA).
 	Signer crypto.Signer
 	// TokenURL is the token endpoint assertions are redeemed at, and their
-	// aud: the server's AuthKit issuer followed by /oauth2/token. It is not
+	// aud: the server's issuer followed by /oauth2/token. It is not
 	// discovered.
 	TokenURL string
 }

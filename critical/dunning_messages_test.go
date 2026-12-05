@@ -57,7 +57,7 @@ func TestDunningMessages(t *testing.T) {
 			require.Contains(t, mailText(failed), "We couldn't take your payment of 10.00 USD for Membership.")
 			require.Contains(t, mailText(failed), "We'll try again on ", "the first failure says when it is retried")
 			require.Contains(t, mailText(failed), "update your payment method")
-			ended := sentAbout(t, a, mail, "premium_ended", "Your subscription to Alpha has ended")
+			ended := sentAbout(t, a, mail, "subscription_ended", "Your subscription to Alpha has ended")
 			require.Contains(t, mailText(ended), "We couldn't take your renewal payment of 10.00 USD, so your subscription to Membership has ended.")
 			require.Len(t, mail.to(a.alice.Email), 2, "the first failure and the end: no email on a retry")
 		})

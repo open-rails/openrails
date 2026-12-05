@@ -66,9 +66,9 @@ FROM (
       )
 ) AS windows;
 
--- name: PremiumEndedNotificationExistsSince :one
+-- name: SubscriptionEndedNotificationExistsSince :one
 SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id=sqlc.arg(merchant_id)::uuid
-AND subject_id=sqlc.arg(customer_id)::uuid::text AND event_type='premium_ended' AND source='notification'
+AND subject_id=sqlc.arg(customer_id)::uuid::text AND event_type='subscription_ended' AND source='notification'
 AND data->>'product_id'=sqlc.arg(product_id)::text
 AND occurred_at>=sqlc.arg(since)::timestamptz)::boolean AS found;
 

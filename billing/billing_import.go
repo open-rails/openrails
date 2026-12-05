@@ -167,7 +167,7 @@ type DeclaredEnd struct {
 	// CanceledAt is when the cancel was decided, never after AsOf or At.
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`
 	// CancelType is why it ended. A customer's own words are not billing
-	// facts: the host records them in User Intelligence, never here.
+	// facts: the host records them in its own feedback or notification service, never here.
 	CancelType CancelType `json:"cancel_type,omitempty"`
 }
 

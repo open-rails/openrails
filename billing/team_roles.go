@@ -2,16 +2,16 @@ package billing
 
 // TeamRole is a preset role a merchant gives a person or an API key: what it
 // may read and do at the merchant. The standalone server declares each in its
-// AuthKit; an embedded host may declare the same in its own. The owner,
-// holding every permission, is AuthKit's own and not listed.
+// authenticator; an embedded host may declare the same in its own. The owner,
+// holding every permission, is managed by the authenticator and not listed.
 type TeamRole struct {
-	// Name is the role's name in AuthKit.
+	// Name is the role's name in the configured authenticator.
 	Name string
 	// Title is how a person reads it.
 	Title string
 	// Permissions are the merchant: permissions it holds.
 	Permissions []Permission
-	// Team is what it holds of AuthKit's own group permissions, as
+	// Team is what it holds of the authenticator's group permissions, as
 	// resource:action: members (the merchant's people), credentials (its API
 	// keys and signing keys) and roles (the custom roles a restricted API key
 	// holds).
