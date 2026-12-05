@@ -188,7 +188,7 @@ func TestServerOperations(t *testing.T) {
 
 		// The first load makes the merchant's declared unit available to the
 		// catalog apply.
-		document := json.RawMessage(`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"currency":"CREDITS","amount":"10 CREDITS"},"prices":{"once":{"kind":"fixed","fixed":{"amount":"5 USD"}}}}}}`)
+		document := json.RawMessage(`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"amount":"10 CREDITS"},"prices":{"once":{"kind":"fixed","fixed":{"amount":"5 USD"}}}}}}`)
 		status, raw := w.request(t, http.MethodPost, "/v1/catalog/apply", key.Secret, document)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var receipt billing.CatalogApplicationReceipt
