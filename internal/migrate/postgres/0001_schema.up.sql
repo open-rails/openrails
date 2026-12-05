@@ -1907,7 +1907,8 @@ CREATE UNIQUE INDEX invoices_reopens_payment_id_key ON billing.invoices (merchan
     WHERE reopens_payment_id IS NOT NULL;
 COMMENT ON INDEX billing.invoices_reopens_payment_id_key IS 'A chargeback''s reopened debt is one usage invoice of its own.';
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
-    WHERE origin = 'usage';
+    WHERE origin = 'usage' AND reopens_payment_id IS NULL;
+COMMENT ON INDEX billing.invoices_usage_period_key IS 'One usage invoice per customer, currency and period; a reopened debt''s own invoice is keyed by its chargeback.';
 
 ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_invoice_id_fkey
     FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
