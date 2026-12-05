@@ -95,6 +95,28 @@ func TestNormalizeCheckoutFallbacks(t *testing.T) {
 		require.Len(t, got, 2)
 	})
 
+	t.Run("names only the merchant's declared PSP keys", func(t *testing.T) {
+		declared := []string{"mobius", "CCBill"}
+		require.NoError(t, CheckCheckoutFallbackPSPs(map[string]billing.CheckoutFallback{
+			"ccbill": {For: []string{"Mobius"}, AfterFailures: 2},
+		}, declared))
+
+		err := CheckCheckoutFallbackPSPs(map[string]billing.CheckoutFallback{
+			"ccbill": {For: []string{"stripe"}, AfterFailures: 2},
+		}, declared)
+		require.ErrorContains(t, err, `checkout.fallbacks.ccbill.for: "stripe" is not a PSP key of the merchant (declared: ccbill, mobius)`)
+
+		err = CheckCheckoutFallbackPSPs(map[string]billing.CheckoutFallback{
+			"ccbil": {For: []string{"mobius"}, AfterFailures: 2},
+		}, declared)
+		require.ErrorContains(t, err, `checkout.fallbacks: "ccbil" is not a PSP key`)
+
+		err = CheckCheckoutFallbackPSPs(map[string]billing.CheckoutFallback{
+			"ccbill": {For: []string{"mobius"}, AfterFailures: 2},
+		}, nil)
+		require.ErrorContains(t, err, "(declared: none)")
+	})
+
 	t.Run("wired through Normalize", func(t *testing.T) {
 		s, err := Normalize("Shop", billing.MerchantSettings{
 			Checkout: &billing.MerchantCheckoutSettings{

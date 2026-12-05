@@ -229,6 +229,9 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	}
 	doc := set.Merchant.Value
 	settings, err := merchantconfig.Normalize(doc.DisplayName, doc.MerchantSettings)
+	if err == nil {
+		err = merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys())
+	}
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
 	}

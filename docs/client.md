@@ -284,7 +284,7 @@ for _, product := range listed {
   onSignInRequired={openSignIn} onPaid={() => refetchAccess()} />
 ```
 
-A button opens the customer's checkout session (`POST /v1/me/checkout-sessions`) and pays it with `<CheckoutPayment>`. On a site in `checkout.embed_origins`, it can frame the session's pay URL with `<EmbeddedPayment>`. Configure backup providers server-side in the merchant's `checkout.fallbacks` (e.g. `ccbill: { for: [stripe], after_failures: 2 }`): OpenRails withholds the fallback from `payment_options` until the primary providers fail `after_failures` times on that payable or are unavailable. `onPaid` receives the completed session. Confirm access from your server before displaying purchased content.
+A button opens the customer's checkout session (`POST /v1/me/checkout-sessions`) and pays it with `<CheckoutPayment>`. On a site in `checkout.embed_origins`, it can frame the session's pay URL with `<EmbeddedPayment>`. Configure backup providers server-side in the merchant's `checkout.fallbacks`, by PSP key (e.g. `ccbill: { for: [mobius], after_failures: 2 }`; a name that is not one of the merchant's PSP keys is refused): OpenRails withholds the fallback from `payment_options` until the primary providers fail `after_failures` times on that payable, or none of them is one a payment page can show. `onPaid` receives the completed session. Confirm access from your server before displaying purchased content.
 
 **From your server**, create a checkout session with a hosted payment link and redirect the customer to that link.
 

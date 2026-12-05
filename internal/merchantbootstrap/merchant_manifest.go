@@ -473,7 +473,19 @@ func ValidateMerchantDeclaration(cfg *billing.Config, mt billing.MerchantDocumen
 		}
 		return rejected(refused)
 	}
+	if err := checkFallbackPSPs(mt); err != nil {
+		return fmt.Errorf("settings: %w", err)
+	}
 	return nil
+}
+
+// checkFallbackPSPs refuses checkout.fallbacks naming a PSP mt does not
+// declare. The configuration's reconciliation checks it again on every load.
+func checkFallbackPSPs(mt billing.MerchantDocument) error {
+	if mt.Checkout == nil {
+		return nil
+	}
+	return merchantconfig.CheckCheckoutFallbackPSPs(mt.Checkout.Fallbacks, slices.Collect(maps.Keys(mt.PSPs)))
 }
 
 // validateMerchantDocument checks the merchant document a declaration names

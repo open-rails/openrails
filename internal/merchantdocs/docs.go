@@ -213,6 +213,21 @@ func (s Set) Clone() Set {
 // PSPKeys are the set's PSP keys in order.
 func (s Set) PSPKeys() []string { return slices.Sorted(maps.Keys(s.PSPs)) }
 
+// DeclaredPSPKeys are the keys of every PSP document the set holds, served
+// or refused, in order.
+func (s Set) DeclaredPSPKeys() []string {
+	keys := make(map[string]bool, len(s.PSPs))
+	for key := range s.PSPs {
+		keys[key] = true
+	}
+	for path := range s.Rejected {
+		if psp, _ := ParseDoc(path); psp != "" {
+			keys[psp] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(keys))
+}
+
 // CustodianKeys are the set's custodian keys in order.
 func (s Set) CustodianKeys() []string { return slices.Sorted(maps.Keys(s.Custodians)) }
 

@@ -152,6 +152,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
+		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys()); err != nil {
+			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.checkout.fallbacks")
+		}
 		if err := s.refuseUndeclaredLimitMeters(ctx, mid, settings.Limits); err != nil {
 			return nil, err
 		}
