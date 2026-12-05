@@ -265,8 +265,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.mouse.move(0, 0)
   await expect(info).toHaveCount(0)
   // Titles name no window: the page's range is every tile's.
+  await expect(
+    page.locator('[data-widget^="kpi-members:"] span.uppercase[title]')
+  ).toHaveText(/^Members · /)
   for (const [tile, title] of [
-    ["kpi-members", "Members"],
     ["kpi-new-customers", "New customers"],
     ["kpi-reactivated-customers", "Reactivated customers"],
     ["kpi-voluntary-churn", "Voluntary churn"],
@@ -350,9 +352,11 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     "Monthly recurring revenue"
   )
   await page.keyboard.press("Escape")
+  const membersTile = page.locator('[data-widget^="kpi-members:"]')
+  await expect(membersTile).toBeVisible()
+  await expect(membersTile.locator("[data-tile-info]")).toBeVisible()
   for (const tile of [
     "kpi-mrr",
-    "kpi-members",
     "kpi-new-customers",
     "kpi-reactivated-customers",
     "kpi-voluntary-churn",
@@ -1129,35 +1133,39 @@ test("console-product-picker-narrows-the-dashboard-to-a-product", async ({
   expect(picked(page)).toEqual([])
   await expect(mrr).toHaveText(figure(fx.mrr))
 
-  // A merchant selling one product has no picker.
+  // A merchant selling one product still sees its product in the picker.
   await open(page, "/", "single")
   await expect(page.locator("[data-admin-shell]")).toBeVisible()
-  await page.waitForLoadState("networkidle")
-  await expect(picker).toHaveCount(0)
+  await expect(picker).toBeVisible()
+  await expect(picker).toContainText("Single")
 })
 
 // Members count each product's holders apart: a customer holding both
-// counts in each, and no figure sums them. The page's server splits them
-// by product; the console draws what it answers.
+// counts in each, and no figure sums them. Each product gets its own KPI
+// tile; picking a product hides the others and brings them back on All.
 test("console-member-tiles-count-each-product-apart", async ({ page }) => {
   const fx = await fixture<PickerFixture>(page)
-  const [, silver] = fx.products
+  const [gold, silver] = fx.products
   const asked = batches(page)
-  const members = page.locator('[data-widget="kpi-members"]')
+  const tile = (id: string) => page.locator(`[data-widget="kpi-members:${id}"]`)
   await open(page, "/")
   for (const product of fx.products) {
-    const line = members.locator(`[data-product="${product.id}"]`)
-    await expect(line).toContainText(product.name)
-    await expect(line.locator("[data-product-value]")).toHaveText(
+    const card = tile(product.id)
+    await expect(card.locator("span.uppercase[title]")).toHaveText(
+      `Members · ${product.name}`
+    )
+    await expect(card.locator("[data-headline]")).toHaveText(
       String(product.members)
     )
   }
-  await expect(members.locator("[data-headline]")).toHaveCount(0)
-  await members.locator("[data-tile-info]").hover()
-  await expect(page.locator("[data-tile-info-content]")).toContainText(
+  await tile(gold.id).locator("[data-tile-info]").hover()
+  const info = page.locator("[data-tile-info-content]")
+  await expect(info).toContainText(gold.name)
+  await expect(info).toContainText(
     "a customer holding two products counts in each"
   )
   await page.mouse.move(0, 0)
+  await expect(info).toHaveCount(0)
   // Members by state today: a donut per product.
   for (const product of fx.products)
     await expect(
@@ -1166,17 +1174,28 @@ test("console-member-tiles-count-each-product-apart", async ({ page }) => {
       )
     ).toContainText(product.name)
 
-  // One product picked: its own figure, read for it alone.
+  // One product picked: other product tiles hide; the picked one stays.
   const from = asked.length
   await pickProducts(page, silver.name)
-  await expect(members.locator("[data-headline]")).toHaveText(
+  await expect(tile(gold.id)).toHaveCount(0)
+  await expect(tile(silver.id)).toBeVisible()
+  await expect(tile(silver.id).locator("[data-headline]")).toHaveText(
     String(silver.members)
   )
-  await expect(members.locator("[data-products]")).toHaveCount(0)
   const narrowed = asked.slice(from).filter((batch) => batch.page)
   expect(narrowed.length).toBeGreaterThan(0)
   for (const batch of narrowed)
     expect(batch.page?.products).toEqual([silver.id])
+
+  // All products again: both product tiles return.
+  await pickProducts(page, "All products")
+  for (const product of fx.products) {
+    const card = tile(product.id)
+    await expect(card).toBeVisible()
+    await expect(card.locator("[data-headline]")).toHaveText(
+      String(product.members)
+    )
+  }
 })
 
 test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({

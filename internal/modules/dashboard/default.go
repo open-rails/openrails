@@ -44,7 +44,7 @@ const (
 // window of their own. basis picks which view of revenue leads a business
 // without subscriptions' Revenue charts: recognised revenue (accrual) or cash
 // collected; the section shows both.
-func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
+func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billing.MetricsPageProduct) []Widget {
 	empty := Empty(p)
 	revenue := []string{"recognized_revenue", "cash"}
 	if basis == billing.AccountingCash {
@@ -54,16 +54,27 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	var l layout
 
 	if subscriptions {
-		l.row(ExpectedRenewals(),
+		top := []Widget{
+			ExpectedRenewals(),
 			kpi("kpi-mrr", "MRR", "mrr", nil),
-			kpi("kpi-members", "Members", "members", nil),
+		}
+		if mp := memberProducts(products); len(mp) == 0 {
+			top = append(top, kpi("kpi-members", "Members", "members", nil))
+		} else {
+			for _, prod := range mp {
+				top = append(top, kpi("kpi-members:"+prod.ID, "Members · "+prod.Name, "members", map[string][]string{"product_group": {prod.ID}}))
+			}
+		}
+		top = append(top,
 			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
 			kpi("kpi-reactivated-customers", "Reactivated customers", "subscriber_movements", map[string][]string{"movement": {"reactivation"}}),
 			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
 			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
 			charted(kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}), AtRiskByReason),
-			kpi("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
+			kpi("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}),
+		)
+		l.row(top...)
 		var members []Widget
 		if !empty {
 			members = []Widget{
@@ -306,6 +317,24 @@ var AtRiskByReason = billing.DashboardChart{Measures: []string{"mrr_at_risk"}, B
 // attempt beside those paid by the end of their retries.
 var RenewalsPaid = billing.DashboardChart{Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"},
 	Label: "Renewals paid: first try and after retries"}
+
+// memberProducts keeps non-archived products, falling back to all when every
+// product is archived.
+func memberProducts(products []billing.MetricsPageProduct) []billing.MetricsPageProduct {
+	if len(products) == 0 {
+		return nil
+	}
+	var active []billing.MetricsPageProduct
+	for _, prod := range products {
+		if !prod.Archived {
+			active = append(active, prod)
+		}
+	}
+	if len(active) > 0 {
+		return active
+	}
+	return products
+}
 
 // kpi is a tile following the page's range, compared with the period
 // before: a flow's total or rate over it, a level at its end.

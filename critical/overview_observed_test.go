@@ -295,8 +295,12 @@ func membersByState(t *testing.T) {
 			sections = append(sections, w.Title)
 		}
 	}
-	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers", "kpi-reactivated-customers",
-		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk"}, ids[:10])
+	otherID, weeklyID := productOf(t, a, other), productOf(t, a, plan)
+	otherMembers, weeklyMembers := "kpi-members:"+otherID, "kpi-members:"+weeklyID
+	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", otherMembers, weeklyMembers, "kpi-new-customers", "kpi-reactivated-customers",
+		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk"}, ids[:11])
+	require.Equal(t, "Members · members-other", widget(t, board.Widgets, otherMembers).Title)
+	require.Equal(t, "Members · members-weekly", widget(t, board.Widgets, weeklyMembers).Title)
 	require.NotContains(t, ids, "kpi-unconfirmed-mrr", "unconfirmed MRR is added, not a default")
 	require.Equal(t, []string{"Members", "Revenue", "Retention"}, sections[:3])
 	// Revenue is the churn already scheduled; Retention the cohorts and NRR.
@@ -309,7 +313,11 @@ func membersByState(t *testing.T) {
 	}
 	require.NotContains(t, ids, "kpi-subscribers", "Members replaces the subscribers tile")
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
-	require.EqualValues(t, 6, whole(t, only(t, answers["kpi-members"])["members"]), "the states' sum")
+	otherCount := whole(t, only(t, answers[otherMembers])["members"])
+	weeklyCount := whole(t, only(t, answers[weeklyMembers])["members"])
+	require.EqualValues(t, 1, otherCount, "Carol on members-other")
+	require.EqualValues(t, 5, weeklyCount, "Alice, Bob, Dave, Frank and Erin on members-weekly")
+	require.EqualValues(t, 6, otherCount+weeklyCount, "the states' sum")
 	require.NotContains(t, ids, "members-by-state", "Members now is the total; no tile repeats it")
 	require.Equal(t, want, byState(answers["members-today"]))
 	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members-at-risk"])["members"]), "Dave")

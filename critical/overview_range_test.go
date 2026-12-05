@@ -234,7 +234,9 @@ func rangeTiles(t *testing.T) {
 
 	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	titles := map[string]string{"kpi-mrr": "MRR", "kpi-members": "Members", "kpi-new-customers": "New customers", "kpi-reactivated-customers": "Reactivated customers",
+	monthlyMembers, otherMembers := "kpi-members:"+productOf(t, a, plan), "kpi-members:"+productOf(t, a, other)
+	titles := map[string]string{"kpi-mrr": "MRR", monthlyMembers: "Members · range-monthly", otherMembers: "Members · range-other",
+		"kpi-new-customers": "New customers", "kpi-reactivated-customers": "Reactivated customers",
 		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR",
 		"kpi-members-at-risk": "Members at risk"}
 	for id, title := range titles {
@@ -275,9 +277,12 @@ func rangeTiles(t *testing.T) {
 	now, before = over("kpi-mrr", month)
 	require.EqualValues(t, 30_000_000, whole(t, now["mrr"]))
 	require.EqualValues(t, 10_000_000, whole(t, before["mrr"]), "less its change: Alice, Bob and Carol's return, less Carol's churn")
-	now, before = over("kpi-members", month)
-	require.EqualValues(t, 3, whole(t, now["members"]))
-	require.EqualValues(t, 1, whole(t, before["members"]), "Carol held access as the 30 days began")
+	now, before = over(monthlyMembers, month)
+	require.EqualValues(t, 2, whole(t, now["members"]), "Alice and Bob on range-monthly")
+	require.EqualValues(t, 1, whole(t, before["members"]), "Carol held range-monthly as the 30 days began")
+	now, before = over(otherMembers, month)
+	require.EqualValues(t, 1, whole(t, now["members"]), "Carol on range-other")
+	require.Zero(t, whole(t, before["members"]), "nobody held range-other as the 30 days began")
 
 	// Members draws who joined and came back each day of the range.
 	gained := widget(t, board.Widgets, "customers-gained-by-day")
