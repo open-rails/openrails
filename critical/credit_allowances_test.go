@@ -444,6 +444,29 @@ func TestCreditAllowances(t *testing.T) {
 		require.Len(t, issued, 1, "this week's grant waits for a use")
 		require.EqualValues(t, 90*credit, issued[0].spent)
 	})
+
+	t.Run("OR-J23-S142/a-staff-grant-naming-the-allowance-source-is-refused-and-the-week-still-issues", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		// The source and the key a credit allowance writes are the system's:
+		// a caller's grant naming either is refused, naming the field.
+		for field, item := range map[string]billing.CreateWalletGrantParams{
+			"source":    {CustomerID: customer, Currency: walletUnit, Amount: credit, Source: "allowance", SourceID: "s142-source"},
+			"source_id": {CustomerID: customer, Currency: walletUnit, Amount: credit, Source: "critical", SourceID: "allowance:api-credits:" + week.Format(time.RFC3339)},
+		} {
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{item})
+			failure := requireCode(t, err, billing.CodeInvalidParam)
+			require.NotNil(t, failure.Param, field)
+			require.Equal(t, "items[0]."+field, *failure.Param)
+		}
+		require.Zero(t, walletRows(t, w, customer), "nothing was granted")
+
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 1)
+		requireWeek(t, issued[0], week, 100*credit, 0)
+	})
 }
 
 // creditForgiveness are the customer's CREDITS usage invoices' metered
