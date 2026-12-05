@@ -277,7 +277,7 @@ func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales
 }
 
 func TestAllowanceBounds(t *testing.T) {
-	t.Run("OR-J23-S123/a-level-names-a-declared-tier-and-an-undeclared-tier-outranks-none", func(t *testing.T) {
+	t.Run("OR-J23-S123/a-level-ranks-a-declared-tier-and-meets-an-undeclared-one-only-exactly", func(t *testing.T) {
 		w := newWorld(t, vipTiers)
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
@@ -292,17 +292,24 @@ allowances:
 		require.EqualValues(t, 1, capacities(t, w.alpha, partner)["perks"], "an undeclared tier ranks above no declared level")
 		require.EqualValues(t, 50, capacities(t, w.alpha, vip)["perks"])
 
-		// A level naming an undeclared tier is refused, by a document and by
-		// SetAllowance alike.
-		app, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  ghostly: {meter: api-calls, amount: \"1\", levels: [{tier: ghost, amount: \"9\"}]}\n"))
+		// A level may name a tier the merchant does not declare, by a document
+		// and by SetAllowance alike: only a customer at exactly that tier
+		// meets it, and no declared tier outranks it.
+		app, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  partner-perks: {meter: api-calls, amount: \"1\", levels: [{tier: partner, amount: \"9\"}]}\n"))
 		require.NoError(t, err)
 		receipt, err := declare(t, w.alpha, app)
-		require.True(t, err != nil || len(receipt.Failed) > 0, "a level of an undeclared tier applies nothing")
-		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "ghostly", billing.SetAllowanceParams{Meter: "api-calls", Amount: "1",
-			Levels: []catalog.AllowanceLevel{{Tier: ptr("ghost"), Amount: "9"}}})
-		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "trust_tiers")
-		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "ghostly")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "partner-calls", billing.SetAllowanceParams{Meter: "api-calls", Amount: "1",
+			Levels: []catalog.AllowanceLevel{{Tier: ptr("partner"), Amount: "7"}}})
+		require.NoError(t, err)
+		partners, vips := capacities(t, w.alpha, partner), capacities(t, w.alpha, vip)
+		require.EqualValues(t, 9, partners["partner-perks"])
+		require.EqualValues(t, 7, partners["partner-calls"])
+		require.EqualValues(t, 1, partners["perks"])
+		require.EqualValues(t, 1, vips["partner-perks"], "a declared tier ranks above no undeclared level")
+		require.EqualValues(t, 1, vips["partner-calls"])
+		require.EqualValues(t, 50, vips["perks"])
 	})
 
 	t.Run("OR-J23-S104/a-spend-caps-tier-level-reads-the-tier-in-its-own-currency", func(t *testing.T) {
@@ -471,9 +478,13 @@ allowances:
 		require.Equal(t, "settings.trust_tiers", *refusal.Param)
 		require.Contains(t, refusal.Message, "calls")
 
-		// Once no level names it, it goes.
+		// Once no level names it, it goes; a level naming a tier never
+		// declared holds nothing back.
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "partner-calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
+			Levels: []catalog.AllowanceLevel{{Tier: ptr("partner"), Amount: "100"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
 		require.NoError(t, err)
 		require.NoError(t, settings([]billing.TrustTier{}))
 	})

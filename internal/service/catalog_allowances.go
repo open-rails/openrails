@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,14 +32,13 @@ import (
 // currency at its registry scale, a declared unit at the scale the merchant
 // declares (units).
 // Overage defaults to refuse, overrun to require_estimate.
-func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowanceScope) (allowances.Definition, error) {
+func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units currency.Registry) (allowances.Definition, error) {
 	if !decl.Amount.Set || decl.Amount.Null {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q requires amount", key).WithParam("amount")
 	}
 	if err := decl.Validate(); err != nil {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q: %s", key, err)
 	}
-	units := scope.units
 	_, code, err := decl.Amount.Value.Split()
 	if err != nil {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q: %s", key, err).WithParam("amount")
@@ -117,9 +115,6 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowa
 			} else {
 				level.MinRolloverAmount = &v
 			}
-		}
-		if level.Tier != "" && !slices.Contains(scope.tiers, level.Tier) {
-			return next, apperr.Invalidf("allowance %q %s.tier %q is not one of the merchant's trust_tiers (%s)", key, at, level.Tier, strings.Join(scope.tiers, ", ")).WithParam(at + ".tier")
 		}
 		next.Levels = append(next.Levels, level)
 	}
@@ -266,34 +261,18 @@ func (s *Service) merchantUnits(ctx context.Context) (currency.Registry, error) 
 	return merchantconfig.NewStore(s.rt.DB).Registry(ctx)
 }
 
-// allowanceScope is what a declaration's amounts and levels are read
-// against: the merchant's own units and its declared trust tiers.
-type allowanceScope struct {
-	units currency.Registry
-	tiers []string
-}
-
-func (s *Service) allowanceScope(ctx context.Context) (allowanceScope, error) {
-	settings, err := merchantconfig.NewStore(s.rt.DB).Settings(ctx)
-	if errors.Is(err, merchantconfig.ErrNoSettings) {
-		return allowanceScope{}, nil
-	}
-	return allowanceScope{units: settings.Currencies, tiers: settings.TierOrder}, err
-}
-
 func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	scope, err := s.allowanceScope(ctx)
+	units, err := s.merchantUnits(ctx)
 	if err != nil {
 		return err
 	}
-	units := scope.units
 	declared := map[string]allowances.Definition{}
 	for key, decl := range doc.Allowances {
-		if d, err := declaredAllowance(key, decl, scope); err == nil {
+		if d, err := declaredAllowance(key, decl, units); err == nil {
 			declared[key] = d
 		}
 	}
@@ -308,7 +287,7 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 			case !errors.Is(err, allowances.ErrNotFound):
 				return err
 			}
-			next, err := declaredAllowance(key, doc.Allowances[key], scope)
+			next, err := declaredAllowance(key, doc.Allowances[key], units)
 			if err != nil {
 				return err
 			}
@@ -374,7 +353,7 @@ func (s *Service) refuseGrantingAllowances(ctx context.Context, keys []string) e
 	return refuseAllowanceKeys(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), keys)
 }
 
-func allowanceDeclaration(key string, params billing.SetAllowanceParams, scope allowanceScope) (allowances.Definition, error) {
+func allowanceDeclaration(key string, params billing.SetAllowanceParams, units currency.Registry) (allowances.Definition, error) {
 	decl := catalogwire.ApplyAllowance{Amount: catalogwire.Value(params.Amount), Levels: catalogwire.Value(params.Levels),
 		PreserveOverageAtReset: catalogwire.Value(params.PreserveOverageAtReset)}
 	if params.Meter != "" {
@@ -395,17 +374,16 @@ func allowanceDeclaration(key string, params billing.SetAllowanceParams, scope a
 	if params.MinRolloverAmount != "" {
 		decl.MinRolloverAmount = catalogwire.Value(params.MinRolloverAmount)
 	}
-	return declaredAllowance(key, decl, scope)
+	return declaredAllowance(key, decl, units)
 }
 
 // SetAllowance declares the allowance under key whole, as a dashboard edit.
 func (s *Service) SetAllowance(ctx context.Context, key string, params billing.SetAllowanceParams) (*billing.Allowance, error) {
-	scope, err := s.allowanceScope(ctx)
+	units, err := s.merchantUnits(ctx)
 	if err != nil {
 		return nil, err
 	}
-	units := scope.units
-	next, err := allowanceDeclaration(key, params, scope)
+	next, err := allowanceDeclaration(key, params, units)
 	if err != nil {
 		return nil, err
 	}
