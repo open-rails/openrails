@@ -66,7 +66,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `incident_action_failed` | 502 | `api_error` | Running the incident's action failed; the incident stays open with the error as its reason. |
 | `incident_facts_moved` | 409 | `invalid_request_error` | Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it. |
 | `incident_not_actionable` | 422 | `invalid_request_error` | The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases. |
-| `insufficient_credits` | 402 | `card_error` | The customer's credit balance does not cover the operation. |
+| `insufficient_credits` | 402 | `invalid_request_error` | The customer's credit balance does not cover the operation. |
 | `insufficient_funds` | 402 | `card_error` | The payment instrument lacks funds. |
 | `internal_error` | 500 | `api_error` | OpenRails failed; request_id identifies the failure in its logs. |
 | `invalid_cursor` | 400 | `invalid_request_error` | The cursor is not one this list issued. |

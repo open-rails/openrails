@@ -257,7 +257,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Nil(t, ops[0].PaymentID)
 		read := func() billing.Collection {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/collection", a.aliceToken, nil, map[string]string{"Idempotency-Key": "challenged-collection"})
+			status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/collection?idempotency_key=challenged-collection", a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var c billing.Collection
 			require.NoError(t, json.Unmarshal(raw, &c))

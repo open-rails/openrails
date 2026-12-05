@@ -106,7 +106,7 @@ func TestFinancialFailures(t *testing.T) {
 		var outputs bytes.Buffer
 		outputs.Write(refused)
 		outputs.Write(purchase)
-		for _, path := range []string{"/v1/config", "/v1/me/config", "/v1/me/payment-methods", "/v1/me/checkout-sessions", "/v1/me/invoices", "/v1/me/agreements"} {
+		for _, path := range []string{"/v1/config", "/v1/me/config", "/v1/me/payment-methods", "/v1/me/checkout-sessions", "/v1/me/invoices", "/v1/me/mandates"} {
 			status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			outputs.Write(raw)

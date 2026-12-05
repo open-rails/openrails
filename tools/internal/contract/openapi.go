@@ -303,6 +303,25 @@ func (m *model) operation(r routes.Route) *obj {
 	return op
 }
 
+func (m *model) errorSchema() *obj {
+	o := m.objects[m.names[reflect.TypeFor[billing.ErrorDetails]()]]
+	s := m.objectSchema(o)
+	s.set("description", "code is stable and listed in x-openrails-error-codes; type and status follow from it; message is diagnostic and not contract.")
+	props, _ := s.vals["properties"].(*obj)
+	descriptions := map[string]string{
+		"metadata":         "An operation's typed members are its x-openrails-error-metadata.",
+		"invoice":          "The invoice a failed payment left open (402 card_error).",
+		"checkout_session": "The checkout session a failed payment left open (402 card_error).",
+		"catalog_receipt":  "A catalog application some of whose objects did not apply (catalog_apply_failed): failed names them beside what did.",
+	}
+	for name, desc := range descriptions {
+		if prop, ok := props.vals[name].(*obj); ok {
+			prop.set("description", desc)
+		}
+	}
+	return s
+}
+
 func (m *model) openAPI() ([]byte, error) {
 	schemas := newObj()
 	for _, o := range m.sortedObjects() {
@@ -311,18 +330,7 @@ func (m *model) openAPI() ([]byte, error) {
 	schemas.set("ErrorEnvelope", newObj("type", "object",
 		"properties", newObj("error", newObj("$ref", "#/components/schemas/Error")),
 		"required", []string{"error"}))
-	schemas.set("Error", newObj("type", "object",
-		"description", "code is stable and listed in x-openrails-error-codes; type and status follow from it; message is diagnostic and not contract.",
-		"properties", newObj(
-			"type", newObj("type", "string"),
-			"code", newObj("type", "string"),
-			"message", newObj("type", "string"),
-			"request_id", newObj("type", "string"),
-			"param", newObj("type", "string"),
-			"metadata", newObj("type", "object", "description", "An operation's typed members are its x-openrails-error-metadata."),
-			"invoice", newObj("$ref", "#/components/schemas/Invoice", "description", "The invoice a failed payment left open (402 card_error)."),
-		),
-		"required", []string{"type", "code", "message"}))
+	schemas.set("Error", m.errorSchema())
 
 	paths := newObj()
 	for _, r := range m.routes {

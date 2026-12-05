@@ -41,7 +41,7 @@ A customer acting on its own account.
 | GET | `/v1/me/config` | customer | — | — | 200 `CustomerConfig` |  |
 | GET | `/v1/me/invoices` | customer | — | — | 200 `ListPage<Invoice>` |  |
 | GET | `/v1/me/invoices/{id}` | customer | — | — | 200 `Invoice` |  |
-| GET | `/v1/me/invoices/{id}/collection` | customer | — | — | 200 `Collection` | `Idempotency-Key` |
+| GET | `/v1/me/invoices/{id}/collection` | customer | — | — | 200 `Collection` |  |
 | POST | `/v1/me/invoices/{id}/pay` | customer | — | `PayParams` | 200 `Invoice` | `Idempotency-Key` |
 | POST | `/v1/me/invoices/{id}/confirm` | customer | — | `ConfirmParams` | 200 `Invoice` |  |
 | POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
@@ -52,7 +52,7 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
 | GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
-| GET | `/v1/me/checkout-sessions/{id}/collection` | customer | — | — | 200 `Collection` | `Idempotency-Key` |
+| GET | `/v1/me/checkout-sessions/{id}/collection` | customer | — | — | 200 `Collection` |  |
 | POST | `/v1/me/checkout-sessions/{id}/pay` | customer | — | `PayParams` | 200 `CheckoutSession` | `Idempotency-Key` |
 | POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/expire` | customer | — | — | 200 `CheckoutSession` |  |
@@ -83,8 +83,8 @@ A customer acting on its own account.
 | DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
 | POST | `/v1/me/payment-methods/{id}/confirm` | customer | — | `ConfirmPaymentMethodParams` | 200 `PaymentMethod` |  |
 | POST | `/v1/me/stripe/billing-portal-sessions` | customer | — | — | 200 `StripePortalSession` | when `stripe_portal` |
-| GET | `/v1/me/agreements` | customer | — | — | 200 `ListPage<Agreement>` |  |
-| POST | `/v1/me/agreements/{id}/revoke` | customer | — | — | 200 `AgreementRevocation` |  |
+| GET | `/v1/me/mandates` | customer | — | — | 200 `ListPage<Mandate>` |  |
+| POST | `/v1/me/mandates/{id}/revoke` | customer | — | — | 200 `MandateRevocation` |  |
 
 ## Admin: customer support
 
@@ -249,12 +249,12 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
 | POST | `/v1/invoices/preview` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `PreviewParams` | 200 `Preview` |  |
-| GET | `/v1/invoices/{id}/collection` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Collection` | `Idempotency-Key` |
+| GET | `/v1/invoices/{id}/collection` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Collection` |  |
 | POST | `/v1/invoices` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `CreateInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
 | POST | `/v1/invoices/{id}/void` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/checkout-sessions` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `CreateCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
 | POST | `/v1/checkout-sessions/preview` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `PreviewParams` | 200 `Preview` |  |
-| GET | `/v1/checkout-sessions/{id}/collection` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `Collection` | `Idempotency-Key` |
+| GET | `/v1/checkout-sessions/{id}/collection` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `Collection` |  |
 | POST | `/v1/checkout-sessions/{id}/expire` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `CheckoutSession` |  |
 | POST | `/v1/entitlements/check` | application | `merchant:entitlements:read`<br>`root:entitlements:read` | `CheckEntitlementsParams` | 200 `EntitlementCheck` |  |
 | POST | `/v1/usage/events` | application | `merchant:usage:manage`<br>`root:usage:manage` | `CreateUsageEventsParams` | 200 `CreateUsageEventsResult` | event store |

@@ -118,8 +118,8 @@ Tables owned: `payment_methods`, `mandates`, `custodians`, `psp_customers`,
 - **HTTP**: `GET /v1/customers/{customer_id}/payment-methods`, `DELETE /v1/customers/{customer_id}/payment-methods/{id}`, `PUT /v1/subscriptions/{id}/payment-method`, `GET /v1/custodians`, `PUT /v1/custodians/{key}`.
 - **HTTP**: `/v1/me/payment-methods` (GET, POST), `/v1/me/payment-methods/{id}`
   (PATCH, DELETE), `POST /v1/me/payment-methods/{id}/confirm`,
-  `PUT /v1/me/default-payment-method`, `GET /v1/me/agreements`,
-  `POST /v1/me/agreements/{id}/revoke`,
+  `PUT /v1/me/default-payment-method`, `GET /v1/me/mandates`,
+  `POST /v1/me/mandates/{id}/revoke`,
   `GET /v1/customers/{customer_id}/payment-methods`,
   `DELETE /v1/customers/{customer_id}/payment-methods/{id}`,
   `GET /v1/custodians`, `PUT /v1/custodians/{key}`.

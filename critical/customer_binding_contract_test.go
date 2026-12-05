@@ -374,7 +374,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 			{http.MethodPost, "/mapped/payment-methods"},
 			{http.MethodPost, cardPath},
 			{http.MethodDelete, "/mapped/payment-methods/" + uuid.NewString()},
-			{http.MethodPost, "/mapped/agreements/" + uuid.NewString() + "/revoke"},
+			{http.MethodPost, "/mapped/mandates/" + uuid.NewString() + "/revoke"},
 		} {
 			status, raw = a.request(t, mutation.method, mutation.path, stale, map[string]any{})
 			require.Equal(t, http.StatusUnauthorized, status, mutation.method+" "+mutation.path+": "+string(raw))

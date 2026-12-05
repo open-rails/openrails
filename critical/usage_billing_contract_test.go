@@ -194,21 +194,20 @@ func postUsageMonth(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) {
 	postDays(t, fleet)
 }
 
-// unscheduledAgreement is alice's collection agreement: one, in every
-// currency.
-func unscheduledAgreement(t *testing.T, a *authorityWorld) billing.Agreement {
+// unscheduledMandate is alice's collection mandate: one, in every currency.
+func unscheduledMandate(t *testing.T, a *authorityWorld) billing.Mandate {
 	t.Helper()
-	status, raw := a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/me/mandates", a.aliceToken, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
-	var agreements billing.ListPage[billing.Agreement]
-	require.NoError(t, json.Unmarshal(raw, &agreements))
-	var found []billing.Agreement
-	for _, agreement := range agreements.Items {
-		if agreement.Kind == billing.MandateUnscheduled {
-			found = append(found, agreement)
+	var mandates billing.ListPage[billing.Mandate]
+	require.NoError(t, json.Unmarshal(raw, &mandates))
+	var found []billing.Mandate
+	for _, mandate := range mandates.Items {
+		if mandate.Kind == billing.MandateUnscheduled {
+			found = append(found, mandate)
 		}
 	}
-	require.Len(t, found, 1, "alice has one collection agreement")
+	require.Len(t, found, 1, "alice has one collection mandate")
 	require.Nil(t, found[0].Currency, "it covers every currency")
 	require.Nil(t, found[0].Subscription)
 	return found[0]
@@ -591,7 +590,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// then bills nothing more.
 		fleet := quietFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+unscheduledAgreement(t, a).ID.String()+"/revoke", a.aliceToken, nil)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/mandates/"+unscheduledMandate(t, a).ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// The invoice is open while its collection runs too, and the pass tells
 		// none with a collection in flight: wait for the collection's outcome.
@@ -933,9 +932,9 @@ func TestUsageBillingContracts(t *testing.T) {
 		// The period runs and no pass ran: the revocation posts today's usage
 		// on its own clock and bills it.
 		a.clock.Advance(time.Second)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+unscheduledAgreement(t, a).ID.String()+"/revoke", a.aliceToken, nil)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/mandates/"+unscheduledMandate(t, a).ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var revoked billing.AgreementRevocation
+		var revoked billing.MandateRevocation
 		require.NoError(t, json.Unmarshal(raw, &revoked))
 		require.Len(t, revoked.UsageInvoices, 1, "the final bill")
 		require.EqualValues(t, 30_000_000, parseUSD(t, revoked.UsageInvoices[0].Total))
@@ -1100,11 +1099,11 @@ func TestUsageBillingContracts(t *testing.T) {
 		oneUsage(t, a.alpha, usageInput(customer, "dollar-work", 1))
 		oneUsage(t, a.alpha, usageIn(customer, "EUR", "euro-work", 1))
 		a.clock.Advance(time.Second)
-		agreement := unscheduledAgreement(t, a)
-		require.NotNil(t, agreement.PaymentMethodID)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+agreement.ID.String()+"/revoke", a.aliceToken, nil)
+		mandate := unscheduledMandate(t, a)
+		require.NotNil(t, mandate.PaymentMethodID)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/mandates/"+mandate.ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var revoked billing.AgreementRevocation
+		var revoked billing.MandateRevocation
 		require.NoError(t, json.Unmarshal(raw, &revoked))
 		totals := map[catalog.Currency]int64{}
 		for _, invoice := range revoked.UsageInvoices {
@@ -1117,11 +1116,11 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var me billing.CustomerAccount
 		require.NoError(t, json.Unmarshal(raw, &me))
-		require.Equal(t, agreement.PaymentMethodID, me.DefaultPaymentMethodID, "the card stays the default")
+		require.Equal(t, mandate.PaymentMethodID, me.DefaultPaymentMethodID, "the card stays the default")
 
-		// Setting the same card again is a new agreement: arrears in both.
-		setDefaultCard(t, a, a.aliceToken, *agreement.PaymentMethodID)
-		require.NotEqual(t, agreement.ID, unscheduledAgreement(t, a).ID)
+		// Setting the same card again is a new mandate: arrears in both.
+		setDefaultCard(t, a, a.aliceToken, *mandate.PaymentMethodID)
+		require.NotEqual(t, mandate.ID, unscheduledMandate(t, a).ID)
 		require.Equal(t, map[catalog.Currency]billing.BillingMode{"USD": billing.BillingModeArrears, "EUR": billing.BillingModeArrears}, myBillingModes(t, a))
 	})
 	t.Run("OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged", func(t *testing.T) {
@@ -1149,8 +1148,8 @@ func TestUsageBillingContracts(t *testing.T) {
 	})
 	t.Run("OR-J26-S77/after-a-revocation-a-later-usage-invoice-is-not-charged", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)
-		agreement := unscheduledAgreement(t, a)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+agreement.ID.String()+"/revoke", a.aliceToken, nil)
+		mandate := unscheduledMandate(t, a)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/mandates/"+mandate.ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		fleet := startFleet(t, a.world)
 		// Usage reported while revoked overdraws the balance and is billed at
@@ -1178,18 +1177,18 @@ func TestUsageBillingContracts(t *testing.T) {
 
 		// The customer pays it in person with the default card: that restores
 		// no collection agreement.
-		status, raw = payMyRenewal(t, a, first, *agreement.PaymentMethodID, "pays-itself")
+		status, raw = payMyRenewal(t, a, first, *mandate.PaymentMethodID, "pays-itself")
 		require.Equal(t, http.StatusOK, status, string(raw))
 		eventually(t, func() bool {
 			invoice, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 			return err == nil && invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
-		status, raw = a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/mandates", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var live billing.ListPage[billing.Agreement]
+		var live billing.ListPage[billing.Mandate]
 		require.NoError(t, json.Unmarshal(raw, &live))
-		require.False(t, slices.ContainsFunc(live.Items, func(m billing.Agreement) bool { return m.Kind == billing.MandateUnscheduled }))
+		require.False(t, slices.ContainsFunc(live.Items, func(m billing.Mandate) bool { return m.Kind == billing.MandateUnscheduled }))
 
 		// A later invoice waits for the customer.
 		later := billed(2, "later-usage")

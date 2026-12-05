@@ -57,7 +57,7 @@ var collectionKinds = map[string]string{
 	"wallet-grants": "WalletGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
-	"agreements": "MandateID", "meters": "meter", "allowances": "allowance", "custodians": "custodian", "running-charges": "reference",
+	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "custodians": "custodian", "running-charges": "reference",
 }
 
 // filterKinds are the query parameters that take a name, not a typed id.
@@ -260,6 +260,19 @@ func (s *isolationSweep) problem(format string, args ...any) {
 	s.problems = append(s.problems, fmt.Sprintf(format, args...))
 }
 
+func routeNeedsIdempotencyKeyQuery(route httproutes.Route) bool {
+	params, err := route.QueryParams()
+	if err != nil {
+		return false
+	}
+	for _, q := range params {
+		if q.Name == "idempotency_key" {
+			return true
+		}
+	}
+	return false
+}
+
 // send is one request of route's, normalized: values it named, every UUID
 // and every instant replaced, so two parties' answers compare.
 func (s *isolationSweep) send(t *testing.T, route httproutes.Route, credential, path string, body any, named []string) sweepAnswer {
@@ -267,6 +280,13 @@ func (s *isolationSweep) send(t *testing.T, route httproutes.Route, credential, 
 	headers := map[string]string{}
 	if route.IdempotencyKey {
 		headers["Idempotency-Key"] = uuid.NewString()
+	}
+	if routeNeedsIdempotencyKeyQuery(route) && !strings.Contains(path, "idempotency_key=") {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		path += sep + "idempotency_key=" + uuid.NewString()
 	}
 	status, raw := s.a.request(t, route.Method, path, credential, body, headers)
 	var envelope struct {
@@ -393,7 +413,7 @@ func snapshot(t *testing.T, a *authorityWorld, p party, as func(httproutes.Route
 	out := map[string]string{}
 	for _, route := range httproutes.Catalog() {
 		credential, ok := as(route)
-		if !ok || route.Method != http.MethodGet || !mounted[route.Key()] || route.IdempotencyKey {
+		if !ok || route.Method != http.MethodGet || !mounted[route.Key()] || route.IdempotencyKey || routeNeedsIdempotencyKeyQuery(route) {
 			continue
 		}
 		if len(wildcardKinds(t, route)) == 0 && !lists {
@@ -592,7 +612,7 @@ func TestIsolationSweeps(t *testing.T) {
 		mine.add("InvoiceID", listIDs(t, a, a.aliceToken, "/v1/me/invoices")...)
 		mine.add("CheckoutSessionID", append(listIDs(t, a, a.aliceToken, "/v1/me/checkout-sessions"), draft.ID.String())...)
 		mine.add("PaymentMethodID", listIDs(t, a, a.aliceToken, "/v1/me/payment-methods")...)
-		mine.add("MandateID", listIDs(t, a, a.aliceToken, "/v1/me/agreements")...)
+		mine.add("MandateID", listIDs(t, a, a.aliceToken, "/v1/me/mandates")...)
 		mine.add("PaymentID", listIDs(t, a, a.aliceToken, "/v1/me/payments")...)
 		mine.add("transaction", p.effects(t)[0].ID)
 		require.Len(t, mine["InvoiceID"], 2, "the membership's paid invoice and an open one")

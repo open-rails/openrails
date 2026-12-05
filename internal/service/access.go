@@ -37,6 +37,21 @@ func RequireIdempotencyKey(key string) (string, error) {
 	return key, err
 }
 
+// RequireIdempotencyKeyQuery is a GET collection read's idempotency_key query
+// parameter, trimmed: 1 to 255 bytes, never card data.
+func RequireIdempotencyKeyQuery(key string) (string, error) {
+	key = strings.TrimSpace(key)
+	switch {
+	case key == "":
+		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an idempotency_key query parameter.").WithParam("idempotency_key")
+	case len(key) > 255:
+		return "", apperr.Invalidf("idempotency_key is 1 to 255 bytes").WithParam("idempotency_key")
+	case cardguard.ContainsPAN(key):
+		return "", apperr.Invalidf("idempotency_key must not contain card data").WithParam("idempotency_key")
+	}
+	return key, nil
+}
+
 // requestKey is a key's length rule alone: a strict admission's request id.
 func requestKey(key string) (string, error) {
 	key = strings.TrimSpace(key)

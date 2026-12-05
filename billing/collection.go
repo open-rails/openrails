@@ -2,8 +2,14 @@ package billing
 
 import "github.com/open-rails/openrails/catalog"
 
+// GetCollectionParams identifies the payment request whose collection is read.
+type GetCollectionParams struct {
+	// IdempotencyKey is the original payment request's Idempotency-Key.
+	IdempotencyKey string `form:"idempotency_key"`
+}
+
 // Collection is the operation one payment request made on an invoice or
-// checkout session, read by that request's Idempotency-Key. Reading it neither
+// checkout session, read by that request's idempotency key. Reading it neither
 // executes nor retries a charge. A key that made no collection on the payable
 // answers not found, even when another request paid it.
 type Collection struct {

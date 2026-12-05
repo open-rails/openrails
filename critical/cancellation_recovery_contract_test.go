@@ -100,22 +100,22 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	})
 	t.Run("OR-J17-S04/revoked-agreement-and-late-callback-cannot-restart-renewal", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		status, raw := a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/mandates", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var agreements billing.ListPage[billing.Agreement]
-		require.NoError(t, json.Unmarshal(raw, &agreements))
-		var recurring *billing.Agreement
-		for i := range agreements.Items {
-			if agreements.Items[i].Subscription != nil && agreements.Items[i].Subscription.ID == sub.ID {
-				recurring = &agreements.Items[i]
+		var mandates billing.ListPage[billing.Mandate]
+		require.NoError(t, json.Unmarshal(raw, &mandates))
+		var recurring *billing.Mandate
+		for i := range mandates.Items {
+			if mandates.Items[i].Subscription != nil && mandates.Items[i].Subscription.ID == sub.ID {
+				recurring = &mandates.Items[i]
 			}
 		}
 		require.NotNil(t, recurring)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/agreements/"+recurring.ID.String()+"/revoke", a.aliceToken, nil)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/mandates/"+recurring.ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var revoked billing.AgreementRevocation
+		var revoked billing.MandateRevocation
 		require.NoError(t, json.Unmarshal(raw, &revoked))
-		require.Equal(t, "revoked", string(revoked.Agreement.Status))
+		require.Equal(t, "revoked", string(revoked.Mandate.Status))
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, revoked.Subscription)
 		require.Equal(t, billing.SubscriptionCanceled, revoked.Subscription.Status)

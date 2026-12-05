@@ -109,7 +109,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		}
 		receipt := func(key string) billing.Collection {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, base+"/collection", a.aliceToken, nil, map[string]string{"Idempotency-Key": key})
+			status, raw := a.request(t, http.MethodGet, base+"/collection?idempotency_key="+key, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var result billing.Collection
 			require.NoError(t, json.Unmarshal(raw, &result))

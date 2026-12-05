@@ -42,7 +42,7 @@ func RefusalOf(err error) *api.APIError {
 	if !errors.As(err, &refusal) {
 		return nil
 	}
-	out := api.NewAPIError(refusal.Status, api.ErrorTypeForStatus(refusal.Status), refusal.Code, err.Error())
+	out := api.NewAPIError(refusal.Status, api.TypeForCode(refusal.Status, refusal.Code), refusal.Code, err.Error())
 	if refusal.Status >= 500 {
 		out.Message = refusal.Error()
 		out.WithCause(err)
