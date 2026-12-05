@@ -998,3 +998,97 @@ func creditsAllowance(t *testing.T, w *world, customer billing.CustomerID) billi
 	t.Fatalf("no CREDITS balance line")
 	return billing.CustomerAllowance{}
 }
+
+// twoCredits is two credit allowances in CREDITS a week: 50 for everyone
+// and 100 more with Pro; a call costs a credit.
+const twoCredits = `schema_version: 1
+meters:
+  calls: {event_type: api, value_property: calls, aggregation: sum}
+allowances:
+  base-credits: {usage_period: {interval: "1 week"}, amount: "50 CREDITS"}
+  pro-credits: {usage_period: {interval: "1 week"}, amount: "0 CREDITS", levels: [{entitlement: pro, amount: "100 CREDITS"}]}
+products:
+  pro: {display_name: Pro, entitlements: [pro]}
+  api:
+    display_name: API
+    prices:
+      calls: {kind: metered, currency: CREDITS, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '1 CREDITS'}}}}
+`
+
+// dayAndWeek is 10 credits a day and 20 a week, both in CREDITS.
+const dayAndWeek = `schema_version: 1
+meters:
+  calls: {event_type: api, value_property: calls, aggregation: sum}
+allowances:
+  daily-credits: {usage_period: {interval: "1 day"}, amount: "10 CREDITS"}
+  weekly-credits: {usage_period: {interval: "1 week"}, amount: "20 CREDITS"}
+products:
+  api:
+    display_name: API
+    prices:
+      calls: {kind: metered, currency: CREDITS, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '1 CREDITS'}}}}
+`
+
+// creditSpent is what the grants each credit allowance issued paid, and
+// lapsed, by allowance key.
+func creditSpent(t *testing.T, w *world, customer billing.CustomerID) (spent, expired map[string]int64) {
+	t.Helper()
+	spent, expired = map[string]int64{}, map[string]int64{}
+	for _, g := range issuedCredits(t, w, customer) {
+		key := strings.Split(g.sourceID, ":")[1]
+		spent[key] += g.spent
+		expired[key] += g.expired
+	}
+	return spent, expired
+}
+
+// Several credit allowances in one unit pay one window's usage together:
+// every window's grant is issued before any usage posts at a window's end.
+func TestCreditAllowanceSharedUnits(t *testing.T) {
+	t.Run("OR-J23-S165/two-credit-allowances-in-one-unit-both-pay-a-weeks-usage-before-a-paid-pack", func(t *testing.T) {
+		w, week := creditsWorld(t, twoCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s158-pack")
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s158-calls", 120))
+
+		// Minutes after the week ends its 120 calls post against both of
+		// its grants, 150 in all: the pack pays none.
+		w.clock.advanceTo(week.AddDate(0, 0, 7).Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		spent, expired := creditSpent(t, w, customer)
+		require.EqualValues(t, 120*credit, spent["base-credits"]+spent["pro-credits"], "the week's two grants paid every call")
+		require.EqualValues(t, 30*credit, expired["base-credits"]+expired["pro-credits"])
+		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S166/a-days-and-a-weeks-credit-in-one-unit-pay-sundays-usage-before-a-paid-pack", func(t *testing.T) {
+		w, week := creditsWorld(t, dayAndWeek)
+		customer := billing.CustomerID(uuid.New())
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s159-pack")
+		sunday := week.AddDate(0, 0, 6)
+		w.clock.advanceTo(sunday.Add(10 * time.Hour))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), callUse(customer, "s159-calls", 30))
+
+		// Sunday and the week end together: Sunday's 10 and the week's 20
+		// pay its 30 calls, both issued before the calls post.
+		w.clock.advanceTo(week.AddDate(0, 0, 7).Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		spent, expired := creditSpent(t, w, customer)
+		require.EqualValues(t, 10*credit, spent["daily-credits"])
+		require.EqualValues(t, 20*credit, spent["weekly-credits"])
+		require.Zero(t, expired["daily-credits"]+expired["weekly-credits"])
+		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
+		for _, g := range issuedCredits(t, w, customer) {
+			if strings.HasPrefix(g.sourceID, "allowance:daily-credits:") {
+				require.True(t, g.startsAt.Equal(sunday), "Sunday's grant alone: %s", g.startsAt)
+			}
+		}
+		booksAudited(t, w)
+	})
+}

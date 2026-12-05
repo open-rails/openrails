@@ -185,13 +185,14 @@ func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Wi
 // the unit was stamped in, and with current the window now falls in (the
 // customer's own read, or a spend). A window's grant holds the most the
 // customer's levels gave it at any instant of the window so far, less what
-// it issued before. Windows issue in order, the usage before each posting
-// first (Book.settleBefore), so a window's grants pay only for usage from
-// its start. Once its account is due, a stamped window that has ended posts
-// its usage at its end, so usage that reached it late draws only what was
-// live in it, never a later window's grant. It takes the units lock when a
-// unit's first grant may follow, then the customer's; the event store's
-// stamps are read before either.
+// it issued before. Windows issue in start order, the usage before each
+// posting first (Book.settleBefore), so a window's grants pay only for usage
+// from its start. Once its account is due, a stamped window that has ended
+// posts its usage at its end, after every window that began before that end
+// issued (another allowance in the unit pays it too), so usage that reached
+// it late draws only what was live in it, never a later window's grant. It
+// takes the units lock when a unit's first grant may follow, then the
+// customer's; the event store's stamps are read before either.
 func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) error {
 	if !IsMerchantUnit(unit) {
 		return nil
@@ -257,11 +258,11 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	}
 	// What each allowance owes: its stamped windows, and the current one.
 	type owed struct {
-		def     allowances.Definition
-		window  allowances.Window
-		stamped bool
+		def    allowances.Definition
+		window allowances.Window
 	}
 	var dues []owed
+	var ends []time.Time
 	for _, d := range b.defs {
 		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], stamps[d.Key])
 		if err != nil {
@@ -269,8 +270,12 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		}
 		for _, w := range used {
 			// A window before the stamps kept was settled when they were.
-			if w.EndsAt == nil || !w.EndsAt.Before(kept) {
-				dues = append(dues, owed{d, w, true})
+			if w.EndsAt != nil && w.EndsAt.Before(kept) {
+				continue
+			}
+			dues = append(dues, owed{d, w})
+			if postFrom != nil && w.EndsAt != nil && !w.EndsAt.After(now) && !w.EndsAt.Before(*postFrom) && !slices.ContainsFunc(ends, w.EndsAt.Equal) {
+				ends = append(ends, *w.EndsAt)
 			}
 		}
 		if current {
@@ -279,11 +284,12 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 				return err
 			}
 			if !slices.ContainsFunc(used, func(u allowances.Window) bool { return u.StartsAt.Equal(w.StartsAt) }) {
-				dues = append(dues, owed{d, w, false})
+				dues = append(dues, owed{d, w})
 			}
 		}
 	}
 	slices.SortStableFunc(dues, func(a, b owed) int { return a.window.StartsAt.Compare(b.window.StartsAt) })
+	slices.SortFunc(ends, time.Time.Compare)
 	// The usage before an instant posts once per issue: before a window's
 	// first grant (its grants pay for none of it), and at a stamped window's
 	// end.
@@ -299,34 +305,45 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		b.grants, err = readCreditGrants(ctx, q, merchantID, []uuid.UUID{customer}, unit, b.from)
 		return err
 	}
+	// Windows issue in start order, and a window's usage posts at its end
+	// once every window that began before it has issued, whatever allowance
+	// it is: the unit's allowances pay their windows' usage together.
+	settleThrough := func(at time.Time) error {
+		for len(ends) > 0 && !ends[0].After(at) {
+			if err := settleBefore(ends[0]); err != nil {
+				return err
+			}
+			ends = ends[1:]
+		}
+		return nil
+	}
 	for _, d := range dues {
 		key, w := d.def.Key, d.window
+		if err := settleThrough(w.StartsAt); err != nil {
+			return err
+		}
 		level := b.level(customer, d.def, w)
 		issued := inWindow(b.grants[customer][key], w.StartsAt)
-		if level.Amount > issuedLevel(issued) {
-			if len(issued) == 0 && !allowances.Never(d.def.UsagePeriod) {
-				if err := settleBefore(w.StartsAt); err != nil {
-					return err
-				}
-				issued = inWindow(b.grants[customer][key], w.StartsAt)
-			}
-			if have := issuedLevel(issued); level.Amount > have {
-				sourceID := allowances.CreditSourceID(key, w.StartsAt, 0)
-				if len(issued) > 0 {
-					sourceID = allowances.CreditSourceID(key, w.StartsAt, level.Amount)
-				}
-				if err := s.issueCreditGrant(ctx, q, book, b, merchantID, customer, unit, d.def, w, sourceID, level.Amount-have); err != nil {
-					return err
-				}
-			}
+		if level.Amount <= issuedLevel(issued) {
+			continue
 		}
-		if d.stamped && postFrom != nil && w.EndsAt != nil && !w.EndsAt.After(now) && !w.EndsAt.Before(*postFrom) {
-			if err := settleBefore(*w.EndsAt); err != nil {
+		if len(issued) == 0 && !allowances.Never(d.def.UsagePeriod) {
+			if err := settleBefore(w.StartsAt); err != nil {
+				return err
+			}
+			issued = inWindow(b.grants[customer][key], w.StartsAt)
+		}
+		if have := issuedLevel(issued); level.Amount > have {
+			sourceID := allowances.CreditSourceID(key, w.StartsAt, 0)
+			if len(issued) > 0 {
+				sourceID = allowances.CreditSourceID(key, w.StartsAt, level.Amount)
+			}
+			if err := s.issueCreditGrant(ctx, q, book, b, merchantID, customer, unit, d.def, w, sourceID, level.Amount-have); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return settleThrough(now)
 }
 
 // issueCreditGrant writes one grant of a credit allowance's window, once at
