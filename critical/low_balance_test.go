@@ -128,7 +128,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}})
 		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
 		// A credit line opens a real currency's account in arrears.
-		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
+		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
 		require.NoError(t, err)
 		require.Contains(t, balances(), catalog.Currency("EUR"))
 		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].Receivable.BillingMode)

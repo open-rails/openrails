@@ -310,16 +310,9 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 				targets[obj] = true
 			}
 		}
-		grants := maps.Clone(plan.document.TierEntitlements)
 		if plan.document.DefaultEntitlements.Set {
-			if grants == nil {
-				grants = map[string][]string{}
-			}
-			grants[""] = plan.document.DefaultEntitlements.Value
-		}
-		for tier, keys := range grants {
-			obj := grantObject(tier)
-			if catalogFieldsChanged(obj, state[obj], map[string]json.RawMessage{"entitlements": catalogJSON(keys)}) {
+			obj := grantObject()
+			if catalogFieldsChanged(obj, state[obj], map[string]json.RawMessage{"entitlements": catalogJSON(plan.document.DefaultEntitlements.Value)}) {
 				targets[obj] = true
 			}
 		}

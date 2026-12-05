@@ -81,7 +81,7 @@ type BillingCatalogAllowance struct {
 	Currency *string
 	// The base: what every customer gets each usage period: micro-units (millionths) of a meter's unit, at most 2^53, else native units of its currency.
 	Amount int64
-	// In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount's units: the last one a customer qualifies for gives its amount, else the base.
+	// In order, each {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount's units: the last one a customer qualifies for gives its amount, else the base.
 	Levels []byte
 	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.
 	UsagePeriodInterval *string
@@ -110,11 +110,9 @@ type BillingCatalogAllowanceVersion struct {
 	EffectiveFrom time.Time
 }
 
-// Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
+// Entitlement keys a merchant grants without a product to every customer, one with no customers row included.
 type BillingCatalogGrant struct {
 	MerchantID uuid.UUID
-	// The trust tier granted; '' grants every customer, one with no customers row included.
-	Tier string
 	// The keys granted, in byte order.
 	Entitlements []string
 	Revision     int64
@@ -125,7 +123,6 @@ type BillingCatalogGrant struct {
 // Each revision of a catalog grant: the keys it granted from effective_from until the next. Allowance levels read the grants in force at each use, so a grant applies from when it was made, never before. Retention: permanent, never pruned.
 type BillingCatalogGrantVersion struct {
 	MerchantID    uuid.UUID
-	Tier          string
 	Revision      int64
 	Entitlements  []string
 	EffectiveFrom time.Time
@@ -275,6 +272,20 @@ type BillingCustomer struct {
 	DefaultPaymentMethodID *uuid.UUID
 	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
 	CollectionRevokedAt *time.Time
+	// Since when the customer's usage is refused (usage_suspended); NULL admits it. It refuses usage only.
+	UsageSuspendedAt *time.Time
+	// Why the customer's usage is suspended, as the change named it.
+	UsageSuspensionReason *string
+}
+
+// A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
+type BillingCustomerLimit struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	Amount     int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -727,12 +738,6 @@ type BillingMerchant struct {
 	// When a deleted merchant's permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.
 	PermissionGroupDeletedAt *time.Time
 	CatalogRevision          int64
-	// The configuration revision whose trust rules are active: an older load cannot publish over them.
-	TierRulesRevision int64
-	// The digest of the active trust rules; NULL when there are none.
-	TierRulesDigest *string
-	// Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.
-	TierRulesGeneration int64
 	// Provider writes: limited holds what the system initiates; readonly sends nothing.
 	Writes string
 	// While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.
@@ -1318,7 +1323,7 @@ type BillingPspSyncState struct {
 	UpdatedAt  time.Time
 }
 
-// What a customer owes in one registry currency (never a merchant's unit) and the terms it is billed on: its billing mode and credit line, its trust tier, its arrears billing schedule and its amount-due alert. Any writer opens it with the defaults.
+// What a customer owes in one registry currency (never a merchant's unit) and the terms it is billed on: its billing mode and credit line, its arrears billing schedule and its amount-due alert. Any writer opens it with the defaults.
 type BillingReceivable struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -1327,16 +1332,8 @@ type BillingReceivable struct {
 	AmountDue int64
 	// Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.
 	BillingMode *string
-	// The customer's own arrears credit line, 0 allowing no arrears; NULL follows its billing policy's cap, else the merchant's usage terms.
+	// The customer's own arrears credit line, 0 allowing no arrears; NULL is the merchant's usage_billing credit_limit in the currency.
 	CreditLimit *int64
-	// The trust tier staff assigned; NULL for none.
-	AssignedTier *string
-	// The last tier earned under the merchant's rules; it serves while a refresh is due. NULL until first computed.
-	EarnedTier *string
-	// When the earned tier is next evaluated: its next age threshold, or when a refresh fell due. Set with no earned tier, its first evaluation is pending.
-	TierNextAt *time.Time
-	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
-	TierRulesGeneration *int64
 	// The customer's own monthly UTC anchor of a usage-billed currency's pricing and invoicing; NULL follows the merchant's billing_day as it is when read. Threshold payments never move it.
 	UsageBillingAnchor *time.Time
 	// The next monthly usage bill, past until its check runs; NULL while nothing is pending.
@@ -1352,6 +1349,12 @@ type BillingReceivable struct {
 	DueAlertedAt *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	// The customer's own collection threshold: its arrears are invoiced once they reach it; NULL is the merchant's in the currency.
+	UsageCollectionThreshold *int64
+	// The customer's own delinquency grace, in days; NULL is the merchant's in the currency.
+	DelinquencyGraceDays *int32
+	// The customer's own delinquency floor: the least overdue balance that makes it delinquent; NULL is the merchant's in the currency.
+	DelinquencyFloor *int64
 }
 
 // The processes running OpenRails on this database, each reporting what it shares with the others; a process deletes its row when it stops, and a row unseen for 10 minutes is deleted.
@@ -1531,16 +1534,6 @@ type BillingSubscriptionChange struct {
 	ToDueAt                 *time.Time
 	ToQuantity              *int32
 	Reason                  *string
-}
-
-// A change to a customer's trust tiers in one currency: the tier staff assigned and the tier it earned, as its receivable held them from changed_at on. Written by the statement that changes them; allowance levels read the tiers in force at each use. Retention: permanent, never pruned.
-type BillingTierChange struct {
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	Currency     string
-	ChangedAt    time.Time
-	AssignedTier *string
-	EarnedTier   *string
 }
 
 // A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).

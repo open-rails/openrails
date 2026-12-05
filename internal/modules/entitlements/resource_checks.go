@@ -3,7 +3,6 @@ package entitlements
 import (
 	"bytes"
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -151,12 +149,12 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		if err := customPlans(ctx, gq); err != nil {
 			return err
 		}
-		granted, err := s.grantedKeys(ctx, gq, mid.UUID(), customers, keys, q.Prefix, before)
+		granted, err := gq.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...), LowKey: q.Prefix, BeforeKey: before})
 		if err != nil {
 			return err
 		}
-		for customer, held := range granted {
-			for _, key := range held {
+		for _, customer := range customers {
+			for _, key := range granted {
 				rows = append(rows, Held{Customer: customer, Key: key})
 			}
 		}
@@ -196,19 +194,6 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		return rows[:q.Limit], true, nil
 	}
 	return rows, false, nil
-}
-
-// grantedKeys are the keys catalog_grants give each customer
-// (merchantconfig.Settings.GrantedKeys).
-func (s *EntitlementService) grantedKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, keys []string, low, before string) (map[uuid.UUID][]string, error) {
-	settings := func() (merchantconfig.Settings, error) {
-		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
-		if errors.Is(err, merchantconfig.ErrNoSettings) {
-			return merchantconfig.Settings{}, nil
-		}
-		return settings, err
-	}
-	return merchantconfig.GrantedKeys(ctx, q, settings, merchantID, customers, keys, low, before)
 }
 
 // foldHeld makes sorted rows of one customer and key one row with the most
@@ -343,8 +328,8 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 			}
 		}
 		// A granted key has no scheduled end.
-		granted, err := s.grantedKeys(ctx, q, mid.UUID(), []uuid.UUID{customer}, keys, "", "")
-		for _, key := range granted[customer] {
+		granted, err := q.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...)})
+		for _, key := range granted {
 			out.Entitlements[key] = true
 		}
 		return err

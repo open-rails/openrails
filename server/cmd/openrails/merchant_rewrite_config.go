@@ -18,7 +18,7 @@ func newMerchantsRewriteConfigCmd() *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "rewrite-config",
-		Short: "Rewrite merchant documents in Vault an earlier build stored, with native amounts (\"5000000\" beside a currency) or named billing policies, to this build's form (\"5 USD\", one billing_policy with levels); without --apply, print what would change",
+		Short: "Rewrite merchant documents in Vault an earlier build stored, with native amounts (\"5000000\" beside a currency), to this build's form (\"5 USD\"); without --apply, print what would change",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()

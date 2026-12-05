@@ -23,6 +23,9 @@ UPDATE billing.receivables SET
     usage_due_at = CASE WHEN sqlc.arg(set_anchor)::boolean AND sqlc.narg(anchor)::timestamptz IS DISTINCT FROM usage_billing_anchor
         THEN LEAST(usage_due_at, sqlc.narg(next_bill_at)::timestamptz) ELSE usage_due_at END,
     usage_minimum_invoice_amount = CASE WHEN sqlc.arg(set_minimum)::boolean THEN sqlc.narg(minimum_invoice_amount)::bigint ELSE usage_minimum_invoice_amount END,
+    usage_collection_threshold = CASE WHEN sqlc.arg(set_collection_threshold)::boolean THEN sqlc.narg(collection_threshold)::bigint ELSE usage_collection_threshold END,
+    delinquency_grace_days = CASE WHEN sqlc.arg(set_delinquency_grace_days)::boolean THEN sqlc.narg(delinquency_grace_days)::int ELSE delinquency_grace_days END,
+    delinquency_floor = CASE WHEN sqlc.arg(set_delinquency_floor)::boolean THEN sqlc.narg(delinquency_floor)::bigint ELSE delinquency_floor END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
@@ -99,10 +102,12 @@ UPDATE billing.receivables SET
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: ListCustomerUsageBilling :many
-SELECT customer_id, currency, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount
+SELECT customer_id, currency, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount,
+    usage_collection_threshold, delinquency_grace_days, delinquency_floor
 FROM billing.receivables
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-    AND (usage_period_starts_at IS NOT NULL OR usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
+    AND (usage_period_starts_at IS NOT NULL OR usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL
+        OR usage_collection_threshold IS NOT NULL OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
 ORDER BY customer_id, currency;
 
 -- name: LockUsagePolicy :exec
@@ -116,3 +121,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND period_starts_at < sqlc.arg(before)::timestamptz
 ORDER BY period_starts_at DESC, period_ends_at DESC
 LIMIT 1;
+
+-- name: ListAccountPolicyInputs :many
+-- The own credit terms of the merchant's accounts with settings in the
+-- currencies (or one customer's).
+SELECT s.customer_id, s.currency, s.credit_limit, s.usage_minimum_invoice_amount, s.usage_collection_threshold
+FROM billing.receivables s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.currency = ANY(sqlc.arg(currencies)::text[])
+  AND s.billing_mode IS NOT NULL
+  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+ORDER BY s.customer_id, s.currency;

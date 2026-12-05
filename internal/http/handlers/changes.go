@@ -31,3 +31,32 @@ func ListChanges(r *httprequest.Request) {
 	}
 	r.SuccessJSON(out)
 }
+
+// ListCustomerChanges lists who changed the customer's own terms, limits and
+// usage suspension, and why, newest first.
+func ListCustomerChanges(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	var page billing.PageRequest
+	if !bindList(r, &page, &page) {
+		return
+	}
+	if r.State.DB == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "customer changes unavailable")
+		return
+	}
+	ctx := r.Request.Context()
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		writeRefusal(r, err, "customer changes list failed")
+		return
+	}
+	out, err := history.List(ctx, r.State.DB.Gen(ctx), mid.UUID(), billing.LogListParams{PageRequest: page, ObjectType: billing.LogObjectCustomer, ObjectID: customer.String()})
+	if err != nil {
+		writeRefusal(r, err, "customer changes list failed")
+		return
+	}
+	r.SuccessJSON(out)
+}

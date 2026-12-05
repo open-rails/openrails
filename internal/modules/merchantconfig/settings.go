@@ -74,17 +74,14 @@ func NormalizeAccountingTimezone(zone string) (string, error) {
 }
 
 // Settings is a merchant's settings, validated: the configuration readers
-// use and its billing policy.
+// use and its currency registry.
 type Settings struct {
 	Config models.MerchantConfiguration
-	Policy Policy
-	// TrustRules are each currency's trust tier rules, highest tier first.
-	TrustRules map[string][]TrustRule
-	// TierOrder is the declared trust tiers, lowest first.
-	TierOrder []string
 	// Currencies is the merchant's currency registry: OpenRails' and the
 	// merchant's own units.
 	Currencies currency.Registry
+	// Limits are the merchant's abuse limits, by key.
+	Limits []Limit
 }
 
 // Normalize validates a merchant's settings document as every writer and
@@ -100,6 +97,9 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		return Settings{}, err
 	}
 	out.Currencies = units
+	if out.Limits, err = NormalizeLimits(in.Limits); err != nil {
+		return Settings{}, err
+	}
 	if in.UsageBilling != nil {
 		usage, err := NormalizeUsageBilling(*in.UsageBilling)
 		if err != nil {
@@ -130,10 +130,8 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, fmt.Errorf("profile.statement_descriptor must be at most 64 characters")
 		}
 	}
-	for name, v := range map[string]*int{"reprice_notice_window_days": in.RepriceNoticeWindowDays, "arrears_grace_days": in.ArrearsGraceDays} {
-		if v != nil && (*v < 0 || *v > maxSettingDays) {
-			return Settings{}, fmt.Errorf("%s must be 0 to %d days", name, maxSettingDays)
-		}
+	if v := in.RepriceNoticeWindowDays; v != nil && (*v < 0 || *v > maxSettingDays) {
+		return Settings{}, fmt.Errorf("reprice_notice_window_days must be 0 to %d days", maxSettingDays)
 	}
 	cfg.AccountingTimezone, cfg.AccountingBasis = DefaultAccountingTimezone, billing.AccountingAccrual
 	if in.Accounting != nil {
@@ -150,7 +148,7 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, fmt.Errorf("accounting.basis must be %q or %q", billing.AccountingAccrual, billing.AccountingCash)
 		}
 	}
-	cfg.RepriceNoticeWindowDays, cfg.ArrearsGraceDays = in.RepriceNoticeWindowDays, in.ArrearsGraceDays
+	cfg.RepriceNoticeWindowDays = in.RepriceNoticeWindowDays
 	if in.BillingPeriodBoundary != "" {
 		if NormalizeBillingBoundary(in.BillingPeriodBoundary) == "" {
 			return Settings{}, fmt.Errorf("invalid billing_period_boundary %q", in.BillingPeriodBoundary)
@@ -205,12 +203,6 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.PSPRouting = routing
 	}
-	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers); err != nil {
-		return Settings{}, err
-	}
-	if out.Policy, err = NormalizeBillingPolicy(in.BillingPolicy); err != nil {
-		return Settings{}, err
-	}
 	return out, nil
 }
 
@@ -219,25 +211,25 @@ func httpURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// NormalizeBalanceNotices validates a merchant's default low-balance lines,
-// each in a merchant's unit (only units are held), and its amount-due lines,
-// each in a registry currency (only those are owed).
+// NormalizeBalanceNotices validates a merchant's default low-balance lines
+// (each in a registry currency or a merchant's unit) and its amount-due lines
+// (each in a registry currency, since only registry currencies are owed).
 func NormalizeBalanceNotices(in billing.BalanceNoticeSettings) (models.BalanceNoticeConfiguration, error) {
 	var out models.BalanceNoticeConfiguration
 	var err error
-	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, validateUnitCode); err != nil {
+	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, validateBalanceCurrencyCode); err != nil {
 		return out, err
 	}
 	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, moneyutil.ValidateCurrency)
 	return out, err
 }
 
-// validateUnitCode errors on a code no merchant's unit can be.
-func validateUnitCode(code string) error {
-	if !currency.IsUnitCode(code) {
-		return fmt.Errorf("money: %q is no merchant unit: a low-balance line is in a unit a wallet holds", code)
+// validateBalanceCurrencyCode accepts any registry currency or merchant unit code.
+func validateBalanceCurrencyCode(code string) error {
+	if _, ok := currency.Lookup(code); ok || currency.IsUnitCode(code) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("money: %q is neither a registered currency nor a merchant unit", code)
 }
 
 // noticeAmounts validates one list of alert lines, at most one a currency.

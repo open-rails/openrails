@@ -22,16 +22,27 @@ var RetiredMerchantKeys = map[string]string{
 // meaning changed, with what replaced them: a document naming one is
 // refused.
 var RemovedMerchantKeys = map[string]string{
-	"billing_policies":                          "one billing_policy replaces them: its terms apply to every customer and its levels match a trust tier or an entitlement",
-	"billing_policy_bindings":                   "a billing_policy level names the tier it applies to",
-	"billing_policy.bad_spend_windows":          failedUsageRemoved,
-	"billing_policy.levels[].bad_spend_windows": failedUsageRemoved,
-	"delegated_invoker_wasted_spend_limits":     failedUsageRemoved,
+	"billing_policies":                      billingPolicyRemoved,
+	"billing_policy_bindings":               billingPolicyRemoved,
+	"billing_policy":                        billingPolicyRemoved,
+	"arrears_grace_days":                    "each usage_billing.currencies entry names its delinquency_grace_days",
+	"delegated_invoker_wasted_spend_limits": failedUsageRemoved,
+	"trust_tiers":                           trustTiersRemoved,
 }
 
 // failedUsageRemoved is why failed usage's grace and cutoff windows refuse a
 // document: OpenRails neither bills failed usage nor cuts off an invoker.
 const failedUsageRemoved = "OpenRails no longer bills failed usage or cuts off delegated invokers; refuse abusive usage in the host"
+
+// billingPolicyRemoved is why a billing policy refuses a document: its
+// terms are each currency's in usage_billing, with no levels, and a trust
+// system outside OpenRails sets a customer's own.
+const billingPolicyRemoved = "usage_billing.currencies sets each currency's credit_limit, collection_threshold, delinquency_grace_days and delinquency_floor, with no levels; a trust system outside OpenRails sets a customer's own"
+
+// trustTiersRemoved is why trust tiers refuse a document: OpenRails earns no
+// tier from what a customer paid; a trust system outside it sets each
+// customer's own limits.
+const trustTiersRemoved = "OpenRails has no trust tiers: a level names an entitlement, and a trust system outside OpenRails sets each customer's own limits"
 
 // GuardedTypes are the configuration types whose empty object means
 // "everything": a psp_routing rule's match. A document whose match a dropped

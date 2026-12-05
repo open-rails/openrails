@@ -505,6 +505,13 @@ jobs:
       - name: Reviewed contracts are current
         if: ${{ !cancelled() }}
         run: go -C tools run ./contracts -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000
+      # A database and event store the latest release's migrations built, migrated by these,
+      # equal a fresh build: pg_dump (the server's, 18) and ClickHouse's table definitions.
+      - name: Migrations upgrade the latest release in place
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: go -C tools run ./contracts upgrade -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000 -pg-dump "docker exec $POSTGRES_CONTAINER pg_dump"
       # Snapshots are written against a database; a drifted run offers them as a patch to review and commit.
       # The SQL bindings are the regenerated-sqlc patch's, so the two never overlap.
       - name: Regenerate the drifted contracts as a patch

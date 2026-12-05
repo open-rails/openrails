@@ -228,7 +228,6 @@ func declare(t *testing.T, client *openrails.Client, doc *catalog.Application) (
 	if doc.DefaultEntitlements.Set {
 		whole.DefaultEntitlements = doc.DefaultEntitlements
 	}
-	whole.TierEntitlements = overlaid(whole.TierEntitlements, doc.TierEntitlements)
 	whole.Products = overlaid(whole.Products, doc.Products)
 	whole.Meters = overlaid(whole.Meters, doc.Meters)
 	whole.Allowances = overlaid(whole.Allowances, doc.Allowances)

@@ -219,7 +219,7 @@ func grantKeyHistory(obj catalogObject, before, after *catalogObjectState, revis
 	var out []history.Entry
 	for action, keys := range map[billing.LogAction][]string{billing.LogActionKeyRemove: removed, billing.LogActionKeyAdd: added} {
 		if len(keys) > 0 {
-			out = append(out, history.Entry{ObjectType: billing.LogObjectGrant, ObjectID: history.GrantObjectID(obj.key), Action: action,
+			out = append(out, history.Entry{ObjectType: billing.LogObjectGrant, ObjectID: history.GrantObjectID, Action: action,
 				Changes: history.Keys{Version: history.Version, Revision: revision, Keys: keys}})
 		}
 	}

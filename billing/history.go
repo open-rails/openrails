@@ -67,8 +67,8 @@ const (
 	LogObjectPrice     LogObjectType = "price"
 	LogObjectMeter     LogObjectType = "meter"
 	LogObjectAllowance LogObjectType = "allowance"
-	// LogObjectGrant is the keys granted without a product: its object id is
-	// default (every customer) or tier:<tier>.
+	// LogObjectGrant is the keys every customer is granted without a
+	// product: its object id is default.
 	LogObjectGrant LogObjectType = "grant"
 	// LogObjectMerchant is the merchant document: its object id is the
 	// merchant's id.
@@ -81,6 +81,9 @@ const (
 	// LogObjectControls is the merchant's operator controls: its object id is
 	// the merchant's id.
 	LogObjectControls LogObjectType = "controls"
+	// LogObjectCustomer is a customer's own terms, limits and usage
+	// suspension: its object id is the customer's id.
+	LogObjectCustomer LogObjectType = "customer"
 )
 
 // LogAction is what happened to the object.

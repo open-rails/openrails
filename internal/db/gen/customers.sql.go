@@ -91,7 +91,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -119,6 +119,8 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.LowBalanceAmounts,
 		&i.DefaultPaymentMethodID,
 		&i.CollectionRevokedAt,
+		&i.UsageSuspendedAt,
+		&i.UsageSuspensionReason,
 	)
 	return i, err
 }
@@ -207,8 +209,67 @@ func (q *Queries) ListCustomerIDsByKey(ctx context.Context, arg ListCustomerIDsB
 	return items, nil
 }
 
+const listCustomerPaymentSummaries = `-- name: ListCustomerPaymentSummaries :many
+SELECT p.customer_id, p.currency,
+    COALESCE(sum(p.amount), 0)::bigint AS net_paid_amount,
+    COALESCE(min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL), 'epoch'::timestamptz)::timestamptz AS first_paid_at,
+    (min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL) IS NOT NULL)::boolean AS has_first_paid
+FROM billing.payments p
+WHERE p.merchant_id = $1::uuid
+  AND p.customer_id = ANY($2::uuid[])
+  AND p.deleted_at IS NULL
+  AND (
+    (p.reversal_kind IS NULL AND p.amount > 0)
+    OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0)
+  )
+GROUP BY p.customer_id, p.currency
+ORDER BY p.customer_id, p.currency
+`
+
+type ListCustomerPaymentSummariesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerPaymentSummariesRow struct {
+	CustomerID    uuid.UUID
+	Currency      string
+	NetPaidAmount int64
+	FirstPaidAt   time.Time
+	HasFirstPaid  bool
+}
+
+// Lifetime payment history per customer and currency: settled positive
+// receipts net of succeeded refunds and chargebacks. first_paid_at is the
+// earliest settled positive receipt.
+func (q *Queries) ListCustomerPaymentSummaries(ctx context.Context, arg ListCustomerPaymentSummariesParams) ([]ListCustomerPaymentSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerPaymentSummaries, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerPaymentSummariesRow
+	for rows.Next() {
+		var i ListCustomerPaymentSummariesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.NetPaidAmount,
+			&i.FirstPaidAt,
+			&i.HasFirstPaid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -254,6 +315,8 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.LowBalanceAmounts,
 			&i.DefaultPaymentMethodID,
 			&i.CollectionRevokedAt,
+			&i.UsageSuspendedAt,
+			&i.UsageSuspensionReason,
 		); err != nil {
 			return nil, err
 		}
@@ -266,7 +329,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $4::int
@@ -311,6 +374,8 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.LowBalanceAmounts,
 			&i.DefaultPaymentMethodID,
 			&i.CollectionRevokedAt,
+			&i.UsageSuspendedAt,
+			&i.UsageSuspensionReason,
 		); err != nil {
 			return nil, err
 		}
@@ -323,7 +388,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -358,6 +423,8 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.LowBalanceAmounts,
 			&i.DefaultPaymentMethodID,
 			&i.CollectionRevokedAt,
+			&i.UsageSuspendedAt,
+			&i.UsageSuspensionReason,
 		); err != nil {
 			return nil, err
 		}
@@ -484,7 +551,7 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -539,6 +606,8 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.LowBalanceAmounts,
 			&i.DefaultPaymentMethodID,
 			&i.CollectionRevokedAt,
+			&i.UsageSuspendedAt,
+			&i.UsageSuspensionReason,
 		); err != nil {
 			return nil, err
 		}
@@ -702,4 +771,81 @@ type SetCustomerKeyParams struct {
 func (q *Queries) SetCustomerKey(ctx context.Context, arg SetCustomerKeyParams) error {
 	_, err := q.db.Exec(ctx, setCustomerKey, arg.Key, arg.MerchantID, arg.CustomerID)
 	return err
+}
+
+const listCustomersUsageSuspension = `-- name: ListCustomersUsageSuspension :many
+SELECT id AS customer_id, usage_suspended_at::timestamptz AS suspended_at, usage_suspension_reason::text AS reason
+FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+  AND usage_suspended_at IS NOT NULL
+ORDER BY id
+`
+
+type ListCustomersUsageSuspensionParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersUsageSuspensionRow struct {
+	CustomerID  uuid.UUID
+	SuspendedAt time.Time
+	Reason      string
+}
+
+// The named customers whose usage is suspended.
+func (q *Queries) ListCustomersUsageSuspension(ctx context.Context, arg ListCustomersUsageSuspensionParams) ([]ListCustomersUsageSuspensionRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersUsageSuspension, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersUsageSuspensionRow
+	for rows.Next() {
+		var i ListCustomersUsageSuspensionRow
+		if err := rows.Scan(&i.CustomerID, &i.SuspendedAt, &i.Reason); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setCustomerUsageSuspension = `-- name: SetCustomerUsageSuspension :one
+UPDATE billing.customers AS c SET
+    usage_suspended_at = CASE WHEN $1::text IS NULL THEN NULL ELSE COALESCE(prior.usage_suspended_at, $2::timestamptz) END,
+    usage_suspension_reason = $1::text
+FROM (SELECT merchant_id, id, usage_suspended_at, usage_suspension_reason FROM billing.customers
+    WHERE merchant_id = $3::uuid AND id = $4::uuid FOR UPDATE) AS prior
+WHERE c.merchant_id = prior.merchant_id AND c.id = prior.id
+RETURNING prior.usage_suspended_at AS prior_suspended_at, prior.usage_suspension_reason AS prior_reason
+`
+
+type SetCustomerUsageSuspensionParams struct {
+	Reason     *string
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type SetCustomerUsageSuspensionRow struct {
+	PriorSuspendedAt *time.Time
+	PriorReason      *string
+}
+
+// Suspends the customer's usage from now, for reason, or with a null reason
+// admits it again; a suspension keeps when it started. Answers the row as
+// it was.
+func (q *Queries) SetCustomerUsageSuspension(ctx context.Context, arg SetCustomerUsageSuspensionParams) (SetCustomerUsageSuspensionRow, error) {
+	row := q.db.QueryRow(ctx, setCustomerUsageSuspension,
+		arg.Reason,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+	)
+	var i SetCustomerUsageSuspensionRow
+	err := row.Scan(&i.PriorSuspendedAt, &i.PriorReason)
+	return i, err
 }

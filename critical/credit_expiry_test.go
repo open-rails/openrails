@@ -81,7 +81,7 @@ func TestCreditExpiry(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		// Credit expiry applies to an arrears customer too.
-		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
+		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 		require.NoError(t, err)
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 500, Source: "critical", SourceID: "lasting"}})
 		require.NoError(t, err)

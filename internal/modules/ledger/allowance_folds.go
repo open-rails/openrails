@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -108,26 +107,7 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 				return err
 			}
 		}
-		currencyTiers, err := s.CustomersQualifyingTiers(ctx, customers)
-		if err != nil {
-			return err
-		}
-		order, err := s.TierOrder(ctx)
-		if err != nil {
-			return err
-		}
-		tiers := make(map[uuid.UUID][]string, len(customers))
-		for _, c := range customers {
-			tiers[c] = []string{merchantconfig.DefaultTrustLevel}
-			for _, set := range currencyTiers[c] {
-				for _, tier := range set {
-					if !slices.Contains(tiers[c], tier) {
-						tiers[c] = append(tiers[c], tier)
-					}
-				}
-			}
-		}
-		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, tiers)
+		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers)
 		if err != nil {
 			return err
 		}
@@ -148,7 +128,7 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			if e, ok := entitled[c]; ok {
 				held = &e
 			}
-			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], CurrencyTiers: currencyTiers[c], TierOrder: order,
+			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at,
 				Entitled: held, Subscriptions: subscriptions[c], Balances: stored[c], Uses: uses[c],
 				Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, merchantID, c, unit, when)

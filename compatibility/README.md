@@ -25,15 +25,7 @@ an addition; a removed or changed line is a break, refused in v1.x.
   Breaking: removing or renaming any of them, making a request member required,
   changing a type, status or meaning. An error's `code` is contract; its
   `message` is not.
-- **Schema.** After v1.0.0 the baseline migration never changes; a change is a
-  new numbered migration, `New` of any v1.x upgrades any earlier v1 database in
-  place, and an earlier v1.x boots on a database a later one migrated. Additive:
-  a table, a nullable or defaulted column, an index, function or trigger, a
-  CHECK accepting more. Breaking: dropping or renaming a table or column,
-  changing a type, a constraint existing rows may fail. A break ships in two
-  releases: the first stops using it, the second removes it in a migration whose
-  name ends `_contract.up.sql`. Before v1 a release edits the baseline itself; its notes say
-  so, and every database is rebuilt.
+- **Schema.** From v0.290.0 the baselines (PostgreSQL's and the event store's) never change; a change is a new numbered migration and `New` upgrades a database an earlier release built in place. After v1.0.0 an earlier v1.x also boots on a database a later one migrated. Additive: a table, a nullable or defaulted column, an index, function or trigger, a CHECK accepting more. Breaking: dropping or renaming a table or column, changing a type, a constraint existing rows may fail. A break's migration name ends `_contract.up.sql`. From v1.0.0 a break ships in two releases: the first stops using it, the second removes it. Before v1 the removal may ship with the release that stops using it, and replicas of the previous release can fail on it until they are replaced.
 
 Not covered: `internal/…`, `cmd/…`, `examples/…`, log lines, error messages,
 metric values, and billing-ui's and the console's components, hooks and styles

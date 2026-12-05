@@ -138,18 +138,18 @@ type UsageResult struct {
 
 // UsageIntake is a prepared batch of usage, ready to commit.
 type UsageIntake struct {
-	settled *UsageSettlement
-	tiers   map[uuid.UUID]map[string][]string
-	// tierOrder is the merchant's declared trust tiers, lowest first.
-	tierOrder []string
-	merchant  uuid.UUID
-	items     []UsageItem
-	Results   []UsageResult
-	events    []*eventstore.UsageEvent
-	stamped   []stampedItem
+	settled  *UsageSettlement
+	merchant uuid.UUID
+	items    []UsageItem
+	Results  []UsageResult
+	events   []*eventstore.UsageEvent
+	stamped  []stampedItem
 	// grants are what the batch's customers' levels read, read at once.
 	grants map[uuid.UUID]allowances.Entitled
-	now    time.Time
+	// ownLimits are the batch's customers' own amounts on the merchant's
+	// limits, read at once.
+	ownLimits map[uuid.UUID]map[string]int64
+	now       time.Time
 	// anchors are the batch's accounts' period anchors, read once.
 	anchors map[account]periodAnchor
 	// subscriptions are the batch's customers' subscriptions anchoring
@@ -236,12 +236,14 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	if err != nil {
 		return nil, err
 	}
+	limits, err := s.MerchantLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defs = slices.Concat(defs, limits)
 	var meters map[string]allowances.Meter
 	if len(defs) > 0 {
 		if meters, err = allowances.Meters(ctx, q, merchantID); err != nil {
-			return nil, err
-		}
-		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.merchantSettings); err != nil {
 			return nil, err
 		}
 	}
@@ -249,12 +251,13 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	// an item.
 	granted := map[uuid.UUID]map[string]bool{}
 	if len(defs) > 0 && len(customers) > 0 {
-		tiers := make(map[uuid.UUID][]string, len(customers))
-		for _, c := range customers {
-			tiers[c] = b.reader(s, q, c, now).Tiers
-		}
-		if b.grants, err = allowances.LoadEntitled(ctx, q, merchantID, now, customers, tiers); err != nil {
+		if b.grants, err = allowances.LoadEntitled(ctx, q, merchantID, now, customers); err != nil {
 			return nil, err
+		}
+		if len(limits) > 0 {
+			if b.ownLimits, err = allowances.LoadOwnLimits(ctx, q, merchantID, customers); err != nil {
+				return nil, err
+			}
 		}
 		if allowances.SubscriptionAnchored(defs) {
 			if b.subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
@@ -291,64 +294,22 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	return b, nil
 }
 
-// reader reads one customer's allowances at at, its tiers, grants and
+// reader reads one customer's allowances at at, its grants and
 // subscriptions as the batch read them, its pricing periods from the batch's
 // accounts.
 func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at time.Time) allowances.Customer {
-	currencyTiers := b.tiers[customer]
-	if currencyTiers == nil {
-		currencyTiers = map[string][]string{}
-	}
-	tiers := []string{merchantconfig.DefaultTrustLevel}
-	for _, set := range currencyTiers {
-		tiers = append(tiers, set...)
-	}
 	var entitled *allowances.Entitled
 	if e, ok := b.grants[customer]; ok {
 		entitled = &e
 	}
 	return allowances.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Tiers: tiers, CurrencyTiers: currencyTiers, TierOrder: b.tierOrder, Entitled: entitled, Subscriptions: b.subscriptions[customer],
+		Entitled: entitled, OwnLimits: b.ownLimits[customer], Subscriptions: b.subscriptions[customer],
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			if a, ok := b.anchors[account{customer, unit}]; ok {
 				return a.period(at)
 			}
 			return s.PricingPeriod(ctx, q, b.merchant, customer, unit, at)
 		}}
-}
-
-// readAllowanceTiers reads the batch's customers' trust tiers in every
-// currency once, when an allowance has levels: a tier level reads the tiers
-// it qualifies on (Settings.QualifyingTiers), an entitlement level what each tier's
-// list grants. A customer whose first tier is pending counts in the default
-// tier, as admission refused it until then.
-func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, defs []allowances.Definition, customers []uuid.UUID,
-	settings func(ctx context.Context) (merchantconfig.Settings, error)) error {
-	b.tiers = map[uuid.UUID]map[string][]string{}
-	if len(customers) == 0 || !allowances.Leveled(defs) {
-		return nil
-	}
-	read, err := settings(ctx)
-	if err != nil {
-		return err
-	}
-	b.tierOrder = read.TierOrder
-	rows, err := q.ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: b.merchant, CustomerIds: customers,
-		RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		tiers, err := read.QualifyingTiers(row.AssignedTier, row.EarnedTier, row.TierWaiting)
-		if err != nil {
-			return err
-		}
-		if b.tiers[row.CustomerID] == nil {
-			b.tiers[row.CustomerID] = map[string][]string{}
-		}
-		b.tiers[row.CustomerID][row.Currency] = tiers
-	}
-	return nil
 }
 
 // stampedItem is an item as intake stamps it: its pricing period, what each

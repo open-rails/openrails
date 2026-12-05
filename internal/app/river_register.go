@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
 	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
@@ -117,10 +116,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// fraud warning, and by a sale while one of its findings is open.
 	if err := addWorker(workers, &riverjobs.DisputeMonitorWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add dispute monitor worker: %w", err)
-	}
-	// A merchant's earned tiers a write left due, refreshed at once.
-	if err := addWorker(workers, &riverjobs.TierRefreshWorker{DB: r.DB, Clock: clock}); err != nil {
-		return fmt.Errorf("add tier refresh worker: %w", err)
 	}
 	// What a chargeback or fraud warning calls for, once the gates admit it.
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
@@ -278,9 +273,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
-		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
-			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now())
-		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
 		{Kind: riverjobs.KindCheckoutExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
 		// Price migrations' provider-run subscribers entering their last period

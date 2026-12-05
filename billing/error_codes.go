@@ -114,10 +114,6 @@ const (
 	CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
 )
 
-// CodeTrustTierPending: the customer's first trust tier waits for a replica
-// that serves the merchant's active trust rules; it is refused alone.
-const CodeTrustTierPending ErrorCode = "trust_tier_pending"
-
 // Usage stream codes.
 const (
 	// CodeUsageStreamNotFound: the stream id is a UUIDv7 older than the
@@ -508,7 +504,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
 	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},
 	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
-	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
 	{CodeUsageExpired, 422, invalid, "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed."},
 	{CodeUsageValueMissing, 422, invalid, "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."},

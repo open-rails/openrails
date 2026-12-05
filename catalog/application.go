@@ -102,11 +102,9 @@ type Application struct {
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
 	// DefaultEntitlements are the boolean entitlements every customer holds,
-	// product or not; TierEntitlements those each trust tier's customers
-	// hold. None names an allowance: every customer gets an allowance's
-	// amount, and its levels raise it.
+	// product or not. None names an allowance: every customer gets an
+	// allowance's amount, and its levels raise it.
 	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
-	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
 	Meters              map[string]ApplyMeter   `json:"meters,omitempty"`
 	// Allowances declare the metered entitlements, by key.
@@ -235,7 +233,7 @@ func (a Application) Validate() error {
 	if err := validateReplacements(a.EntitlementReplacements, a.Products); err != nil {
 		return err
 	}
-	count := len(a.Products) + len(a.Meters) + len(a.Allowances) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
+	count := len(a.Products) + len(a.Meters) + len(a.Allowances) + len(a.EntitlementReplacements)
 	if a.DefaultEntitlements.Set {
 		count++
 		if a.DefaultEntitlements.Null || a.DefaultEntitlements.Value == nil {
@@ -243,17 +241,6 @@ func (a Application) Validate() error {
 		}
 		if _, err := syntax.NormalizeProductEntitlements(a.DefaultEntitlements.Value); err != nil {
 			return fmt.Errorf("default_entitlements: %w", err)
-		}
-	}
-	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
-		if tier == "" || len(tier) > 64 || strings.TrimSpace(tier) != tier {
-			return fmt.Errorf("tier_entitlements: tier %q must be 1 to 64 bytes, unpadded", tier)
-		}
-		if a.TierEntitlements[tier] == nil {
-			return fmt.Errorf("tier_entitlements %q must be a string list, not null; use [] for none", tier)
-		}
-		if _, err := syntax.NormalizeProductEntitlements(a.TierEntitlements[tier]); err != nil {
-			return fmt.Errorf("tier_entitlements %q: %w", tier, err)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.Products)) {
@@ -414,14 +401,9 @@ func (a Application) Validate() error {
 // refuseGranted refuses a list granting allowance key: entitlement lists and
 // products grant boolean entitlements only.
 func (a Application) refuseGranted(key string) error {
-	hint := fmt.Sprintf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (tier: or entitlement:) raises it", key)
+	hint := fmt.Sprintf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (entitlement:) raises it", key)
 	if slices.Contains(a.DefaultEntitlements.Value, key) {
 		return fmt.Errorf("default_entitlements: %s", hint)
-	}
-	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
-		if slices.Contains(a.TierEntitlements[tier], key) {
-			return fmt.Errorf("tier_entitlements %q: %s", tier, hint)
-		}
 	}
 	for _, product := range slices.Sorted(maps.Keys(a.Products)) {
 		if slices.Contains(a.Products[product].Entitlements.Value, key) {
@@ -463,13 +445,6 @@ func (a Application) CanonicalDigest() ([32]byte, error) {
 	a.DefaultEntitlements.Value = slices.Sorted(slices.Values(a.DefaultEntitlements.Value))
 	if a.DefaultEntitlements.Set && a.DefaultEntitlements.Value == nil {
 		a.DefaultEntitlements.Value = []string{}
-	}
-	if a.TierEntitlements != nil {
-		tiers := make(map[string][]string, len(a.TierEntitlements))
-		for tier, keys := range a.TierEntitlements {
-			tiers[tier] = append([]string{}, slices.Sorted(slices.Values(keys))...)
-		}
-		a.TierEntitlements = tiers
 	}
 	a.EntitlementReplacements = slices.Clone(a.EntitlementReplacements)
 	slices.SortFunc(a.EntitlementReplacements, func(x, y EntitlementReplacement) int { return strings.Compare(x.From, y.From) })

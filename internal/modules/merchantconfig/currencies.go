@@ -145,9 +145,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 			add(fmt.Sprintf("usage_billing.currencies[%d].currency", i), c.Currency)
 		}
 	}
-	if p := in.BillingPolicy; p != nil {
-		add("billing_policy.policy_currency", p.PolicyCurrency)
-	}
 	if in.PSPRouting != nil {
 		for i, rule := range *in.PSPRouting {
 			add(fmt.Sprintf("psp_routing[%d].match.currency", i), rule.Match.Currency)
@@ -158,11 +155,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 		// take money.
 		for i, line := range in.BalanceNotices.DueAmounts {
 			add(fmt.Sprintf("balance_notices.due_amounts[%d].currency", i), line.Currency)
-		}
-	}
-	for i, tier := range in.TrustTiers {
-		for j, req := range tier.Requirements {
-			add(fmt.Sprintf("trust_tiers[%d].requirements[%d].currency", i, j), req.Currency)
 		}
 	}
 	for i, code := range codes {

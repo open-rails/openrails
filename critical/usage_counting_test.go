@@ -378,8 +378,7 @@ func TestUsageCounting(t *testing.T) {
 		w := newWorld(t, traced(t, counter), func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.Currencies = []billing.MerchantCurrency{creditsUnit}
-			m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
+			m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: amount("10 USD"), MinimumInvoiceAmount: amount("1 USD")}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// CREDITS' list price in USD: a shortfall is bought on account from
@@ -408,9 +407,9 @@ func TestUsageCounting(t *testing.T) {
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
-		// The settings, trust tiers, receivables, collection agreements,
-		// unposted usage and credit allowances' grants and levels the lines
-		// read are read once for every customer.
+		// The settings, receivables, collection agreements, unposted usage
+		// and credit allowances' grants and levels the lines read are read
+		// once for every customer.
 		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
 			"views of ten customers and of a thousand run the same statements")
 	})

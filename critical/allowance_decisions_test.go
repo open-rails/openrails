@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"math"
-	"slices"
 	"testing"
 	"time"
 
@@ -116,6 +115,20 @@ func reservation(customer billing.CustomerID, id string, amount int64) billing.A
 // computeUsage is a reservation's usage: it charges the stated amount.
 var computeUsage = billing.CaptureUsage{EventType: "compute", Properties: billing.UsageProperties{"units": 1}}
 
+func onCredit(t *testing.T, client *openrails.Client, customers ...billing.CustomerID) {
+	t.Helper()
+	for _, c := range customers {
+		creditLines(t, client, c, billing.CreditLimit{Currency: "USD", Amount: 1_000_000_000})
+	}
+}
+
+func creditLines(t *testing.T, client *openrails.Client, customer billing.CustomerID, lines ...billing.CreditLimit) {
+	t.Helper()
+	require.NoError(t, client.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
+	_, err := client.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: lines})
+	require.NoError(t, err)
+}
+
 // decided is one request a gate of its own decided on a view it read for
 // it. An admitted request's usage holds, on the balance and its allowance
 // windows, are reported before admitOne returns.
@@ -175,33 +188,19 @@ func requireDenied(t *testing.T, d decided, code billing.DenyCode) *billing.Refu
 }
 
 // setTierSpendAllowance caps rated spend in unit at capacity (native units)
-// per reset for customers at or above tier: the base for the default tier,
-// else none at the base and a tier level.
-func setTierSpendAllowance(t *testing.T, client *openrails.Client, key, tier, unit string, capacity int64, reset catalog.UsagePeriod) {
+// per reset: the base when entitlement is "free", else 0 at the base and an
+// entitlement level.
+func setTierSpendAllowance(t *testing.T, client *openrails.Client, key, entitlement, unit string, capacity int64, reset catalog.UsagePeriod) {
 	t.Helper()
 	units, ok := catalog.Currency(unit).Units()
 	require.True(t, ok, unit)
 	params := billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals), UsagePeriod: &reset}
-	if tier != "free" {
+	if entitlement != "free" {
 		params.Amount = catalog.FormatAllowanceAmount(0, unit, units.Decimals)
-		params.Levels = []catalog.AllowanceLevel{{Tier: &tier, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals)}}
+		params.Levels = []catalog.AllowanceLevel{{Entitlement: entitlement, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals)}}
 	}
 	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", key, params)
 	require.NoError(t, err)
-}
-
-// grantTierKeys grants boolean entitlement keys to a trust tier's customers,
-// beside the keys the tier holds already.
-func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...string) {
-	t.Helper()
-	doc, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
-	require.NoError(t, err)
-	granted := append(slices.Clone(doc.TierEntitlements[tier]), keys...)
-	slices.Sort(granted)
-	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
-	require.NoError(t, err)
-	require.Empty(t, receipt.Failed)
 }
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
@@ -441,22 +440,21 @@ func TestAllowanceDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-allowance", func(t *testing.T) {
-		w := newWorld(t, goldTrust, func(w *world) {
+		w := newWorld(t, func(w *world) {
 			w.deps.FXTransport = fixedFX(t, map[[2]string]float64{{"eur", "usd"}: 1.25, {"usd", "eur"}: 0.8})
 		})
+		applyAllowances(t, w.alpha, "schema_version: 1\nproducts:\n  gold: {display_name: Gold, entitlements: [gold]}\n")
 		setTierSpendAllowance(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		_, price := usageMeter(t, w.alpha, 10_000_000)
 		price.Currency = "EUR"
 		_, err := setMeterAndPrice(t.Context(), w.alpha, "euro-compute",
 			billing.SetMeterParams{EventType: "euro-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 		require.NoError(t, err)
-		// A credit line in each currency, before the tier opens EUR's
-		// account: only the spend cap refuses below.
 		customer := billing.CustomerID(uuid.New())
 		creditLines(t, w.alpha, customer, billing.CreditLimit{Currency: "USD", Amount: amount("300 USD")}, billing.CreditLimit{Currency: "EUR", Amount: amount("300 EUR")})
-		setCustomerTier(t, w, customer, "EUR", "gold")
+		grantGoldEntitlement(t, w, customer)
 		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "requests", billing.SetAllowanceParams{
-			Meter: "euro-compute", Amount: "10", Levels: []catalog.AllowanceLevel{{Tier: ptr("gold"), Amount: "20"}},
+			Meter: "euro-compute", Amount: "10", Levels: []catalog.AllowanceLevel{{Entitlement: "gold", Amount: "20"}},
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling},
 		})
 		require.NoError(t, err)
@@ -464,9 +462,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
 		settleUsage(t, w.alpha, newStream(), usageInput(customer, "dollar", 5), euro)
 		require.EqualValues(t, 100_000_000, customerAllowance(t, w.alpha, customer, "hourly").Used,
-			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
-		// The EUR tier reaches the gold level, whatever the request's
-		// currency: the customer's highest tier in any currency.
+			"50 USD and 40 EUR at 1.25 settle in the USD limit")
 		requests := customerAllowance(t, w.alpha, customer, "requests")
 		require.EqualValues(t, qty("4"), requests.Used)
 		require.EqualValues(t, qty("20"), requests.Capacity)
@@ -525,14 +521,10 @@ func TestAllowanceDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S42/credit-and-metered-spend-ceilings-are-independent", func(t *testing.T) {
-		// The policy caps arrears at $20. The tier's meter caps spend at $15
-		// an hour. A view exposes both ceilings. Invoices are sent, not
+		// The usage terms cap arrears at $20. The tier's meter caps spend at
+		// $15 an hour. A view exposes both ceilings. Invoices are sent, not
 		// charged, so what is owed stays owed.
-		a, _, customer := usageBillingWorld(t, true, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("20 USD"))}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		a, _, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.CreditLimit = amount("20 USD") }))
 		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		view := func() (*billing.AllowanceSet, billing.ViewAllowance) {
 			t.Helper()
@@ -557,7 +549,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Equal(t, billing.DenyOutstandingCapReached, set.BalanceDenyCode)
 
 		// The customer's own $40 overrides the cap.
-		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("40 USD")}}})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("40 USD")}}})
 		require.NoError(t, err)
 		set, window = view()
 		require.EqualValues(t, amount("20 USD"), set.CreditLine, "$40 less the $20 owed")

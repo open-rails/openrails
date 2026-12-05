@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -46,7 +48,11 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			return nil, errDirectoryUnavailable
 		}
 	}
-	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
+	merchantSettings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, merchantSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +60,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	if err != nil {
 		return nil, err
 	}
-	trust, err := s.ledgerService().CustomersTrustLevels(ctx, ids)
+	summaries, err := customerPaymentSummaries(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +72,8 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 		}
 		out[i] = billing.Customer{
 			ID: billing.CustomerID(row.ID), Key: row.Key, CreatedAt: row.CreatedAt,
-			Settings: settings[row.ID], Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
+			Settings: settings[row.ID], Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID),
+			PaymentSummaries: summaries[row.ID],
 		}
 		if contact, ok := found[row.ID]; ok {
 			out[i].Contact = contact.Customer()
@@ -75,8 +82,35 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	return out, nil
 }
 
+func customerPaymentSummaries(ctx context.Context, q *gen.Queries, mid uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]billing.CustomerPaymentSummary, error) {
+	out := make(map[uuid.UUID][]billing.CustomerPaymentSummary, len(ids))
+	for _, id := range ids {
+		out[id] = []billing.CustomerPaymentSummary{}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListCustomerPaymentSummaries(ctx, gen.ListCustomerPaymentSummariesParams{MerchantID: mid, CustomerIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		var firstPaidAt *time.Time
+		if r.HasFirstPaid {
+			t := r.FirstPaidAt.UTC()
+			firstPaidAt = &t
+		}
+		out[r.CustomerID] = append(out[r.CustomerID], billing.CustomerPaymentSummary{
+			Currency:      catalog.Currency(r.Currency),
+			NetPaidAmount: r.NetPaidAmount,
+			FirstPaidAt:   firstPaidAt,
+		})
+	}
+	return out, nil
+}
+
 // GetCustomer reads one customer: its contact, its settings, its default card,
-// and per currency its balance and effective trust tier.
+// and per currency its balance and payment summary.
 func (s *Service) GetCustomer(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {

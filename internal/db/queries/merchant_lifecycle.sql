@@ -95,12 +95,6 @@ SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsChargeCheckpoints :exec
 DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
 
--- name: CountMerchantRowsTierChanges :one
-SELECT count(*) FROM billing.tier_changes WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsTierChanges :exec
-DELETE FROM billing.tier_changes WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 
@@ -128,16 +122,25 @@ SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
 DELETE FROM billing.provider_intents WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsReceivables :one
--- The receivables whose settings or earned tier a purge clears; what they
--- owe stays with their invoices.
+-- The receivables whose settings a purge clears; what they owe stays with
+-- their invoices.
 SELECT count(*) FROM billing.receivables WHERE merchant_id = $1
-  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL);
+  AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL OR usage_collection_threshold IS NOT NULL
+    OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL);
 
 -- name: PurgeMerchantRowsReceivables :exec
-UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL,
     usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_collection_threshold = NULL, delinquency_grace_days = NULL, delinquency_floor = NULL,
     usage_due_at = NULL, due_alert_amount = NULL, updated_at = now()
-WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL);
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL OR usage_collection_threshold IS NOT NULL
+    OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL);
+
+-- name: CountMerchantRowsCustomerLimits :one
+SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsCustomerLimits :exec
+DELETE FROM billing.customer_limits WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsNotifierContacts :one
 SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;

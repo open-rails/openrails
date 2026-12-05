@@ -43,10 +43,9 @@ var Tables = map[string]Table{
 	"mandates":                {Permanent, permanent},
 	"price_migrations":        {Permanent, permanent},
 	// What billing judges allowances with overage charge by: the
-	// definitions, grants and trust tiers in force at each use.
+	// definitions and grants in force at each use.
 	"catalog_allowance_versions": {Permanent, permanent},
 	"catalog_grant_versions":     {Permanent, permanent},
-	"tier_changes":               {Permanent, permanent},
 	"mrr_log":                    {Permanent, permanent},
 
 	"subscription_changes":   {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent."},
@@ -73,6 +72,7 @@ var Tables = map[string]Table{
 	"imports":                {Class: State},
 	"import_records":         {Class: State},
 	"customers":              {Class: State},
+	"customer_limits":        {Class: State},
 	"notifier_contacts":      {Class: State},
 	"notice_circuits":        {Class: State},
 	"custodians":             {Class: State},

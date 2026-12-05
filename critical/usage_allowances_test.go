@@ -169,7 +169,7 @@ func TestUsageAllowances(t *testing.T) {
 		require.Equal(t, catalog.OverageRefuse, five.Overage)
 		require.Equal(t, ptr("session-tokens"), five.Meter)
 		require.Equal(t, catalog.AllowanceAmount("0"), five.Amount)
-		require.Equal(t, []catalog.AllowanceLevel{{Entitlement: ptr("pro"), Amount: "1000"}}, five.Levels)
+		require.Equal(t, []catalog.AllowanceLevel{{Entitlement: "pro", Amount: "1000"}}, five.Levels)
 		require.Equal(t, catalog.AllowanceAmount("0"), five.MaxRolloverAmount)
 		weekly, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "weekly")
 		require.NoError(t, err)

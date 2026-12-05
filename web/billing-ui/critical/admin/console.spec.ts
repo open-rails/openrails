@@ -1604,23 +1604,28 @@ test("console-customer-page-shows-spending-limits-where-credit-is-sold", async (
   await open(page, `/customers/${fx.customer}`)
   const panel = page.locator('[data-section="spending-limits"]')
   await expect(panel).toBeVisible()
-  // Per currency: no limit yet, her trust level and what she paid.
+  // Per currency: no limit yet and what she paid.
   const usd = panel.locator('tr[data-currency="USD"]')
   await expect(usd).toContainText("None")
   await expect(usd).toContainText("$20.00")
   await panel.getByLabel("New credit limit").fill("25")
+  // A credit limit is a trust term: its change records why.
+  await expect(
+    panel.getByRole("button", { name: "Set credit limit" })
+  ).toBeDisabled()
+  await panel.getByLabel("Why the limit changes").fill("pays reliably")
   await panel.getByRole("button", { name: "Set credit limit" }).click()
   await expect(usd).toContainText("$25.00")
+  await expect(panel.locator('[data-section="customer-changes"]')).toContainText(
+    "pays reliably"
+  )
   // A merchant selling credit has a Usage billing settings tab: its default
-  // credit limits and trust tiers.
+  // credit limits.
   await open(page, "/settings?tab=usage")
   await expect(page.getByRole("tab", { name: "Usage billing" })).toBeVisible()
   await expect(
     page.locator('[data-section="default-credit-limit"]')
   ).toContainText("Default credit limit")
-  await expect(page.locator('[data-section="trust-tiers"]')).toContainText(
-    "Trust tiers"
-  )
 })
 
 test("console-catalog-tree-folds-archived-and-shows-the-document", async ({

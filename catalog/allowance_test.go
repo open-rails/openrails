@@ -29,7 +29,7 @@ default_entitlements: [free]
 products:
   premium: {display_name: Premium, entitlements: [premium]}
 allowances:
-  api-calls-per-minute: {meter: api-calls, usage_period: {interval: "1 minute"}, amount: "10", levels: [{tier: trusted, amount: "100"}]}
+  api-calls-per-minute: {meter: api-calls, usage_period: {interval: "1 minute"}, amount: "10", levels: [{entitlement: trusted, amount: "100"}]}
   votes: {meter: votes, usage_period: {interval: "1 week"}, amount: 1, levels: [{entitlement: premium, amount: "10", max_rollover_amount: "20"}]}
   api-credits: {usage_period: {interval: "1 month"}, amount: "0 CREDITS", levels: [{entitlement: pro, amount: "10 CREDITS"}]}
   spend: {meter: rated-spend, amount: "100 USD", usage_period: {interval: "1 day", kind: rolling}}
@@ -39,7 +39,7 @@ allowances:
 	minute := app.Allowances["api-calls-per-minute"]
 	require.Equal(t, Value("api-calls"), minute.Meter)
 	require.Equal(t, Value(AllowanceAmount("10")), minute.Amount)
-	require.Equal(t, "trusted", *minute.Levels.Value[0].Tier)
+	require.Equal(t, "trusted", minute.Levels.Value[0].Entitlement)
 	require.Equal(t, Value(AllowanceAmount("1")), app.Allowances["votes"].Amount, "a number reads as written")
 	period, err := minute.UsagePeriod.Value.Normalized()
 	require.NoError(t, err)
@@ -60,16 +60,15 @@ allowances:
 		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                           "names a real currency",
 		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                "overage must be refuse or charge",
 		includedDocument: includedRefusal,
-		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                    "exactly one of tier and entitlement",
-		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: t, amount: \"2\"}, {tier: t, amount: \"3\"}]}\n": "repeats",
-		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                        "must take the form",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 month\", kind: rolling}}\n":         "minutes, hours, days or weeks",
-		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                            "no list or product grants",
-		"tier_entitlements: {gold: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                       "no list or product grants",
-		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n": "no list or product grants",
-		"default_entitlements: null\n":          "default_entitlements must be a string list",
-		"tier_entitlements: {gold: [a, a]}\n":   "duplicate entitlement",
-		"tier_entitlements: {\" gold\": [a]}\n": "unpadded",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                                      "entitlement is required",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{entitlement: pro, amount: \"2\"}, {entitlement: pro, amount: \"3\"}]}\n": "repeats",
+		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                                          "must take the form",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 month\", kind: rolling}}\n":                           "minutes, hours, days or weeks",
+		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                                              "no list or product grants",
+		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                   "no list or product grants",
+		"default_entitlements: null\n": "default_entitlements must be a string list",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: trusted, amount: \"2\"}]}\n": "trust tiers are gone",
+		"tier_entitlements: {trusted: [perks]}\n":                                                     "trust tiers are gone",
 	} {
 		_, err := ParseApplicationYAML([]byte("schema_version: 1\n" + document))
 		require.Error(t, err, document)

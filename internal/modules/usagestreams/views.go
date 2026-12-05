@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -54,7 +52,6 @@ type viewBuild struct {
 	// none are the lines whose amount is 0 for the customer: they refuse
 	// what they count.
 	none       map[string]bool
-	tier       billing.EffectiveTrustLevel
 	spendRates map[string]float64
 }
 
@@ -66,17 +63,15 @@ type viewing struct {
 	ledger *ledger.Service
 	usage  *storeUsage
 	defs   []allowances.Definition
-	// leveled: an allowance has levels, which read the tiers customers
-	// qualify on in every currency (qualifying) and the merchant's order.
-	leveled    bool
-	tierOrder  []string
-	qualifying map[uuid.UUID]map[string][]string
-	meters     map[string]allowances.Meter
-	builds     map[viewKey]*viewBuild
-	order      []viewKey
-	rates      map[viewKey]int64
-	tiers      map[viewKey]billing.EffectiveTrustLevel
-	spends     map[uuid.UUID]allowances.SpendFunc
+	meters map[string]allowances.Meter
+	builds map[viewKey]*viewBuild
+	order  []viewKey
+	rates  map[viewKey]int64
+	spends map[uuid.UUID]allowances.SpendFunc
+	// ownLimits are the viewed customers' own amounts on the merchant's
+	// limits, and suspended those whose usage is suspended, each read once.
+	ownLimits map[uuid.UUID]map[string]int64
+	suspended map[uuid.UUID]bool
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -118,7 +113,7 @@ func (r *syncRun) views(ctx context.Context) error {
 		}
 		d := r.DB.NewWithPgxTx(tx)
 		v := &viewing{run: r, ctx: ctx, q: q, ledger: r.Ledger.WithDatabase(d),
-			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
+			builds: map[viewKey]*viewBuild{}}
 		v.usage = &storeUsage{v: v, admission: r.Ledger.Admission()}
 		return v.answer()
 	})
@@ -138,14 +133,14 @@ func (v *viewing) answer() error {
 	if v.defs, err = allowances.Definitions(ctx, v.q, r.merchant); err != nil {
 		return err
 	}
+	limits, err := v.ledger.MerchantLimits(ctx)
+	if err != nil {
+		return err
+	}
+	v.defs = slices.Concat(v.defs, limits)
 	if len(v.defs) > 0 {
 		if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
 			return err
-		}
-		if v.leveled = allowances.Leveled(v.defs); v.leveled {
-			if v.tierOrder, err = v.ledger.TierOrder(ctx); err != nil {
-				return err
-			}
 		}
 	}
 	var keys []viewKey
@@ -159,19 +154,10 @@ func (v *viewing) answer() error {
 	if err := v.usage.prefetch(ctx, keys); err != nil {
 		return err
 	}
-	if v.leveled {
-		// A tier level reads the customer's highest tier in any currency.
-		var customers []uuid.UUID
-		for _, k := range keys {
-			if !slices.Contains(customers, k.customer) {
-				customers = append(customers, k.customer)
-			}
-		}
-		if v.qualifying, err = v.ledger.CustomersQualifyingTiers(ctx, customers); err != nil {
-			return err
-		}
-	}
 	if err := v.loadRates(keys); err != nil {
+		return err
+	}
+	if err := v.loadCustomers(keys, len(limits) > 0); err != nil {
 		return err
 	}
 	v.usage.readHolds(ctx, keys)
@@ -295,17 +281,6 @@ func (r *syncRun) checkView(vp billing.ViewParams) error {
 	return nil
 }
 
-func (v *viewing) tier(key viewKey) (billing.EffectiveTrustLevel, error) {
-	if tier, ok := v.tiers[key]; ok {
-		return tier, nil
-	}
-	tier, err := v.ledger.TrustLevel(v.ctx, billing.CustomerID(key.customer), key.currency)
-	if err == nil {
-		v.tiers[key] = tier
-	}
-	return tier, err
-}
-
 // build reads one balance and the metered allowances its customer is granted.
 func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	if b := v.builds[k]; b != nil {
@@ -316,49 +291,19 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	if err != nil {
 		return nil, err
 	}
-	tier, err := v.tier(k)
-	if err != nil {
-		return nil, err
-	}
 	// Spent for sure is what the balance has not taken (and, prepaid, what
 	// is owed); held is what other live streams' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
-	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
+	b := &viewBuild{key: k, cap: capacity, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
 			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceAllowance] = true
-	// A tier level reads the tiers the customer qualifies on in every
-	// currency; a rated-spend allowance's those in the allowance's own.
-	currencyTiers := maps.Clone(v.qualifying[k.customer])
-	if currencyTiers == nil {
-		currencyTiers = map[string][]string{}
-	}
-	if _, ok := currencyTiers[k.currency]; !ok {
-		currencyTiers[k.currency] = []string{tier.TrustLevel}
-	}
-	tiers := []string{merchantconfig.DefaultTrustLevel}
-	for _, set := range currencyTiers {
-		for _, t := range set {
-			if !slices.Contains(tiers, t) {
-				tiers = append(tiers, t)
-			}
-		}
-	}
 	var eligible []allowances.Definition
 	for _, def := range v.defs {
-		if def.Restriction() {
-			if moneyutil.ValidateCurrency(k.currency) != nil {
-				continue
-			}
-			if _, read := currencyTiers[def.Currency]; len(def.Levels) > 0 && !read {
-				selected, err := v.tier(viewKey{customer: k.customer, currency: def.Currency})
-				if err != nil {
-					return nil, err
-				}
-				currencyTiers[def.Currency] = []string{selected.TrustLevel}
-			}
+		if def.Restriction() && moneyutil.ValidateCurrency(k.currency) != nil {
+			continue
 		}
 		eligible = append(eligible, def)
 	}
@@ -368,8 +313,8 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, TierOrder: v.tierOrder, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
-			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses,
+			Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
+			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses, OwnLimits: v.ownLimits[k.customer],
 			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
 				return v.usage.chargeStandings(ctx, k.customer)
 			},
@@ -410,15 +355,45 @@ func viewLine(l allowances.Line) billing.ViewAllowance {
 	return out
 }
 
+// loadCustomers reads, once for every viewed customer, whose usage is
+// suspended and, with limits, their own amounts on them.
+func (v *viewing) loadCustomers(keys []viewKey, limits bool) error {
+	var customers []uuid.UUID
+	for _, k := range keys {
+		if !slices.Contains(customers, k.customer) {
+			customers = append(customers, k.customer)
+		}
+	}
+	v.suspended = map[uuid.UUID]bool{}
+	if len(customers) == 0 {
+		return nil
+	}
+	rows, err := v.q.ListCustomersUsageSuspension(v.ctx, gen.ListCustomersUsageSuspensionParams{MerchantID: v.run.merchant, CustomerIds: customers})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		v.suspended[r.CustomerID] = true
+	}
+	if limits {
+		v.ownLimits, err = allowances.LoadOwnLimits(v.ctx, v.q, v.run.merchant, customers)
+	}
+	return err
+}
+
 // allowanceSet selects the built view's allowances which measure this request.
 func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
-	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency)
-	if err != nil {
-		return nil, err
+	var refusal *billing.Refusal
+	if v.suspended[vp.CustomerID.UUID()] {
+		refusal = &billing.Refusal{DenyCode: billing.DenyUsageSuspended}
+	} else {
+		var err error
+		if refusal, err = v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency); err != nil {
+			return nil, err
+		}
 	}
 	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
-		TrustLevel: b.tier.TrustLevel, TrustLevelSource: b.tier.Source, Refusal: refusal,
-		Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}
+		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}
 	if refusal != nil {
 		return out, nil
 	}

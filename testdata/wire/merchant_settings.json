@@ -1,17 +1,15 @@
 {
-  "billing_policy": {
-    "outstanding_cap_amount": "9223372036854775807",
-    "collection_threshold_amount": "-9223372036854775808",
-    "levels": [
+  "usage_billing": {
+    "billing_day": 13,
+    "currencies": [
       {
-        "tier": "cloud",
-        "outstanding_cap_amount": "0"
-      },
-      {
-        "entitlement": "enterprise",
+        "currency": "USD",
+        "credit_limit": "9223372036854775807",
+        "collection_threshold": "10000",
+        "minimum_invoice_amount": "100",
+        "delinquency_floor": "500",
         "delinquency_grace_days": 30
       }
-    ],
-    "policy_currency": "USD"
+    ]
   }
 }

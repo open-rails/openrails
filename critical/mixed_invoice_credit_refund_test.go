@@ -281,7 +281,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 func mixedArrearsRefusedRefund(t *testing.T) {
 	m := newMixedSale(t)
 	a, p := m.a, m.p
-	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
+	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 	require.NoError(t, err)
 	payment := m.buy(t, "mixed-arrears-refused")
 	grantID := paymentGrant(t, a.alpha, m.customer, payment)
@@ -420,7 +420,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 func mixedArrearsRefundExcess(t *testing.T) {
 	m := newMixedSale(t)
 	a, p := m.a, m.p
-	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
+	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 	require.NoError(t, err)
 	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "small-pack", DisplayName: "Small pack", Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(7)), ExpiresAfterDays: ptr(365)}})

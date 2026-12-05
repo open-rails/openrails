@@ -129,7 +129,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 
 const getReceivable = `-- name: GetReceivable :one
 
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at, usage_collection_threshold, delinquency_grace_days, delinquency_floor FROM billing.receivables
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 LIMIT 1
 `
@@ -141,7 +141,7 @@ type GetReceivableParams struct {
 }
 
 // billing.receivables: per (merchant, customer, registry currency) what is
-// owed (amount_due), the terms it is billed on, the trust tier and the
+// owed (amount_due), the terms it is billed on and the
 // arrears schedule; billing.wallets: what a unit holds; billing.usage_accounts:
 // whether usage awaits posting. Admission reads them in one row. Any writer opens a receivable; a NULL billing_mode is one no
 // settings write has chosen a mode for, read as prepaid.
@@ -155,10 +155,6 @@ func (q *Queries) GetReceivable(ctx context.Context, arg GetReceivableParams) (B
 		&i.AmountDue,
 		&i.BillingMode,
 		&i.CreditLimit,
-		&i.AssignedTier,
-		&i.EarnedTier,
-		&i.TierNextAt,
-		&i.TierRulesGeneration,
 		&i.UsageBillingAnchor,
 		&i.UsageNextBillAt,
 		&i.UsagePeriodStartsAt,
@@ -168,6 +164,9 @@ func (q *Queries) GetReceivable(ctx context.Context, arg GetReceivableParams) (B
 		&i.DueAlertedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UsageCollectionThreshold,
+		&i.DelinquencyGraceDays,
+		&i.DelinquencyFloor,
 	)
 	return i, err
 }
@@ -284,9 +283,9 @@ func (q *Queries) ListCustomerMoneyCurrencies(ctx context.Context, arg ListCusto
 }
 
 const listCustomerSettingsReceivables = `-- name: ListCustomerSettingsReceivables :many
-SELECT customer_id, currency, credit_limit, assigned_tier, due_alert_amount FROM billing.receivables
+SELECT customer_id, currency, credit_limit, due_alert_amount FROM billing.receivables
 WHERE merchant_id = $1 AND customer_id = ANY($2::uuid[])
-  AND (credit_limit IS NOT NULL OR assigned_tier IS NOT NULL OR due_alert_amount IS NOT NULL)
+  AND (credit_limit IS NOT NULL OR due_alert_amount IS NOT NULL)
 ORDER BY customer_id, currency
 LIMIT $3::int
 `
@@ -301,13 +300,11 @@ type ListCustomerSettingsReceivablesRow struct {
 	CustomerID     uuid.UUID
 	Currency       string
 	CreditLimit    *int64
-	AssignedTier   *string
 	DueAlertAmount *int64
 }
 
-// The customers' own credit limits, assigned tiers and amount-due lines, by
-// currency. A customer has at most one row per registered currency, which
-// bounds row_limit.
+// The customers' own credit limits and amount-due lines, by currency. A
+// customer has at most one row per registered currency, which bounds row_limit.
 func (q *Queries) ListCustomerSettingsReceivables(ctx context.Context, arg ListCustomerSettingsReceivablesParams) ([]ListCustomerSettingsReceivablesRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerSettingsReceivables, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
 	if err != nil {
@@ -321,7 +318,6 @@ func (q *Queries) ListCustomerSettingsReceivables(ctx context.Context, arg ListC
 			&i.CustomerID,
 			&i.Currency,
 			&i.CreditLimit,
-			&i.AssignedTier,
 			&i.DueAlertAmount,
 		); err != nil {
 			return nil, err
@@ -384,7 +380,7 @@ func (q *Queries) ListCustomersBalanceCurrencies(ctx context.Context, arg ListCu
 }
 
 const listCustomersReceivables = `-- name: ListCustomersReceivables :many
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at, usage_collection_threshold, delinquency_grace_days, delinquency_floor FROM billing.receivables
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -413,10 +409,6 @@ func (q *Queries) ListCustomersReceivables(ctx context.Context, arg ListCustomer
 			&i.AmountDue,
 			&i.BillingMode,
 			&i.CreditLimit,
-			&i.AssignedTier,
-			&i.EarnedTier,
-			&i.TierNextAt,
-			&i.TierRulesGeneration,
 			&i.UsageBillingAnchor,
 			&i.UsageNextBillAt,
 			&i.UsagePeriodStartsAt,
@@ -426,6 +418,9 @@ func (q *Queries) ListCustomersReceivables(ctx context.Context, arg ListCustomer
 			&i.DueAlertedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.UsageCollectionThreshold,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
 		); err != nil {
 			return nil, err
 		}
@@ -486,7 +481,7 @@ func (q *Queries) ListInheritedDueLineReceivables(ctx context.Context, arg ListI
 const listReceivableDrifts = `-- name: ListReceivableDrifts :many
 SELECT COALESCE(r.customer_id, i.customer_id)::uuid AS customer_id, COALESCE(r.currency, i.currency)::text AS currency,
        COALESCE(r.amount_due, 0)::bigint AS stored, COALESCE(i.due, 0)::bigint AS billed
-FROM (SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables WHERE merchant_id = $1::uuid) r
+FROM (SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at, usage_collection_threshold, delinquency_grace_days, delinquency_floor FROM billing.receivables WHERE merchant_id = $1::uuid) r
 FULL JOIN (SELECT customer_id, currency, sum(total - amount_paid) AS due FROM billing.invoices
     WHERE merchant_id = $1::uuid AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible')
     GROUP BY customer_id, currency) i
@@ -530,7 +525,7 @@ func (q *Queries) ListReceivableDrifts(ctx context.Context, merchantID uuid.UUID
 }
 
 const listReceivablesByCustomer = `-- name: ListReceivablesByCustomer :many
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at, usage_collection_threshold, delinquency_grace_days, delinquency_floor FROM billing.receivables
 WHERE merchant_id = $1 AND customer_id = $2 AND (billing_mode IS NOT NULL OR usage_billing_anchor IS NOT NULL)
 ORDER BY currency
 `
@@ -558,10 +553,6 @@ func (q *Queries) ListReceivablesByCustomer(ctx context.Context, arg ListReceiva
 			&i.AmountDue,
 			&i.BillingMode,
 			&i.CreditLimit,
-			&i.AssignedTier,
-			&i.EarnedTier,
-			&i.TierNextAt,
-			&i.TierRulesGeneration,
 			&i.UsageBillingAnchor,
 			&i.UsageNextBillAt,
 			&i.UsagePeriodStartsAt,
@@ -571,6 +562,9 @@ func (q *Queries) ListReceivablesByCustomer(ctx context.Context, arg ListReceiva
 			&i.DueAlertedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.UsageCollectionThreshold,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
 		); err != nil {
 			return nil, err
 		}
@@ -698,42 +692,6 @@ func (q *Queries) RearmDueAlerts(ctx context.Context, arg RearmDueAlertsParams) 
 		arg.Currency,
 		arg.CustomerIds,
 		arg.ChangedAt,
-	)
-	return err
-}
-
-const setReceivableAssignedTier = `-- name: SetReceivableAssignedTier :exec
-WITH prior AS (
-    SELECT r.assigned_tier FROM billing.receivables r
-    WHERE r.merchant_id = $2::uuid AND r.customer_id = $3::uuid AND r.currency = $4::text
-), up AS (
-    UPDATE billing.receivables r
-    SET assigned_tier = NULLIF($5::text, ''), updated_at = $1::timestamptz
-    WHERE r.merchant_id = $2::uuid AND r.customer_id = $3::uuid AND r.currency = $4::text
-    RETURNING r.merchant_id, r.customer_id, r.currency, r.assigned_tier, r.earned_tier
-)
-INSERT INTO billing.tier_changes (merchant_id, customer_id, currency, changed_at, assigned_tier, earned_tier)
-SELECT up.merchant_id, up.customer_id, up.currency, $1::timestamptz, up.assigned_tier, up.earned_tier
-FROM up, prior WHERE prior.assigned_tier IS DISTINCT FROM up.assigned_tier
-ON CONFLICT (merchant_id, customer_id, currency, changed_at) DO UPDATE SET assigned_tier = EXCLUDED.assigned_tier, earned_tier = EXCLUDED.earned_tier
-`
-
-type SetReceivableAssignedTierParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Tier       string
-}
-
-// Sets or, with ”, clears the tier staff assigned, recording a change.
-func (q *Queries) SetReceivableAssignedTier(ctx context.Context, arg SetReceivableAssignedTierParams) error {
-	_, err := q.db.Exec(ctx, setReceivableAssignedTier,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.Tier,
 	)
 	return err
 }

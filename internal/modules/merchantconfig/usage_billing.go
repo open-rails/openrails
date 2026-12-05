@@ -30,6 +30,9 @@ func NormalizeUsageBilling(in billing.UsageBillingSettings) (billing.UsageBillin
 		if c.CreditLimit < 0 || c.MinimumInvoiceAmount < 0 || (c.DelinquencyFloor != nil && *c.DelinquencyFloor < 0) || (c.CollectionThreshold != nil && *c.CollectionThreshold < 0) {
 			return in, fmt.Errorf("usage_billing amounts must be nonnegative")
 		}
+		if c.DelinquencyGraceDays != nil && (*c.DelinquencyGraceDays < 0 || *c.DelinquencyGraceDays > maxSettingDays) {
+			return in, fmt.Errorf("usage_billing.currencies[%d].delinquency_grace_days must be 0 to %d days", i, maxSettingDays)
+		}
 		if c.CreditLimit > 0 && c.MinimumInvoiceAmount > c.CreditLimit {
 			return in, fmt.Errorf("usage_billing minimum_invoice_amount cannot exceed credit_limit")
 		}

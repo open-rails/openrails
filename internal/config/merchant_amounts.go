@@ -15,48 +15,22 @@ import (
 // it decodes into, and the configuration API, hold native units with their
 // entry's currency beside them. A document names no such currency: an
 // entry's amounts give it, and must agree. An entry whose currency matters
-// without an amount (a trust tier requirement of days alone) writes a zero
+// without an amount writes a zero
 // one ("0 USD"). A merchant's unit is written to catalog.UnitScale places and
 // held in the scale its document declares (currencies).
 
 // merchantAmounts are where a merchant document's amounts are: entries at a
 // path ("[]" walks a list), the settings' key holding their currency, their
-// amounts, whether the currency matters without one (written as zero), and
-// the entry whose currency they share (a policy level's is its policy's).
+// amounts, and whether the currency matters without one (written as zero).
 var merchantAmounts = []struct {
 	path     string
 	currency string
 	amounts  []string
 	zero     bool
-	shares   string
 }{
-	{"usage_billing.currencies[]", "currency", []string{"credit_limit", "minimum_invoice_amount", "collection_threshold", "delinquency_floor"}, false, ""},
-	{"balance_notices.low_amounts[]", "currency", []string{"amount"}, false, ""},
-	{"balance_notices.due_amounts[]", "currency", []string{"amount"}, false, ""},
-	{"billing_policy", "policy_currency", policyAmounts, false, ""},
-	{"billing_policy.levels[]", "policy_currency", policyAmounts, false, "billing_policy"},
-	{"trust_tiers[].requirements[]", "currency", []string{"net_paid_amount"}, true, ""},
-}
-
-var policyAmounts = []string{"outstanding_cap_amount", "collection_threshold_amount", "delinquency_amount_floor"}
-
-// eachShared calls f with each entry that shares its parent's currency, and
-// the parent.
-func eachShared(tree map[string]any, f func(at string, entry, parent map[string]any, currencyKey string) error) error {
-	for _, spec := range merchantAmounts {
-		if spec.shares == "" {
-			continue
-		}
-		rest := strings.Split(strings.TrimPrefix(spec.path, spec.shares+"."), ".")
-		if err := walkEntries(tree, strings.Split(spec.shares, "."), "", func(parentAt string, parent map[string]any) error {
-			return walkEntries(parent, rest, parentAt, func(at string, entry map[string]any) error {
-				return f(at, entry, parent, spec.currency)
-			})
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	{"usage_billing.currencies[]", "currency", []string{"credit_limit", "minimum_invoice_amount", "collection_threshold", "delinquency_floor"}, false},
+	{"balance_notices.low_amounts[]", "currency", []string{"amount"}, false},
+	{"balance_notices.due_amounts[]", "currency", []string{"amount"}, false},
 }
 
 // ReadMerchantAmounts rewrites a merchant document's written amounts, in its
@@ -65,22 +39,7 @@ func eachShared(tree map[string]any, f func(at string, entry, parent map[string]
 // amount it means, and so is a separate currency; amounts of one entry in two
 // currencies are refused.
 func ReadMerchantAmounts(tree map[string]any) error {
-	if err := readAmounts(tree); err != nil {
-		return err
-	}
-	// A level's amounts are in its policy's currency, which the policy holds.
-	return eachShared(tree, func(at string, entry, parent map[string]any, currencyKey string) error {
-		code := entryCurrency(entry, currencyKey)
-		delete(entry, currencyKey)
-		switch held := entryCurrency(parent, currencyKey); {
-		case code == "":
-		case held == "":
-			parent[currencyKey] = code
-		case held != code:
-			return fmt.Errorf("%s's amounts are in %s, but its policy's are in %s", at, code, held)
-		}
-		return nil
-	})
+	return readAmounts(tree)
 }
 
 func readAmounts(tree map[string]any) error {
@@ -151,14 +110,6 @@ func readAmounts(tree map[string]any) error {
 func WriteMerchantAmounts(tree map[string]any) error {
 	units, err := declaredUnits(tree)
 	if err != nil {
-		return err
-	}
-	if err := eachShared(tree, func(_ string, entry, parent map[string]any, currencyKey string) error {
-		if code := entryCurrency(parent, currencyKey); code != "" {
-			entry[currencyKey] = code
-		}
-		return nil
-	}); err != nil {
 		return err
 	}
 	return eachAmountEntry(tree, func(at string, entry map[string]any, currencyKey string, amounts []string, zero bool) error {

@@ -150,7 +150,7 @@ type Customers struct{ c *Client }
 func (c *Client) Customers() Customers { return Customers{c} }
 
 // Get reads a customer: key, contact, settings, default card and, per
-// currency, balance and trust level.
+// currency, balance and payment summary.
 func (g Customers) Get(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
 	return call(ctx, g.c, "GET /v1/admin/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Customer, error) {
 		return s.GetCustomer(ctx, id)

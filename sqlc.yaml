@@ -5,6 +5,9 @@ sql:
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
       - "internal/migrate/postgres/0002_wallet_grant_allowance_index.up.sql"
+      - "internal/migrate/postgres/0003_failed_usage_contract.up.sql"
+      - "internal/migrate/postgres/0004_remove_trust_tiers_contract.up.sql"
+      - "internal/migrate/postgres/0005_customer_terms.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

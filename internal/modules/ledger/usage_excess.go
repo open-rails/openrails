@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -276,9 +275,8 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 }
 
 // levelHistory is what customers' levels read over time, from from on: the
-// boolean entitlements their products gave them, the catalog's grants as
-// each revision gave them, and the trust tiers they qualified on as their
-// receivables' tiers changed, each read in one statement.
+// boolean entitlements their products gave them and the catalog's default
+// grants as each revision gave them, each read in one statement.
 func (s *Service) levelHistory(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, from time.Time) (map[uuid.UUID]allowances.History, error) {
 	out := make(map[uuid.UUID]allowances.History, len(customers))
 	held, err := q.ListCustomersProductEntitlementIntervals(ctx, gen.ListCustomersProductEntitlementIntervalsParams{MerchantID: merchantID, CustomerIds: customers, HeldFrom: from})
@@ -291,15 +289,7 @@ func (s *Service) levelHistory(ctx context.Context, q *gen.Queries, merchantID u
 	}
 	grants := make([]allowances.GrantVersion, len(grantRows))
 	for i, g := range grantRows {
-		grants[i] = allowances.GrantVersion{Tier: g.Tier, Entitlements: g.Entitlements, From: g.EffectiveFrom.UTC()}
-	}
-	changes, err := q.ListCustomersTierChanges(ctx, gen.ListCustomersTierChangesParams{MerchantID: merchantID, CustomerIds: customers})
-	if err != nil {
-		return nil, err
-	}
-	settings, err := s.merchantSettings(ctx)
-	if err != nil {
-		return nil, err
+		grants[i] = allowances.GrantVersion{Entitlements: g.Entitlements, From: g.EffectiveFrom.UTC()}
 	}
 	for _, c := range customers {
 		out[c] = allowances.History{Grants: grants}
@@ -312,37 +302,6 @@ func (s *Service) levelHistory(ctx context.Context, q *gen.Queries, merchantID u
 			e.To = &end
 		}
 		h.Held = append(h.Held, e)
-		out[r.CustomerID] = h
-	}
-	// Each change sets its currency's tiers; the customer qualifies on every
-	// currency's, from the instant on.
-	type pair struct{ assigned, earned *string }
-	byCurrency := map[uuid.UUID]map[string]pair{}
-	for _, r := range changes {
-		if byCurrency[r.CustomerID] == nil {
-			byCurrency[r.CustomerID] = map[string]pair{}
-		}
-		byCurrency[r.CustomerID][r.Currency] = pair{r.AssignedTier, r.EarnedTier}
-		tiers := []string{merchantconfig.DefaultTrustLevel}
-		for _, cur := range slices.Sorted(maps.Keys(byCurrency[r.CustomerID])) {
-			p := byCurrency[r.CustomerID][cur]
-			qualifying, err := settings.QualifyingTiers(p.assigned, p.earned, false)
-			if err != nil {
-				return nil, err
-			}
-			for _, t := range qualifying {
-				if !slices.Contains(tiers, t) {
-					tiers = append(tiers, t)
-				}
-			}
-		}
-		h := out[r.CustomerID]
-		at := r.ChangedAt.UTC()
-		if n := len(h.Tiers); n > 0 && h.Tiers[n-1].At.Equal(at) {
-			h.Tiers[n-1].Tiers = tiers
-		} else {
-			h.Tiers = append(h.Tiers, allowances.TierSet{At: at, Tiers: tiers})
-		}
 		out[r.CustomerID] = h
 	}
 	return out, nil
@@ -463,36 +422,11 @@ func (s *Service) chargeCheckpoints(ctx context.Context, q *gen.Queries, merchan
 	return json.Marshal(rows)
 }
 
-// allowanceReaders are customers' allowance readers at at, their trust
-// tiers, levels' entitlements and subscriptions read once for all of them:
-// what resolves defs' amounts and windows for each.
+// allowanceReaders are customers' allowance readers at at, their
+// subscriptions read once for all of them: what resolves defs' amounts and
+// windows for each.
 func (s *Service) allowanceReaders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, defs []allowances.Definition, at time.Time) (map[uuid.UUID]allowances.Customer, error) {
 	svc := s.WithDatabase(s.db.InTx(q))
-	tiers := make(map[uuid.UUID][]string, len(customers))
-	currencyTiers := make(map[uuid.UUID]map[string][]string, len(customers))
-	for _, c := range customers {
-		tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string][]string{}
-	}
-	var order []string
-	if allowances.Leveled(defs) {
-		qualifying, err := svc.CustomersQualifyingTiers(ctx, customers)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range customers {
-			currencyTiers[c] = qualifying[c]
-			for _, set := range qualifying[c] {
-				for _, tier := range set {
-					if !slices.Contains(tiers[c], tier) {
-						tiers[c] = append(tiers[c], tier)
-					}
-				}
-			}
-		}
-		if order, err = svc.TierOrder(ctx); err != nil {
-			return nil, err
-		}
-	}
 	var subscriptions map[uuid.UUID][]allowances.Subscription
 	if allowances.SubscriptionAnchored(defs) {
 		var err error
@@ -503,7 +437,7 @@ func (s *Service) allowanceReaders(ctx context.Context, q *gen.Queries, merchant
 	out := make(map[uuid.UUID]allowances.Customer, len(customers))
 	for _, c := range customers {
 		periods := map[string]pricingPeriod{}
-		out[c] = allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], CurrencyTiers: currencyTiers[c], TierOrder: order,
+		out[c] = allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at,
 			Entitled: &allowances.Entitled{Entitlements: map[string]bool{}}, Subscriptions: subscriptions[c],
 			Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 				// A walk locates its windows in time order: the period it

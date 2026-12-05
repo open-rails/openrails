@@ -79,7 +79,9 @@ var keyedCollections = map[reflect.Type]string{
 
 // retiredFields name what replaced a field a declaration no longer takes.
 var retiredFields = map[reflect.Type]map[string]string{
+	reflect.TypeFor[Application]():    {"tier_entitlements": trustTiersRemoved},
 	reflect.TypeFor[ApplyAllowance](): retiredAllowanceFields,
+	reflect.TypeFor[AllowanceLevel](): retiredLevelFields,
 	reflect.TypeFor[UsagePeriod]():    retiredUsagePeriodFields,
 }
 

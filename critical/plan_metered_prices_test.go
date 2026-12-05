@@ -249,7 +249,7 @@ func planChangeOwnTerms(t *testing.T) {
 	require.NoError(t, err)
 	_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "included-compute", billing.SetAllowanceParams{Meter: "compute", Amount: "0",
 		Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval},
-		Levels: []catalog.AllowanceLevel{{Entitlement: ptr("basic"), Amount: "100"}, {Entitlement: ptr("pro"), Amount: "1000"}}})
+		Levels: []catalog.AllowanceLevel{{Entitlement: "basic", Amount: "100"}, {Entitlement: "pro", Amount: "1000"}}})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)
 	month, _ := monthOf(w.clock.Now())

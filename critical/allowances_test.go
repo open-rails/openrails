@@ -432,7 +432,7 @@ func TestAllowances(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-balance-and-rate-allowance-both-bind", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Monday))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
@@ -441,14 +441,16 @@ allowances:
   votes-daily: {meter: translation-votes, amount: "2", usage_period: {interval: "1 day", kind: rolling}}
   votes-weekly: {meter: translation-votes, amount: "3", usage_period: {interval: "1 week"}}
   spend-everyone: {meter: rated-spend, amount: "0.003 USD", usage_period: {interval: "1 month"}}
-  spend-gold: {meter: rated-spend, amount: "0.003 USD", levels: [{tier: gold, amount: "0.001 USD"}], usage_period: {interval: "1 month"}}
+  spend-gold: {meter: rated-spend, amount: "0.003 USD", levels: [{entitlement: gold, amount: "0.001 USD"}], usage_period: {interval: "1 month"}}
+products:
+  gold: {display_name: Gold, entitlements: [gold]}
 `)
 		meterForCaptureIn(t, w, "USD")
 		customer := billing.CustomerID(uuid.New())
 		// A rate allowance and an allowance on one meter: the rolling day's two,
 		// then the week's third.
 		require.Equal(t, []string{"spend-everyone", "spend-gold", "votes-daily", "votes-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
-		require.EqualValues(t, 3000, customerAllowance(t, w.alpha, customer, "spend-gold").Capacity, "below gold, spend-gold's base binds no tighter than everyone's")
+		require.EqualValues(t, 3000, customerAllowance(t, w.alpha, customer, "spend-gold").Capacity, "without gold, spend-gold's base binds no tighter than everyone's")
 		require.Nil(t, vote(t, w.alpha, customer, "one").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "two").Refusal)
 		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Allowance)
@@ -456,12 +458,10 @@ allowances:
 		require.Nil(t, vote(t, w.alpha, customer, "next-day").Refusal, "the rolling day has passed")
 		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Allowance, "the week binds too")
 
-		// Rated-spend restrictions all apply: the gold tier's level lowers
+		// Rated-spend restrictions all apply: the gold level lowers
 		// spend-gold, whose smaller cap binds beside every customer's.
-		// Dollars are spent on a credit line, opened before the tier: the
-		// caps bind, not the balance.
 		onCredit(t, w.alpha, customer)
-		setCustomerTier(t, w, customer, "USD", "gold")
+		grantAllowanceProduct(t, w.alpha, customer, "gold", 24)
 		require.Equal(t, []string{"spend-everyone", "spend-gold"}, func() []string {
 			var out []string
 			for _, key := range allowanceKeys(mustAllowances(t, w.alpha, customer)) {
@@ -498,7 +498,7 @@ allowances:
 		weekly, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "votes")
 		require.NoError(t, err)
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "votes", billing.SetAllowanceParams{Meter: *weekly.Meter, Amount: weekly.Amount,
-			Levels: []catalog.AllowanceLevel{{Entitlement: ptr("premium"), Amount: "12"}}, UsagePeriod: weekly.UsagePeriod, ExpectedRevision: &weekly.Revision})
+			Levels: []catalog.AllowanceLevel{{Entitlement: "premium", Amount: "12"}}, UsagePeriod: weekly.UsagePeriod, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 
 		// Usage reporting and metered prices still need one.

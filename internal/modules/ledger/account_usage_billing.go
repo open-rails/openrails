@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -198,15 +197,30 @@ func (s *Service) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries,
 	})
 }
 
-// creditLimit is the arrears credit line a customer has in row's currency:
-// its own credit limit when it has one, else its policy's cap in that
-// currency, else the merchant's usage terms' (none without them).
-func creditLimit(row gen.BillingReceivable, policy models.BillingPolicy, cfg *billing.UsageBillingCurrency) int64 {
-	var terms int64
-	if cfg != nil {
-		terms = cfg.CreditLimit
+// creditLimit is the arrears credit line a customer has in a currency: its
+// own when it has one, else the merchant's (none without usage terms).
+func creditLimit(own *int64, cfg *billing.UsageBillingCurrency) int64 {
+	switch {
+	case own != nil:
+		return *own
+	case cfg != nil:
+		return cfg.CreditLimit
 	}
-	return merchantconfig.UsageCreditLimit(row.Currency, policy, row.CreditLimit, terms)
+	return 0
+}
+
+// collectionThreshold is when a customer's arrears in a currency are
+// invoiced: its own threshold when it has one, else the merchant's, never
+// past its credit line; none (0) invoices at the credit line.
+func collectionThreshold(own *int64, cfg *billing.UsageBillingCurrency, line int64) int64 {
+	t := own
+	if t == nil && cfg != nil {
+		t = cfg.CollectionThreshold
+	}
+	if t == nil || *t <= 0 {
+		return line
+	}
+	return min(*t, line)
 }
 
 func usageMinimumInvoice(row gen.BillingReceivable, cfg *billing.UsageBillingCurrency) int64 {
@@ -282,14 +296,12 @@ func (s *Service) MarkUsageAccountsDue(ctx context.Context, settings merchantcon
 	if settings.Config.UsageBilling == nil {
 		return nil
 	}
-	limits := map[string]int64{}
+	terms := map[string]*billing.UsageBillingCurrency{}
 	minimums := map[string]int64{}
-	thresholds := map[string]*int64{}
 	currencies := []string{}
-	for _, cur := range settings.Config.UsageBilling.Currencies {
-		limits[string(cur.Currency)] = cur.CreditLimit
+	for i, cur := range settings.Config.UsageBilling.Currencies {
+		terms[string(cur.Currency)] = &settings.Config.UsageBilling.Currencies[i]
 		minimums[string(cur.Currency)] = cur.MinimumInvoiceAmount
-		thresholds[string(cur.Currency)] = cur.CollectionThreshold
 		currencies = append(currencies, string(cur.Currency))
 	}
 	q := s.db.Gen(ctx)
@@ -303,34 +315,11 @@ func (s *Service) MarkUsageAccountsDue(ctx context.Context, settings merchantcon
 		Threshold  *int64    `json:"effective_threshold"`
 		Pending    int64     `json:"pending"`
 	}
-	now := s.now()
-	customers, seen := make([]uuid.UUID, 0, len(inputs)), map[uuid.UUID]bool{}
-	for _, in := range inputs {
-		if !seen[in.CustomerID] {
-			seen[in.CustomerID] = true
-			customers = append(customers, in.CustomerID)
-		}
-	}
-	held, err := settings.HeldEntitlements(ctx, q, mid.UUID(), customers, now)
-	if err != nil {
-		return err
-	}
 	accounts := make([]account, 0, len(inputs))
 	for _, in := range inputs {
-		tier, _, err := settings.EffectiveTier(in.AssignedTier, in.EarnedTier, in.TierWaiting)
-		if errors.Is(err, merchantconfig.ErrTierPending) {
-			continue // Its terms are read once its tier is.
-		}
-		if err != nil {
-			return err
-		}
-		policy := settings.Policy.For(tier, merchantconfig.Holds(held, in.CustomerID))
-		limit := merchantconfig.UsageCreditLimit(in.Currency, policy, in.CreditLimit, limits[in.Currency])
-		threshold := &limit
-		if t := merchantconfig.UsageCollectionThreshold(in.Currency, policy, thresholds[in.Currency]); t != nil && *t < limit {
-			threshold = t
-		}
-		accounts = append(accounts, account{CustomerID: in.CustomerID, Currency: in.Currency, Threshold: threshold})
+		limit := creditLimit(in.CreditLimit, terms[in.Currency])
+		threshold := collectionThreshold(in.UsageCollectionThreshold, terms[in.Currency], limit)
+		accounts = append(accounts, account{CustomerID: in.CustomerID, Currency: in.Currency, Threshold: &threshold})
 	}
 	// Pending usage is the event store's, read for the queued accounts.
 	byCurrency := map[string][]uuid.UUID{}
@@ -360,7 +349,7 @@ func (s *Service) MarkUsageAccountsDue(ctx context.Context, settings merchantcon
 	if err != nil {
 		return err
 	}
-	return q.MarkUsageAccountsDue(ctx, gen.MarkUsageAccountsDueParams{MerchantID: mid.UUID(), Accounts: encodedAccounts, Minimums: encodedMinimums, Now: now})
+	return q.MarkUsageAccountsDue(ctx, gen.MarkUsageAccountsDueParams{MerchantID: mid.UUID(), Accounts: encodedAccounts, Minimums: encodedMinimums, Now: s.now()})
 }
 
 // BillDueUsageAccount checks one due usage account and bills what is due:
@@ -687,40 +676,18 @@ func (s *Service) ValidateUsageBillingAccountTx(ctx context.Context, q *gen.Quer
 
 type usageTerms struct{ creditLimit, minimum, threshold int64 }
 
-// resolveUsageTerms resolves the customer's credit line (creditLimit) under
-// its billing policy (the merchant's terms and the levels its trust tier and
-// entitlements qualify it for), its minimum invoice and its collection
-// threshold once. A collection threshold changes when to invoice, never how
+// resolveUsageTerms resolves the customer's credit line (creditLimit), its
+// minimum invoice and its collection threshold once: each its own, else the
+// merchant's. A collection threshold changes when to invoice, never how
 // much is owed. cur is nil without usage terms.
 func (s *Service) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
 	return s.usageTermsOf(ctx, q, &lineReads{merchant: row.MerchantID, customers: []uuid.UUID{row.CustomerID}}, row, cur)
 }
 
-// usageTermsOf is resolveUsageTerms over reads, a sync's reads of its
-// customers' tiers and entitlements.
-func (s *Service) usageTermsOf(ctx context.Context, q *gen.Queries, reads *lineReads, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
-	terms := usageTerms{minimum: usageMinimumInvoice(row, cur)}
-	settings, err := reads.settingsOf(ctx, s)
-	if err != nil {
-		return terms, err
-	}
-	tier, err := reads.tier(ctx, q, settings, row.CustomerID, row.Currency)
-	if err != nil {
-		return terms, err
-	}
-	held, err := reads.heldBy(ctx, s, q, settings, row.CustomerID)
-	if err != nil {
-		return terms, err
-	}
-	policy := settings.Policy.For(tier, merchantconfig.Holds(held, row.CustomerID))
-	terms.creditLimit = creditLimit(row, policy, cur)
-	terms.threshold = terms.creditLimit
-	if cur != nil && cur.CollectionThreshold != nil && *cur.CollectionThreshold > 0 && *cur.CollectionThreshold < terms.threshold {
-		terms.threshold = *cur.CollectionThreshold
-	}
-	if v := policy.CollectionThresholdAmount; strings.EqualFold(policy.PolicyCurrency, row.Currency) && v != nil && *v > 0 {
-		terms.threshold = min(*v, terms.creditLimit)
-	}
+// usageTermsOf is resolveUsageTerms of row.
+func (s *Service) usageTermsOf(_ context.Context, _ *gen.Queries, _ *lineReads, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
+	terms := usageTerms{minimum: usageMinimumInvoice(row, cur), creditLimit: creditLimit(row.CreditLimit, cur)}
+	terms.threshold = collectionThreshold(row.UsageCollectionThreshold, cur, terms.creditLimit)
 	return terms, nil
 }
 

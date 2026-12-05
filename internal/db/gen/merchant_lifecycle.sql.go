@@ -253,11 +253,12 @@ func (q *Queries) CountMerchantRowsRailCustomers(ctx context.Context, merchantID
 
 const countMerchantRowsReceivables = `-- name: CountMerchantRowsReceivables :one
 SELECT count(*) FROM billing.receivables WHERE merchant_id = $1
-  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL)
+  AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL OR usage_collection_threshold IS NOT NULL
+    OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
 `
 
-// The receivables whose settings or earned tier a purge clears; what they
-// owe stays with their invoices.
+// The receivables whose settings a purge clears; what they owe stays with
+// their invoices.
 func (q *Queries) CountMerchantRowsReceivables(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsReceivables, merchantID)
 	var count int64
@@ -271,17 +272,6 @@ SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsSubscriptions, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsTierChanges = `-- name: CountMerchantRowsTierChanges :one
-SELECT count(*) FROM billing.tier_changes WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsTierChanges(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsTierChanges, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -517,10 +507,12 @@ func (q *Queries) PurgeMerchantRowsRailCustomers(ctx context.Context, merchantID
 }
 
 const purgeMerchantRowsReceivables = `-- name: PurgeMerchantRowsReceivables :exec
-UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL,
     usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_collection_threshold = NULL, delinquency_grace_days = NULL, delinquency_floor = NULL,
     usage_due_at = NULL, due_alert_amount = NULL, updated_at = now()
-WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL)
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL OR usage_collection_threshold IS NOT NULL
+    OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsReceivables(ctx context.Context, merchantID uuid.UUID) error {
@@ -534,15 +526,6 @@ DELETE FROM billing.subscriptions WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsSubscriptions(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptions, merchantID)
-	return err
-}
-
-const purgeMerchantRowsTierChanges = `-- name: PurgeMerchantRowsTierChanges :exec
-DELETE FROM billing.tier_changes WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsTierChanges(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsTierChanges, merchantID)
 	return err
 }
 
@@ -566,4 +549,24 @@ func (q *Queries) ScrubMerchantCheckoutSessions(ctx context.Context, merchantID 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const countMerchantRowsCustomerLimits = `-- name: CountMerchantRowsCustomerLimits :one
+SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerLimits, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const purgeMerchantRowsCustomerLimits = `-- name: PurgeMerchantRowsCustomerLimits :exec
+DELETE FROM billing.customer_limits WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerLimits, merchantID)
+	return err
 }
