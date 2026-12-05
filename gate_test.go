@@ -1074,6 +1074,32 @@ func TestGateAnswersAWaitingRequestBeforeQueuedUsage(t *testing.T) {
 	})
 }
 
+// Decisions alone ask their views again at the next interval: one made while
+// a sync is in flight does not start another at once.
+func TestGateSyncsOnceAnIntervalForDecisionsAlone(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1}})
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+		customer := billing.CustomerID(uuid.New())
+		warm(t, g, customer)
+		f.set(func(f *fakeViews) { f.slow = 100 * time.Millisecond })
+		synctest.Wait()
+		before := syncCount(f)
+		for i := range 300 {
+			tk, err := g.Admit(t.Context(), work(customer, fmt.Sprintf("refused-%d", i), 1))
+			if err != nil || tk.Allowed() {
+				t.Fatalf("decision %d on an exhausted allowance: %v %+v", i, err, tk)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n := syncCount(f) - before; n > 5 {
+			t.Fatalf("three seconds of refused decisions took %d syncs", n)
+		}
+	})
+}
+
 func TestGateGivesUpOnAViewNoSyncAnswers(t *testing.T) {
 	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)

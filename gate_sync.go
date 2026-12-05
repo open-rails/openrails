@@ -366,7 +366,7 @@ func (g *gateState) decided(attrs string, p billing.AdmitParams, t *Ticket) *Tic
 	g.markActive()
 	s := g.admitShard(p.CustomerID)
 	s.mu.Lock()
-	if _, ok := s.asks[attrs]; !ok && g.asked.Load() < billing.MaxSyncViews {
+	if _, ok := s.asks[attrs]; !ok && g.asked.Load() < maxGateViews {
 		s.asks[attrs] = viewParams(p)
 		g.asked.Add(1)
 	}
@@ -894,13 +894,14 @@ func (q *usageQueue) itemsOrNil() []*queued {
 	return q.items
 }
 
-// asksLocked moves the views decisions asked for into wanted.
+// asksLocked moves the views decisions asked for into wanted, while it holds
+// fewer than the gate keeps.
 func (g *gateState) asksLocked() {
 	for i := range g.shards {
 		s := &g.shards[i]
 		s.mu.Lock()
 		for k, vp := range s.asks {
-			if _, ok := g.wanted[k]; !ok {
+			if _, ok := g.wanted[k]; !ok && len(g.wanted) < maxGateViews {
 				g.wanted[k] = vp
 			}
 		}
@@ -934,7 +935,7 @@ func (g *gateState) syncOnce() {
 		carried[e] = true
 		usage[i] = e.item
 		// The view of usage this sync settles comes back with it.
-		if e.attrs != "" && len(g.wanted) < billing.MaxSyncViews {
+		if e.attrs != "" && len(g.wanted) < maxGateViews {
 			if _, ok := g.wanted[e.attrs]; !ok {
 				g.wanted[e.attrs] = e.ask
 			}
@@ -962,14 +963,15 @@ func (g *gateState) syncOnce() {
 	acks := g.apply(params, head, keys, res, err, build, sent)
 	g.write(acks)
 	g.mu.Lock()
-	// A view this sync asked for and the server deferred is asked again at
-	// the next interval, not at once: back-to-back syncs would only meet the
-	// same budget.
+	// A view this sync asked for, again or deferred, is asked at the next
+	// interval, not at once: back-to-back syncs would only meet the same
+	// budget.
+	g.asksLocked()
 	asked := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		asked[k] = true
 	}
-	fresh := g.asked.Load() > 0
+	fresh := false
 	for k := range g.wanted {
 		if !asked[k] {
 			fresh = true
