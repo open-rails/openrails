@@ -82,16 +82,27 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 ORDER BY expires_at ASC, id ASC;
 
 -- name: ListAllowanceWalletGrants :many
--- The grants credit allowances issued the customers in a unit for the
--- windows that start at or after starts_from or never end, in window order:
--- what each issued, what of it was carried over, and what lapsed at its end.
+-- The grants one credit allowance issued the customers in a unit for the
+-- windows that start at or after starts_from, and for each customer those
+-- of the last window before them that issued, whatever its age (a first-use
+-- window still open, or where a carry reads back to), in window order: what
+-- each issued, what of it was carried over, and what lapsed at its end. The
+-- allowance key is its source_id's second part.
 SELECT g.customer_id, g.id, g.source_id, g.amount, g.carried_amount::bigint AS carried_amount, g.remaining,
        g.effective_at, g.expires_at, COALESCE(-x.amount, 0)::bigint AS expired
-FROM billing.wallet_grants g
-LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'
-WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(customer_id)
+CROSS JOIN LATERAL (
+    SELECT COALESCE(max(p.effective_at), sqlc.arg(starts_from)::timestamptz) AS starts_from
+    FROM billing.wallet_grants p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = c.customer_id
+      AND p.currency = sqlc.arg(currency)::text AND p.carried_amount IS NOT NULL
+      AND p.effective_at < sqlc.arg(starts_from)::timestamptz
+      AND split_part(p.source_id, ':', 2) = sqlc.arg(allowance)::text
+) f
+JOIN billing.wallet_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = c.customer_id
   AND g.currency = sqlc.arg(currency)::text AND g.carried_amount IS NOT NULL
-  AND (g.effective_at >= sqlc.arg(starts_from)::timestamptz OR g.expires_at IS NULL)
+  AND g.effective_at >= f.starts_from AND split_part(g.source_id, ':', 2) = sqlc.arg(allowance)::text
+LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'
 ORDER BY g.customer_id, g.effective_at, g.created_at, g.id;
 
 -- name: CreditExpiryDueBy :one

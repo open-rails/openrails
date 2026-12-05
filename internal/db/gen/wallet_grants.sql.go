@@ -325,19 +325,28 @@ func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantPa
 const listAllowanceWalletGrants = `-- name: ListAllowanceWalletGrants :many
 SELECT g.customer_id, g.id, g.source_id, g.amount, g.carried_amount::bigint AS carried_amount, g.remaining,
        g.effective_at, g.expires_at, COALESCE(-x.amount, 0)::bigint AS expired
-FROM billing.wallet_grants g
+FROM unnest($1::uuid[]) AS c(customer_id)
+CROSS JOIN LATERAL (
+    SELECT COALESCE(max(p.effective_at), $2::timestamptz) AS starts_from
+    FROM billing.wallet_grants p
+    WHERE p.merchant_id = $3::uuid AND p.customer_id = c.customer_id
+      AND p.currency = $4::text AND p.carried_amount IS NOT NULL
+      AND p.effective_at < $2::timestamptz
+      AND split_part(p.source_id, ':', 2) = $5::text
+) f
+JOIN billing.wallet_grants g ON g.merchant_id = $3::uuid AND g.customer_id = c.customer_id
+  AND g.currency = $4::text AND g.carried_amount IS NOT NULL
+  AND g.effective_at >= f.starts_from AND split_part(g.source_id, ':', 2) = $5::text
 LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'
-WHERE g.merchant_id = $1::uuid AND g.customer_id = ANY($2::uuid[])
-  AND g.currency = $3::text AND g.carried_amount IS NOT NULL
-  AND (g.effective_at >= $4::timestamptz OR g.expires_at IS NULL)
 ORDER BY g.customer_id, g.effective_at, g.created_at, g.id
 `
 
 type ListAllowanceWalletGrantsParams struct {
-	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
-	Currency    string
 	StartsFrom  time.Time
+	MerchantID  uuid.UUID
+	Currency    string
+	Allowance   string
 }
 
 type ListAllowanceWalletGrantsRow struct {
@@ -352,15 +361,19 @@ type ListAllowanceWalletGrantsRow struct {
 	Expired       int64
 }
 
-// The grants credit allowances issued the customers in a unit for the
-// windows that start at or after starts_from or never end, in window order:
-// what each issued, what of it was carried over, and what lapsed at its end.
+// The grants one credit allowance issued the customers in a unit for the
+// windows that start at or after starts_from, and for each customer those
+// of the last window before them that issued, whatever its age (a first-use
+// window still open, or where a carry reads back to), in window order: what
+// each issued, what of it was carried over, and what lapsed at its end. The
+// allowance key is its source_id's second part.
 func (q *Queries) ListAllowanceWalletGrants(ctx context.Context, arg ListAllowanceWalletGrantsParams) ([]ListAllowanceWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listAllowanceWalletGrants,
-		arg.MerchantID,
 		arg.CustomerIds,
-		arg.Currency,
 		arg.StartsFrom,
+		arg.MerchantID,
+		arg.Currency,
+		arg.Allowance,
 	)
 	if err != nil {
 		return nil, err

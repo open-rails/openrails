@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -49,32 +50,28 @@ type creditGrant struct {
 // allowance key, in window order.
 type creditGrants map[uuid.UUID]map[string][]creditGrant
 
-// readCreditGrants reads the grants the customers' credit allowances in unit
-// issued for windows starting at or after from, and for any that never ends.
-func readCreditGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, unit string, from time.Time) (creditGrants, error) {
-	rows, err := q.ListAllowanceWalletGrants(ctx, gen.ListAllowanceWalletGrantsParams{MerchantID: merchantID, CustomerIds: customers, Currency: unit, StartsFrom: from})
-	if err != nil {
-		return nil, err
-	}
+// readCreditGrants reads, for each credit allowance key in froms, the grants
+// it issued the customers in unit for windows starting at or after its from,
+// and those of the last window before that issued, whatever its age.
+func readCreditGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, unit string, froms map[string]time.Time) (creditGrants, error) {
 	out := creditGrants{}
-	for _, r := range rows {
-		if r.SourceID == nil {
-			continue
+	for _, key := range slices.Sorted(maps.Keys(froms)) {
+		rows, err := q.ListAllowanceWalletGrants(ctx, gen.ListAllowanceWalletGrantsParams{MerchantID: merchantID, CustomerIds: customers, Currency: unit,
+			Allowance: key, StartsFrom: froms[key]})
+		if err != nil {
+			return nil, err
 		}
-		rest, ok := strings.CutPrefix(*r.SourceID, allowances.CreditSource+":")
-		key, _, found := strings.Cut(rest, ":")
-		if !ok || !found {
-			continue
+		for _, r := range rows {
+			g := creditGrant{window: allowances.Window{StartsAt: r.EffectiveAt.UTC(), Open: true}, issued: r.Amount - r.CarriedAmount, remaining: r.Remaining, expired: r.Expired}
+			if r.ExpiresAt != nil {
+				end := r.ExpiresAt.UTC()
+				g.window.EndsAt = &end
+			}
+			if out[r.CustomerID] == nil {
+				out[r.CustomerID] = map[string][]creditGrant{}
+			}
+			out[r.CustomerID][key] = append(out[r.CustomerID][key], g)
 		}
-		g := creditGrant{window: allowances.Window{StartsAt: r.EffectiveAt.UTC(), Open: true}, issued: r.Amount - r.CarriedAmount, remaining: r.Remaining, expired: r.Expired}
-		if r.ExpiresAt != nil {
-			end := r.ExpiresAt.UTC()
-			g.window.EndsAt = &end
-		}
-		if out[r.CustomerID] == nil {
-			out[r.CustomerID] = map[string][]creditGrant{}
-		}
-		out[r.CustomerID][key] = append(out[r.CustomerID][key], g)
 	}
 	return out, nil
 }
@@ -111,20 +108,127 @@ func windowsOf(grants []creditGrant) []allowances.Window {
 	return out
 }
 
-// creditLookback is how far back a customer's credit stamps and grants are
-// read: as long as the store keeps a stamp.
+// creditLookback is how far back a customer's credit stamps are read: as
+// long as the store keeps one. Grants are read back whatever their age.
 const creditLookback = eventstore.CreditRowsKept
+
+// creditBook is what a unit's credit allowances have issued a set of
+// customers and what decides what they owe, read once: the allowances, the
+// customers' readers and anchors, each allowance's grants from its from (the
+// window now falls in, or the first-use span before now, and every stamped
+// window, with the last window before that issued), their versions and the
+// customers' levels over time. Views and the issuer read it alike.
+type creditBook struct {
+	defs     []allowances.Definition
+	readers  map[uuid.UUID]allowances.Customer
+	anchors  map[uuid.UUID]map[string]allowances.Anchors
+	froms    map[string]time.Time
+	grants   creditGrants
+	versions map[string][]allowances.Version
+	history  map[uuid.UUID]allowances.History
+	now      time.Time
+}
+
+// readCredit reads the credit book of the customers in unit at now: defs
+// are the unit's credit allowances, stamps the windows the customers' usage
+// was stamped in, by customer and allowance.
+func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, defs []allowances.Definition, customers []uuid.UUID, unit string, now time.Time,
+	stamps map[uuid.UUID]map[string][]time.Time) (*creditBook, error) {
+	b := &creditBook{defs: defs, anchors: map[uuid.UUID]map[string]allowances.Anchors{}, froms: map[string]time.Time{}, now: now}
+	var err error
+	if b.readers, err = s.allowanceReaders(ctx, q, merchantID, customers, defs, now); err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		from := now
+		switch {
+		case allowances.Never(d.UsagePeriod):
+			from = allowances.Epoch
+		case d.UsagePeriod.FirstUse():
+			from = now.Add(-creditSpan(d))
+		}
+		for _, c := range customers {
+			if b.anchors[c] == nil {
+				b.anchors[c] = map[string]allowances.Anchors{}
+			}
+			a, err := b.readers[c].Anchors(ctx, d)
+			if err != nil {
+				return nil, err
+			}
+			b.anchors[c][d.Key] = a
+			if !allowances.Never(d.UsagePeriod) && !d.UsagePeriod.FirstUse() {
+				w, err := allowances.CreditWindow(d, a, nil, now)
+				if err != nil {
+					return nil, err
+				}
+				from = earlier(from, w.StartsAt)
+			}
+			for _, at := range stamps[c][d.Key] {
+				from = earlier(from, at)
+			}
+		}
+		b.froms[d.Key] = from
+	}
+	if b.grants, err = readCreditGrants(ctx, q, merchantID, customers, unit, b.froms); err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(defs))
+	for i, d := range defs {
+		keys[i] = d.Key
+	}
+	if b.versions, err = allowances.LoadVersions(ctx, q, merchantID, keys); err != nil {
+		return nil, err
+	}
+	// Levels are read from the earliest window a grant or carry reads: a
+	// carry reads back through idle windows to the last that issued.
+	historyFrom := now
+	for _, d := range defs {
+		historyFrom = earlier(historyFrom, b.froms[d.Key])
+		if !rollsOver(d) {
+			continue
+		}
+		for _, c := range customers {
+			if issued := b.grants[c][d.Key]; len(issued) > 0 {
+				historyFrom = earlier(historyFrom, issued[0].window.StartsAt)
+			}
+		}
+	}
+	if b.history, err = s.levelHistory(ctx, q, merchantID, customers, historyFrom); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// current is the window of d now falls in for customer c: for a first-use
+// period, the last one its grants opened while it lasts.
+func (b *creditBook) current(c uuid.UUID, d allowances.Definition) (allowances.Window, error) {
+	return allowances.CreditWindow(d, b.anchors[c][d.Key], allowances.LatestWindow(windowsOf(b.grants[c][d.Key]), b.now), b.now)
+}
+
+// level is d at the most the customer's levels gave it in w so far.
+func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Window) allowances.Definition {
+	return b.readers[c].CreditLevel(d, b.versions[d.Key], b.history[c], w, b.now)
+}
+
+// chain is d's carry chain for customer c; used reports a window holding
+// usage not yet posted against a grant (nil: none).
+func (b *creditBook) chain(c uuid.UUID, d allowances.Definition, used func(allowances.Window) bool) creditChain {
+	return creditChain{reader: b.readers[c], def: d, anchors: b.anchors[c][d.Key], versions: b.versions[d.Key], history: b.history[c],
+		grants: b.grants[c][d.Key], now: b.now, used: used}
+}
 
 // IssueAllowanceCredit issues, in q's transaction at now, the grants the
 // customer's credit allowances in unit owe it: for each window its usage in
 // the unit was stamped in, and with current the window now falls in (a read
 // or spend of the wallet). A window's grant holds the most the customer's
 // levels gave it at any instant of the window so far, less what it issued
-// before; its first grant adds what the window before carried over. Windows
-// issue in order, each once what lapsed before its start has settled
-// (Book.expireLapsedBy), so a carry reads the remaining the window before
-// ended with and each window's usage posts against its own grant. It takes
-// the units lock when a unit's first grant may follow, then the customer's.
+// before; its first grant adds what the window before carried over, and
+// waits while that window's grants have not lapsed (a late use of it may
+// still draw them). Windows issue in order, each once what lapsed before its
+// start has settled (Book.settleBefore), so a carry reads the remaining the
+// window before ended with and each window's usage posts against its own
+// grant. It takes the units lock when a unit's first grant may follow, then
+// the customer's.
 func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) error {
 	if !IsMerchantUnit(unit) {
 		return nil
@@ -163,8 +267,9 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if !queued && !current {
 		return nil
 	}
+	kept := now.Add(-creditLookback)
 	if store := svc.eventStore(q); store != nil && queued {
-		rows, err := store.CreditUsage(ctx, []billing.CustomerID{billing.CustomerID(customer)}, now.Add(-creditLookback))
+		rows, err := store.CreditUsage(ctx, []billing.CustomerID{billing.CustomerID(customer)}, kept)
 		if err != nil {
 			return err
 		}
@@ -174,36 +279,23 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 			}
 		}
 	}
-	from := now.Add(-creditLookback)
-	grants, err := readCreditGrants(ctx, q, merchantID, []uuid.UUID{customer}, unit, from)
+	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps})
 	if err != nil {
 		return err
 	}
-	readers, err := svc.allowanceReaders(ctx, q, merchantID, []uuid.UUID{customer}, defs, now)
-	if err != nil {
-		return err
-	}
-	reader := readers[customer]
 	// What each allowance owes: its stamped windows, and the current one.
 	type due struct {
-		def     allowances.Definition
-		anchors allowances.Anchors
-		window  allowances.Window
+		def    allowances.Definition
+		window allowances.Window
 	}
 	var dues []due
-	historyFrom := now
-	for _, d := range defs {
-		anchors, err := reader.Anchors(ctx, d)
-		if err != nil {
-			return err
-		}
-		known := windowsOf(grants[customer][d.Key])
-		used, err := allowances.CreditUsed(d, anchors, known, stamps[d.Key])
+	for _, d := range b.defs {
+		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], windowsOf(b.grants[customer][d.Key]), stamps[d.Key])
 		if err != nil {
 			return err
 		}
 		if current {
-			w, err := allowances.CreditWindow(d, anchors, allowances.LatestWindow(slices.Concat(known, used), now), now)
+			w, err := b.current(customer, d)
 			if err != nil {
 				return err
 			}
@@ -213,38 +305,21 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		}
 		for _, w := range used {
 			// A window before the stamps kept was settled when they were.
-			if w.EndsAt != nil && w.EndsAt.Before(from) {
+			if w.EndsAt != nil && w.EndsAt.Before(kept) {
 				continue
 			}
-			dues = append(dues, due{d, anchors, w})
-			if w.StartsAt.Before(historyFrom) {
-				historyFrom = w.StartsAt
-			}
+			dues = append(dues, due{d, w})
 		}
 	}
-	if len(dues) == 0 {
-		return nil
-	}
 	slices.SortStableFunc(dues, func(a, b due) int { return a.window.StartsAt.Compare(b.window.StartsAt) })
-	// A carry reads back through idle windows, as far as the lookback.
-	if slices.ContainsFunc(defs, rollsOver) && from.Before(historyFrom) {
-		historyFrom = from
-	}
-	keys := make([]string, len(defs))
-	for i, d := range defs {
-		keys[i] = d.Key
-	}
-	versions, err := allowances.LoadVersions(ctx, q, merchantID, keys)
-	if err != nil {
-		return err
-	}
-	history, err := svc.levelHistory(ctx, q, merchantID, []uuid.UUID{customer}, historyFrom)
-	if err != nil {
-		return err
-	}
+	// A window waiting on its carry holds back the allowance's later ones.
+	waiting := map[string]bool{}
 	for _, d := range dues {
-		level := reader.CreditLevel(d.def, versions[d.def.Key], history[customer], d.window, now)
-		issued := inWindow(grants[customer][d.def.Key], d.window.StartsAt)
+		if waiting[d.def.Key] {
+			continue
+		}
+		level := b.level(customer, d.def, d.window)
+		issued := inWindow(b.grants[customer][d.def.Key], d.window.StartsAt)
 		have := issuedLevel(issued)
 		if level.Amount <= have {
 			continue
@@ -257,13 +332,18 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 			if err := book.settleBefore(ctx, customer, unit, d.window.StartsAt); err != nil {
 				return err
 			}
-			if grants, err = readCreditGrants(ctx, q, merchantID, []uuid.UUID{customer}, unit, from); err != nil {
+			if b.grants, err = readCreditGrants(ctx, q, merchantID, []uuid.UUID{customer}, unit, b.froms); err != nil {
 				return err
 			}
-			chain := creditChain{reader: reader, def: d.def, anchors: d.anchors, versions: versions[d.def.Key], history: history[customer],
-				grants: grants[customer][d.def.Key], from: from, now: now}
-			if carried, _, err = chain.carry(d.window, level.Terms()); err != nil {
+			var settled bool
+			if carried, settled, err = b.chain(customer, d.def, nil).carry(d.window, level.Terms()); err != nil {
 				return err
+			}
+			// Until the window before has lapsed, what it carries is not
+			// known: its first grant waits, and views count its level.
+			if !settled {
+				waiting[d.def.Key] = true
+				continue
 			}
 		}
 		sourceID := allowances.CreditSourceID(d.def.Key, d.window.StartsAt, 0)
@@ -286,10 +366,10 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		if err != nil {
 			return fmt.Errorf("ledger: issue allowance %q's credit for %s: %w", d.def.Key, d.window.StartsAt.Format(time.RFC3339), err)
 		}
-		if grants[customer] == nil {
-			grants[customer] = map[string][]creditGrant{}
+		if b.grants[customer] == nil {
+			b.grants[customer] = map[string][]creditGrant{}
 		}
-		grants[customer][d.def.Key] = append(grants[customer][d.def.Key], creditGrant{window: d.window, issued: grant.Amount - carried, remaining: grant.Amount})
+		b.grants[customer][d.def.Key] = append(b.grants[customer][d.def.Key], creditGrant{window: d.window, issued: grant.Amount - carried, remaining: grant.Amount})
 	}
 	return nil
 }
@@ -300,16 +380,16 @@ func rollsOver(d allowances.Definition) bool {
 }
 
 // creditChain reads back what the windows before one of a credit
-// allowance's ended with, for its carry: its grants, the customer's levels
-// over time, and where reading stops (from).
+// allowance's ended with, for its carry: its grants (with the last window
+// that issued, whatever its age) and the customer's levels over time.
 type creditChain struct {
-	reader    allowances.Customer
-	def       allowances.Definition
-	anchors   allowances.Anchors
-	versions  []allowances.Version
-	history   allowances.History
-	grants    []creditGrant
-	from, now time.Time
+	reader   allowances.Customer
+	def      allowances.Definition
+	anchors  allowances.Anchors
+	versions []allowances.Version
+	history  allowances.History
+	grants   []creditGrant
+	now      time.Time
 	// used reports a window whose usage has not posted against a grant yet:
 	// what it ended with is not known.
 	used func(w allowances.Window) bool
@@ -319,23 +399,23 @@ type creditChain struct {
 const maxCarryWindows = 1000
 
 // carry is what window w keeps, under terms t, of what the window before it
-// ended with. One that issued grants ended with what they lapsed with. One
-// that issued nothing was idle (a used window issues before the next): it
-// ended with what its level gave it plus its own carry, read back to a
-// window that issued, one whose level gave nothing, or from, each of which
-// ends the chain (the last two with nothing). A level at or above what its
-// successor may keep saturates the chain there. A first-use period's window
-// before is the last one opened. ok is false where a window before has not
-// settled yet.
+// ended with. Nothing is banked before the first window that issued: with
+// none before w, w carries nothing. A window that issued ended with what its
+// grants lapsed with. One that issued nothing was idle (a used window issues
+// before the next): it ended with what its level gave it plus its own carry,
+// read back to the last window that issued, or one whose level gave nothing,
+// which ends the chain with nothing. A level at or above what its successor
+// may keep saturates the chain there. A first-use period's window before is
+// the last one opened. ok is false where a window before has not settled.
 func (c creditChain) carry(w allowances.Window, t allowances.Terms) (carried int64, ok bool, err error) {
 	if t.MaxRollover <= 0 || allowances.Never(c.def.UsagePeriod) {
 		return 0, true, nil
 	}
+	last := allowances.LatestWindow(windowsOf(c.grants), w.StartsAt.Add(-time.Microsecond))
+	if last == nil {
+		return 0, true, nil
+	}
 	if c.def.UsagePeriod.FirstUse() {
-		last := allowances.LatestWindow(windowsOf(c.grants), w.StartsAt.Add(-time.Microsecond))
-		if last == nil {
-			return t.Carry(0), true, nil
-		}
 		end, ok := c.ended(inWindow(c.grants, last.StartsAt))
 		if !ok {
 			return 0, false, nil
@@ -350,11 +430,11 @@ func (c creditChain) carry(w allowances.Window, t allowances.Terms) (carried int
 		if err != nil {
 			return 0, false, err
 		}
-		if prev.StartsAt.Before(c.from) || !prev.StartsAt.Before(cur.StartsAt) {
+		if !prev.StartsAt.Before(cur.StartsAt) {
 			break
 		}
-		if issued := inWindow(c.grants, prev.StartsAt); len(issued) > 0 {
-			if end, ok = c.ended(issued); !ok {
+		if !prev.StartsAt.After(last.StartsAt) {
+			if end, ok = c.ended(inWindow(c.grants, last.StartsAt)); !ok {
 				return 0, false, nil
 			}
 			break
@@ -398,7 +478,8 @@ func (c creditChain) ended(grants []creditGrant) (int64, bool) {
 // for the window now falls in and have not issued: the most its levels gave
 // it there so far, with the carry of a window before that has settled, less
 // what the window issued. Read for all of them at once and written nowhere:
-// views and gates count it as held until a read, spend or posting issues it.
+// views and gates count it as held until a read, spend or posting issues it,
+// and a read issues only where it is owed.
 func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, unit string, now time.Time) (map[uuid.UUID]int64, error) {
 	out := make(map[uuid.UUID]int64, len(customers))
 	if !IsMerchantUnit(unit) || len(customers) == 0 {
@@ -412,84 +493,29 @@ func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID
 	if len(defs) == 0 {
 		return out, nil
 	}
-	readers, err := s.allowanceReaders(ctx, q, merchantID, customers, defs, now)
+	b, err := s.readCredit(ctx, q, merchantID, defs, customers, unit, now, nil)
 	if err != nil {
 		return nil, err
 	}
-	// The windows before the current ones are read too, for their carry: as
-	// far as the lookback where a carry reads back through idle windows.
-	from := now
-	if slices.ContainsFunc(defs, rollsOver) {
-		from = now.Add(-creditLookback)
-	}
-	anchors := map[uuid.UUID]map[string]allowances.Anchors{}
-	for _, c := range customers {
-		anchors[c] = map[string]allowances.Anchors{}
-		for _, d := range defs {
-			a, err := readers[c].Anchors(ctx, d)
-			if err != nil {
-				return nil, err
-			}
-			anchors[c][d.Key] = a
-			if allowances.Never(d.UsagePeriod) {
-				continue
-			}
-			start := now.Add(-2 * creditSpan(d))
-			if !d.UsagePeriod.FirstUse() {
-				w, err := allowances.CreditWindow(d, a, nil, now)
-				if err != nil {
-					return nil, err
-				}
-				start = w.StartsAt.Add(-creditSpan(d))
-			}
-			if start.Before(from) {
-				from = start
-			}
-		}
-	}
-	grants, err := readCreditGrants(ctx, q, merchantID, customers, unit, from)
-	if err != nil {
-		return nil, err
-	}
-	keys := make([]string, len(defs))
-	for i, d := range defs {
-		keys[i] = d.Key
-	}
-	versions, err := allowances.LoadVersions(ctx, q, merchantID, keys)
-	if err != nil {
-		return nil, err
-	}
-	historyFrom := from
-	if slices.ContainsFunc(defs, func(d allowances.Definition) bool { return allowances.Never(d.UsagePeriod) }) {
-		historyFrom = allowances.Epoch
-	}
-	history, err := s.levelHistory(ctx, q, merchantID, customers, historyFrom)
-	if err != nil {
-		return nil, err
-	}
-	used, err := s.unissuedUse(ctx, q, customers, defs, anchors, grants, now, from)
+	used, err := s.unissuedUse(ctx, q, customers, b)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range customers {
-		reader := readers[c]
-		for _, d := range defs {
-			issued := grants[c][d.Key]
-			w, err := allowances.CreditWindow(d, anchors[c][d.Key], allowances.LatestWindow(windowsOf(issued), now), now)
+		for _, d := range b.defs {
+			w, err := b.current(c, d)
 			if err != nil {
 				return nil, err
 			}
-			level := reader.CreditLevel(d, versions[d.Key], history[c], w, now)
-			mine := inWindow(issued, w.StartsAt)
+			level := b.level(c, d, w)
+			mine := inWindow(b.grants[c][d.Key], w.StartsAt)
 			owed := level.Amount - issuedLevel(mine)
 			if owed <= 0 {
 				continue
 			}
 			if len(mine) == 0 {
-				chain := creditChain{reader: reader, def: d, anchors: anchors[c][d.Key], versions: versions[d.Key], history: history[c],
-					grants: issued, from: from, now: now, used: used[c][d.Key]}
 				// Until a window before settles, a view counts no carry.
-				carried, ok, err := chain.carry(w, level.Terms())
+				carried, ok, err := b.chain(c, d, used[c][d.Key]).carry(w, level.Terms())
 				if err != nil {
 					return nil, err
 				}
@@ -508,8 +534,7 @@ func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID
 // and the one before issued nothing), which windows hold usage stamped but
 // not yet posted against a grant: one read of the event store for all of
 // them.
-func (s *Service) unissuedUse(ctx context.Context, q *gen.Queries, customers []uuid.UUID, defs []allowances.Definition,
-	anchors map[uuid.UUID]map[string]allowances.Anchors, grants creditGrants, now, from time.Time) (map[uuid.UUID]map[string]func(allowances.Window) bool, error) {
+func (s *Service) unissuedUse(ctx context.Context, q *gen.Queries, customers []uuid.UUID, b *creditBook) (map[uuid.UUID]map[string]func(allowances.Window) bool, error) {
 	out := map[uuid.UUID]map[string]func(allowances.Window) bool{}
 	store := s.eventStore(q)
 	if store == nil {
@@ -517,16 +542,16 @@ func (s *Service) unissuedUse(ctx context.Context, q *gen.Queries, customers []u
 	}
 	var read []billing.CustomerID
 	for _, c := range customers {
-		if slices.ContainsFunc(defs, func(d allowances.Definition) bool {
+		if slices.ContainsFunc(b.defs, func(d allowances.Definition) bool {
 			if !rollsOver(d) || d.UsagePeriod.FirstUse() || allowances.Never(d.UsagePeriod) {
 				return false
 			}
-			w, err := allowances.CreditWindow(d, anchors[c][d.Key], nil, now)
-			if err != nil || len(inWindow(grants[c][d.Key], w.StartsAt)) > 0 {
+			w, err := allowances.CreditWindow(d, b.anchors[c][d.Key], nil, b.now)
+			if err != nil || len(inWindow(b.grants[c][d.Key], w.StartsAt)) > 0 {
 				return false
 			}
-			prev, err := allowances.CreditWindow(d, anchors[c][d.Key], nil, w.StartsAt.Add(-time.Microsecond))
-			return err == nil && len(inWindow(grants[c][d.Key], prev.StartsAt)) == 0
+			prev, err := allowances.CreditWindow(d, b.anchors[c][d.Key], nil, w.StartsAt.Add(-time.Microsecond))
+			return err == nil && len(inWindow(b.grants[c][d.Key], prev.StartsAt)) == 0
 		}) {
 			read = append(read, billing.CustomerID(c))
 		}
@@ -534,7 +559,7 @@ func (s *Service) unissuedUse(ctx context.Context, q *gen.Queries, customers []u
 	if len(read) == 0 {
 		return out, nil
 	}
-	rows, err := store.CreditUsage(ctx, read, from)
+	rows, err := store.CreditUsage(ctx, read, b.now.Add(-creditLookback))
 	if err != nil {
 		return nil, err
 	}
