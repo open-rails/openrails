@@ -381,8 +381,10 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		checkout.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
 		checkout.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.Rails),
 		tierChanges,
-		// A price migration's moves carried to Stripe and NMI schedules.
+		// A price migration's moves carried to Stripe and NMI schedules, and
+		// pushed Stripe schedules released on cancel.
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
+		intents.NewPriceMigrationReleaseHandler(r.DB, r.PriceMigrationService, clock),
 		// Durable user-initiated vault writes; a handler with no rail client
 		// parks rather than fails.
 		intents.NewMethodDeleteHandler(

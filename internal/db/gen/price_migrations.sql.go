@@ -750,7 +750,8 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
 JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
-  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text AND i.status = 'succeeded'
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+  AND (i.status IN ('succeeded', 'in_flight') OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 ORDER BY s.id
 `
@@ -760,7 +761,8 @@ type ListPushedStripeMigrationMovesParams struct {
 	ID         uuid.UUID
 }
 
-// A rule's Stripe subscribers still on a source whose schedule was planted.
+// A rule's Stripe subscribers still on a source whose push succeeded, is in
+// flight, or recorded push_sent_at before a crash or lost response.
 func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPushedStripeMigrationMovesParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listPushedStripeMigrationMoves, arg.MerchantID, arg.ID)
 	if err != nil {
