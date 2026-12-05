@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 
 	"github.com/open-rails/openrails/billing"
@@ -67,9 +65,7 @@ func newBookCmd() *cobra.Command {
 			if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
 				return err
 			}
-			if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return controls.ArmBook(ctx, gen.New(tx), strings.TrimSpace(by), time.Now())
-			}); err != nil {
+			if err := controls.ArmBook(ctx, database, by, time.Now()); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "armed by %s\n", strings.TrimSpace(by))

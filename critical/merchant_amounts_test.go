@@ -104,7 +104,7 @@ func vaultMerchantAmounts(t *testing.T) {
 }
 
 // An earlier build's Vault document, a trust tier's amount native beside its
-// currency, is refused. While it holds a spend window whose currency it
+// currency, is refused. While it holds an amount-due line whose currency it
 // never named, the plan lists it as not rewritable and writes nothing. Once
 // the operator names it, the plan prints what changes and writes nothing; a
 // document edited after the plan read it is not written; a fresh plan
@@ -117,7 +117,7 @@ func rewriteNativeAmounts(t *testing.T) {
 	servedMerchantDoc(t, a)
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
 		doc["trust_tiers"] = []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}}
-		doc["balance_notices"] = map[string]any{"low_amounts": []any{map[string]any{"amount": "5000000"}}}
+		doc["balance_notices"] = map[string]any{"due_amounts": []any{map[string]any{"amount": "5000000"}}}
 	})
 	eventuallyRefused(t, a, "merchant")
 	source, err := merchantdocs.NewVaultSource(slog.Default(), vault.NewKVv2Adapter(a.deps.Vault, a.cfg.Vault.KVMount), "")
@@ -134,7 +134,8 @@ func rewriteNativeAmounts(t *testing.T) {
 	require.Zero(t, applied[0].Revision, "what cannot be rewritten is not written")
 
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
-		doc["balance_notices"] = map[string]any{"low_amounts": []any{map[string]any{"amount": "5000000", "currency": "USD"}}}
+		// An amount-due line takes money; a low-balance line takes only a unit.
+		doc["balance_notices"] = map[string]any{"due_amounts": []any{map[string]any{"amount": "5000000", "currency": "USD"}}}
 	})
 	native := vaultVersion(t, a, "merchant")
 	plan, err := source.PlanMerchantRewrites(ctx)
