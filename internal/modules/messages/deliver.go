@@ -45,11 +45,12 @@ var ErrHeld = notificationinbox.ErrHeld
 // up: its endpoint's next call is not due, or its own call failed (Called),
 // and another notice calls next. Late: the endpoint has failed for a day.
 type Waiting struct {
-	For    time.Duration
-	Called bool
-	Late   bool
-	Detail string
-	Err    error
+	Endpoint string
+	For      time.Duration
+	Called   bool
+	Late     bool
+	Detail   string
+	Err      error
 }
 
 func (w *Waiting) Error() string {
@@ -298,7 +299,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 	case !errors.As(err, &endpoint):
 		return err
 	}
-	waiting := &Waiting{For: endpoint.Wait, Called: endpoint.Called, Late: endpoint.Late, Detail: endpoint.Detail, Err: err}
+	waiting := &Waiting{Endpoint: endpoint.Endpoint, For: endpoint.Wait, Called: endpoint.Called, Late: endpoint.Late, Detail: endpoint.Detail, Err: err}
 	if !endpoint.Called {
 		return waiting
 	}

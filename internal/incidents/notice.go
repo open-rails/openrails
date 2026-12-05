@@ -57,15 +57,6 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 				return err
 			}
 		}
-		if after.Type == NoticesEndpoint && after.MerchantID != nil {
-			// Its notices call again at once, whatever their circuits' backoff.
-			if _, err := q.CloseMerchantNoticeCircuits(ctx, *after.MerchantID); err != nil {
-				return err
-			}
-			if err := WakeCustomerNotices(ctx, q, *after.MerchantID); err != nil {
-				return err
-			}
-		}
 	}
 	was, is := told(before), told(after)
 	var event billing.HostEventType
@@ -98,6 +89,21 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 	}
 	return hostevents.Record(ctx, q, hostevents.Fact{MerchantID: *after.MerchantID, EventType: string(event), SubjectType: "incident",
 		SubjectID: after.ID, OccurredAt: after.UpdatedAt, Data: data, DedupeKey: key})
+}
+
+// resetNoticeEndpoints closes the merchant's notice circuits and wakes its
+// waiting customer notices when its notices.endpoint incident is closed
+// directly (resolved or dismissed). Auto-resolving the incident because an
+// individual endpoint or held-notice item cleared must not disturb unrelated
+// endpoints' open circuits or waiting jobs.
+func resetNoticeEndpoints(ctx context.Context, q *gen.Queries, before, after gen.BillingIncident) error {
+	if before.State != StateOpen || after.State == StateOpen || after.Type != NoticesEndpoint || after.MerchantID == nil {
+		return nil
+	}
+	if _, err := q.CloseMerchantNoticeCircuits(ctx, *after.MerchantID); err != nil {
+		return err
+	}
+	return WakeCustomerNotices(ctx, q, *after.MerchantID)
 }
 
 // HostEvent is f as its incident.* event states it.
