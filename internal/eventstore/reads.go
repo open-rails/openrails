@@ -1,9 +1,11 @@
 package eventstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -513,35 +515,53 @@ GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
 // which must still be kept (EventsKept): a caller cuts an older at to its
 // quarter hour.
 func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
-	return s.UsageBeforeOf(ctx, []billing.CustomerID{customer}, currency, periodsFrom, at)
+	return s.UsageBeforeEach(ctx, map[billing.CustomerID]time.Time{customer: at}, currency, periodsFrom)
 }
 
-// UsageBeforeOf is UsageBefore for several customers at one instant, read
-// at once.
-func (s *Store) UsageBeforeOf(ctx context.Context, customers []billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
+// UsageBeforeEach is UsageBefore for several customers, each before its own
+// instant, read together: the same reads for any number of customers and
+// instants, up to customerChunk of them.
+func (s *Store) UsageBeforeEach(ctx context.Context, cuts map[billing.CustomerID]time.Time, currency string, periodsFrom time.Time) ([]PeriodUsage, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	at = at.UTC()
-	bucket := at.Truncate(HistoryBucket)
+	customers := slices.SortedFunc(maps.Keys(cuts), func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
 	var out []PeriodUsage
 	for chunk := range slices.Chunk(customers, customerChunk) {
+		// History before each customer's quarter hour; the raw events of
+		// that quarter hour before its instant.
+		buckets, tails := map[time.Time][]billing.CustomerID{}, map[[2]time.Time][]billing.CustomerID{}
+		for _, c := range chunk {
+			at := cuts[c].UTC()
+			bucket := at.Truncate(HistoryBucket)
+			buckets[bucket] = append(buckets[bucket], c)
+			if at.After(bucket) {
+				tails[[2]time.Time{bucket, at}] = append(tails[[2]time.Time{bucket, at}], c)
+			}
+		}
+		var before []string
+		for _, bucket := range slices.SortedFunc(maps.Keys(buckets), time.Time.Compare) {
+			before = append(before, fmt.Sprintf("customer_id IN (%s) AND bucket_at < %s", customerList(buckets[bucket]), timeLiteral(bucket)))
+		}
 		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
-		rows, err := s.usagePositions(ctx, who, currency, periodsFrom, bucket)
+		rows, err := s.usagePositions(ctx, who, currency, periodsFrom, anyOf(before))
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, rows...)
-		if !at.After(bucket) {
+		if len(tails) == 0 {
 			continue
 		}
-		where := fmt.Sprintf("%s AND currency = %s AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(periodsFrom))
+		var during []string
+		for _, span := range slices.SortedFunc(maps.Keys(tails), func(a, b [2]time.Time) int { return cmp.Or(a[0].Compare(b[0]), a[1].Compare(b[1])) }) {
+			during = append(during, fmt.Sprintf("customer_id IN (%s) AND occurred_at >= %s AND occurred_at < %s", customerList(tails[span]), timeLiteral(span[0]), timeLiteral(span[1])))
+		}
 		sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
        charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
-WHERE %s AND occurred_at >= %s AND occurred_at < %s AND outcome != 'refused'
-GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where, timeLiteral(bucket), timeLiteral(at))
+WHERE %s AND currency = %s AND period_starts_at >= %s AND (%s) AND outcome != 'refused'
+GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, who, stringLiteral(currency), timeLiteral(periodsFrom), anyOf(during))
 		raw, err := s.periodRows(ctx, "read usage events", sql)
 		if err != nil {
 			return nil, err
@@ -550,6 +570,9 @@ GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where,
 	}
 	return out, nil
 }
+
+// anyOf is the disjunction of conditions.
+func anyOf(conditions []string) string { return "(" + strings.Join(conditions, ") OR (") + ")" }
 
 // UsagePositions are what of the selected usage occurred before at, which
 // starts a quarter hour, in the pricing periods that start at or after
@@ -564,13 +587,14 @@ func (s *Store) UsagePositions(ctx context.Context, customer billing.CustomerID,
 	if !customer.IsZero() {
 		who += " AND customer_id = " + uuidLiteral(uuid.UUID(customer))
 	}
-	return s.usagePositions(ctx, who, currency, periodsFrom, at)
+	return s.usagePositions(ctx, who, currency, periodsFrom, "bucket_at < "+timeLiteral(at))
 }
 
-// usagePositions are UsagePositions of the customers who selects.
-func (s *Store) usagePositions(ctx context.Context, who, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
+// usagePositions are UsagePositions of the customers who selects, of the
+// quarter hours before selects.
+func (s *Store) usagePositions(ctx context.Context, who, currency string, periodsFrom time.Time, before string) ([]PeriodUsage, error) {
 	w := []string{who, "meter != ''", "period_starts_at >= " + timeLiteral(periodsFrom),
-		"bucket_at >= " + timeLiteral(periodsFrom.Truncate(HistoryBucket)), "bucket_at < " + timeLiteral(at)}
+		"bucket_at >= " + timeLiteral(periodsFrom.Truncate(HistoryBucket)), before}
 	if currency != "" {
 		w = append(w, "currency = "+stringLiteral(currency))
 	}
