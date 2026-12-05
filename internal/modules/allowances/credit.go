@@ -17,8 +17,8 @@ import (
 // grant is free, effective at the window's start and expiring at its end,
 // and holds the largest amount the customer's levels gave it at any instant
 // of the window so far (CreditLevel), plus what the window before carried
-// over (Terms.Carry). A raise inside the window issues the difference as a
-// second grant. A window nobody used issues nothing. The ledger writes the
+// over (Terms.Carry), a grant of its own issued once the window before has
+// lapsed. A raise inside the window issues the difference as another grant. A window nobody used issues nothing. The ledger writes the
 // grants; this file places their windows and amounts.
 
 // CreditKey is where usage priced in credit allowance d's unit is stamped.
@@ -36,6 +36,12 @@ func CreditSourceID(key string, start time.Time, level int64) string {
 		id += ":" + strconv.FormatInt(level, 10)
 	}
 	return id
+}
+
+// CreditCarrySourceID is the once-only key of the grant holding what the
+// window starting at start carries over from the one before.
+func CreditCarrySourceID(key string, start time.Time) string {
+	return CreditSourceID(key, start, 0) + ":carry"
 }
 
 // CreditWindow is the window of credit allowance d at falls in, as anchors
