@@ -130,17 +130,50 @@ function ProgramsTile({
   onEdit,
   onDelete,
 }: TileProps) {
+  const { text: adminText } = useAdminUI()
   const dates = "from" in view.range ? view.range : view.dates
   return (
     <Card
       className="group/tile @container/tile relative h-full gap-2"
       data-widget={widget.id}
     >
-      <Toolbar editable={editable} onEdit={onEdit} onDelete={onDelete} />
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
-        <span className="line-clamp-2 text-sm font-medium" title={widget.title}>
-          {widget.title}
-        </span>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-start gap-1">
+            <span
+              className="line-clamp-2 text-sm font-medium"
+              title={widget.title}
+            >
+              {widget.title}
+            </span>
+            {empty ? null : (
+              <Popover>
+                <PopoverTrigger
+                  openOnHover
+                  delay={150}
+                  aria-label={`${adminText("About")} ${widget.title}`}
+                  className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  data-tile-info
+                >
+                  <HugeiconsIcon
+                    icon={InformationCircleIcon}
+                    className="size-3.5"
+                  />
+                </PopoverTrigger>
+                <PopoverContent data-tile-info-content>
+                  <p>
+                    <AdminMessage
+                      id={
+                        "Each card PSP's ratio in each monitoring program for the month the range ends in, projected over the month against the program's levels."
+                      }
+                    />
+                  </p>
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
+          <Toolbar editable={editable} onEdit={onEdit} onDelete={onDelete} />
+        </div>
         <div className="min-h-0 flex-1">
           {empty ? (
             <div className="text-2xl font-semibold tabular-nums">—</div>
@@ -172,10 +205,12 @@ export const isTile = (widget: Widget) =>
 function HeadingTile({ widget, editable = true, onEdit, onDelete }: TileProps) {
   return (
     <div
-      className="group/tile relative flex h-full items-end border-b pb-1"
+      className="group/tile relative flex h-full items-end justify-between gap-2 border-b pb-1"
       data-widget={widget.id}
     >
-      <h2 className="text-base font-semibold tracking-tight">{widget.title}</h2>
+      <h2 className="truncate text-base font-semibold tracking-tight">
+        {widget.title}
+      </h2>
       {editable ? (
         <Toolbar editable onEdit={onEdit} onDelete={onDelete} />
       ) : null}
@@ -303,18 +338,14 @@ function QueryTile({
     }
   })
   const link = deepLinkFor(widget.query, widget.viz)
+  const showPSP = !empty && narrowable && psps.length > 1
+  const showActions = showPSP || editable || Boolean(link)
 
   return (
     <Card
       className="group/tile @container/tile relative h-full gap-2"
       data-widget={widget.id}
     >
-      <Toolbar
-        editable={editable}
-        link={link}
-        onEdit={onEdit}
-        onDelete={onDelete}
-      />
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-start gap-1">
@@ -345,36 +376,46 @@ function QueryTile({
               />
             )}
           </div>
-          {!empty && narrowable && psps.length > 1 ? (
-            <Select
-              items={[
-                { value: ALL_PSPS, label: adminText("All PSPs") },
-                ...psps.map((p) => ({ value: p.psp_id, label: p.key })),
-              ]}
-              value={psp ?? ALL_PSPS}
-              onValueChange={(next) =>
-                setPSP(next && next !== ALL_PSPS ? next : undefined)
-              }
-            >
-              <SelectTrigger
-                size="sm"
-                className="h-6 w-auto shrink-0 gap-1 px-2 text-xs"
-                aria-label={adminText("PSP")}
-                data-psp-picker
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL_PSPS}>
-                  <AdminMessage id={"All PSPs"} />
-                </SelectItem>
-                {psps.map((p) => (
-                  <SelectItem key={p.psp_id} value={p.psp_id}>
-                    {p.key}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          {showActions ? (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {showPSP ? (
+                <Select
+                  items={[
+                    { value: ALL_PSPS, label: adminText("All PSPs") },
+                    ...psps.map((p) => ({ value: p.psp_id, label: p.key })),
+                  ]}
+                  value={psp ?? ALL_PSPS}
+                  onValueChange={(next) =>
+                    setPSP(next && next !== ALL_PSPS ? next : undefined)
+                  }
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="h-6 w-auto shrink-0 gap-1 px-2 text-xs"
+                    aria-label={adminText("PSP")}
+                    data-psp-picker
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_PSPS}>
+                      <AdminMessage id={"All PSPs"} />
+                    </SelectItem>
+                    {psps.map((p) => (
+                      <SelectItem key={p.psp_id} value={p.psp_id}>
+                        {p.key}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
+              <Toolbar
+                editable={editable}
+                link={link}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
+            </div>
           ) : null}
         </div>
         <div className="min-h-0 flex-1">
@@ -406,6 +447,7 @@ function QueryTile({
           widget={widget}
           data={data}
           spark={apart ? big.data : spark.data}
+          sparkError={apart ? big.error : spark.error}
           sparkQuery={bigQ}
           query={query}
           words={words}
@@ -426,6 +468,7 @@ function ExpandedTile({
   widget,
   data,
   spark,
+  sparkError,
   sparkQuery: sq,
   query,
   words,
@@ -436,6 +479,7 @@ function ExpandedTile({
   widget: Widget
   data: MetricsResult
   spark?: MetricsResult
+  sparkError?: unknown
   sparkQuery: QueryMetricsParams
   query: QueryMetricsParams
   words: RangeWords
@@ -495,6 +539,15 @@ function ExpandedTile({
               products={products}
               registry={registry}
             />
+          ) : sparkError ? (
+            <div
+              className="flex h-full items-center justify-center text-center text-xs text-destructive"
+              role="alert"
+            >
+              {sparkError instanceof ApiError && sparkError.isPermissionDenied
+                ? "Your role can't see metrics."
+                : errorText(sparkError).text}
+            </div>
           ) : (
             <Skeleton className="h-full w-full" />
           )}
@@ -546,7 +599,7 @@ function InfoButton({
         openOnHover
         delay={150}
         aria-label={`${adminText("About")} ${widget.title}`}
-        className="mt-px flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         data-tile-info
       >
         <HugeiconsIcon icon={InformationCircleIcon} className="size-3.5" />
@@ -606,8 +659,9 @@ function Toolbar({
   onDelete: () => void
 }) {
   const { text: adminText } = useAdminUI()
+  if (!editable && !link) return null
   return (
-    <div className="absolute top-2 right-2 z-10 flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-card opacity-0 shadow-sm transition-opacity group-hover/tile:opacity-100 focus-within:opacity-100">
+    <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/tile:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100">
       {editable && (
         <HugeiconsIcon
           icon={DragDropVerticalIcon}
@@ -618,7 +672,7 @@ function Toolbar({
       {link ? (
         <Link
           to={link}
-          className="flex size-6 items-center justify-center text-muted-foreground hover:text-foreground"
+          className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
           title={adminText("Open matching list")}
           aria-label={adminText("Open matching list")}
         >
@@ -642,7 +696,7 @@ function Toolbar({
           <DropdownMenuContent align="end">
             <DropdownMenuItem onClick={onEdit}>
               <HugeiconsIcon icon={PencilIcon} className="size-3.5" />
-              <AdminMessage id={" Edit widget"} />
+              <AdminMessage id={"Edit widget"} />
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onDelete} variant="destructive">
               <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />{" "}

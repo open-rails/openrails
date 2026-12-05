@@ -498,7 +498,7 @@ function KpiViz({
   )
   const drawn =
     line && sparkSeries.length > 0 && line.data.length > 1 ? line : null
-  if (!primary) return <Empty label={adminText("no measure")} />
+  if (!primary) return <Empty label={adminText("No measure")} />
   if (split && lines)
     return (
       <div className="flex h-full flex-col justify-between gap-1">
@@ -791,7 +791,7 @@ function ForecastViz({
   const units = useUnits()
   const idx = indexColumns(result.columns)
   const figure = idx.measures[0]
-  if (!figure) return <Empty label={adminText("no measure")} />
+  if (!figure) return <Empty label={adminText("No measure")} />
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
   const cell = (name: string) => {
@@ -848,7 +848,7 @@ function BreakdownViz({
   const { text: adminText } = useAdminUI()
   const idx = indexColumns(result.columns)
   const measure = idx.measures[0]
-  if (!measure) return <Empty label={adminText("no measure")} />
+  if (!measure) return <Empty label={adminText("No measure")} />
   const total = (rows: MetricsResult["rows"]) =>
     rows.reduce((sum, row) => sum + Number(row[measure.index] ?? 0), 0)
   const lines = productLines(result, products)
@@ -906,6 +906,29 @@ const Sparkline = React.memo(function Sparkline({
   const config: ChartConfig = Object.fromEntries(
     series.map((s) => [s.key, { color: s.color }])
   )
+  const domain = React.useMemo<[number, number] | [number, "auto"]>(() => {
+    if (thresholds.length > 0) return [0, "auto"]
+    let min = Infinity
+    let max = -Infinity
+    for (const row of data) {
+      for (const s of series) {
+        const v = row[s.key]
+        if (typeof v === "number" && Number.isFinite(v)) {
+          if (v < min) min = v
+          if (v > max) max = v
+        }
+      }
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, "auto"]
+    if (min === max) {
+      if (min === 0) return [0, 1]
+      const pad = Math.abs(min) * 0.1
+      return [min - pad, max + pad]
+    }
+    const pad = (max - min) * 0.1
+    const low = min >= 0 ? Math.max(0, min - pad) : min - pad
+    return [low, max + pad]
+  }, [data, series, thresholds.length])
   return (
     <ChartContainer
       config={config}
@@ -914,7 +937,7 @@ const Sparkline = React.memo(function Sparkline({
       data-sparkline
     >
       <LineChart data={data} margin={{ left: 0, right: 0, top: 2, bottom: 2 }}>
-        <YAxis hide domain={[0, "auto"]} />
+        <YAxis hide domain={domain} />
         {thresholds.map((t) => (
           <ReferenceLine
             key={t.value}
@@ -970,7 +993,7 @@ function StatViz({
 
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
-  if (!primary) return <Empty label={adminText("no measure")} />
+  if (!primary) return <Empty label={adminText("No measure")} />
   if (result.rows.length === 0) {
     // No rows and no currency filter: a money total has no currency to be
     // zero in, so it reads as no value rather than a sentence.
@@ -1063,11 +1086,12 @@ export function MetricTooltip({
   ...props
 }: ComponentProps<typeof ChartTooltipContent> & { series: PivotSeries[] }) {
   const units = useUnits()
-  const measure = series[0]
   return (
     <ChartTooltipContent
       {...props}
       formatter={(value, name, item) => {
+        const found = series.find((s) => s.key === String(name))
+        const matched = found ?? series[0]
         // item.payload is the pivoted row, which carries each series' exact
         // wire cell beside the Number recharts plots.
         const row = (item as { payload?: unknown }).payload
@@ -1082,17 +1106,54 @@ export function MetricTooltip({
         return (
           <div className="flex w-full items-center justify-between gap-3">
             <span className="text-muted-foreground">
-              {seriesLabel(series.find((item) => item.key === String(name))) ??
-                name}
+              {seriesLabel(found) ?? name}
             </span>
             <span className="font-mono font-medium tabular-nums">
-              {formatMeasure(cell, measure.unit, measure.currency, units)}
+              {formatMeasure(cell, matched?.unit, matched?.currency, units)}
             </span>
           </div>
         )
       }}
     />
   )
+}
+
+// formatAxisTick compacts large money values on chart Y-axes (e.g. $12K,
+// $1.5M) while keeping tooltips and smaller amounts at full precision.
+function formatAxisTick(
+  v: number,
+  unit: string | undefined,
+  currency: string | undefined,
+  units: ReturnType<typeof useUnits>
+): string {
+  if (unit === "money" && currency && Math.abs(v) >= 1_000) {
+    const code = currency.trim().toUpperCase()
+    const merchantUnit = units[code]
+    if (merchantUnit) {
+      const compact = new Intl.NumberFormat(undefined, {
+        notation: "compact",
+        maximumFractionDigits: 1,
+      }).format(v)
+      return `${compact} ${merchantUnit.name}`
+    }
+    if (
+      /^[A-Z]{3}$/.test(code) &&
+      Intl.supportedValuesOf("currency").includes(code)
+    ) {
+      return new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: code,
+        notation: "compact",
+        maximumFractionDigits: 1,
+      }).format(v)
+    }
+    const compact = new Intl.NumberFormat(undefined, {
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(v)
+    return `${compact} ${code}`
+  }
+  return formatMeasure(v, unit, currency, units)
 }
 
 // rateAxisTop is a rate axis's top: a quarter above the highest value, up to
@@ -1154,7 +1215,7 @@ function TimeSeriesViz({
     [series, apart, products]
   )
   if (data.length === 0 || series.length === 0)
-    return <Empty label={adminText("no data in range")} />
+    return <Empty label={adminText("No data in range")} />
   if (groups.length === 1)
     return (
       <TimeSeriesChart
@@ -1211,6 +1272,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   incompleteFrom?: string | null
 }) {
   const units = useUnits()
+  const hatchId = `incomplete-hatch-${React.useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
   const [entering, entered] = useEntrance()
   const config: ChartConfig = {}
   const color = (s: PivotSeries, i: number) => s.color ?? chartColor(i)
@@ -1219,7 +1281,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   })
   const unit = series[0]?.unit
   const tickFormatter = (v: number) =>
-    formatMeasure(v, unit, series[0]?.currency, units)
+    formatAxisTick(v, unit, series[0]?.currency, units)
   // A measure's levels (a network's dispute program levels) cross its line,
   // each bucket against the levels in force at its middle, so a month in any
   // timezone reads its own month's; alone on its chart, each level shades
@@ -1322,7 +1384,15 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       ]
     })
   })
-  const chartProps = { data, margin: { left: 4, right: 4, top: 4, bottom: 0 } }
+  const chartProps = {
+    data,
+    margin: {
+      left: 4,
+      right: 4,
+      top: levelled.length > 0 ? 16 : 4,
+      bottom: 0,
+    },
+  }
   const first = incompleteFrom
     ? data.findLastIndex((row) => String(row.bucketISO) <= incompleteFrom)
     : -1
@@ -1331,7 +1401,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       <>
         <defs>
           <pattern
-            id="incomplete-hatch"
+            id={hatchId}
             width="6"
             height="6"
             patternUnits="userSpaceOnUse"
@@ -1350,7 +1420,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
         <ReferenceArea
           x1={data[Math.max(first, 0)].bucket as string}
           x2={data[data.length - 1].bucket as string}
-          fill="url(#incomplete-hatch)"
+          fill={`url(#${hatchId})`}
           fillOpacity={1}
           ifOverflow="extendDomain"
         />
@@ -1572,9 +1642,9 @@ function DonutViz({
         )
       : groupSeries(drawn)
   }, [columns, rows, currency, label, registry, products])
-  if (!primary) return <Empty label={adminText("no measure")} />
+  if (!primary) return <Empty label={adminText("No measure")} />
   if (groups.length === 0)
-    return <Empty label={adminText("no data in range")} />
+    return <Empty label={adminText("No data in range")} />
   return (
     <div className="flex h-full flex-col gap-4 overflow-auto">
       {groups.map((group) => (
@@ -1676,7 +1746,7 @@ function FunnelViz({
     : []
   const steps = funnelSteps(result, order)
   if (steps.length === 0 || steps[0].value === 0)
-    return <Empty label={adminText("no data in range")} />
+    return <Empty label={adminText("No data in range")} />
   return (
     <ol className="flex h-full flex-col justify-center gap-2 overflow-auto">
       {steps.map((step) => (
@@ -1726,11 +1796,11 @@ function TableViz({
 
   const idx = indexColumns(result.columns)
   if (result.rows.length === 0)
-    return <Empty label={adminText("no data in range")} />
+    return <Empty label={adminText("No data in range")} />
   return (
-    <div className="h-full overflow-auto">
+    <div className="h-full overflow-auto [&>[data-slot=table-container]]:overflow-visible">
       <Table>
-        <TableHeader>
+        <TableHeader className="sticky top-0 z-10 bg-card [&_th]:bg-card">
           <TableRow className="hover:bg-transparent">
             {result.columns.map((c) => (
               <TableHead
@@ -1808,7 +1878,7 @@ function CohortViz({
   const monthAt = at("months_since_start")
   const basisAt = at("basis")
   if (!primary || cohortAt < 0 || monthAt < 0)
-    return <Empty label={adminText("group by cohort and months since start")} />
+    return <Empty label={adminText("Group by cohort and months since start")} />
   const product = productDim(idx.dims)
   const grids = new Map<
     string,
@@ -1905,7 +1975,7 @@ function CohortGrid({
         <table className="w-full border-separate border-spacing-0.5 text-[0.6875rem] tabular-nums">
           <thead>
             <tr>
-              <th className="pr-2 text-left font-medium whitespace-nowrap text-muted-foreground">
+              <th className="sticky left-0 z-10 bg-card pr-2 text-left font-medium whitespace-nowrap text-muted-foreground">
                 <AdminMessage id={"Cohort"} />
               </th>
               {Array.from({ length: span }, (_, n) => (
@@ -1921,7 +1991,7 @@ function CohortGrid({
           <tbody>
             {cohorts.map((cohort) => (
               <tr key={cohort}>
-                <th className="pr-2 text-left font-medium whitespace-nowrap">
+                <th className="sticky left-0 z-10 bg-card pr-2 text-left font-medium whitespace-nowrap">
                   {formatBucket(`${cohort}-01T12:00:00Z`, "month")}
                 </th>
                 {Array.from({ length: span }, (_, n) => {
@@ -1978,9 +2048,9 @@ function MatrixViz({
   const [rowDim, colDim] = idx.dims.filter((d) => d.name !== "currency")
   const primary = idx.measures[0]
   if (!primary || !rowDim || !colDim)
-    return <Empty label={adminText("group by two dimensions")} />
+    return <Empty label={adminText("Group by two dimensions")} />
   if (result.rows.length === 0)
-    return <Empty label={adminText("no data in range")} />
+    return <Empty label={adminText("No data in range")} />
   const label = (r: MetricsResult["rows"][number], at: number) =>
     String(r[at] ?? "")
   const rows = [...new Set(result.rows.map((r) => label(r, rowDim.index)))]
@@ -2004,15 +2074,15 @@ function MatrixViz({
   return (
     <div className="h-full overflow-auto">
       <table className="w-full border-separate border-spacing-0.5 text-[0.6875rem] tabular-nums">
-        <thead>
+        <thead className="sticky top-0 z-10 bg-card">
           <tr>
-            <th className="pr-2 text-left font-medium whitespace-nowrap text-muted-foreground">
+            <th className="sticky left-0 z-20 bg-card pr-2 text-left font-medium whitespace-nowrap text-muted-foreground">
               {humanizeColumn(rowDim.name)} → {humanizeColumn(colDim.name)}
             </th>
             {cols.map((c) => (
               <th
                 key={c}
-                className="min-w-14 px-1 text-center font-medium whitespace-nowrap text-muted-foreground"
+                className="min-w-14 bg-card px-1 text-center font-medium whitespace-nowrap text-muted-foreground"
               >
                 {dimValueLabel(colDim.name, c)}
               </th>
@@ -2022,7 +2092,7 @@ function MatrixViz({
         <tbody>
           {rows.map((r) => (
             <tr key={r}>
-              <th className="pr-2 text-left font-medium whitespace-nowrap">
+              <th className="sticky left-0 z-10 bg-card pr-2 text-left font-medium whitespace-nowrap">
                 {dimValueLabel(rowDim.name, r)}
               </th>
               {cols.map((c) => {

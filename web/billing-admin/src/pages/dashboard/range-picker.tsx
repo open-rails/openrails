@@ -1,10 +1,16 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
-import { useRef } from "react"
+import { useRef, useState } from "react"
+import { CalendarIcon } from "lucide-react"
 // Range picker for the dashboard and its reports: the presets, or a custom
 // start and end date. The choice lives in the URL, so a link shows the same
 // range.
 import { Button } from "#orba/components/ui/button"
 import { Input } from "#orba/components/ui/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "#orba/components/ui/popover"
 import {
   Select,
   SelectContent,
@@ -27,6 +33,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
   const { text: adminText } = useAdminUI()
 
   const [range, setRange] = useDashboardRange()
+  const [customOpen, setCustomOpen] = useState(false)
   // A host router can publish its new URL after the next input edit. Read
   // both live fields; the committed URL key resets them on back/forward.
   const startInput = useRef<HTMLInputElement>(null)
@@ -39,7 +46,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
   ]
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {shown && (
+      {!custom && shown && (
         <span
           className="hidden text-sm text-muted-foreground tabular-nums sm:inline"
           aria-live="polite"
@@ -53,8 +60,12 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
         onValueChange={(next) => {
           if (!next) return
           if (next === CUSTOM) {
-            if (shown) setRange(shown)
+            if (shown) {
+              setRange(shown)
+              setCustomOpen(true)
+            }
           } else {
+            setCustomOpen(false)
             setRange({ preset: next })
           }
         }}
@@ -79,45 +90,73 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
         </SelectContent>
       </Select>
       {custom && (
-        <div key={`${range.from}/${range.to}`} className="contents">
-          <label className="flex items-center gap-1.5 text-xs font-medium">
-            <AdminMessage id={"Start"} />
-            <Input
-              ref={startInput}
-              type="date"
-              className="h-8 w-auto"
-              defaultValue={range.from}
-              max={range.to}
-              onChange={(e) => {
-                const from = e.target.value
-                const to = endInput.current?.value || range.to
-                if (from) setRange({ from, to: from > to ? from : to })
-              }}
-            />
-          </label>
-          <label className="flex items-center gap-1.5 text-xs font-medium">
-            <AdminMessage id={"End"} />
-            <Input
-              ref={endInput}
-              type="date"
-              className="h-8 w-auto"
-              defaultValue={range.to}
-              min={range.from}
-              onChange={(e) => {
-                const to = e.target.value
-                const from = startInput.current?.value || range.from
-                if (to) setRange({ from: to < from ? to : from, to })
-              }}
-            />
-          </label>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setRange({ preset: DEFAULT_PRESET })}
-          >
-            <AdminMessage id={"Reset"} />
-          </Button>
-        </div>
+        <Popover open={customOpen} onOpenChange={setCustomOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5 font-normal tabular-nums"
+                aria-label={adminText("Custom range")}
+              >
+                <CalendarIcon
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden
+                />
+                <span>{rangeLabel(range)}</span>
+              </Button>
+            }
+          />
+          <PopoverContent align="end" className="w-auto p-3">
+            <div
+              key={`${range.from}/${range.to}`}
+              className="flex flex-col gap-2.5"
+            >
+              <label className="flex items-center justify-between gap-3 text-xs font-medium">
+                <AdminMessage id={"Start"} />
+                <Input
+                  ref={startInput}
+                  type="date"
+                  className="h-8 w-auto"
+                  defaultValue={range.from}
+                  max={range.to}
+                  onChange={(e) => {
+                    const from = e.target.value
+                    const to = endInput.current?.value || range.to
+                    if (from) setRange({ from, to: from > to ? from : to })
+                  }}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-3 text-xs font-medium">
+                <AdminMessage id={"End"} />
+                <Input
+                  ref={endInput}
+                  type="date"
+                  className="h-8 w-auto"
+                  defaultValue={range.to}
+                  min={range.from}
+                  onChange={(e) => {
+                    const to = e.target.value
+                    const from = startInput.current?.value || range.from
+                    if (to) setRange({ from: to < from ? to : from, to })
+                  }}
+                />
+              </label>
+              <div className="flex justify-end border-t pt-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setCustomOpen(false)
+                    setRange({ preset: DEFAULT_PRESET })
+                  }}
+                >
+                  <AdminMessage id={"Reset"} />
+                </Button>
+              </div>
+            </div>
+          </PopoverContent>
+        </Popover>
       )}
     </div>
   )

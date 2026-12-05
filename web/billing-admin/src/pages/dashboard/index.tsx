@@ -33,6 +33,7 @@ import {
 } from "#orba/components/ui/select"
 import type { Compare, MetricsPage, Widget } from "#orba/lib/api/metrics"
 
+import { deepLinkFor } from "./lib"
 import { metricsRange, resolvedDates } from "./range"
 import { FreshnessNote } from "./freshness-note"
 import { ProductPicker } from "./product-picker"
@@ -67,13 +68,13 @@ function useMeasuredWidth() {
 
 // A tile's label is uppercase 12px medium text at 0.05em tracking, clamped
 // to two lines; it needs its best two-line break (the split whose longer
-// line is shortest), its info icon beside it and the tile's 16px padding on
-// each side. The saved grid is kept wherever every tile has that room;
-// narrower, the dashboard reflows instead of cutting labels.
+// line is shortest), its info icon beside it, its inline toolbar controls and
+// the tile's 16px padding on each side. The saved grid is kept wherever every
+// tile has that room; narrower, the dashboard reflows instead of cutting labels.
 const TILE_PADDING = 32 + 20
 const MARGIN = 12
 let measuring: CanvasRenderingContext2D | null | undefined
-function labelRoom(widgets: Widget[], font: string): number {
+function labelRoom(widgets: Widget[], font: string, editable: boolean): number {
   measuring ??= document.createElement("canvas").getContext("2d")
   const context = measuring
   if (!context) return 0
@@ -92,9 +93,12 @@ function labelRoom(widgets: Widget[], font: string): number {
         best,
         Math.max(line(words.slice(0, i)), line(words.slice(i)))
       )
-    widest = Math.max(widest, best)
+    const hasLink = deepLinkFor(widget.query, widget.viz) !== null
+    const icons = (editable ? 2 : 0) + (hasLink ? 1 : 0)
+    const toolbar = icons > 0 ? icons * 24 + (icons - 1) * 2 + 4 : 0
+    widest = Math.max(widest, best + TILE_PADDING + toolbar)
   }
-  return Math.ceil(widest) + TILE_PADDING
+  return Math.ceil(widest)
 }
 
 type Kind = "tile" | "chart" | "heading"
@@ -394,59 +398,63 @@ function MetricsDashboard() {
 
   const header = (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-2xl font-semibold tracking-tight">
-        <AdminMessage id={"Dashboard"} />
-      </h1>
-      <div className="flex flex-wrap items-center gap-3" data-page-controls="">
-        {currencies.length > 1 ? (
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight">
+          <AdminMessage id={"Dashboard"} />
+        </h1>
+        {freshness ? <FreshnessNote freshness={freshness} /> : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-2" data-page-controls="">
+        <div className="flex flex-wrap items-center gap-2">
+          {currencies.length > 1 ? (
+            <Select
+              items={currencies.map((c) => ({ value: c, label: c }))}
+              value={currency}
+              onValueChange={(next) => setView({ currency: next ?? undefined })}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-[96px]"
+                aria-label={adminText("Currency")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {currencies.map((c) => (
+                  <SelectItem key={c} value={c}>
+                    {c}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+          <ProductPicker products={products} />
           <Select
-            items={currencies.map((c) => ({ value: c, label: c }))}
-            value={currency}
-            onValueChange={(next) => setView({ currency: next ?? undefined })}
+            items={COMPARES}
+            value={view.compare ?? "previous_period"}
+            onValueChange={(next) =>
+              setView({
+                compare: next === "previous_year" ? "previous_year" : undefined,
+              })
+            }
           >
             <SelectTrigger
               size="sm"
-              className="w-[96px]"
-              aria-label={adminText("Currency")}
+              className="w-[170px]"
+              aria-label={adminText("Compare with")}
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {currencies.map((c) => (
-                <SelectItem key={c} value={c}>
-                  {c}
+              {COMPARES.map((c) => (
+                <SelectItem key={c.value} value={c.value}>
+                  {c.label}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-        ) : null}
-        <Select
-          items={COMPARES}
-          value={view.compare ?? "previous_period"}
-          onValueChange={(next) =>
-            setView({
-              compare: next === "previous_year" ? "previous_year" : undefined,
-            })
-          }
-        >
-          <SelectTrigger
-            size="sm"
-            className="w-[170px]"
-            aria-label={adminText("Compare with")}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {COMPARES.map((c) => (
-              <SelectItem key={c.value} value={c.value}>
-                {c.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {freshness ? <FreshnessNote freshness={freshness} /> : null}
-        <ProductPicker products={products} />
-        <RangePicker dates={dates} />
+          <RangePicker dates={dates} />
+        </div>
         {editable && widgets ? (
           <Button
             size="sm"
@@ -466,8 +474,10 @@ function MetricsDashboard() {
   // room for a four-digit amount, and never less than the widest label.
   const labels = React.useMemo(
     () =>
-      el && widgets ? labelRoom(widgets, getComputedStyle(el).fontFamily) : 0,
-    [el, widgets]
+      el && widgets
+        ? labelRoom(widgets, getComputedStyle(el).fontFamily, editable)
+        : 0,
+    [el, widgets, editable]
   )
   const layout = React.useMemo<Layout>(
     () =>
@@ -515,12 +525,13 @@ function MetricsDashboard() {
     )
 
   const tileMin = Math.max(TILE_MIN, labels)
+  const hasTiles = widgets.some((w) => kindOf(w) === "tile")
+  const hasCharts = widgets.some((w) => kindOf(w) === "chart")
   const fits =
     mounted &&
     el !== null &&
-    (widgets.some(isTile)
-      ? narrowest(widgets, width, "tile") >= labels
-      : narrowest(widgets, width, "chart") >= CHART_MIN)
+    (!hasTiles || narrowest(widgets, width, "tile") >= tileMin) &&
+    (!hasCharts || narrowest(widgets, width, "chart") >= CHART_MIN)
 
   const tile = (w: Widget) => (
     <WidgetTile
@@ -599,7 +610,8 @@ function MetricsDashboard() {
               rowHeight: ROW_HEIGHT,
               margin: [12, 12],
             }}
-            dragConfig={{ handle: ".widget-drag-handle" }}
+            dragConfig={{ enabled: editable, handle: ".widget-drag-handle" }}
+            resizeConfig={{ enabled: editable }}
             onDragStop={onMoved}
             onResizeStop={onMoved}
           >

@@ -1,5 +1,7 @@
 import * as React from "react"
+import { AlertCircle, AlertTriangle } from "lucide-react"
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { Link } from "#orba/router"
 import type { PSPKnownThrough } from "#orba/lib/api/metrics"
 import { formatNativeAmount } from "#orba/lib/format"
 import { cn } from "#orba/lib/utils"
@@ -9,6 +11,12 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "#orba/components/ui/dropdown-menu"
+
+const PSP_SETTINGS_CAUSES = new Set([
+  "not_configured",
+  "credentials_refused",
+  "webhooks_silent",
+])
 
 // What a stale PSP's cause means, and what fixes it.
 const CAUSES: Record<string, { what: string; fix: string }> = {
@@ -60,6 +68,13 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
     : shown.some((f) => f.severity === "warning")
       ? "warning"
       : "info"
+  const TriggerIcon = worst === "warning" ? AlertTriangle : AlertCircle
+  const iconTone =
+    worst === "critical"
+      ? "text-destructive"
+      : worst === "warning"
+        ? "text-amber-600 dark:text-amber-400"
+        : "text-muted-foreground"
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -67,16 +82,25 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
           <Button
             size="sm"
             variant="outline"
-            className={cn("max-w-[320px] truncate", TONES[worst])}
+            className={cn("max-w-[320px] gap-1.5", TONES[worst])}
             data-freshness-note
             data-severity={worst}
           >
-            <AdminMessage id={"Out of date: "} />
-            {shown.map((f) => f.key).join(", ")}
+            <TriggerIcon
+              className={cn("size-3.5 shrink-0", iconTone)}
+              aria-hidden
+            />
+            <span className="truncate">
+              <AdminMessage id={"Out of date: "} />
+              {shown.map((f) => f.key).join(", ")}
+            </span>
           </Button>
         }
       />
-      <DropdownMenuContent align="end" className="w-[420px] p-2">
+      <DropdownMenuContent
+        align="start"
+        className="w-[420px] max-w-[calc(100vw-2rem)] p-2"
+      >
         <div className="flex flex-col gap-2">
           {shown.map((f) => {
             const cause = CAUSES[f.cause] ?? { what: f.cause, fix: "" }
@@ -85,6 +109,11 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
               (f.cause === "credentials_refused" || f.cause === "unreachable")
                 ? `${text(" since ")}${day(f.failing_since)}`
                 : ""
+            const age = f.known_through ? daysOld(f.known_through, now) : null
+            const label =
+              f.key.toLowerCase() === f.rail.toLowerCase()
+                ? f.key
+                : `${f.key} (${f.rail.toUpperCase()})`
             return (
               <div
                 key={f.psp_id}
@@ -95,17 +124,16 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                 data-psp={f.key}
                 data-severity={f.severity}
               >
-                <span className="font-medium">
-                  {f.key} ({f.rail.toUpperCase()})
-                </span>
+                <span className="font-medium">{label}</span>
                 {f.current ? (
                   ": "
-                ) : f.known_through ? (
+                ) : f.known_through && age !== null ? (
                   <>
                     <AdminMessage id={": data through "} />
-                    {day(f.known_through)}
-                    , {daysOld(f.known_through, now)}
-                    <AdminMessage id={" days old; "} />
+                    {day(f.known_through)}, {age}
+                    <AdminMessage
+                      id={age === 1 ? " day old; " : " days old; "}
+                    />
                   </>
                 ) : (
                   <AdminMessage id={": data through an unknown date; "} />
@@ -121,6 +149,16 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                     {f.key}
                   </div>
                 ))}
+                {PSP_SETTINGS_CAUSES.has(f.cause) ? (
+                  <div className="mt-1">
+                    <Link
+                      to="/settings?tab=psps"
+                      className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    >
+                      <AdminMessage id={"Settings › PSPs"} />
+                    </Link>
+                  </div>
+                ) : null}
               </div>
             )
           })}
