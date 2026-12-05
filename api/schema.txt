@@ -6,7 +6,7 @@ migration 0002_wallet_grant_allowance_index.up.sql sha256:48c108200e20852131c99c
 migration 0003_failed_usage_contract.up.sql sha256:fe92c1c7196810d147a8d43ee6913c4028fcc8e139981c8c757a5456ef09c22a
 migration 0004_remove_trust_tiers_contract.up.sql sha256:2ad19e302dfd75a993f22ba796cdaf2853d848471339c94edb8124e9fdd1d13a
 migration 0005_customer_terms.up.sql sha256:7c3fe30d043eb767f0b9c14bf1d1e57872388f2b78659d04e6702361e8e4444e
-migration 0006_currency_credits_contract.up.sql sha256:5fb48c5cef0b661c889687884665d60f2371c28224701aa9233ee2500014be4d
+migration 0006_currency_credits_contract.up.sql sha256:d3539bd75693bee9485bfa5ca98818b2efc969f68401ff09bee740108f461d6d
 migration 0007_usage_period_anchor_contract.up.sql sha256:eae682a5e2eb9400a34e3b7e2e6e37299281faba86609aa0323392e9a6b14cce
 
 table billing.allowance_balances
@@ -817,12 +817,14 @@ table billing.invoice_lines
   column cell text
   column metered_quantity bigint
   column running_charge_id uuid
+  column credit bigint
   constraint invoice_lines_access_duration_hours_check CHECK ((access_duration_hours > 0))
-  constraint invoice_lines_amount_check CHECK ((((NOT provider_amount) AND (unit_amount >= 0) AND (amount = (unit_amount * COALESCE(quantity, 1)))) OR (provider_amount AND ((amount >= 0) OR (source = 'provider_adjustment'::text))) OR ((metered_quantity IS NOT NULL) AND (NOT provider_amount) AND (amount = unit_amount)) OR ((source = 'price_drop'::text) AND (NOT provider_amount) AND (quantity IS NULL) AND (amount = unit_amount))))
+  constraint invoice_lines_amount_check CHECK ((((NOT provider_amount) AND (unit_amount >= 0) AND (amount = (unit_amount * COALESCE(quantity, 1)))) OR (provider_amount AND ((amount >= 0) OR (source = 'provider_adjustment'::text))) OR ((metered_quantity IS NOT NULL) AND (NOT provider_amount) AND (amount = unit_amount)) OR ((source = ANY (ARRAY['price_drop'::text, 'forgiven'::text])) AND (NOT provider_amount) AND (quantity IS NULL) AND (amount = unit_amount))))
   constraint invoice_lines_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
   constraint invoice_lines_calendar_cadence_check CHECK (((billing_interval_months IS NULL) OR ((billing_interval_hours IS NULL) AND ((billing_interval_months >= 1) AND (billing_interval_months <= 1200)))))
   constraint invoice_lines_cell_check CHECK ((cell <> ''::text))
   constraint invoice_lines_claim_key_check CHECK (((claim_key IS NOT NULL) = (ownership = 'unique'::text)))
+  constraint invoice_lines_credit_check CHECK (((credit IS NOT NULL) = ((metered_quantity IS NOT NULL) OR (running_charge_id IS NOT NULL))))
   constraint invoice_lines_description_check CHECK ((description <> ''::text))
   constraint invoice_lines_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE CASCADE
   constraint invoice_lines_invoice_id_position_key UNIQUE (merchant_id, invoice_id, "position")
@@ -852,6 +854,7 @@ table billing.invoice_lines
   index CREATE UNIQUE INDEX invoice_lines_running_charge_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, running_charge_id) WHERE (running_charge_id IS NOT NULL)
   index CREATE INDEX invoice_lines_service_ends_at_idx ON billing.invoice_lines USING btree (merchant_id, service_ends_at) WHERE (service_starts_at IS NOT NULL)
   index CREATE INDEX invoice_lines_subscription_id_idx ON billing.invoice_lines USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
+  index CREATE INDEX invoice_lines_usage_period_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, period_starts_at) WHERE (metered_quantity IS NOT NULL)
   trigger CREATE TRIGGER guard_invoice_line_service BEFORE UPDATE OF service_starts_at, service_ends_at, service_ended_at ON billing.invoice_lines FOR EACH ROW EXECUTE FUNCTION billing.guard_invoice_line_service()
 
 table billing.invoices
@@ -943,7 +946,7 @@ table billing.invoices
   constraint invoices_tax_check CHECK ((jsonb_typeof(tax) = 'object'::text))
   constraint invoices_total_check CHECK (((total >= 0) OR (origin = 'usage'::text)))
   constraint invoices_uncollectible_check CHECK ((((status = 'uncollectible'::text) = (uncollectible_at IS NOT NULL)) AND ((status <> 'uncollectible'::text) OR (origin = 'usage'::text))))
-  constraint invoices_usage_check CHECK ((((origin = 'usage'::text) = ((amount_paid IS NOT NULL) AND (tax IS NOT NULL) AND (billing_contacts IS NOT NULL))) AND ((amount_paid IS NULL) OR ((amount_paid >= LEAST(total, (0)::bigint)) AND (amount_paid <= total))) AND ((status <> 'paid'::text) OR (amount_paid IS NULL) OR (amount_paid = total)) AND ((status <> 'draft'::text) OR ((origin = 'usage'::text) AND (number IS NULL) AND (next_collection_attempt_at IS NULL)))))
+  constraint invoices_usage_check CHECK ((((origin = 'usage'::text) = ((amount_paid IS NOT NULL) AND (tax IS NOT NULL) AND (billing_contacts IS NOT NULL))) AND ((amount_paid IS NULL) OR (amount_paid <= total)) AND ((status <> 'paid'::text) OR (amount_paid IS NULL) OR (amount_paid = total)) AND ((status <> 'draft'::text) OR ((origin = 'usage'::text) AND (number IS NULL) AND (next_collection_attempt_at IS NULL)))))
   constraint invoices_void_check CHECK (((status = 'void'::text) = (voided_at IS NOT NULL)))
   index CREATE UNIQUE INDEX invoices_checkout_session_purchase_key ON billing.invoices USING btree (merchant_id, checkout_session_id) WHERE ((origin = 'checkout'::text) AND (checkout_session_id IS NOT NULL))
   index CREATE INDEX invoices_collection_due_idx ON billing.invoices USING btree (next_collection_attempt_at, merchant_id, id) WHERE ((status = 'open'::text) AND (payment_status <> 'processing'::text) AND (next_collection_attempt_at IS NOT NULL))
@@ -2364,7 +2367,6 @@ table billing.wallets
   constraint wallets_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint wallets_opened_check CHECK (((opened_at IS NOT NULL) OR ((balance = 0) AND (overdraft = 0))))
   constraint wallets_overdraft_check CHECK ((overdraft >= 0))
-  constraint wallets_overdraft_unit_check CHECK (((overdraft = 0) OR (currency <> ALL (ARRAY['AED'::text, 'AUD'::text, 'BRL'::text, 'CAD'::text, 'CHF'::text, 'CNY'::text, 'CZK'::text, 'DKK'::text, 'EUR'::text, 'GBP'::text, 'HKD'::text, 'ILS'::text, 'INR'::text, 'JPY'::text, 'KRW'::text, 'MXN'::text, 'MYR'::text, 'NOK'::text, 'NZD'::text, 'PHP'::text, 'PLN'::text, 'PYUSD'::text, 'SAR'::text, 'SEK'::text, 'SGD'::text, 'SOL'::text, 'THB'::text, 'TRY'::text, 'USD'::text, 'USD1'::text, 'USDC'::text, 'USDG'::text, 'USDT'::text, 'ZAR'::text]))))
   constraint wallets_pkey PRIMARY KEY (merchant_id, customer_id, currency)
   index CREATE UNIQUE INDEX wallets_pkey ON billing.wallets USING btree (merchant_id, customer_id, currency)
   trigger CREATE TRIGGER guard_wallet BEFORE DELETE OR UPDATE ON billing.wallets FOR EACH ROW EXECUTE FUNCTION billing.guard_wallet()
