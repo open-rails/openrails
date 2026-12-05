@@ -279,6 +279,9 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 			}
 		}
 	}
+	if !current && len(stamps) == 0 {
+		return nil
+	}
 	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps})
 	if err != nil {
 		return err
@@ -290,12 +293,15 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	}
 	var dues []due
 	for _, d := range b.defs {
-		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], windowsOf(b.grants[customer][d.Key]), stamps[d.Key])
+		known := windowsOf(b.grants[customer][d.Key])
+		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], known, stamps[d.Key])
 		if err != nil {
 			return err
 		}
 		if current {
-			w, err := b.current(customer, d)
+			// A first-use window a stamp opened is the current one while it
+			// lasts, issued or not.
+			w, err := allowances.CreditWindow(d, b.anchors[customer][d.Key], allowances.LatestWindow(slices.Concat(known, used), now), now)
 			if err != nil {
 				return err
 			}
