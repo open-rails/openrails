@@ -186,7 +186,7 @@ func (m *modesWorld) subscribe(t *testing.T, key string) billing.SubscriptionID 
 // subscribeTo buys a monthly price for alice by card: its subscription.
 func (m *modesWorld) subscribeTo(t *testing.T, key string, price billing.PriceID) billing.SubscriptionID {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -265,7 +265,7 @@ func TestClientModes(t *testing.T) {
 			return md.c.Customers().Update(ctx, customer, billing.UpdateCustomerParams{})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "modes-" + md.name}})
+			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "modes-" + md.name}})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			fresh := billing.CustomerID(uuid.New())
@@ -312,12 +312,12 @@ func TestClientModes(t *testing.T) {
 		// Payments.
 		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Payments().Get(ctx, payment) })
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Payments().Refund(ctx, "refund-"+md.name, payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "mode check"})
+			return md.c.Payments().Refund(ctx, "refund-"+md.name, payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "mode check"})
 		})
 
 		// Charges.
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Charges().Get(ctx, "rent-embedded") })
 		alike(t, a, false, func(md clientMode) (any, error) {
@@ -468,7 +468,7 @@ func TestClientModes(t *testing.T) {
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Payments().Refund(ctx, "both", billing.PaymentID(uuid.New()), billing.RefundPaymentParams{Full: true, Amount: 1})
+			_, err := c.Payments().Refund(ctx, "both", billing.PaymentID(uuid.New()), billing.RefundPaymentParams{Full: true, Amount: catalog.Decimal("1")})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeIdempotencyKeyRequired, func(c *openrails.Client) error {
@@ -515,12 +515,12 @@ func TestClientModes(t *testing.T) {
 			regranted, err := then.Access().Grant(ctx, key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}})
 			require.NoError(t, err)
 			require.Equal(t, grants[0].ID, regranted[0].ID, "the grant its key made")
-			refund, err := first.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: 500_000, Reason: "replay"})
+			refund, err := first.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: decUSD(500_000), Reason: "replay"})
 			require.NoError(t, err)
-			refunded, err := then.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: 500_000, Reason: "replay"})
+			refunded, err := then.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: decUSD(500_000), Reason: "replay"})
 			require.NoError(t, err)
 			require.Equal(t, refund.ID, refunded.ID, "the refund its key made")
-			_, err = then.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: 600_000, Reason: "replay"})
+			_, err = then.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: decUSD(600_000), Reason: "replay"})
 			requireCode(t, err, billing.CodeIdempotencyKeyReused)
 		}
 	})
@@ -555,7 +555,7 @@ func TestClientModes(t *testing.T) {
 		require.True(t, vote(gates["remote"], "vote-5").Allowed(), "a released vote comes back")
 		require.NoError(t, first.Capture(ctx, nil), "a strict ticket is already taken: Capture confirms it")
 		for _, md := range clientModes(a) {
-			_, err := gates[md.name].Admit(ctx, billing.AdmitParams{RequestID: "priced", CustomerID: customer, Strict: true, EstimatedAmount: 1})
+			_, err := gates[md.name].Admit(ctx, billing.AdmitParams{RequestID: "priced", CustomerID: customer, Strict: true, EstimatedAmount: catalog.Decimal("1")})
 			requireCode(t, err, billing.CodeInvalidParam)
 		}
 	})
@@ -587,9 +587,9 @@ func TestClientModes(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
+		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "withtx"}})
 		require.NoError(t, err)
-		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
+		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
 		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
 		host := withTx(t, w.alpha, tx)
@@ -638,7 +638,7 @@ func TestClientModes(t *testing.T) {
 	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "one-connection"}})
 		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
@@ -653,7 +653,7 @@ func TestClientModes(t *testing.T) {
 			held = append(held, conn)
 		}
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
 		_, err = host.Charges().Stop(ctx, "one-connection", billing.StopRunningChargeParams{})
 		require.NoError(t, err)
@@ -713,7 +713,7 @@ func TestClientModes(t *testing.T) {
 			require.Equal(t, billing.ProviderWritesReadOnly, read.Writes, "read back at once")
 			require.Equal(t, "review "+md.name, *read.Reason)
 			before := refunds()
-			_, err = md.staff.Payments().Refund(ctx, "parked-"+md.name, payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "controls"})
+			_, err = md.staff.Payments().Refund(ctx, "parked-"+md.name, payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "controls"})
 			require.NoError(t, err, "accepted: it waits on the writes")
 			settleOperations(t, m.fleet)
 			require.Equal(t, before, refunds(), "readonly: nothing reaches the provider")

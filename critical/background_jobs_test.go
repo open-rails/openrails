@@ -187,7 +187,7 @@ func TestBackgroundJobs(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		ids := map[*openrails.Client]billing.WalletGrantID{}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			grants, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 1000, Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+			grants, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
 			require.NoError(t, err)
 			ids[client] = grants[0].ID
 		}
@@ -197,15 +197,15 @@ func TestBackgroundJobs(t *testing.T) {
 		runRegisteredFails(t, fleet, "openrails.billing_pass")
 		beta, err := invoke[*billing.WalletGrant](t.Context(), w.beta, "GetWalletGrant", ids[w.beta])
 		require.NoError(t, err)
-		require.EqualValues(t, 1000, beta.ExpiredAmount, "the other merchant's pass finishes")
+		require.Equal(t, decCredits(1000), beta.ExpiredAmount, "the other merchant's pass finishes")
 		alpha, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", ids[w.alpha])
 		require.NoError(t, err)
-		require.Zero(t, alpha.ExpiredAmount)
+		require.Equal(t, decCredits(0), alpha.ExpiredAmount)
 		restore()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		alpha, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", ids[w.alpha])
 		require.NoError(t, err)
-		require.EqualValues(t, 1000, alpha.ExpiredAmount)
+		require.Equal(t, decCredits(1000), alpha.ExpiredAmount)
 	})
 	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-usage-streams", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
@@ -436,7 +436,7 @@ func importCCBillAttribution(t *testing.T, w *world) billing.CustomerID {
 	product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-monthly", PSP: "ccbill", FlexID: "critical-flex",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	customer := billing.CustomerID(uuid.New())
 	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
@@ -530,7 +530,7 @@ func ccbillPayments(t *testing.T, w *world, customer billing.CustomerID) map[str
 	require.NoError(t, err)
 	out := map[string]int64{}
 	for _, payment := range payments.Items {
-		out[payment.TransactionID] = payment.Amount
+		out[payment.TransactionID] = parseDec(t, payment.Amount, knownScale(string(payment.Currency)))
 	}
 	return out
 }

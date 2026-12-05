@@ -291,21 +291,21 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		at(90 * time.Minute)
 		five := fiveHours(customer)
-		require.EqualValues(t, [3]int64{100 * u, 50 * u, 50 * u}, [3]int64{five.Capacity, five.Used, five.Remaining})
+		require.Equal(t, [3]catalog.Decimal{"100", "50", "50"}, [3]catalog.Decimal{five.Capacity, five.Used, five.Remaining})
 		sameInstant(t, monday, *five.WindowStartsAt)
 		sameInstant(t, monday.Add(5*time.Hour), *five.WindowEndsAt)
 
 		// 100 tokens at 10:30: the 50 the answer left are free, 50 paid.
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "with-pro", 100))
 		walletBalance(t, w.alpha, customer, 0, 1_000, 1_000)
-		require.EqualValues(t, -50*u, fiveHours(customer).Remaining)
+		require.Equal(t, catalog.Decimal("-50"), fiveHours(customer).Remaining)
 
 		// Pro ended at 10:32, inside the bucket 10:30 opens: billing judges a
 		// use at 10:33 at the most Pro gave in it, and the answer gives that.
 		at(93 * time.Minute)
 		straddle := fiveHours(straddled)
 		require.Nil(t, straddle.WindowStartsAt, "no use opened the other customer's five hours")
-		require.EqualValues(t, [2]int64{100 * u, 100 * u}, [2]int64{straddle.Capacity, straddle.Remaining})
+		require.Equal(t, [2]catalog.Decimal{"100", "100"}, [2]catalog.Decimal{straddle.Capacity, straddle.Remaining})
 		settleUsage(t, w.alpha, newStream(), tokenUse(straddled, "straddles", 30))
 		walletBalance(t, w.alpha, straddled, 1_000, 0, 1_000)
 

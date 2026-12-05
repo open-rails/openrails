@@ -55,7 +55,7 @@ func meterQuantities(t *testing.T, w *world, client *openrails.Client, customer 
 	out := map[string]int64{}
 	for _, r := range report.Rows {
 		require.NotNil(t, r.Quantity)
-		out[r.Key] = *r.Quantity
+		out[r.Key] = parseQty(t, *r.Quantity)
 	}
 	return out
 }
@@ -230,9 +230,9 @@ products:
 		gateFlush(t, g)
 
 		day := customerAllowance(t, a.alpha, counted, "gpu-day")
-		require.EqualValues(t, 2_500_000, day.Capacity)
-		require.EqualValues(t, 2_500_000, day.Used)
-		require.EqualValues(t, 750_000, customerAllowance(t, a.alpha, priced, "gpu-day").Used)
+		require.EqualValues(t, 2_500_000, parseQty(t, day.Capacity))
+		require.EqualValues(t, 2_500_000, parseQty(t, day.Used))
+		require.EqualValues(t, 750_000, parseQty(t, customerAllowance(t, a.alpha, priced, "gpu-day").Used))
 		walletBalance(t, a.alpha, counted, 900, 100, 1000)
 		walletBalance(t, a.alpha, priced, 0, 30, 30)
 	})
@@ -275,7 +275,9 @@ products:
 			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit, Strict: strict,
 				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
 		}
-		used := func(c billing.CustomerID, key string) int64 { return customerAllowance(t, a.alpha, c, key).Used }
+		used := func(c billing.CustomerID, key string) int64 {
+			return parseQty(t, customerAllowance(t, a.alpha, c, key).Used)
+		}
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 
 		// A gate's estimate.
@@ -329,8 +331,8 @@ products:
 			require.Equal(t, fmt.Sprintf("events[%d].properties.mb", i), *refused.Error.Param)
 		}
 		uploads := customerAllowance(t, a.alpha, sent, "uploads")
-		require.EqualValues(t, int64(1)<<53, uploads.Used)
-		require.EqualValues(t, 0, uploads.Remaining)
+		require.EqualValues(t, int64(1)<<53, parseQty(t, uploads.Used))
+		require.EqualValues(t, 0, parseQty(t, uploads.Remaining))
 		// 9,007,199,254.740992 MB at one native unit each rounds half up once.
 		walletBalance(t, a.alpha, sent, 10_000_000_000-9_007_199_255, 9_007_199_255, 10_000_000_000)
 	})
@@ -340,7 +342,7 @@ products:
 		applyAllowances(t, w.alpha, walletUploadDocument)
 		lapse := w.clock.Now().Add(time.Hour)
 		grant := func(c billing.CustomerID) billing.WalletGrantID {
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
 			require.NoError(t, err)
 			return grants[0].ID
 		}

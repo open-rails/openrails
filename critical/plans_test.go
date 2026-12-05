@@ -33,7 +33,7 @@ func tierPlans(t *testing.T, a *authorityWorld, hours int) (basic, pro billing.P
 	plan := func(key string, rank int, mrr int64) billing.PriceID {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("level"), TierRank: rank, Entitlements: []string{"level:" + key}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-plan", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: mrr * months,
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-plan", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(mrr * months),
 			BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 		require.NoError(t, err)
 		return price.ID
@@ -97,10 +97,10 @@ func netExpansion(t *testing.T) {
 	}
 	basicProduct, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"solo:paid"}})
 	require.NoError(t, err)
-	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000),
 		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
-	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 	require.NoError(t, err)
 	require.Empty(t, plans(), "one recurring plan and a one-off price: no Plans section")
 

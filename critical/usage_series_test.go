@@ -18,10 +18,21 @@ import (
 
 // seriesTotal sums a series' amounts, events and discount.
 func seriesTotal(s *billing.UsageSeries) (amount, events, discount int64) {
+	scale := knownScale(string(s.Currency))
 	for _, b := range s.Buckets {
-		discount += b.Discount
+		if b.Discount != "" {
+			d, err := b.Discount.ParseInt64(scale)
+			if err != nil {
+				panic(err)
+			}
+			discount += d
+		}
 		for _, r := range b.Rows {
-			amount, events = amount+r.Amount, events+r.EventCount
+			a, err := r.Amount.ParseInt64(scale)
+			if err != nil {
+				panic(err)
+			}
+			amount, events = amount+a, events+r.EventCount
 		}
 	}
 	return amount, events, discount
@@ -39,7 +50,7 @@ func nonEmpty(s *billing.UsageSeries) map[string][]billing.UsageRow {
 }
 
 func compute(events, amount int64) []billing.UsageRow {
-	return []billing.UsageRow{{Key: "compute", EventCount: events, Amount: amount}}
+	return []billing.UsageRow{{Key: "compute", EventCount: events, Amount: decCredits(amount)}}
 }
 
 func zoneOf(t *testing.T, name string) *time.Location {
@@ -258,7 +269,7 @@ func TestUsageSeries(t *testing.T) {
 		require.EqualValues(t, 60, posted, "the period's invoices bill the price of its total")
 		var moved int64
 		for _, d := range usageDeductions(t, w.alpha, customer) {
-			moved += d.Amount
+			moved += parseCredits(t, d.Amount)
 		}
 		require.Equal(t, -posted, moved, "and the balance paid it")
 
@@ -266,15 +277,15 @@ func TestUsageSeries(t *testing.T) {
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: from, To: to})
 		require.NoError(t, err)
 		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
-		require.Zero(t, report.Discount, "the fall within the day is netted in it")
-		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
+		require.Zero(t, parseCredits(t, report.Discount), "the fall within the day is netted in it")
+		require.Equal(t, posted, parseCredits(t, report.Rows[0].Amount)-parseCredits(t, report.Discount), "the report less its discount is what posted")
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
 		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
 		require.Equal(t, posted, amount-discount, "so is the series'")
 		for _, b := range series.Buckets {
-			if b.Discount != 0 {
+			if b.Discount != "" && parseCredits(t, b.Discount) != 0 {
 				require.True(t, b.StartsAt.Equal(second.Timestamp.Truncate(time.Hour)), "the discount is in the hour of the usage that crossed the band")
 			}
 		}
@@ -300,12 +311,12 @@ func TestUsageSeries(t *testing.T) {
 		late := walletInput(customer, "late", 2)
 		late.Timestamp, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, newStream(), late)
-		require.Zero(t, customerAllowance(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
+		require.Zero(t, parseQty(t, customerAllowance(t, w.alpha, customer, "weekly").Used), "the ended week's use leaves this week's balance whole")
 
 		// Usage admitted now counts in the week it is in: the store keeps each
 		// week's units, which the balance is derived from.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, catalog.Unit, parseQty(t, customerAllowance(t, w.alpha, customer, "weekly").Used))
 		require.Equal(t, 2, limitRows(), "each use counts in its own week's row")
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})

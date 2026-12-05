@@ -90,13 +90,13 @@ func TestHostedCheckout(t *testing.T) {
 		var found billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &found))
 		require.Equal(t, invoice.ID, found.ID)
-		require.EqualValues(t, 10_000_000, found.Total)
+		require.Equal(t, decUSD(10_000_000), found.Total)
 		status, _, raw = hostPageRequest(t, page, "GET", "/v1/me/config", secret, nil)
 		require.Equal(t, 200, status, string(raw))
 		status, _, raw = hostPageRequest(t, page, "GET", "/v1/me/payment-methods", secret, nil)
 		require.Equal(t, 404, status, string(raw))
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", secret, billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 10_000_000}, map[string]string{"Idempotency-Key": "hosted-pay"})
+		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", secret, billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(10_000_000)}, map[string]string{"Idempotency-Key": "hosted-pay"})
 		require.Equal(t, 200, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &found))
 		require.Equal(t, billing.InvoicePaid, found.Status)
@@ -316,7 +316,7 @@ func TestHostedCheckout(t *testing.T) {
 		})
 		serveCheckoutPage(t, page, a.engine)
 		card := func() billing.PayParams {
-			return billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: 10_000_000}
+			return billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: decUSD(10_000_000)}
 		}
 		key := func() map[string]string { return map[string]string{"Idempotency-Key": uuid.NewString()} }
 		viaLink := func(path, secret string) int {

@@ -191,7 +191,7 @@ func TestOrphans(t *testing.T) {
 	t.Run("OR-J62-S11/an-unknown-object-webhook-past-its-race-is-kept-and-placed-later", func(t *testing.T) {
 		a, _, lines, page := ccbillMembership(t)
 		fleet := quietFleet(t, a.world)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(decUSD(10_000_000)),
 			Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-raced-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		reservation := ccbillReservation(t, raw)

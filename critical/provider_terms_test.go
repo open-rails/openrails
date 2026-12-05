@@ -74,7 +74,7 @@ func TestProviderTermVersions(t *testing.T) {
 			id, weeklyTenMRR, weeklyTwelveMRR, changed), "it moves to $12.00 a week at the change")
 		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_after = $3 AND occurred_at < $4", id, weeklyTwelveMRR, changed),
 			"no stretch before the change counts the new amount")
-		require.EqualValues(t, weeklyTwelveMRR, mrrOf(t, c.a.alpha, sub.ID).Amount, "its MRR now is its current terms")
+		require.Equal(t, decUSD(weeklyTwelveMRR), mrrOf(t, c.a.alpha, sub.ID).Amount, "its MRR now is its current terms")
 
 		// NMI bills other terms than its price: one incident says so.
 		require.Equal(t, 1, c.count(t, "incidents", "type = 'subscription.terms' AND state = 'open' AND subject LIKE 'price_mismatch:price:%:12000000:USD:168H'"+

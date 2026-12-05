@@ -33,7 +33,7 @@ func publicSale(t *testing.T, a *authorityWorld, key string, amount int64, hours
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Public contract " + key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{"library:read"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
+	price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return product, price
 }
@@ -67,12 +67,12 @@ func paidCheckoutInvoiceOf(t *testing.T, client *openrails.Client, raw []byte) b
 
 func publicPurchase(t *testing.T, a *authorityWorld, p *providerLedger, price billing.PriceID, quantity int, total int64, key string) billing.Invoice {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price, Quantity: ptr(quantity)}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price, Quantity: ptr(quantity)}}, ExpectedTotal: ptr(decUSD(total)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), invoice.CustomerID)
-	require.Equal(t, total, invoice.Total)
+	require.Equal(t, decUSD(total), invoice.Total)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return invoice
 }
@@ -134,9 +134,9 @@ products:
 		require.NoError(t, err)
 		_, err = invoke[*billing.Product](ctx, api, "UpdateProduct", ids["gold"], billing.UpdateProductParams{Description: catalog.Value("The gold plan")})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)}})
+		_, err = invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(7_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)}})
 		require.NoError(t, err)
-		launch, err := invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalMonths: ptr(1)}})
+		launch, err := invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](ctx, api, "UpdatePrice", launch.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
@@ -164,18 +164,18 @@ products:
 		require.False(t, gold.Archived.Set, "a live product leaves archived out")
 		require.NotContains(t, exported.Products, "bronze", "an archived product is no part of a file")
 		monthly := gold.Prices["monthly"]
-		require.Equal(t, catalog.Value(int64(20_000_000)), monthly.UnitAmount)
+		require.Equal(t, catalog.Value(decUSD(20_000_000)), monthly.UnitAmount)
 		require.Equal(t, catalog.Value(catalog.Currency("USD")), monthly.Currency)
 		require.Equal(t, catalog.Value(1), monthly.BillingIntervalMonths)
 		require.False(t, monthly.AccessDurationHours.Set, "access follows the calendar month")
 		weekly := gold.Prices["weekly"]
 		require.Empty(t, weekly.ID, "a live key is its live version")
-		require.Equal(t, catalog.Value(int64(7_000_000)), weekly.UnitAmount)
+		require.Equal(t, catalog.Value(decUSD(7_000_000)), weekly.UnitAmount)
 		require.Equal(t, catalog.Value(168), weekly.BillingIntervalHours)
 		require.Equal(t, catalog.Value(192), weekly.AccessDurationHours)
 		require.NotContains(t, gold.Prices, "launch", "nor is an archived price key")
 		require.Equal(t, catalog.ApplyProviderPrice{
-			PSP: "ccbill", FlexID: flex, RecurringBillingOptionID: "0000000020", Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720),
+			PSP: "ccbill", FlexID: flex, RecurringBillingOptionID: "0000000020", Currency: "USD", UnitAmount: ptr(decUSD(20_000_000)), BillingIntervalHours: ptr(720),
 		}, gold.ProviderPrices["ccbill-monthly"], "CCBill cannot be asked: its terms are declared")
 		pass := gold.ProviderPrices["ccbill-pass"]
 		require.True(t, pass.OneOff)
@@ -323,7 +323,7 @@ products:
 		a, _ := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team"})
 		require.NoError(t, err)
-		input := billing.CreatePriceParams{ProductID: product.ID, Key: "seats", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 10}}}
+		input := billing.CreatePriceParams{ProductID: product.ID, Key: "seats", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 10}}}
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var first billing.Price
@@ -422,7 +422,7 @@ products:
 		full := billing.CreateProductParams{
 			Key: " retry-full ", DisplayName: " Retry full ", Description: " Description ",
 			Entitlements: []string{"z:read", "a:read"}, RequiredEntitlements: []string{"z:owned", "a:owned"},
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "credits", Amount: ptr(int64(1_000_000))},
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "credits", Amount: ptr(decCredits(1_000_000))},
 			TierGroup:   ptr(""), TierRank: 2, Ownership: catalog.OwnershipConsumable, Archived: true,
 		}
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
@@ -431,7 +431,7 @@ products:
 		require.NoError(t, json.Unmarshal(raw, &stored))
 		full.Key, full.DisplayName, full.Description = "retry-full", "Retry full", "Description"
 		full.Entitlements, full.RequiredEntitlements = []string{"a:read", "z:read"}, []string{"a:owned", "z:owned"}
-		full.CreditGrant = &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
+		full.CreditGrant = &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(decCredits(1_000_000)), ExpiresAfterDays: ptr(365)}
 		full.TierGroup = nil
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -520,7 +520,7 @@ products:
 		require.NoError(t, err)
 		price := billing.CreatePriceParams{ProductID: product.ID, Key: "requests", Kind: catalog.PriceMetered, Currency: "USD",
 			Metered: &catalog.MeteredPrice{Meter: "Mixed Case", MeteredTerms: catalog.MeteredTerms{
-				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1, DivideBy: 1}},
+				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(1), DivideBy: 1}},
 			}},
 		}
 		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
@@ -528,14 +528,14 @@ products:
 		created, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
 		require.Equal(t, first.ID, *created.PriceID)
-		price.Metered.Pricing.PerUnit.UnitAmount = 2
+		price.Metered.Pricing.PerUnit.UnitAmount = decUSD(2)
 		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		old, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", first.ID)
 		require.NoError(t, err)
 		require.True(t, old.Archived)
-		require.EqualValues(t, 1, old.Metered.Pricing.PerUnit.UnitAmount)
+		require.Equal(t, decUSD(1), old.Metered.Pricing.PerUnit.UnitAmount)
 		declared, err := catalog.ParseApplicationJSON([]byte(`
 			{"schema_version":1,"meters":{"Mixed Case":{"event_type":"edited","aggregation":"count"}},
 			 "products":{"metered":{"display_name":"Metered","prices":{"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case",
@@ -551,7 +551,7 @@ products:
 		require.Equal(t, created.Revision, read.Revision)
 		currentPrice, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", *read.PriceID)
 		require.NoError(t, err)
-		require.EqualValues(t, 3, currentPrice.Metered.Pricing.PerUnit.UnitAmount)
+		require.Equal(t, decUSD(3), currentPrice.Metered.Pricing.PerUnit.UnitAmount)
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", currentPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
 		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
@@ -677,14 +677,14 @@ products:
 		read, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.Equal(t, product.ID, read.ProductID)
-		require.EqualValues(t, 9_990_000, read.UnitAmount)
+		require.Equal(t, decUSD(9_990_000), read.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), read.Currency)
 		preview, err := invoke[*billing.Preview](t.Context(), a.alphaRemote, "PreviewInvoice", billing.PreviewParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
-		require.EqualValues(t, 29_970_000, preview.Total)
+		require.Equal(t, decUSD(29_970_000), preview.Total)
 		require.Len(t, preview.Lines, 1)
 		require.Nil(t, preview.Lines[0].Refusal)
-		require.EqualValues(t, 29_970_000, preview.Lines[0].Amount)
+		require.Equal(t, decUSD(29_970_000), preview.Lines[0].Amount)
 		invoice := publicPurchase(t, a, provider, price.ID, 3, 29_970_000, "exact-three")
 		require.Equal(t, price.ID, *invoice.Lines[0].PriceID)
 		effects := provider.effects(t)
@@ -702,7 +702,7 @@ products:
 				doc, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"products":{"exact":{"display_name":"Exact","prices":{"exact":{"kind":"fixed","fixed":{"amount":%q}}}}}}`, sample.input)))
 				require.NoError(t, err)
 				price := doc.Products["exact"].Prices["exact"]
-				require.Equal(t, sample.units, price.UnitAmount.Value)
+				require.Equal(t, decIn(sample.units, catalog.Currency(sample.currency)), price.UnitAmount.Value)
 				require.Equal(t, catalog.Currency(sample.currency), price.Currency.Value)
 			}
 			for _, sample := range []struct {
@@ -734,19 +734,22 @@ products:
 			for _, sample := range []struct {
 				wire   string
 				amount int64
-			}{{"9007199254740993", 9_007_199_254_740_993}, {"9223372036854775807", math.MaxInt64}, {"-9223372036854775808", math.MinInt64}} {
+			}{{"9007199254.740993", 9_007_199_254_740_993}, {"9223372036854.775807", math.MaxInt64}, {"-9223372036854.775808", math.MinInt64}} {
 				var payment billing.Payment
 				require.NoError(t, json.Unmarshal([]byte(`{"amount":"`+sample.wire+`","currency":"USD"}`), &payment))
-				require.Equal(t, sample.amount, payment.Amount)
+				require.Equal(t, catalog.Decimal(sample.wire), payment.Amount)
+				require.Equal(t, sample.amount, parseUSD(t, payment.Amount))
 				raw, err := json.Marshal(payment)
 				require.NoError(t, err)
 				var encoded map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(raw, &encoded))
 				require.Equal(t, `"`+sample.wire+`"`, string(encoded["amount"]))
 			}
-			for _, invalid := range []string{`{"amount":"9223372036854775808"}`, `{"amount":"-9223372036854775809"}`, `{"amount":9.99}`, `{"amount":"1e6"}`} {
-				var payment billing.Payment
-				require.Error(t, json.Unmarshal([]byte(invalid), &payment), invalid)
+			var numeric billing.Payment
+			require.Error(t, json.Unmarshal([]byte(`{"amount":9.99}`), &numeric))
+			for _, invalid := range []catalog.Decimal{"9223372036854.775808", "-9223372036854.775809", "9.9900001", "1e6"} {
+				_, err := invalid.ParseInt64(6)
+				require.Error(t, err, invalid)
 			}
 		})
 		// XYZ is three letters outside the registry: never a merchant's unit,
@@ -760,8 +763,8 @@ products:
 		a, provider := newPaymentWorld(t)
 		product, price := publicSale(t, a, "input-boundaries", 9_990_000, nil)
 		for _, invalid := range []billing.CreatePriceParams{
-			{ProductID: product.ID, Key: "wrong-currency", Currency: "UNKNOWN", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1}},
-			{ProductID: product.ID, Key: "negative", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: -1}},
+			{ProductID: product.ID, Key: "wrong-currency", Currency: "UNKNOWN", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: "1"}},
+			{ProductID: product.ID, Key: "negative", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: "-1"}},
 		} {
 			_, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", invalid)
 			require.ErrorIs(t, err, billing.ErrInvalid)
@@ -803,7 +806,7 @@ products:
 			product := app.Products["declared"]
 			product.DisplayName = catalog.Value(title)
 			price := product.Prices["standard"]
-			price.UnitAmount = catalog.Value(amount)
+			price.UnitAmount = catalog.Value(decUSD(amount))
 			product.Prices["standard"] = price
 			app.Products["declared"] = product
 			meter := app.Meters["calls"]
@@ -829,7 +832,7 @@ products:
 		live, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, "Older", live.Products["declared"].DisplayName.Value)
-		require.EqualValues(t, 17_000_000, live.Products["declared"].Prices["standard"].UnitAmount.Value)
+		require.Equal(t, decUSD(17_000_000), live.Products["declared"].Prices["standard"].UnitAmount.Value)
 		require.Equal(t, "old-calls", live.Meters["calls"].EventType.Value)
 		require.Equal(t, "30 minutes", live.Allowances["cap"].UsagePeriod.Value.Interval)
 
@@ -852,11 +855,11 @@ products:
 		kept, err := a.alphaRemote.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, kept.Status)
-		require.EqualValues(t, 9_990_000, kept.Total)
+		require.Equal(t, decUSD(9_990_000), kept.Total)
 		require.Equal(t, product.ID, *kept.Lines[0].ProductID)
 		payment, err := a.alphaRemote.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
-		require.EqualValues(t, 9_990_000, payment.Amount)
+		require.Equal(t, decUSD(9_990_000), payment.Amount)
 		access, err := a.alphaRemote.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["library:read"])
@@ -869,7 +872,7 @@ products:
 		product, price := publicSale(t, a, "immutable", 9_990_000, ptr(24))
 		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
-		next, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 14_990_000, AccessDurationHours: ptr(48)}})
+		next, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(14_990_000), AccessDurationHours: ptr(48)}})
 		require.NoError(t, err)
 		require.NotEqual(t, price.ID, next.ID)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
@@ -898,17 +901,17 @@ products:
 		require.Equal(t, "pk_test_rotated", updatedPSP.PublishableKey)
 		kept, err := a.alphaRemote.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 29_970_000, kept.Total)
+		require.Equal(t, decUSD(29_970_000), kept.Total)
 		require.Equal(t, price.ID, *kept.Lines[0].PriceID)
-		require.EqualValues(t, 9_990_000, kept.Lines[0].UnitAmount)
+		require.Equal(t, decUSD(9_990_000), kept.Lines[0].UnitAmount)
 		require.Equal(t, 24, *kept.Lines[0].AccessDurationHours)
-		status, raw := a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 29_970_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "immutable-invoice-pay"})
+		status, raw := a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: decUSD(29_970_000), Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "immutable-invoice-pay"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
 		require.Equal(t, invoice.ID, paid.ID)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
-		require.EqualValues(t, 29_970_000, paid.Total)
+		require.Equal(t, decUSD(29_970_000), paid.Total)
 		effects := p.effects(t)
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 2997, effects[0].Amount)
@@ -1004,7 +1007,7 @@ products:
 		require.False(t, back.Archived)
 		require.Greater(t, back.Revision, deleted.Revision)
 		require.Len(t, back.Prices, 1)
-		require.EqualValues(t, 5_000_000, back.Prices[0].UnitAmount)
+		require.Equal(t, decUSD(5_000_000), back.Prices[0].UnitAmount)
 		require.False(t, back.Prices[0].Archived)
 	})
 

@@ -138,9 +138,9 @@ func (v *vaultCards) buy(t *testing.T, bearer, key string, hours int, amount int
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), v.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), v.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(hours)}})
+	price, err := invoke[*billing.Price](t.Context(), v.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(hours)}})
 	require.NoError(t, err)
-	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}, KeepDefault: keepDefault}
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(amount)), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}, KeepDefault: keepDefault}
 	status, raw := v.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, buy, map[string]string{"Idempotency-Key": "buy-" + key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, v.authorityWorld, raw)

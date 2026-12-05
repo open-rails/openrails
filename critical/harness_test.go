@@ -491,11 +491,11 @@ func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency("USD"), b.Currency)
-	require.EqualValues(t, 0, b.AvailableAmount)
-	require.Equal(t, pending, b.PendingAmount)
-	require.EqualValues(t, 0, b.Balance)
+	require.Equal(t, catalog.Decimal("0"), b.AvailableAmount)
+	require.Equal(t, decUSD(pending), b.PendingAmount)
+	require.Equal(t, catalog.Decimal("0"), b.Balance)
 	if b.Receivable != nil {
-		require.Equal(t, pending, b.Receivable.EstimatedUnbilledDue, "estimated_unbilled_due")
+		require.Equal(t, decUSD(pending), b.Receivable.EstimatedUnbilledDue, "estimated_unbilled_due")
 	}
 	require.Equal(t, owes, owed(t, client, customer), "owed")
 }
@@ -512,9 +512,10 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency(currency), b.Currency)
-	require.Equal(t, available, b.AvailableAmount)
-	require.Equal(t, pending, b.PendingAmount)
-	require.Equal(t, posted, b.Balance)
+	scale := walletScale(currency, b.Unit)
+	require.Equal(t, catalog.FormatDecimal(available, scale), b.AvailableAmount)
+	require.Equal(t, catalog.FormatDecimal(pending, scale), b.PendingAmount)
+	require.Equal(t, catalog.FormatDecimal(posted, scale), b.Balance)
 }
 
 // walletUnit is the merchant's unit scenarios fund unit wallets in.

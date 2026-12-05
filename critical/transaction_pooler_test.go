@@ -246,7 +246,7 @@ func TestTransactionPooler(t *testing.T) {
 			prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), client, "ListPrices", billing.PriceListParams{ProductID: products.Items[0].ID})
 			require.NoError(t, err)
 			require.Len(t, prices.Items, 1)
-			require.Equal(t, int64((i+1)*10_000_000), prices.Items[0].UnitAmount)
+			require.Equal(t, decUSD(int64((i+1)*10_000_000)), prices.Items[0].UnitAmount)
 		}
 		requireNoSettingSurvives(t)
 	})

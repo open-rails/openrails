@@ -261,7 +261,7 @@ func TestIncidentItemActions(t *testing.T) {
 		require.Empty(t, done.Actions)
 		require.False(t, done.ActionFailed)
 		// A dismissed incident offers nothing on a record it holds open.
-		other := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+		other := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, "", billing.RefundDuplicate))
 		require.Equal(t, refund, itemOf(t, a, a.aliceToken, other).Actions)
 		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+other.String()+"/dismiss", a.aliceToken,
 			billing.DismissIncidentParams{Reason: "settled with the customer"})
@@ -471,14 +471,14 @@ func TestIncidentConsole(t *testing.T) {
 	t.Run("OR-J38-S156/console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		body := func(sub uuid.UUID) []byte {
-			raw, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub).String(), "amount": "15000000", "currency": "USD"})
+			raw, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub).String(), "amount": "15", "currency": "USD"})
 			require.NoError(t, err)
 			return raw
 		}
 		first, second := "subscription:"+uuid.NewString(), "subscription:"+uuid.NewString()
 		// Evidence names amounts in several currencies: one beside its own,
 		// one in its object's, one in the enclosing object's.
-		evidence := []byte(`{"refused":2,"currency":"USD","amount":"1000000","expected_amount":"2000000","expected_currency":"EUR","lines":[{"amount":"500000"}]}`)
+		evidence := []byte(`{"refused":2,"currency":"USD","amount":"1","expected_amount":"2","expected_currency":"EUR","lines":[{"amount":"0.5"}]}`)
 		id := raised(t, a, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused, Evidence: evidence},
 			incidents.Item{Key: first, Body: body(uuid.New())}, incidents.Item{Key: second, Body: body(uuid.New())})
 		staff := consoleStaff(t, a, "console-incident", billing.MerchantConfigRead, billing.MerchantConfigManage)

@@ -31,7 +31,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("card", func(t *testing.T) {
 			a, customer, _, _ := cardCollectedUsage(t)
 			w := a.world
-			require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total, "billed as it posted")
+			require.EqualValues(t, 30_000_000, parseUSD(t, oneUsageInvoice(t, a, customer).Total), "billed as it posted")
 			require.Equal(t, []int64{30_000_000}, usageSettlements(t, w), "collected by the card")
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
@@ -100,7 +100,7 @@ func TestUsageReceivable(t *testing.T) {
 			w := a.world
 			oneUsage(t, a.alpha, usageInput(customer, "every-path", 1))
 			a.clock.Advance(time.Second)
-			_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "every-path", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+			_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "every-path", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(360_000)})
 			require.NoError(t, err)
 			fleet := quietFleet(t, w)
 			a.clock.Advance(12*time.Hour + 10*time.Second)
@@ -111,12 +111,12 @@ func TestUsageReceivable(t *testing.T) {
 			toBillDate(w)
 			runUsageDue(t, fleet)
 			invoice := oneUsageInvoice(t, a, customer)
-			require.EqualValues(t, 14_321_000, invoice.Total)
+			require.EqualValues(t, 14_321_000, parseUSD(t, invoice.Total))
 			owedIsReceivable(t, a, customer, 14_321_000)
 			remit(t, a, invoice.ID, 4_321_000, "every-path-part")
 			owedIsReceivable(t, a, customer, 10_000_000)
 			// Credit in a unit repays none of it.
-			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(5_000_000), Source: "critical", SourceID: "every-path-gift"}})
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 10_000_000)
 			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
@@ -162,13 +162,13 @@ func TestUsageReceivable(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
 			w := a.world
 			alpha := cfgMerchant(w.cfg, "alpha")
-			alpha.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "EUR", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}
+			alpha.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "EUR", CreditLimit: decIn(30_000_000, "EUR"), MinimumInvoiceAmount: decIn(1_000_000, "EUR")}}}
 			setCfgMerchant(&w.cfg, "alpha", alpha)
 			ctx, service := paymentService(t, w)
 			_, err := service.Refund(ctx, payment.UUID(), "terms-chargeback", 500_000, payments.ReversalChargeback)
 			require.NoError(t, err)
 			reopened := chargebackInvoice(t, a, customer)
-			require.EqualValues(t, 500_000, reopened.Total, "the reopened debt is billed without usage terms")
+			require.EqualValues(t, 500_000, parseUSD(t, reopened.Total), "the reopened debt is billed without usage terms")
 			require.Equal(t, billing.InvoiceOpen, reopened.Status)
 			require.Len(t, usageInvoices(t, a.alpha, customer), 2)
 			database := configuredDB(t, w)
@@ -194,7 +194,7 @@ func TestUsageReceivable(t *testing.T) {
 		invoices := usageInvoices(t, a.alpha, customer)
 		require.Len(t, invoices, 2)
 		reopened := chargebackInvoice(t, a, customer)
-		require.Equal(t, [2]any{int64(14_321_000), billing.InvoiceOpen}, [2]any{reopened.Total, reopened.Status})
+		require.Equal(t, [2]any{int64(14_321_000), billing.InvoiceOpen}, [2]any{parseUSD(t, reopened.Total), reopened.Status})
 		for _, invoice := range invoices {
 			if invoice.ID != reopened.ID {
 				require.Equal(t, billing.InvoicePaid, invoice.Status, "the invoice stays as it was paid")
@@ -232,7 +232,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("refunds", func(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.Payments().Refund(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Goodwill"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -250,7 +250,7 @@ func TestUsageReceivable(t *testing.T) {
 			// again; the change is a loss.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.Payments().Refund(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -268,7 +268,7 @@ func TestUsageReceivable(t *testing.T) {
 			// refund.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"})
 			require.NoError(t, err)
 			ctx, service := paymentService(t, w)
 			chargeback, err := service.Refund(ctx, payment.UUID(), "won-chargeback", 9_330_000, payments.ReversalChargeback)
@@ -310,11 +310,11 @@ func TestUsageReceivable(t *testing.T) {
 func usageLinesAreTheOwedLog(t *testing.T) {
 	a, _, customer := usageBillingWorldAt(t, true, 11*time.Hour)
 	w := a.world
-	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3_000_000, DivideBy: 1}})
+	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(3_000_000), DivideBy: 1}})
 	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "storage",
 		Properties: billing.UsageProperties{"gb": 2}, Source: "critical", ID: "lines-storage"}
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "lines-compute", 1), storage)
-	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lines", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lines", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(360_000)})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)
 	a.clock.Advance(12*time.Hour + 10*time.Second)
@@ -329,7 +329,7 @@ func usageLinesAreTheOwedLog(t *testing.T) {
 	require.Equal(t, want, usageLines(invoice))
 	logged, _ := billedOwed(t, w, invoice.ID)
 	require.Equal(t, want, logged, "each line is the owed accruals that name it")
-	require.EqualValues(t, 20_321_000, invoice.Total)
+	require.EqualValues(t, 20_321_000, parseUSD(t, invoice.Total))
 	owedIsReceivable(t, a, customer, 20_321_000)
 	require.Equal(t, map[string]int64{"usage_revenue": 20_321_000}, revenueIn(t, a.alpha, window(w), "USD"))
 }
@@ -402,7 +402,7 @@ func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.Cus
 	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	for _, row := range rows.Items {
-		if row.Usage != nil && row.Total == total {
+		if row.Usage != nil && parseDec(t, row.Total, knownScale(string(row.Currency))) == total {
 			invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
 			require.NoError(t, err)
 			return invoice
@@ -445,7 +445,7 @@ func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, b
 	a, p, customer := usageBillingWorldAt(t, false, 11*time.Hour)
 	oneUsage(t, a.alpha, usageInput(customer, "surplus", 1))
 	a.clock.Advance(time.Second)
-	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "surplus", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "surplus", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(360_000)})
 	require.NoError(t, err)
 	fleet := quietFleet(t, a.world)
 	a.clock.Advance(12*time.Hour + 10*time.Second)
@@ -455,7 +455,7 @@ func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, b
 	runUsageDue(t, fleet)
 	eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, 14_321_000, invoice.Total)
+	require.EqualValues(t, 14_321_000, parseUSD(t, invoice.Total))
 	require.NotNil(t, invoice.Payment.PaymentID)
 	p.money(t, 1, 1433)
 	noGrants(t, a.alpha, customer)
@@ -479,7 +479,7 @@ func openUsageInvoice(t *testing.T) (*authorityWorld, billing.CustomerID, billin
 // remit records money the merchant received for a usage invoice.
 func remit(t *testing.T, a *authorityWorld, invoice billing.InvoiceID, amount int64, key string) {
 	t.Helper()
-	_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice, Amount: amount, TransactionID: key})
+	_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice, Amount: decUSD(amount), TransactionID: key})
 	require.NoError(t, err)
 }
 
@@ -503,7 +503,11 @@ func owedOf(w any) int64 {
 		if v == nil || v.Receivable == nil {
 			return 0
 		}
-		return v.Receivable.AmountDue
+		n, err := v.Receivable.AmountDue.ParseInt64(walletScale(string(v.Currency), v.Unit))
+		if err != nil {
+			panic(err)
+		}
+		return n
 	}
 	panic("owedOf: not a wallet")
 }

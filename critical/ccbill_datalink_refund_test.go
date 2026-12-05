@@ -137,7 +137,7 @@ func verifyOperation(t *testing.T, w *world, id uuid.UUID) gen.BillingProviderIn
 // the sale; it pays the checkout and opens its subscription.
 func flexFormSale(t *testing.T, a *authorityWorld, lines []billing.LineParams, page billing.PSPID) billing.Payment {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(decUSD(10_000_000)),
 		Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, ccbillReservation(t, raw), keptSale, keptTransaction))
@@ -153,13 +153,13 @@ func flexFormSale(t *testing.T, a *authorityWorld, lines []billing.LineParams, p
 // for refund. It answers the held charge and its refund operation.
 func twoPagesPaid(t *testing.T, a *authorityWorld, lines []billing.LineParams, page billing.PSPID) (billing.Payment, uuid.UUID) {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(decUSD(10_000_000)),
 		Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-1"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	session := readCheckout(t, raw)
 	first := ccbillReservation(t, raw)
 	a.clock.Advance(61 * time.Minute)
-	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 10_000_000,
+	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: decUSD(10_000_000),
 		Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-2"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	second := ccbillReservation(t, raw)
@@ -188,7 +188,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 		a, dataLink, lines, page := ccbillDataLinkWorld(t)
 		dataLink.SetStatus(oneSale(dupSale, a.clock.Now()))
 		held, operation := twoPagesPaid(t, a, lines, page)
-		require.EqualValues(t, 10_000_000, held.Amount)
+		require.Equal(t, decUSD(10_000_000), held.Amount)
 
 		runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
 		require.Contains(t, operationRow(t, a.world, operation).LastFailureReason, "its Refund notice books it")
@@ -200,7 +200,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 		require.Zero(t, smsCalls(dataLink, "cancelSubscription"), "the refund cancels the subscription")
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""), "nothing for a person to repair")
 		pending := ccbillCharge(t, a, dupTransaction)
-		require.Zero(t, pending.AmountRefunded, "DataLink's answer books nothing")
+		require.Equal(t, decUSD(0), pending.AmountRefunded, "DataLink's answer books nothing")
 		require.Len(t, pending.Refunds, 1)
 		require.Equal(t, billing.PaymentPending, pending.Refunds[0].Status)
 
@@ -210,13 +210,13 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			ccbillRefundNotice(t, a, dupSale, dupTransaction, at)
 		}
 		booked := ccbillCharge(t, a, dupTransaction)
-		require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+		require.Equal(t, decUSD(10_000_000), booked.AmountRefunded)
 		require.Len(t, booked.Refunds, 1, "the notice completes the queued refund")
 		require.Equal(t, pending.Refunds[0].ID, booked.Refunds[0].ID)
 		require.Equal(t, billing.PaymentSucceeded, booked.Refunds[0].Status)
 		runToEnd(t, a.world, operation, intents.StatusSucceeded)
 		require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
-		require.Zero(t, ccbillCharge(t, a, keptTransaction).AmountRefunded, "the kept sale is untouched")
+		require.Equal(t, decUSD(0), ccbillCharge(t, a, keptTransaction).AmountRefunded, "the kept sale is untouched")
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "member:paid"))
 	})
 
@@ -231,7 +231,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 		require.Zero(t, smsCalls(dataLink, "refundTransaction"), "a refund would return its first charge and cancel what it billed since")
 		require.Empty(t, dataLink.Refunds())
 		charge := ccbillCharge(t, a, dupTransaction)
-		require.Zero(t, charge.AmountRefunded)
+		require.Equal(t, decUSD(0), charge.AmountRefunded)
 		require.Len(t, charge.Refunds, 1)
 		require.Equal(t, billing.PaymentFailed, charge.Refunds[0].Status, "its reservation is released")
 		repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
@@ -258,7 +258,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"), "the status read decides it")
 			require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""))
 			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
-			require.EqualValues(t, 10_000_000, ccbillCharge(t, a, dupTransaction).AmountRefunded)
+			require.Equal(t, decUSD(10_000_000), ccbillCharge(t, a, dupTransaction).AmountRefunded)
 			runToEnd(t, a.world, operation, intents.StatusSucceeded)
 		})
 		t.Run("not-carried-out", func(t *testing.T) {
@@ -283,7 +283,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			require.Equal(t, "1", dataLink.Refund(dupSale, "10.00"))
 			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
 			booked := ccbillCharge(t, a, dupTransaction)
-			require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+			require.Equal(t, decUSD(10_000_000), booked.AmountRefunded)
 			require.Len(t, booked.Refunds, 1)
 			require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), "ccbill_refund:"+held.TransactionID)
 			runToEnd(t, a.world, operation, intents.StatusSucceeded)
@@ -366,7 +366,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
 		runToEnd(t, a.world, operation, intents.StatusSucceeded)
 		booked := ccbillCharge(t, a, dupTransaction)
-		require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+		require.Equal(t, decUSD(10_000_000), booked.AmountRefunded)
 		require.Len(t, booked.Refunds, 1)
 	})
 
@@ -389,7 +389,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
 		}
 		charge := ccbillCharge(t, a, dupTransaction)
-		require.EqualValues(t, 10_000_000, charge.AmountRefunded)
+		require.Equal(t, decUSD(10_000_000), charge.AmountRefunded)
 		require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
 		require.Zero(t, smsCalls(dataLink, "refundTransaction"))
 	})
@@ -418,7 +418,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, body)
 		}
 		booked := ccbillCharge(t, a, dupTransaction)
-		require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+		require.Equal(t, decUSD(10_000_000), booked.AmountRefunded)
 		require.Len(t, booked.Refunds, 1)
 		require.Equal(t, billing.PaymentSucceeded, booked.Refunds[0].Status)
 		require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
@@ -473,7 +473,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 			require.Equal(t, intents.StatusUnknownNeedsVerify, confirmed.Status)
 			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
 			runToEnd(t, a.world, operation, intents.StatusSucceeded)
-			require.EqualValues(t, 10_000_000, ccbillCharge(t, a, dupTransaction).AmountRefunded)
+			require.Equal(t, decUSD(10_000_000), ccbillCharge(t, a, dupTransaction).AmountRefunded)
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
 		})
 	})
@@ -486,7 +486,7 @@ func TestCCBillAdminRefund(t *testing.T) {
 			dataLink.SetStatus(oneSale(keptSale, a.clock.Now()))
 			sale := flexFormSale(t, a, lines, page)
 
-			_, err := a.alpha.Payments().Refund(t.Context(), "part", sale.ID, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Half back"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "part", sale.ID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Half back"})
 			require.ErrorIs(t, err, billing.ErrRefundUnsupported)
 			require.ErrorContains(t, err, "part of payment")
 			require.Zero(t, smsCalls(dataLink, "refundTransaction"))
@@ -495,7 +495,7 @@ func TestCCBillAdminRefund(t *testing.T) {
 			refund, err := a.alpha.Payments().Refund(t.Context(), "whole", sale.ID, params)
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentPending, refund.Status, "CCBill's notice books it")
-			require.EqualValues(t, -10_000_000, refund.Amount)
+			require.Equal(t, decUSD(-10_000_000), refund.Amount)
 			refunds := dataLink.Refunds()
 			require.Len(t, refunds, 1)
 			require.Equal(t, keptSale, refunds[0].SubscriptionID)
@@ -507,7 +507,7 @@ func TestCCBillAdminRefund(t *testing.T) {
 
 			ccbillRefundNotice(t, a, keptSale, keptTransaction, a.clock.Now())
 			booked := ccbillCharge(t, a, keptTransaction)
-			require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+			require.Equal(t, decUSD(10_000_000), booked.AmountRefunded)
 			require.Len(t, booked.Refunds, 1)
 			require.Equal(t, refund.ID, booked.Refunds[0].ID)
 			require.Equal(t, billing.PaymentSucceeded, booked.Refunds[0].Status)

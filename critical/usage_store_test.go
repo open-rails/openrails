@@ -171,6 +171,16 @@ UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND m
 // pricedMeter is the compute meter priced by price.
 func pricedMeter(t *testing.T, client *openrails.Client, pricing catalog.RatePrice) {
 	t.Helper()
+	if pricing.Model == catalog.ModelTiered && pricing.Tiered != nil {
+		// tiers formats native units at walletUnit's scale (2); rescale for USD (6).
+		cloned := *pricing.Tiered
+		cloned.Tiers = make([]catalog.RateTier, len(pricing.Tiered.Tiers))
+		for i, tier := range pricing.Tiered.Tiers {
+			tier.UnitAmount = decUSD(parseCredits(t, tier.UnitAmount))
+			cloned.Tiers[i] = tier
+		}
+		pricing.Tiered = &cloned
+	}
 	pricedMeterIn(t, client, "USD", pricing)
 }
 
@@ -192,9 +202,9 @@ func pricedMeterIn(t *testing.T, client *openrails.Client, currency catalog.Curr
 
 // tiers is a two-band price, the first band up to upTo whole units.
 func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
-	upTo *= catalog.Unit
+	up := decQty(upTo * catalog.Unit)
 	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: mode,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+		Tiers: []catalog.RateTier{{UpTo: &up, UnitAmount: decCredits(first)}, {UnitAmount: decCredits(rest)}}}}
 }
 
 // owed is the customer's owed USD.
@@ -374,7 +384,7 @@ func TestUsageStore(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 996, 0, 996)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -4, deductions[0].Amount)
+		require.EqualValues(t, -4, parseCredits(t, deductions[0].Amount))
 	})
 
 	t.Run("OR-J24-S86/a-missing-acknowledgment-and-an-outage-each-recover-once", func(t *testing.T) {
@@ -458,7 +468,7 @@ func TestUsageStore(t *testing.T) {
 		postDays(t, fleet)
 		deductions := usageDeductions(t, w.alpha, user)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -100, deductions[0].Amount, "it posts once the store answers")
+		require.EqualValues(t, -100, parseCredits(t, deductions[0].Amount), "it posts once the store answers")
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, user), 1, "and once")
 		settleUsage(t, w.alpha, stream, walletInput(user, "during", 2))
@@ -492,8 +502,8 @@ func TestUsageStore(t *testing.T) {
 			walletBalance(t, w.alpha, customer, 890, 0, 890)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 2)
-			require.EqualValues(t, -50, deductions[0].Amount, "12 units cost 110; the first posting took 60")
-			require.EqualValues(t, -60, deductions[1].Amount)
+			require.EqualValues(t, -50, parseCredits(t, deductions[0].Amount), "12 units cost 110; the first posting took 60")
+			require.EqualValues(t, -60, parseCredits(t, deductions[1].Amount))
 			late := postedOn(t, w.alpha, deductions[0])
 			require.NotEqual(t, *deductions[1].InvoiceID, late.ID, "the next period's invoice")
 			same(t, []meteredLine{{meter: "compute", quantity: 6 * catalog.Unit, amount: 50}}, periodless(t, day, late))
@@ -521,9 +531,9 @@ func TestUsageStore(t *testing.T) {
 			walletBalance(t, w.alpha, customer, 940, 0, 940)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 2)
-			require.EqualValues(t, 20, deductions[0].Amount, "the posting that takes the crossing credits it")
+			require.EqualValues(t, 20, parseCredits(t, deductions[0].Amount), "the posting that takes the crossing credits it")
 			fall := postedOn(t, w.alpha, deductions[0])
-			require.Equal(t, [2]any{int64(-20), billing.InvoicePaid}, [2]any{fall.Total, fall.Status})
+			require.Equal(t, [2]any{int64(-20), billing.InvoicePaid}, [2]any{parseCredits(t, fall.Total), fall.Status})
 			same(t, []meteredLine{{meter: "compute", quantity: 4 * catalog.Unit, amount: -20}}, periodless(t, day, fall))
 			// Its late window closing changes nothing.
 			w.clock.Advance(70 * 24 * time.Hour)
@@ -537,7 +547,7 @@ func TestUsageStore(t *testing.T) {
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, walletInput(customer, "old-card", 2))
-			params.Metered.Pricing.PerUnit.UnitAmount = 300
+			params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
 			_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 			require.NoError(t, err)
 			settleUsage(t, w.alpha, stream, walletInput(customer, "new-card", 1))
@@ -547,7 +557,7 @@ func TestUsageStore(t *testing.T) {
 			postDays(t, fleet)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
-			require.EqualValues(t, -500, deductions[0].Amount)
+			require.EqualValues(t, -500, parseCredits(t, deductions[0].Amount))
 			same(t, []meteredLine{{meter: "compute", quantity: 2 * catalog.Unit, amount: 200}, {meter: "compute", quantity: catalog.Unit, amount: 300}},
 				sortedLines(periodless(t, used, postedOn(t, w.alpha, deductions[0]))), "a line per price version")
 		})
@@ -581,7 +591,7 @@ func TestUsageStore(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 890, 0, 890)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -110, deductions[0].Amount, "R(12) less R(0)")
+		require.EqualValues(t, -110, parseCredits(t, deductions[0].Amount), "R(12) less R(0)")
 		same(t, []meteredLine{{meter: "compute", quantity: 12 * catalog.Unit, amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		rows, quantity := positions()
 		require.Equal(t, [2]int64{1, 12 * catalog.Unit}, [2]int64{rows, quantity}, "the posting recorded the total it took, in micro-units")
@@ -608,7 +618,7 @@ func TestUsageStore(t *testing.T) {
 		postDays(t, fleet)
 		deductions = usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2)
-		require.EqualValues(t, -15, deductions[0].Amount)
+		require.EqualValues(t, -15, parseCredits(t, deductions[0].Amount))
 		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 15}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])),
 			"on the next invoice, its line naming its period")
 		_, quantity = positions()
@@ -643,7 +653,7 @@ func TestUsageStore(t *testing.T) {
 		postDays(t, fleet)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -200, deductions[0].Amount)
+		require.EqualValues(t, -200, parseCredits(t, deductions[0].Amount))
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the UTC month that holds it: %s to %s",
 			invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
@@ -688,18 +698,18 @@ func TestUsageStore(t *testing.T) {
 		}
 		// 2 units at 100; then 1 more at 100 and 3 at 50.
 		first, second := report(evening), report(evening.Add(time.Hour))
-		require.Equal(t, [2]int64{1, 200}, [2]int64{first.EventCount, first.Amount}, "23:30 is the 10th in Kolkata")
-		require.Equal(t, [2]int64{1, 250}, [2]int64{second.EventCount, second.Amount}, "00:30 is the 11th")
+		require.Equal(t, [2]int64{1, 200}, [2]int64{first.EventCount, parseUSD(t, first.Amount)}, "23:30 is the 10th in Kolkata")
+		require.Equal(t, [2]int64{1, 250}, [2]int64{second.EventCount, parseUSD(t, second.Amount)}, "00:30 is the 11th")
 
 		// The same history read in UTC is one day.
 		zone("UTC")
 		utc := report(evening)
-		require.Equal(t, [2]int64{2, 450}, [2]int64{utc.EventCount, utc.Amount}, "a zone change regroups the past")
+		require.Equal(t, [2]int64{2, 450}, [2]int64{utc.EventCount, parseUSD(t, utc.Amount)}, "a zone change regroups the past")
 
 		fleet := startFleet(t, a.world)
 		nextMonth(a.world)
 		postDays(t, fleet)
-		require.EqualValues(t, first.Amount+second.Amount, owed(t, a.alphaRemote, alice), "the days sum to what posts")
+		require.EqualValues(t, parseUSD(t, first.Amount)+parseUSD(t, second.Amount), owed(t, a.alphaRemote, alice), "the days sum to what posts")
 	})
 
 	t.Run("OR-J24-S50/late-usage-after-its-period-posted-posts-the-difference-on-the-next-invoice", func(t *testing.T) {
@@ -725,7 +735,7 @@ func TestUsageStore(t *testing.T) {
 		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 2)
-		require.Equal(t, [2]int64{200, 100}, [2]int64{invoices[0].Total, invoices[1].Total})
+		require.Equal(t, [2]int64{200, 100}, [2]int64{parseUSD(t, invoices[0].Total), parseUSD(t, invoices[1].Total)})
 		same(t, []meteredLine{{meter: "compute", quantity: catalog.Unit, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
@@ -754,7 +764,7 @@ products:
 		admitted := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, workReport(customer, "first", 10))
 		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
-			require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, w.alpha, customer, key).Used, key)
+			require.EqualValues(t, 10*catalog.Unit, parseQty(t, customerAllowance(t, w.alpha, customer, key).Used), key)
 		}
 		// The metered entitlements read it from the store's windows, one line
 		// each, and PostgreSQL stores nothing of it; the rate allowances
@@ -763,17 +773,17 @@ products:
 		require.EqualValues(t, 40*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).Units)
 		// The rate allowance drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
-		require.Zero(t, customerAllowance(t, w.alpha, customer, "rate").Used)
-		require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, w.alpha, customer, "rolling").Used)
+		require.Zero(t, parseQty(t, customerAllowance(t, w.alpha, customer, "rate").Used))
+		require.EqualValues(t, 10*catalog.Unit, parseQty(t, customerAllowance(t, w.alpha, customer, "rolling").Used))
 		// Past the fixed window's end, an item admitted before it is taken in
 		// the window it was admitted in, not from the next one's refill.
 		w.clock.Advance(time.Hour)
 		before := workReport(customer, "admitted-before-the-reset", 5)
 		before.AdmittedAt = &admitted
 		settleUsage(t, w.alpha, stream, before)
-		require.Zero(t, customerAllowance(t, w.alpha, customer, "fixed").Used, "the new window")
-		require.EqualValues(t, 15*catalog.Unit, customerAllowance(t, w.alpha, customer, "ever").Used)
-		require.Zero(t, customerAllowance(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
+		require.Zero(t, parseQty(t, customerAllowance(t, w.alpha, customer, "fixed").Used), "the new window")
+		require.EqualValues(t, 15*catalog.Unit, parseQty(t, customerAllowance(t, w.alpha, customer, "ever").Used))
+		require.Zero(t, parseQty(t, customerAllowance(t, w.alpha, customer, "rolling").Used), "the rolling window passed")
 	})
 
 	t.Run("OR-J24-S52/a-database-starts-without-its-store-and-its-usage-waits-for-the-store-to-post-once", func(t *testing.T) {
@@ -819,7 +829,7 @@ products:
 		require.NoError(t, w.pool.QueryRow(ctx, "SELECT post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3", w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
-		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: 3600})
+		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err, "running charges need only PostgreSQL")
 		require.NoError(t, fleet.Stop(ctx))
 		require.NoError(t, degraded.Close(context.Background()))
@@ -836,7 +846,7 @@ products:
 		walletBalance(t, client, customer, 800, 0, 800)
 		deductions := usageDeductions(t, client, customer)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -200, deductions[0].Amount)
+		require.EqualValues(t, -200, parseCredits(t, deductions[0].Amount))
 		require.NoError(t, fleet.Stop(ctx))
 		require.NoError(t, restored.Close(context.Background()))
 		w.engine = nil
@@ -933,7 +943,7 @@ products:
 
 		resendUsage(t, a.alpha, stream, queued...)
 		for _, key := range []string{"rolling", "ever"} {
-			require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, a.alpha, customer, key).Used, "%s counts the erased copy's units", key)
+			require.EqualValues(t, 10*catalog.Unit, parseQty(t, customerAllowance(t, a.alpha, customer, key).Used), "%s counts the erased copy's units", key)
 		}
 	})
 
@@ -942,7 +952,7 @@ products:
 		product, _ := walletMeter(t, source.alpha, 100)
 		computeQuota(t, source.alpha)
 		fixed, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
-			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 123}})
+			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(123)}})
 		require.NoError(t, err)
 		meter, err := invoke[*billing.Meter](t.Context(), source.alpha, "GetMeter", "compute")
 		require.NoError(t, err)
@@ -1030,7 +1040,7 @@ products:
 		billed := readUsage(t, source, mid)
 		require.Equal(t, billedUsage{Requests: 1, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit, Units: 3 * catalog.Unit}, billed, "the quota's usage is its limit units in the store")
 		quota := customerAllowance(t, source.alpha, customer, "compute-quota")
-		require.EqualValues(t, 3*catalog.Unit, quota.Used)
+		require.EqualValues(t, 3*catalog.Unit, parseQty(t, quota.Used))
 		same(t, quota, customerAllowance(t, client, customer, "compute-quota"), "the quota's balance moved with the book")
 		require.Equal(t, billed, readUsage(t, target, mid))
 		rollUp(t, target)
@@ -1048,7 +1058,7 @@ products:
 		walletMeter(t, w.beta, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "alpha", 1000)
-		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "beta"}})
+		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "beta"}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "same", 2))

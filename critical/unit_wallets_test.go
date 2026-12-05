@@ -52,11 +52,11 @@ func realCurrencyCreditAccepted(t *testing.T) {
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
 		ProductID: topup.ID, Key: "usd", Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}},
+		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: decUSD(5_000_000), MaxAmount: decUSD(500_000_000)}},
 	})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{
-		Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(int64(25_000_000))}}, ExpectedTotal: ptr(int64(25_000_000)), Reusable: ptr(true),
+		Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(decUSD(25_000_000))}}, ExpectedTotal: ptr(decUSD(25_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
 	}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "s40-usd-top-up"})
@@ -64,13 +64,13 @@ func realCurrencyCreditAccepted(t *testing.T) {
 	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
 	held := grants(t, a.alpha, s.alice, "USD")
 	require.Len(t, held, 1)
-	require.EqualValues(t, 25_000_000, held[0].Amount)
-	require.EqualValues(t, 25_000_000, held[0].PaidAmount)
+	require.Equal(t, decUSD(25_000_000), held[0].Amount)
+	require.Equal(t, decUSD(25_000_000), held[0].PaidAmount)
 
 	// Specifying unit_price on a registry-currency from_payment grant is refused.
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 		Key: "usd-bad-topup", DisplayName: "USD bad topup",
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}},
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: decUSD(1_000_000), Currency: "USD"}},
 	})
 	requireCode(t, err, billing.CodeInvalidParam)
 	booksAudited(t, a.world)
@@ -88,10 +88,10 @@ func recurringCreditRefused(t *testing.T) {
 	failed := applyFailure(t, receipt, "monthly-credits")
 	require.Contains(t, failed, "recurring")
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack",
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", Amount: ptr(int64(10_000))}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", Amount: ptr(decCredits(10_000))}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalMonths: ptr(1)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalMonths: ptr(1)}})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
 	require.Contains(t, refusal.Message, "recurring")
 }
@@ -102,21 +102,21 @@ func topUpAtUnitPrice(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits-topup", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: decUSD(1_000_000), Currency: "USD"}}})
 	require.NoError(t, err)
-	require.Equal(t, &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}, product.CreditGrant.UnitPrice)
+	require.Equal(t, &catalog.UnitPrice{Amount: decUSD(1_000_000), Currency: "USD"}, product.CreditGrant.UnitPrice)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "usd", Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}}})
+		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: decUSD(5_000_000), MaxAmount: decUSD(500_000_000)}}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(int64(37_500_000))}}, ExpectedTotal: ptr(int64(37_500_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(decUSD(37_500_000))}}, ExpectedTotal: ptr(decUSD(37_500_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "s306-top-up"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
 	held := grants(t, a.alpha, s.alice, "CREDITS")
 	require.Len(t, held, 1)
-	require.EqualValues(t, 3750, held[0].Amount, "37.5 CREDITS")
-	require.EqualValues(t, 37_500_000, held[0].PaidAmount)
+	require.Equal(t, decCredits(3750), held[0].Amount, "37.5 CREDITS")
+	require.Equal(t, decUSD(37_500_000), held[0].PaidAmount)
 	require.Equal(t, catalog.Currency("USD"), *held[0].PaidCurrency)
 	require.Equal(t, billing.WalletFundingPurchase, held[0].FundingSource)
 	booksAudited(t, a.world)
@@ -127,16 +127,16 @@ func topUpAtUnitPrice(t *testing.T) {
 func realCurrencyProductAcceptedEverywhere(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	usd := catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(10_000_000))}
+	usd := catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(decUSD(10_000_000))}
 	for name, client := range map[string]*openrails.Client{"http": a.alphaRemote, "go": a.alpha} {
 		created, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usd-credit-" + name, DisplayName: "USD credit", CreditGrant: &usd})
 		require.NoError(t, err, name)
 		require.Equal(t, catalog.Currency("USD"), created.CreditGrant.Currency)
 		updated, err := invoke[*billing.Product](t.Context(), client, "UpdateProduct", created.ID, billing.UpdateProductParams{
-			CreditGrant: catalog.Value(catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(20_000_000))}),
+			CreditGrant: catalog.Value(catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(decUSD(20_000_000))}),
 		})
 		require.NoError(t, err, name)
-		require.EqualValues(t, 20_000_000, *updated.CreditGrant.Amount)
+		require.Equal(t, decUSD(20_000_000), *updated.CreditGrant.Amount)
 	}
 }
 
@@ -146,9 +146,9 @@ func realCurrencyStaffGrantAccepted(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
 	for name, client := range map[string]*openrails.Client{"http": a.alphaRemote, "go": a.alpha} {
-		_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s307-usd-" + name}})
+		_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s307-usd-" + name}})
 		require.NoError(t, err, name)
-		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "s307-credits-" + name}})
+		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "CREDITS", Amount: decCredits(500), Source: "critical", SourceID: "s307-credits-" + name}})
 		require.NoError(t, err, name)
 	}
 	require.Len(t, grants(t, a.alpha, s.alice, "USD"), 2)
@@ -163,21 +163,21 @@ func topUpDeclaredOverHTTP(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
 	product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "credits-topup", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 250_000, Currency: "USD"}}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: decUSD(250_000), Currency: "USD"}}})
 	require.NoError(t, err)
-	require.Equal(t, &catalog.UnitPrice{Amount: 250_000, Currency: "USD"}, product.CreditGrant.UnitPrice)
+	require.Equal(t, &catalog.UnitPrice{Amount: decUSD(250_000), Currency: "USD"}, product.CreditGrant.UnitPrice)
 	price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "usd", Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}}})
+		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: decUSD(5_000_000), MaxAmount: decUSD(500_000_000)}}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(int64(10_000_000))}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(decUSD(10_000_000))}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "s308-top-up"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
 	held := grants(t, a.alpha, s.alice, "CREDITS")
 	require.Len(t, held, 1)
-	require.EqualValues(t, 4000, held[0].Amount, "40 CREDITS")
-	require.EqualValues(t, 10_000_000, held[0].PaidAmount)
+	require.Equal(t, decCredits(4000), held[0].Amount, "40 CREDITS")
+	require.Equal(t, decUSD(10_000_000), held[0].PaidAmount)
 	booksAudited(t, a.world)
 }
 
@@ -202,22 +202,22 @@ func usdCreditAndArrearsShared(t *testing.T) {
 	a, _, customer := usageBillingAccountAt(t, true, 12*time.Hour, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.BillingPeriodBoundary = "calendar_month"
-		m.UsageBilling.Currencies[0].CreditLimit = 10_000_000
+		m.UsageBilling.Currencies[0].CreditLimit = decUSD(10_000_000)
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	w := a.world
-	priceMeter(t, a.alpha, "compute", "compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_000_000}})
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s24-usd-credit"}})
+	priceMeter(t, a.alpha, "compute", "compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(1_000_000)}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s24-usd-credit"}})
 	require.NoError(t, err)
 
 	// Gate sees $5 prepaid + $10 credit line = $15 total capacity.
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "s24-usage", 12))
 	b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
-	require.Zero(t, b.AvailableAmount, "available never goes negative")
-	require.EqualValues(t, 12_000_000, b.PendingAmount)
+	require.Equal(t, catalog.Decimal("0"), b.AvailableAmount, "available never goes negative")
+	require.Equal(t, decUSD(12_000_000), b.PendingAmount)
 	require.NotNil(t, b.Receivable)
-	require.EqualValues(t, 7_000_000, b.Receivable.EstimatedUnbilledDue, "$12 pending less $5 billing credits")
+	require.Equal(t, decUSD(7_000_000), b.Receivable.EstimatedUnbilledDue, "$12 pending less $5 billing credits")
 
 	fleet := quietFleet(t, w)
 	nextMonth(w)
@@ -244,17 +244,17 @@ allowances:
 
 	// Overriding an overage: charge (purchased plan) allowance is explicitly refused.
 	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{
-		AllowanceOverrides: []billing.AllowanceOverrideInput{{Allowance: "plan-included", Amount: 200}},
+		AllowanceOverrides: []billing.AllowanceOverrideInput{{Allowance: "plan-included", Amount: decQty(200 * catalog.Unit)}},
 	})
 	requireCode(t, err, billing.CodeInvalidParam)
 
 	// Overriding an overage: refuse (abuse protection) allowance succeeds and updates the limit.
 	updated, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{
-		AllowanceOverrides: []billing.AllowanceOverrideInput{{Allowance: "abuse-cap", Amount: 5 * catalog.Unit}},
+		AllowanceOverrides: []billing.AllowanceOverrideInput{{Allowance: "abuse-cap", Amount: decQty(5 * catalog.Unit)}},
 	})
 	require.NoError(t, err)
-	require.Equal(t, []billing.CustomerAllowanceOverride{{Allowance: "abuse-cap", Amount: 5 * catalog.Unit}}, updated.Settings.AllowanceOverrides)
-	require.EqualValues(t, 5*catalog.Unit, customerAllowance(t, a.alpha, customer, "abuse-cap").Capacity)
+	require.Equal(t, []billing.CustomerAllowanceOverride{{Allowance: "abuse-cap", Amount: decQty(5 * catalog.Unit)}}, updated.Settings.AllowanceOverrides)
+	require.Equal(t, decQty(5*catalog.Unit), customerAllowance(t, a.alpha, customer, "abuse-cap").Capacity)
 
 	// Suspending usage refuses gate views immediately with DenyUsageSuspended.
 	updated, err = a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{
@@ -281,7 +281,7 @@ allowances:
 	require.NoError(t, err)
 	require.False(t, updated.Settings.UsageSuspended)
 	require.Empty(t, updated.Settings.AllowanceOverrides)
-	require.EqualValues(t, 100*catalog.Unit, customerAllowance(t, a.alpha, customer, "abuse-cap").Capacity)
+	require.Equal(t, decQty(100*catalog.Unit), customerAllowance(t, a.alpha, customer, "abuse-cap").Capacity)
 }
 
 // Alice's 8 units bill $80 at the first volume band on an issued invoice;
@@ -293,7 +293,7 @@ func priceDropAfterIssue(t *testing.T, paid bool) {
 		m := cfgMerchant(w.cfg, "alpha")
 		terms := *m.UsageBilling
 		terms.Currencies = append([]billing.UsageBillingCurrency(nil), terms.Currencies...)
-		terms.Currencies[0].CreditLimit = 1_000_000_000
+		terms.Currencies[0].CreditLimit = decUSD(1_000_000_000)
 		m.UsageBilling = &terms
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
@@ -305,7 +305,7 @@ func priceDropAfterIssue(t *testing.T, paid bool) {
 	toBillDate(w)
 	runUsageDue(t, fleet)
 	first := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, 80_000_000, first.Total)
+	require.Equal(t, decUSD(80_000_000), first.Total)
 	if paid {
 		remit(t, a, first.ID, 80_000_000, "drop-paid")
 	}
@@ -321,8 +321,8 @@ func priceDropAfterIssue(t *testing.T, paid bool) {
 		overpaid := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeOverpaid, "")
 		require.Len(t, overpaid, 1, "no rail returns a remittance: staff refund the $20")
 	} else {
-		require.EqualValues(t, 60_000_000, after.Total, "the drop came off the issued invoice")
-		require.EqualValues(t, 60_000_000, after.Usage.AmountDue)
+		require.Equal(t, decUSD(60_000_000), after.Total, "the drop came off the issued invoice")
+		require.Equal(t, decUSD(60_000_000), after.Usage.AmountDue)
 		owedIsReceivable(t, a, customer, 60_000_000)
 	}
 	require.EqualValues(t, 60_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$80 billed less the $20 drop, however it went back")

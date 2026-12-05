@@ -187,7 +187,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		out.Renewal = &billing.InvoiceRenewal{SubscriptionID: billing.SubscriptionID(*o.SubscriptionID), PeriodStartsAt: *o.PeriodStartsAt, PeriodEndsAt: *o.PeriodEndsAt, DueAt: *o.DueAt}
 	}
 	if o.Origin == string(billing.InvoiceOriginUsage) {
-		out.Usage = usageView(o.BillingInvoice)
+		out.Usage = usageView(o.Reg, o.BillingInvoice)
 	}
 	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.AwaitsCustomer() {
 		out.Payment.NextAction = nextAction
@@ -244,8 +244,8 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	return out
 }
 
-func usageView(o gen.BillingInvoice) *billing.InvoiceUsage {
-	out := &billing.InvoiceUsage{AmountPaid: moneyutil.FormatWire(usage.Paid(o), o.Currency), AmountDue: moneyutil.FormatWire(usage.Due(o), o.Currency), NextCollectionAttemptAt: o.NextCollectionAttemptAt,
+func usageView(reg currency.Registry, o gen.BillingInvoice) *billing.InvoiceUsage {
+	out := &billing.InvoiceUsage{AmountPaid: moneyutil.FormatWireIn(reg, usage.Paid(o), o.Currency), AmountDue: moneyutil.FormatWireIn(reg, usage.Due(o), o.Currency), NextCollectionAttemptAt: o.NextCollectionAttemptAt,
 		PONumber: o.PoNumber, Memo: o.Memo, Tax: map[string]any{}, BillingContacts: []billing.InvoiceContact{}}
 	if o.PeriodStartsAt != nil && o.PeriodEndsAt != nil && o.DueAt != nil {
 		out.PeriodStartsAt, out.PeriodEndsAt, out.DueAt = *o.PeriodStartsAt, *o.PeriodEndsAt, *o.DueAt

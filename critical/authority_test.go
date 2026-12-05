@@ -266,7 +266,7 @@ func TestAuthority(t *testing.T) {
 	t.Run("OR-J01-S06/human-cannot-use-application-authority", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 1000, Source: "critical", SourceID: "authority-control"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "authority-control"}})
 		require.NoError(t, err)
 		before, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
 		require.NoError(t, err)

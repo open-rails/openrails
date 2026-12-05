@@ -90,7 +90,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.NotNil(t, recovered.Payment.PaymentID)
 		payment, err := a.alpha.Payments().Get(t.Context(), *recovered.Payment.PaymentID)
 		require.NoError(t, err)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.Len(t, p.effects(t), 1, "readback/recovery must not add another external economic debit")
 		calls := p.core.Submitted("/v1/payment_intents")

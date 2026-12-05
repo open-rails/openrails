@@ -59,7 +59,7 @@ func TestPublicEntitlements(t *testing.T) {
 		unique, uniquePrice := publicSale(t, a, "duplicate-unique", 5_000_000, nil)
 		buy := func(price billing.PriceID, key string) billing.Invoice {
 			t.Helper()
-			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(5_000_000)), Reusable: ptr(false),
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(5_000_000)), Reusable: ptr(false),
 				Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusCreated, status, string(raw))
@@ -540,7 +540,7 @@ func TestPublicEntitlements(t *testing.T) {
 				payment, err := a.alphaRemote.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentRefunded, payment.Status)
-				require.EqualValues(t, 9_990_000, payment.AmountRefunded)
+				require.Equal(t, decUSD(9_990_000), payment.AmountRefunded)
 				require.Len(t, p.effects(t), 2)
 			})
 		}
@@ -560,7 +560,7 @@ func TestPublicEntitlements(t *testing.T) {
 		t.Run("membership-renews-after-a-partial-or-kept-access-refund", func(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
 			payment := membershipPayment(t, a, sub)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-partial", payment, billing.RefundPaymentParams{Amount: 4_000_000, RevokeAccess: true, Reason: "Partial goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "membership-partial", payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), RevokeAccess: true, Reason: "Partial goodwill"})
 			require.NoError(t, err)
 			_, err = a.alpha.Payments().Refund(t.Context(), "membership-rest", payment, billing.RefundPaymentParams{Full: true, Reason: "Rest, access kept"})
 			require.NoError(t, err)
@@ -617,7 +617,7 @@ func TestPublicEntitlements(t *testing.T) {
 				Entitlements: []string{"membership:gated"}, RequiredEntitlements: []string{"vip:verified"}})
 			require.NoError(t, err)
 			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: gated.ID, Key: "gated-day", Currency: "USD", Kind: "fixed",
-				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 			require.NoError(t, err)
 			_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "gated-upgrade", sub.ID, billing.ChangeSubscriptionParams{PriceID: &price.ID, Reason: "Customer asked for the gated plan"})
 			requireCode(t, err, billing.CodeEntitlementRequired)
@@ -634,7 +634,7 @@ func TestPublicEntitlements(t *testing.T) {
 			gated, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "gated-item", DisplayName: "Gated item", Ownership: catalog.OwnershipConsumable,
 				Entitlements: []string{"gated:owned"}, RequiredEntitlements: []string{"vip:verified"}})
 			require.NoError(t, err)
-			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: gated.ID, Key: "gated-item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: gated.ID, Key: "gated-item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 			require.NoError(t, err)
 			_, err = a.alpha.Access().Grant(t.Context(), "vip-for-an-hour", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pass.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
 			require.NoError(t, err)
@@ -643,13 +643,13 @@ func TestPublicEntitlements(t *testing.T) {
 			whileHeld := a.clock.Now().Add(30 * time.Minute)
 			// The key lapses before the money arrives outside OpenRails.
 			a.clock.Advance(2 * time.Hour)
-			_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-gated"})
+			_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "bank-gated"})
 			requireCode(t, err, billing.CodeEntitlementRequired)
 			read, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 			require.NoError(t, err)
 			require.NotEqual(t, billing.InvoicePaid, read.Status)
 			// Money the customer paid while holding the key buys it, recorded late.
-			_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-gated-on-time", PaidAt: &whileHeld})
+			_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "bank-gated-on-time", PaidAt: &whileHeld})
 			require.NoError(t, err, "the key is checked when the customer paid")
 			read, err = a.alpha.Invoices().Get(t.Context(), invoice.ID)
 			require.NoError(t, err)

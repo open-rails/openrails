@@ -162,7 +162,7 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S22/an-archive-import-that-keeps-sending-is-read-past-the-listeners-read-timeout", func(t *testing.T) {
 		source := newAuthorityWorld(t, fullWrites)
 		customer := billing.CustomerID(uuid.New())
-		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 12345, Source: "critical", SourceID: "steady-upload"}})
+		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(12345), Source: "critical", SourceID: "steady-upload"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world)
@@ -223,7 +223,7 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S23/an-archive-upload-holds-no-merchant-lock-until-the-whole-archive-has-arrived", func(t *testing.T) {
 		source := newAuthorityWorld(t, fullWrites)
 		customer := billing.CustomerID(uuid.New())
-		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 6789, Source: "critical", SourceID: "slow-upload"}})
+		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(6789), Source: "critical", SourceID: "slow-upload"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world)
@@ -276,7 +276,7 @@ func TestBillingArchive(t *testing.T) {
 		source := newWorld(t, futureNoon)
 		start := source.clock.Now()
 		running, _ := fundedCustomer(t, source)
-		_, err := source.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: walletUnit, RatePerHour: 100})
+		_, err := source.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		lapse := start.Add(time.Hour)
 		expiring, grant := fundForBalance(t, source, 1200, &lapse)
@@ -357,9 +357,9 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, 201, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
 		customer := billing.CustomerID(uuid.New())
-		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 12345, Source: "critical", SourceID: "archive-credit"}})
+		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(12345), Source: "critical", SourceID: "archive-credit"}})
 		require.NoError(t, err)
-		lines := []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(15))}}
+		lines := []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(decCredits(15))}}
 		_, err = source.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: lines})
 		require.NoError(t, err)
 		price := hostProduct(t, source.alpha, "archive-item")
@@ -421,7 +421,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, grants[0].ID, after.Items[0].ID)
 		gotPrice, err := invoke[*billing.Price](t.Context(), target, "GetPrice", price.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 10_000_000, gotPrice.UnitAmount)
+		require.Equal(t, decUSD(10_000_000), gotPrice.UnitAmount)
 		events, err := invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, events.Events, "deployment event-log rows are not portable billing records")
@@ -449,7 +449,7 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "archive-source"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "archive-source"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
@@ -464,7 +464,7 @@ func TestBillingArchive(t *testing.T) {
 			require.Empty(t, items.Items)
 		}
 		client = bindRestoredMerchant(t, source, target, client.MerchantID())
-		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 700, Source: "critical", SourceID: "already-here"}})
+		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(700), Source: "critical", SourceID: "already-here"}})
 		require.NoError(t, err)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.Error(t, err)
@@ -477,7 +477,7 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "archive-source"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "archive-source"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
@@ -619,7 +619,7 @@ func TestBillingArchive(t *testing.T) {
 		buyer := authtest.User{User: u, Email: "flexformbuyer411@example.com", Password: authtest.Password}
 		price := ccbillMemberPrice(t, a.alpha)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", signIn(t, a.auth, buyer).AccessToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "archived-ccbill"})
+			ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "archived-ccbill"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
 		require.NotNil(t, session.Payment.NextAction)
@@ -736,7 +736,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NotNil(t, session.PayURL)
 		address, err := url.Parse(*session.PayURL)
 		require.NoError(t, err)
-		payment := billing.PayParams{ExpectedTotal: 30_000_000, Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		payment := billing.PayParams{ExpectedTotal: decUSD(30_000_000), Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", address.Fragment, payment, map[string]string{"Idempotency-Key": "after-arm"})
 		require.Equal(t, 200, status, string(raw))
 		completed := readCheckout(t, raw)
@@ -748,11 +748,11 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S04/unresolved-operation-refuses-export-without-changing-custody", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "held-work"}})
 		require.NoError(t, err)
 		// A live gate holds usage for an open request.
 		stream := newStream()
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: decQty(600)}}})
 		var partial bytes.Buffer
 		err = exportArchive(t.Context(), source.alpha, &partial)
 		require.Error(t, err)
@@ -771,10 +771,10 @@ func TestBillingArchive(t *testing.T) {
 		source, _ := newPaymentWorld(t)
 		source.clock.Advance(24 * time.Hour)
 		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "held-work"}})
 		require.NoError(t, err)
 		stream := newStream()
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: decQty(600)}}})
 		var refused *billing.StatusError
 		require.ErrorAs(t, exportArchive(t.Context(), source.alpha, io.Discard), &refused, "a live gate's holds keep the merchant")
 		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
@@ -788,9 +788,9 @@ func TestBillingArchive(t *testing.T) {
 		// A sale and a usage collection, each holding the receipt that names the card NMI reported.
 		product, err := invoke[*billing.Product](t.Context(), source.alpha, "CreateProduct", billing.CreateProductParams{Key: "archived-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
+		price, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(9_990_000)}})
 		require.NoError(t, err)
-		sale := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
+		sale := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(9_990_000)), Reusable: ptr(false),
 			Payment: &billing.PaymentParams{Token: provider.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw := source.request(t, http.MethodPost, "/v1/me/checkout-sessions", source.aliceToken, sale, map[string]string{"Idempotency-Key": "archived-nmi-sale"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1028,7 +1028,7 @@ func TestBillingArchive(t *testing.T) {
 		// holds it.
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "screened"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "screened"}})
 		require.NoError(t, err)
 		memo := func(v *string) {
 			tag, err := source.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{source.schema, "customers"}.Sanitize()+
@@ -1107,7 +1107,7 @@ func TestBillingArchive(t *testing.T) {
 		})
 		mid := a.alpha.MerchantID().UUID()
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "captured"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "captured"}})
 		require.NoError(t, err)
 		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
 		var custodian, psp uuid.UUID
@@ -1257,7 +1257,7 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S29/a-landed-archive-replays-after-its-schema-moves-and-a-new-one-is-refused", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "digest-check"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "digest-check"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)

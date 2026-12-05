@@ -248,7 +248,7 @@ func TestRoutePermissions(t *testing.T) {
 	})
 	t.Run("OR-J01-S21/a-config-only-credential-cannot-approve-a-refund", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
+		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), "", billing.RefundDuplicate))
 		before, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund)
 		require.NoError(t, err)
 
@@ -298,7 +298,7 @@ func TestRoutePermissions(t *testing.T) {
 	})
 	t.Run("OR-J01-S66/an-incident-action-needs-its-own-permission-pair-and-a-person", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
+		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), "", billing.RefundDuplicate))
 		hold := openControlsHold(t, a)
 		params := billing.IncidentActionParams{Reason: "decided"}
 		// Releasing what a hold holds is the pending actions' manage

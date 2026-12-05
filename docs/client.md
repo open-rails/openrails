@@ -416,7 +416,7 @@ A bought grant's price is deferred revenue, recognised at the grant's rate (paid
 _, err := shop.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{
 	CustomerID: customer,
 	Currency:   "USD",
-	Amount:     "5", // $5
+	Amount:     "5",       // $5
 	Source:     "support", // with SourceID, the grant's identity: a retry grants nothing again
 	SourceID:   ticket,
 }})

@@ -274,7 +274,7 @@ func paidAmounts(t *testing.T, tw *trailWorld, customer billing.CustomerID) []in
 	require.NoError(t, err)
 	out := make([]int64, 0, len(page.Items))
 	for _, p := range page.Items {
-		out = append(out, p.Amount)
+		out = append(out, parseDec(t, p.Amount, knownScale(string(p.Currency))))
 	}
 	slices.Sort(out)
 	return out
@@ -1027,7 +1027,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze", Archived: true})
 		require.NoError(t, err, "a plan gone from the gateway maps on what its orphan's schedule stated")
-		require.EqualValues(t, 5_000_000, price.UnitAmount)
+		require.Equal(t, decUSD(5_000_000), price.UnitAmount)
 		require.Equal(t, 720, *price.BillingIntervalHours)
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.bob))

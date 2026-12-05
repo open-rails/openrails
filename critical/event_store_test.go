@@ -136,7 +136,7 @@ func noStoreRefusals(t *testing.T) {
 	for _, md := range []clientMode{{"embedded", a.alpha}, {"remote", remote}} {
 		g := newGate(t, md.c, openrails.GateDeps{})
 		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
-			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(int64(0))}}
+			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(decUSD(0))}}
 		admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_, err = g.Admit(admitCtx, work)
 		require.ErrorIs(t, err, billing.ErrEventStoreRequired, md.name)
@@ -165,11 +165,11 @@ func noStorePurchases(t *testing.T) {
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	pack, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(decCredits(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "credit-pack"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -177,16 +177,16 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
-	require.EqualValues(t, 25_000_000, b.AvailableAmount)
+	require.Equal(t, decCredits(25_000_000), b.AvailableAmount)
 
-	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
+	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
 	_, err = a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(900 * time.Second)
 	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
-	require.EqualValues(t, 900, stopped.ChargedAmount)
-	require.Zero(t, stopped.PostedAmount, "a stop posts nothing; its period's end posting takes it")
+	require.Equal(t, decCredits(900), stopped.ChargedAmount)
+	require.Equal(t, decCredits(0), stopped.PostedAmount, "a stop posts nothing; its period's end posting takes it")
 }
 
 // A running charge leaves owed what the balance does not cover, and a usage
@@ -194,14 +194,14 @@ func noStorePurchases(t *testing.T) {
 func noStoreUsageInvoices(t *testing.T) {
 	a, p, customer := usageBillingAccount(t, false, withoutEventStore)
 	ctx := t.Context()
-	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: 10_000_000}
+	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(10_000_000)}
 	_, err := a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)
 	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
-	require.EqualValues(t, 20_000_000, stopped.ChargedAmount)
-	require.Zero(t, stopped.PostedAmount, "the bill's posting takes it")
+	require.Equal(t, decUSD(20_000_000), stopped.ChargedAmount)
+	require.Equal(t, decUSD(0), stopped.PostedAmount, "the bill's posting takes it")
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(12 * time.Hour)
 	runUsageDue(t, fleet)
@@ -210,8 +210,8 @@ func noStoreUsageInvoices(t *testing.T) {
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, 20_000_000, invoice.Total)
-	require.EqualValues(t, 20_000_000, invoice.Usage.AmountPaid)
+	require.Equal(t, decUSD(20_000_000), invoice.Total)
+	require.Equal(t, decUSD(20_000_000), invoice.Usage.AmountPaid)
 	p.money(t, 1, 2000)
 }
 

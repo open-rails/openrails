@@ -34,10 +34,10 @@ func TestCalendarSubscription(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "calendar", DisplayName: "Monthly membership", Entitlements: []string{"calendar:paid"}})
 		require.NoError(t, err)
 		for _, invalid := range []billing.CreatePriceParams{
-			{ProductID: product.ID, Key: "ambiguous", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), BillingIntervalMonths: ptr(1)}},
-			{ProductID: product.ID, Key: "zero", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(0)}},
-			{ProductID: product.ID, Key: "overflow", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1201)}},
-			{ProductID: product.ID, Key: "solana", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1), SellVia: []catalog.SellVia{catalog.SellViaSolana}}},
+			{ProductID: product.ID, Key: "ambiguous", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), BillingIntervalMonths: ptr(1)}},
+			{ProductID: product.ID, Key: "zero", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(0)}},
+			{ProductID: product.ID, Key: "overflow", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1201)}},
+			{ProductID: product.ID, Key: "solana", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1), SellVia: []catalog.SellVia{catalog.SellViaSolana}}},
 		} {
 			_, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", invalid)
 			require.ErrorIs(t, err, billing.ErrInvalid)
@@ -77,12 +77,12 @@ products:
 			}
 		}
 
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.Nil(t, price.BillingIntervalHours)
 		require.Equal(t, 1, *price.BillingIntervalMonths)
 		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "calendar-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)
@@ -110,7 +110,7 @@ products:
 		require.Equal(t, ptr(1), terms.BillingIntervalMonths)
 		same(t, sub.CurrentPeriodEndsAt, terms.NextChargeAt)
 
-		fixed, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "fixed", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
+		fixed, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "fixed", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720)}})
 		require.NoError(t, err)
 		preview, err := a.alpha.Catalog().PreviewMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: price.ID, ToPriceID: fixed.ID})
 		require.NoError(t, err)
@@ -125,7 +125,7 @@ products:
 		require.Len(t, provider.effects(t), 1, "cancel and resume retain the paid calendar period")
 
 		// Replacing the catalog price cannot rewrite this customer's paid agreement.
-		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalMonths: ptr(2)}})
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalMonths: ptr(2)}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-time.Microsecond))
@@ -192,7 +192,7 @@ products:
 		require.Len(t, provider.effects(t), 3, "archive transfer never collects a payment")
 		refund, err := a.alpha.Payments().Refund(t.Context(), "calendar-first-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund the initial calendar period"})
 		require.NoError(t, err)
-		require.EqualValues(t, -10_000_000, refund.Amount)
+		require.EqualValues(t, -10_000_000, parseUSD(t, refund.Amount))
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessRefunded, "", ""), "the calendar line identifies its exact initial access window")
 		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
 		require.NoError(t, err)

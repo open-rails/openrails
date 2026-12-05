@@ -356,7 +356,7 @@ func TestPSPControls(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Currency("USD"), payment.Currency)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.EqualValues(t, 30_000_000, parseUSD(t, payment.Amount))
 		effects := p.provider.effects(t)
 		require.Len(t, effects, 1)
 		require.Equal(t, "usd", effects[0].Currency)
@@ -475,7 +475,7 @@ func TestPSPControls(t *testing.T) {
 				}
 				product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "limited-membership", DisplayName: "Limited membership"})
 				require.NoError(t, err)
-				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 				require.NoError(t, err)
 				sub := membershipAtPrice(t, a, p.provider, price.ID, a.aliceToken, "limited-customer-purchase")
 				require.Len(t, p.provider.effects(t), 1, "limited allows a customer's own purchase")

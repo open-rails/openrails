@@ -94,7 +94,7 @@ func unknownForecast(t *testing.T) {
 		Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}}
 	row := only(t, metricTable(t, client, query))
 	require.EqualValues(t, 10_000_000, whole(t, row["renewals_due"]), "its renewal falls in the 30 days")
-	require.EqualValues(t, mrrOf(t, client, member.ID).Amount, whole(t, row["mrr"]))
+	require.EqualValues(t, parseUSD(t, mrrOf(t, client, member.ID).Amount), whole(t, row["mrr"]))
 	require.InDelta(t, 0, fraction(t, row["expected_cancel_rate"]), 1e-12, "nobody canceled: a known rate")
 	require.Nil(t, row["expected_rebill_rate"], "no renewal was recorded")
 	require.InDelta(t, 0, fraction(t, row["expected_involuntary_rate"]), 1e-12, "nobody was lost to a failed payment: a known rate")
@@ -173,7 +173,7 @@ func unconfirmedMRR(t *testing.T) {
 		return &billing.MetricsRange{From: when.Add(-time.Hour).Format(time.RFC3339), To: when.Add(time.Minute).Format(time.RFC3339)}
 	}
 	confirmed := a.clock.Now()
-	level := mrrOf(t, a.alpha, sub.ID).Amount
+	level := parseUSD(t, mrrOf(t, a.alpha, sub.ID).Amount)
 	require.Positive(t, level)
 	a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 	fleet := startFleet(t, a.world)
@@ -207,7 +207,7 @@ func membersByState(t *testing.T) {
 	var boundary time.Time
 	a, p := newPaymentWorld(t, beforeMonthStart(&boundary, 3*day-6*time.Hour))
 	start := boundary.Add(-3 * day).Add(6 * time.Hour)
-	weekly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}}
+	weekly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}}
 	plan, other := mrrPlan(t, a.alpha, "members-weekly", weekly), mrrPlan(t, a.alpha, "members-other", weekly)
 	user := func() string { return signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken }
 	carolToken, daveToken, frankToken := user(), user(), user()
