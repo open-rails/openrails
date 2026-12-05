@@ -321,7 +321,7 @@ func runningChargeUncollectible(t *testing.T) {
 	a, _, _ := usageBillingAccount(t, false)
 	bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
 	require.NoError(t, a.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{bob}))
-	_, err := a.alpha.Customers().Update(t.Context(), bob, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("20 USD")}}})
+	_, err := a.alpha.Customers().Update(t.Context(), bob, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("20 USD")}}})
 	require.NoError(t, err)
 	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s306-on-credit", CustomerID: bob, Currency: "USD",
 		RatePerHour: 360_000, MinimumAmount: amount("1 USD")})

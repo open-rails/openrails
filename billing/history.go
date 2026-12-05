@@ -81,6 +81,9 @@ const (
 	// LogObjectControls is the merchant's operator controls: its object id is
 	// the merchant's id.
 	LogObjectControls LogObjectType = "controls"
+	// LogObjectCustomer is a customer's own terms, limits and usage
+	// suspension: its object id is the customer's id.
+	LogObjectCustomer LogObjectType = "customer"
 )
 
 // LogAction is what happened to the object.

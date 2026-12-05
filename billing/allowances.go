@@ -111,6 +111,9 @@ const (
 	// DenyDelinquentUnpaidInvoice: a debt has outlived the merchant's grace
 	// window.
 	DenyDelinquentUnpaidInvoice DenyCode = "delinquent_unpaid_invoice"
+	// DenyUsageSuspended: the merchant suspended the customer's usage
+	// (CustomerSettings.UsageSuspension).
+	DenyUsageSuspended DenyCode = "usage_suspended"
 	// DenyAllowanceNotGranted: an allowance counts the meter and gives the
 	// customer none (its amount is 0 for it).
 	DenyAllowanceNotGranted DenyCode = "allowance_not_granted"

@@ -253,14 +253,14 @@ func TestMerchantConfigEdits(t *testing.T) {
 			field   string
 			invalid int
 		}{
-			{"arrears_grace_days", 3651},
 			// Days past a time.Duration's range would wrap negative.
 			{"reprice_notice_window_days", 200_000},
 			{"delinquency_grace_days", 3651},
 		} {
 			patch := func(days int) map[string]any {
 				if tc.field == "delinquency_grace_days" {
-					return map[string]any{"billing_policy": map[string]any{tc.field: days}}
+					return map[string]any{"usage_billing": map[string]any{"billing_day": 1, "currencies": []any{
+						map[string]any{"currency": "USD", "credit_limit": "0", tc.field: days}}}}
 				}
 				return map[string]any{tc.field: days}
 			}

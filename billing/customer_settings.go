@@ -1,6 +1,8 @@
 package billing
 
 import (
+	"time"
+
 	"github.com/open-rails/openrails/catalog"
 )
 
@@ -16,17 +18,46 @@ type CustomerSettingsResult struct {
 const MaxCustomerKeyBytes = 255
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
-// its credit lines, low-balance lines and invoice terms. A currency with no
-// credit limit or own low-balance line is omitted. A null InvoiceProfile
-// invoices at net 0, charged automatically. Its billing policy is the
-// merchant's, by its entitlements (MerchantSettings.BillingPolicy); its own
-// credit limit wins over the policy's cap.
+// its own credit and collection terms, limits and usage suspension, which a
+// trust system outside OpenRails sets, its low-balance lines and invoice
+// terms. A currency with no credit limit or own low-balance line is
+// omitted; a term or limit it has none of is the merchant's. A null
+// InvoiceProfile invoices at net 0, charged automatically. Who changed a
+// term, limit or suspension and why is the customer's changes
+// (GET /v1/admin/customers/{customer_id}/changes).
 type CustomerSettings struct {
 	UsageBilling    []UsageBillingAccount `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit         `json:"credit_limits"`
+	Limits          []CustomerLimit       `json:"limits"`
+	UsageSuspension *UsageSuspension      `json:"usage_suspension"`
 	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
 	AmountDueLines  []AmountDueLine       `json:"amount_due_lines"`
 	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
+}
+
+// CustomerLimit is a customer's own amount on one of the merchant's limits
+// (MerchantSettings.Limits), in the limit's form.
+type CustomerLimit struct {
+	Key    string                  `json:"key"`
+	Amount catalog.AllowanceAmount `json:"amount"`
+}
+
+// CustomerLimitUpdate sets a customer's own amount on the merchant's limit
+// Key, or with Inherit drops it, the merchant's applying again. A limit the
+// merchant does not declare is refused: catalog allowances take no
+// customer's own amount.
+type CustomerLimitUpdate struct {
+	Key     string                  `json:"key"`
+	Amount  catalog.AllowanceAmount `json:"amount,omitempty"`
+	Inherit bool                    `json:"inherit,omitempty"`
+}
+
+// UsageSuspension is a customer's usage refused (DenyUsageSuspended) from
+// SuspendedAt, for Reason. It refuses usage only: no subscription, access
+// or card changes.
+type UsageSuspension struct {
+	SuspendedAt time.Time `json:"suspended_at"`
+	Reason      string    `json:"reason"`
 }
 
 // AmountDueLine is a customer's own amount-due line in one registry
@@ -86,7 +117,11 @@ type CreditLimit struct {
 // omitted field is unchanged. CreditLimits and LowBalanceLines merge by
 // currency: a credit limit's inherit clears that currency's and amount 0
 // allows no arrears, and a low-balance line replaces that currency's (nulls
-// inherit the merchant's). A null InvoiceProfile clears it. Key is the
+// inherit the merchant's). Limits merge by key. UsageSuspended true refuses
+// the customer's usage, false admits it again. A change of a credit limit,
+// collection term, limit or the suspension needs Reason, which the
+// customer's changes record with who made it. A null InvoiceProfile clears
+// it. Key is the
 // merchant's own identifier for the customer, which usage events
 // (UsageEvent.CustomerKey) and the customer's usage reads may name it by in
 // place of its id: 1 to MaxCustomerKeyBytes bytes of printable text without
@@ -98,6 +133,9 @@ type UpdateCustomerParams struct {
 	Key             catalog.Field[string]         `json:"key,omitzero"`
 	UsageBilling    []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
+	Limits          []CustomerLimitUpdate         `json:"limits,omitempty"`
+	UsageSuspended  *bool                         `json:"usage_suspended,omitempty"`
+	Reason          string                        `json:"reason,omitempty"`
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
 	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`

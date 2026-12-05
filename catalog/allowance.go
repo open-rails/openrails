@@ -103,9 +103,12 @@ const MaxUsagePeriodMonths = 12
 // from Anchor (calendar when omitted), in the shape Kind (fixed when
 // omitted). An allowance without one never resets.
 type UsagePeriod struct {
-	Interval string            `json:"interval"`
-	Anchor   UsagePeriodAnchor `json:"anchor,omitempty"`
-	Kind     UsagePeriodKind   `json:"kind,omitempty"`
+	// Interval is how long a window lasts, in words ("1 minute", "1 month"), or billing_period.
+	Interval string `json:"interval"`
+	// Anchor is where windows start: calendar (the default), subscription or first_use.
+	Anchor UsagePeriodAnchor `json:"anchor,omitempty"`
+	// Kind is the window's shape: fixed (the default), rolling or rate.
+	Kind UsagePeriodKind `json:"kind,omitempty"`
 }
 
 // UnmarshalJSON refuses unknown fields, naming what replaced a retired one.

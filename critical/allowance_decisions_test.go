@@ -125,7 +125,7 @@ func onCredit(t *testing.T, client *openrails.Client, customers ...billing.Custo
 func creditLines(t *testing.T, client *openrails.Client, customer billing.CustomerID, lines ...billing.CreditLimit) {
 	t.Helper()
 	require.NoError(t, client.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
-	_, err := client.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: lines})
+	_, err := client.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: lines})
 	require.NoError(t, err)
 }
 
@@ -521,14 +521,10 @@ func TestAllowanceDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S42/credit-and-metered-spend-ceilings-are-independent", func(t *testing.T) {
-		// The policy caps arrears at $20. The tier's meter caps spend at $15
-		// an hour. A view exposes both ceilings. Invoices are sent, not
+		// The usage terms cap arrears at $20. The tier's meter caps spend at
+		// $15 an hour. A view exposes both ceilings. Invoices are sent, not
 		// charged, so what is owed stays owed.
-		a, _, customer := usageBillingWorld(t, true, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("20 USD"))}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		a, _, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.CreditLimit = amount("20 USD") }))
 		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		view := func() (*billing.AllowanceSet, billing.ViewAllowance) {
 			t.Helper()
@@ -553,7 +549,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Equal(t, billing.DenyOutstandingCapReached, set.BalanceDenyCode)
 
 		// The customer's own $40 overrides the cap.
-		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("40 USD")}}})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("40 USD")}}})
 		require.NoError(t, err)
 		set, window = view()
 		require.EqualValues(t, amount("20 USD"), set.CreditLine, "$40 less the $20 owed")

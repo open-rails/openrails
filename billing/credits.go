@@ -416,6 +416,9 @@ type MerchantSettings struct {
 	// wallet grants, prices and wallet grants may count them; the
 	// money settings refuse them (merchant_unit_unsupported).
 	Currencies []MerchantCurrency `json:"currencies,omitempty"`
+	// Limits are the abuse limits every customer is held to, by key; a
+	// patch replaces them whole.
+	Limits map[string]Limit `json:"limits,omitempty"`
 }
 
 // AccountingSettings date a merchant's books.

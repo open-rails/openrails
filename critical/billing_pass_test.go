@@ -342,11 +342,7 @@ func TestBillingPass(t *testing.T) {
 		require.Zero(t, remaining())
 	})
 	t.Run("OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass", func(t *testing.T) {
-		a, _, customer := usageBillingWorld(t, true, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.ArrearsGraceDays = ptr(1)
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		a, _, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.DelinquencyGraceDays = ptr(1) }))
 		oneUsage(t, a.alpha, usageInput(customer, "owed-past-grace", 3))
 		a.clock.Advance(time.Second)
 		fleet := quietFleet(t, a.world)
