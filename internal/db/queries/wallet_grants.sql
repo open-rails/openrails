@@ -87,6 +87,18 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = ANY(sqlc.a
   AND g.effective_at >= sqlc.arg(starts_from)::timestamptz
 ORDER BY g.customer_id, g.effective_at, g.created_at, g.id;
 
+-- name: ListEndedAllowanceWalletGrants :many
+-- Allowance and usage-reversal grants whose expiry has passed by as_of and
+-- still hold a remaining amount: what reads exclude beyond the unposted usage
+-- each window still pays, however many windows ago it ended.
+SELECT customer_id, effective_at, expires_at::timestamptz AS expires_at, remaining
+FROM billing.wallet_grants
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
+  AND source IN ('allowance', 'usage_reversal')
+  AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
+ORDER BY customer_id, expires_at, effective_at, created_at, id;
+
 -- name: ListUsageFallGrants :many
 -- The grants that may give back credit a fall's credit share came from, in
 -- the order they give it back: those whose usage posting draws named the

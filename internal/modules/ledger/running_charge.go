@@ -605,8 +605,8 @@ func (s *Service) PublicWallet(ctx context.Context, bal *models.MoneyBalance, re
 	w := moneyutil.Wire{Reg: reg}
 	out := &billing.Wallet{
 		CustomerID: billing.CustomerID(bal.CustomerID), Currency: catalog.Currency(bal.Currency),
-		Balance: w.Amount(bal.Balance+unissued, bal.Currency), OverdraftAmount: w.Amount(bal.Overdraft, bal.Currency), PendingAmount: w.Amount(bal.Pending, bal.Currency), AccruedAmount: w.Amount(bal.Accrued, bal.Currency),
-		AvailableAmount: w.Amount(bal.Available()+unissued, bal.Currency), AccrualRatePerHour: w.Amount(0, bal.Currency), AsOf: bal.AsOf, Receivable: receivable,
+		Balance: w.Amount(satAdd(bal.Balance, unissued), bal.Currency), OverdraftAmount: w.Amount(bal.Overdraft, bal.Currency), PendingAmount: w.Amount(bal.Pending, bal.Currency), AccruedAmount: w.Amount(bal.Accrued, bal.Currency),
+		AvailableAmount: w.Amount(satAdd(bal.Available(), unissued), bal.Currency), AccrualRatePerHour: w.Amount(0, bal.Currency), AsOf: bal.AsOf, Receivable: receivable,
 	}
 	if w.Err != nil {
 		return nil, w.Err

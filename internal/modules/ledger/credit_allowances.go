@@ -111,9 +111,8 @@ const creditLookback = eventstore.CreditRowsKept
 // creditBook is what a unit's credit allowances have issued a set of
 // customers and what decides what they owe, read once: the allowances, the
 // customers' readers and anchors, the grants of the windows from from (the
-// window now falls in, with back the one before, and every stamped window),
-// the allowances' versions and the customers' levels over time. Views and
-// the issuer read it alike.
+// window now falls in and every stamped window), the allowances' versions and
+// the customers' levels over time. Views and the issuer read it alike.
 type creditBook struct {
 	defs     []allowances.Definition
 	readers  map[uuid.UUID]allowances.Customer
@@ -127,10 +126,9 @@ type creditBook struct {
 
 // readCredit reads the credit book of the customers in unit at now: defs
 // are the unit's credit allowances, stamps the windows the customers' usage
-// was stamped in, by customer and allowance; with back the window before the
-// current one is read too.
+// was stamped in, by customer and allowance.
 func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, defs []allowances.Definition, customers []uuid.UUID, unit string, now time.Time,
-	stamps map[uuid.UUID]map[string][]time.Time, back bool) (*creditBook, error) {
+	stamps map[uuid.UUID]map[string][]time.Time) (*creditBook, error) {
 	b := &creditBook{defs: defs, anchors: map[uuid.UUID]map[string]allowances.Anchors{}, from: now, now: now}
 	var err error
 	if b.readers, err = s.allowanceReaders(ctx, q, merchantID, customers, defs, now); err != nil {
@@ -144,11 +142,6 @@ func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uui
 			w, err := allowances.CreditWindow(d, a, now)
 			if err != nil {
 				return nil, err
-			}
-			if back && !allowances.Never(d.UsagePeriod) {
-				if w, err = allowances.CreditWindow(d, a, w.StartsAt.Add(-time.Microsecond)); err != nil {
-					return nil, err
-				}
 			}
 			b.from = earlier(b.from, w.StartsAt)
 			for _, at := range stamps[c][d.Key] {
@@ -260,7 +253,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if !current && len(stamps) == 0 {
 		return false, nil
 	}
-	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps}, false)
+	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps})
 	if err != nil {
 		return false, err
 	}
@@ -415,42 +408,179 @@ type windowCredit struct {
 // held is what a read counts beside the stored balance.
 func (c windowCredit) held() int64 { return satSub(c.owed, c.lapsing) }
 
+// endedCreditEntry is an ended allowance window's (or usage reversal's)
+// unissued credit (owed) and already-issued remaining credit (left) across
+// [startsAt, endsAt).
+type endedCreditEntry struct {
+	startsAt time.Time
+	endsAt   time.Time
+	owed     int64
+	left     int64
+}
+
+// resolveEndedCredit computes how much unissued credit (owed) and already-issued
+// remaining credit (lapsing) across ended windows is owed or lapses at now,
+// given cumulative unposted usage pendingAt[t] before every boundary instant t
+// (startsAt and endsAt). Elementary intervals [points[k], points[k+1]) each hold
+// exact per-interval unposted demand; entries are matched earliest-deadline-first
+// (narrowest first at the same deadline) so usage before an entry's startsAt is
+// never covered and usage in overlapping windows is never double-counted.
+func resolveEndedCredit(entries []endedCreditEntry, pendingAt map[time.Time]int64, now time.Time) (owed, lapsing int64, lapseDue bool) {
+	if len(entries) == 0 {
+		return 0, 0, false
+	}
+	var points []time.Time
+	for _, e := range entries {
+		if e.endsAt.After(e.startsAt) {
+			points = append(points, e.startsAt, e.endsAt)
+		}
+	}
+	slices.SortFunc(points, time.Time.Compare)
+	points = slices.CompactFunc(points, time.Time.Equal)
+
+	rem := make([]int64, max(len(points)-1, 0))
+	if pendingAt != nil {
+		for k := 0; k < len(points)-1; k++ {
+			rem[k] = max(satSub(pendingAt[points[k+1]], pendingAt[points[k]]), 0)
+		}
+	}
+
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b endedCreditEntry) int {
+		if c := a.endsAt.Compare(b.endsAt); c != 0 {
+			return c
+		}
+		// Narrower (later-starting) windows first at the same cutoff so wider
+		// windows can still cover earlier unpaid usage.
+		return b.startsAt.Compare(a.startsAt)
+	})
+	for _, e := range sorted {
+		lo, hi := 0, 0
+		if e.endsAt.After(e.startsAt) {
+			lo, _ = slices.BinarySearchFunc(points, e.startsAt, time.Time.Compare)
+			hi, _ = slices.BinarySearchFunc(points, e.endsAt, time.Time.Compare)
+		}
+		take := func(limit int64) int64 {
+			var used int64
+			for k := lo; k < hi && used < limit; k++ {
+				if rem[k] <= 0 {
+					continue
+				}
+				d := min(rem[k], satSub(limit, used))
+				rem[k] -= d
+				used = satAdd(used, d)
+			}
+			return used
+		}
+		paidOwed := take(e.owed)
+		owed = satAdd(owed, paidOwed)
+		paidLeft := take(e.left)
+		if lapse := satSub(e.left, paidLeft); lapse > 0 {
+			lapsing = satAdd(lapsing, lapse)
+			if !now.Before(e.endsAt.Add(AllowanceFoldDelay)) {
+				lapseDue = true
+			}
+		}
+	}
+	return owed, lapsing, lapseDue
+}
+
 // allowanceCredit is what the customers' credit allowances in unit hold
 // beside each one's stored balance at now (windowCredit). Owed: for the window
 // now falls in, the most its levels gave it there so far less what it issued;
-// for the window before, if it issued nothing though usage was stamped in it
-// (a gate-only customer's, whose grant issues when it posts, minutes after it
-// ends), what it owes up to what its usage costs, which its grant pays.
-// Lapsing: what the window before's grants hold beyond its usage, so a read
-// never counts it beside the next window's credit whether or not it lapsed
-// yet. Read for all of them at once and written nowhere: views, gates and
-// staff or host reads count it until the customer's own read, a spend or a
-// posting issues and lapses it.
+// for any ended window with stamped unposted usage that still owes credit (a
+// gate-only customer's, whose grant issues when it posts), what it owes up to
+// what its usage costs, which its grant pays. Lapsing: what every ended
+// allowance or usage-reversal grant still holds beyond the usage it pays,
+// however many windows ago it ended, so a read never counts it beside the next
+// window's credit whether or not it lapsed yet. Read for all of them at once
+// and written nowhere: views, gates and staff or host reads count it until the
+// customer's own read, a spend or a posting issues and lapses it.
 func (s *Service) allowanceCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, unit string, now time.Time) (map[uuid.UUID]windowCredit, error) {
-	out := make(map[uuid.UUID]windowCredit, len(customers))
 	if len(customers) == 0 {
-		return out, nil
+		return map[uuid.UUID]windowCredit{}, nil
 	}
 	defs, err := allowances.Definitions(ctx, q, merchantID)
 	if err != nil {
 		return nil, err
 	}
-	defs = creditDefs(defs, unit)
-	if len(defs) == 0 {
+	return s.allowanceCreditDefs(ctx, q, merchantID, creditDefs(defs, unit), customers, unit, now)
+}
+
+func (s *Service) allowanceCreditDefs(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, defs []allowances.Definition, customers []uuid.UUID, unit string, now time.Time) (map[uuid.UUID]windowCredit, error) {
+	out := make(map[uuid.UUID]windowCredit, len(customers))
+	if len(customers) == 0 || len(defs) == 0 {
 		return out, nil
 	}
-	b, err := s.readCredit(ctx, q, merchantID, defs, customers, unit, now, nil, true)
+	now = now.UTC().Truncate(time.Microsecond)
+	if _, bound := merchant.FromContext(ctx); !bound {
+		ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+	}
+	defKeys := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		defKeys[d.Key] = true
+	}
+	kept := now.Add(-creditLookback)
+	store := s.eventStore(q)
+	queued := map[uuid.UUID]bool{}
+	stamps := map[uuid.UUID]map[string][]time.Time{}
+	if store != nil {
+		queuedRows, err := q.ListQueuedUsageAccounts(ctx, gen.ListQueuedUsageAccountsParams{MerchantID: merchantID, Currency: unit, CustomerIds: customers})
+		if err != nil {
+			return nil, err
+		}
+		if len(queuedRows) > 0 {
+			queuedIDs := make([]billing.CustomerID, len(queuedRows))
+			for i, c := range queuedRows {
+				queued[c] = true
+				queuedIDs[i] = billing.CustomerID(c)
+			}
+			rows, err := store.CreditUsage(ctx, queuedIDs, kept)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				if r.Units <= 0 || !defKeys[r.Key] || r.EndsAt == nil || r.EndsAt.After(now) || r.EndsAt.Before(kept) {
+					continue
+				}
+				c := r.CustomerID.UUID()
+				if stamps[c] == nil {
+					stamps[c] = map[string][]time.Time{}
+				}
+				stamps[c][r.Key] = append(stamps[c][r.Key], r.StartsAt)
+			}
+		}
+	}
+	b, err := s.readCredit(ctx, q, merchantID, defs, customers, unit, now, stamps)
 	if err != nil {
 		return nil, err
 	}
-	// An ended window: one that issued nothing, with what it owes; or one
-	// whose grants hold left.
-	type ended struct {
-		window     allowances.Window
-		owed, left int64
-		key        string
+	endedGrants, err := q.ListEndedAllowanceWalletGrants(ctx, gen.ListEndedAllowanceWalletGrantsParams{
+		MerchantID: merchantID, CustomerIds: customers, Currency: unit, AsOf: now,
+	})
+	if err != nil {
+		return nil, err
 	}
-	before := map[uuid.UUID][]ended{}
+	type bounds struct {
+		startsAt, endsAt time.Time
+	}
+	merged := map[uuid.UUID]map[bounds]*endedCreditEntry{}
+	addEnded := func(c uuid.UUID, startsAt, endsAt time.Time, owed, left int64) {
+		k := bounds{startsAt: startsAt.UTC(), endsAt: endsAt.UTC()}
+		if merged[c] == nil {
+			merged[c] = map[bounds]*endedCreditEntry{}
+		}
+		e := merged[c][k]
+		if e == nil {
+			e = &endedCreditEntry{startsAt: k.startsAt, endsAt: k.endsAt}
+			merged[c][k] = e
+		}
+		e.owed = satAdd(e.owed, owed)
+		e.left = satAdd(e.left, left)
+	}
+	for _, g := range endedGrants {
+		addEnded(g.CustomerID, g.EffectiveAt, g.ExpiresAt, 0, g.Remaining)
+	}
 	for _, c := range customers {
 		for _, d := range b.defs {
 			w, err := b.current(c, d)
@@ -460,76 +590,81 @@ func (s *Service) allowanceCredit(ctx context.Context, q *gen.Queries, merchantI
 			o := out[c]
 			o.owed = satAdd(o.owed, max(b.level(c, d, w).Amount-issuedLevel(inWindow(b.grants[c][d.Key], w.StartsAt)), 0))
 			out[c] = o
-			if allowances.Never(d.UsagePeriod) {
+			if len(stamps[c][d.Key]) == 0 || allowances.Never(d.UsagePeriod) {
 				continue
 			}
-			prev, err := allowances.CreditWindow(d, b.anchors[c][d.Key], w.StartsAt.Add(-time.Microsecond))
+			used, err := allowances.CreditUsed(d, b.anchors[c][d.Key], stamps[c][d.Key])
 			if err != nil {
 				return nil, err
 			}
-			if issued := inWindow(b.grants[c][d.Key], prev.StartsAt); len(issued) > 0 {
-				var left int64
-				for _, g := range issued {
-					left = satAdd(left, g.remaining)
+			for _, uw := range used {
+				if uw.EndsAt == nil || uw.EndsAt.After(now) || uw.EndsAt.Before(kept) {
+					continue
 				}
-				if left > 0 {
-					before[c] = append(before[c], ended{window: prev, left: left, key: d.Key})
+				if unissued := max(b.level(c, d, uw).Amount-issuedLevel(inWindow(b.grants[c][d.Key], uw.StartsAt)), 0); unissued > 0 {
+					addEnded(c, uw.StartsAt, *uw.EndsAt, unissued, 0)
 				}
-				continue
-			}
-			if owed := b.level(c, d, prev).Amount; owed > 0 {
-				before[c] = append(before[c], ended{window: prev, owed: owed, key: d.Key})
 			}
 		}
 	}
-	if len(before) == 0 {
+	if len(merged) == 0 {
 		return out, nil
 	}
-	// Whether usage was stamped in the windows that issued nothing.
-	var stamped []billing.CustomerID
-	for _, c := range customers {
-		if slices.ContainsFunc(before[c], func(e ended) bool { return e.owed > 0 }) {
-			stamped = append(stamped, billing.CustomerID(c))
+	entriesByCustomer := make(map[uuid.UUID][]endedCreditEntry, len(merged))
+	cutoffsByCustomer := map[uuid.UUID][]time.Time{}
+	for c, byBounds := range merged {
+		entries := make([]endedCreditEntry, 0, len(byBounds))
+		for _, e := range byBounds {
+			entries = append(entries, *e)
 		}
-	}
-	store := s.eventStore(q)
-	var rows []eventstore.CreditRow
-	if store != nil && len(stamped) > 0 {
-		if rows, err = store.CreditUsage(ctx, stamped, now.Add(-creditLookback)); err != nil {
-			return nil, err
+		entriesByCustomer[c] = entries
+		if store == nil || !queued[c] {
+			owed, lapsing, lapseDue := resolveEndedCredit(entries, nil, now)
+			o := out[c]
+			o.owed = satAdd(o.owed, owed)
+			o.lapsing = satAdd(o.lapsing, lapsing)
+			o.lapseDue = o.lapseDue || lapseDue
+			out[c] = o
+			continue
 		}
-	}
-	owed, left, ends := map[uuid.UUID]int64{}, map[uuid.UUID]int64{}, map[uuid.UUID]time.Time{}
-	lapsed := map[uuid.UUID]bool{}
-	for c, windows := range before {
-		for _, e := range windows {
-			switch {
-			case e.left > 0:
-				left[c] = satAdd(left[c], e.left)
-				lapsed[c] = lapsed[c] || !now.Before(e.window.EndsAt.Add(AllowanceFoldDelay))
-			case slices.ContainsFunc(rows, func(r eventstore.CreditRow) bool {
-				return r.CustomerID.UUID() == c && r.Key == e.key && r.Units > 0 && r.StartsAt.Equal(e.window.StartsAt)
-			}):
-				owed[c] = satAdd(owed[c], e.owed)
-			default:
-				continue
+		var cutoffs []time.Time
+		for _, e := range entries {
+			if e.endsAt.After(e.startsAt) {
+				cutoffs = append(cutoffs, e.startsAt, e.endsAt)
 			}
-			ends[c] = later(ends[c], *e.window.EndsAt)
 		}
+		slices.SortFunc(cutoffs, time.Time.Compare)
+		cutoffs = slices.CompactFunc(cutoffs, time.Time.Equal)
+		cutoffsByCustomer[c] = cutoffs
 	}
-	pending := map[uuid.UUID]int64{}
-	if store != nil {
-		if pending, err = s.pendingBefore(ctx, q, merchantID, unit, ends, now); err != nil {
+	pendingByCustomer := make(map[uuid.UUID]map[time.Time]int64, len(cutoffsByCustomer))
+	for round := 0; ; round++ {
+		cuts := map[uuid.UUID]time.Time{}
+		for c, cutoffs := range cutoffsByCustomer {
+			if round < len(cutoffs) {
+				cuts[c] = cutoffs[round]
+			}
+		}
+		if len(cuts) == 0 {
+			break
+		}
+		pending, err := s.pendingBefore(ctx, q, merchantID, unit, cuts, now)
+		if err != nil {
 			return nil, err
 		}
+		for c, cut := range cuts {
+			if pendingByCustomer[c] == nil {
+				pendingByCustomer[c] = map[time.Time]int64{}
+			}
+			pendingByCustomer[c][cut] = pending[c]
+		}
 	}
-	// The ended windows' credit pays their usage, the unissued first.
-	for c := range ends {
-		o, use := out[c], pending[c]
-		paid := min(owed[c], use)
-		o.owed = satAdd(o.owed, paid)
-		o.lapsing = satSub(left[c], min(left[c], max(satSub(use, paid), 0)))
-		o.lapseDue = o.lapsing > 0 && lapsed[c]
+	for c := range cutoffsByCustomer {
+		owed, lapsing, lapseDue := resolveEndedCredit(entriesByCustomer[c], pendingByCustomer[c], now)
+		o := out[c]
+		o.owed = satAdd(o.owed, owed)
+		o.lapsing = satAdd(o.lapsing, lapsing)
+		o.lapseDue = o.lapseDue || lapseDue
 		out[c] = o
 	}
 	return out, nil
