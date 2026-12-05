@@ -24,6 +24,8 @@ pkg openrails, method (*Client) Subscriptions() Subscriptions
 pkg openrails, method (*Client) Uncached() *Client
 pkg openrails, method (*Client) Usage() Usage
 pkg openrails, method (*Client) WithTx(pgx.Tx) (*Client, error)
+pkg openrails, method (*Engine) ArmBook(context.Context, billing.ArmBookParams) error
+pkg openrails, method (*Engine) BookStatus(context.Context) (billing.BookStatus, error)
 pkg openrails, method (*Engine) CheckoutPage() (string, http.Handler)
 pkg openrails, method (*Engine) Close(context.Context) error
 pkg openrails, method (*Engine) CustomerConfig(Routes, *http.Request) (*billing.CustomerConfig, error)
@@ -1328,6 +1330,8 @@ pkg openrails/billing, type AllowanceSet struct, TrustLevelSource TrustLevelSour
 pkg openrails/billing, type AmountDueLine struct
 pkg openrails/billing, type AmountDueLine struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type AmountDueLine struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type ArmBookParams struct
+pkg openrails/billing, type ArmBookParams struct, By string `json:"by"`
 pkg openrails/billing, type AttemptOutcome string
 pkg openrails/billing, type Attribution struct
 pkg openrails/billing, type Attribution struct, Affiliate *string `json:"affiliate"`
@@ -1393,6 +1397,8 @@ pkg openrails/billing, type BillingPolicyTerms struct, CollectionThresholdAmount
 pkg openrails/billing, type BillingPolicyTerms struct, DelinquencyAmountFloor *int64 `json:"delinquency_amount_floor,omitempty,string"`
 pkg openrails/billing, type BillingPolicyTerms struct, DelinquencyGraceDays *int `json:"delinquency_grace_days,omitempty"`
 pkg openrails/billing, type BillingPolicyTerms struct, OutstandingCapAmount *int64 `json:"outstanding_cap_amount,omitempty,string"`
+pkg openrails/billing, type BookStatus struct
+pkg openrails/billing, type BookStatus struct, Armed bool `json:"armed"`
 pkg openrails/billing, type CancelProviderIntentsParams struct
 pkg openrails/billing, type CancelProviderIntentsParams struct, DryRun bool `json:"dry_run"`
 pkg openrails/billing, type CancelProviderIntentsParams struct, IDs []ProviderIntentID `json:"ids"`
