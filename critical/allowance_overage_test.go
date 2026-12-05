@@ -73,7 +73,8 @@ func overageMonday(w *world) time.Time {
 	return day.Add(9 * time.Hour)
 }
 
-// owingPolicy lets alpha's customers owe up to $5.
+// owingPolicy caps at $5 what alpha's customers may owe where usage terms
+// let them owe at all.
 func owingPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
 	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(5_000_000))}}
@@ -150,11 +151,15 @@ func modelUse(customer billing.CustomerID, id, model string, n int64) billing.Us
 func TestAllowanceOverage(t *testing.T) {
 	const u = catalog.Unit
 	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-owed", func(t *testing.T) {
-		w := newWorld(t, calendarMonths, owingPolicy)
+		// Alice can owe: the merchant's dollar usage terms collect from her
+		// card, and the policy caps her line at $5.
+		a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, calendarMonths, owingPolicy)
+		w := a.world
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
 		applyAllowances(t, w.alpha, claudeCode)
-		customer := proCustomer(t, w, 1000)
+		fund(t, w.alpha, customer, "credits", 1000)
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		at := func(d time.Duration) { w.clock.advanceTo(monday.Add(d)) }
 
 		// Sixty of the five hours' hundred and the week's 250: free.
@@ -184,7 +189,7 @@ func TestAllowanceOverage(t *testing.T) {
 
 		// The month's posting bills the 110 tokens: the credits pay ten, and
 		// the one credit past them is bought on account at its dollar.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		lines := creditUsageLines(t, w.alpha, customer)
