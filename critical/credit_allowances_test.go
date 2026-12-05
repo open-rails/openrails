@@ -627,6 +627,36 @@ func TestCreditAllowanceUse(t *testing.T) {
 		require.Len(t, issued, 1)
 		requireWeek(t, issued[0], week, 100*credit, 0)
 	})
+
+	t.Run("OR-J23-S145/a-credit-allowance-whose-windows-follow-a-subscription-or-pricing-period-is-refused", func(t *testing.T) {
+		w, _ := creditsWorld(t, apiCredits)
+		// Such a window moves with the customer's anchors, and a moved
+		// window would issue again: credit follows the calendar or a first
+		// use, by a document and by SetAllowance alike.
+		for _, period := range []string{`{interval: "1 month", anchor: subscription}`, `{interval: billing_period}`} {
+			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  moving-credits: {amount: \"10 CREDITS\", usage_period: " + period + "}\n"))
+			require.NoError(t, err)
+			receipt, err := declare(t, w.alpha, document)
+			requireCode(t, err, billing.CodeCatalogApplyFailed)
+			require.Len(t, receipt.Failed, 1, period)
+			require.Equal(t, "moving-credits", receipt.Failed[0].Key)
+			require.Contains(t, receipt.Failed[0].Message, "calendar or first_use", period)
+		}
+		for _, period := range []catalog.UsagePeriod{{Interval: "1 month", Anchor: catalog.AnchorSubscription}, {Interval: catalog.BillingPeriodInterval}} {
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "moving-credits", billing.SetAllowanceParams{Amount: "10 CREDITS", UsagePeriod: &period})
+			failure := requireCode(t, err, billing.CodeInvalidParam)
+			require.NotNil(t, failure.Param)
+			require.Equal(t, "usage_period", *failure.Param)
+			require.Contains(t, failure.Message, "calendar or first_use")
+		}
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "moving-credits")
+		requireCode(t, err, billing.CodeAllowanceNotFound)
+
+		for _, period := range []catalog.UsagePeriod{{Interval: "1 month"}, {Interval: "5 hours", Anchor: catalog.AnchorFirstUse}} {
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "moving-credits", billing.SetAllowanceParams{Amount: "10 CREDITS", UsagePeriod: &period})
+			require.NoError(t, err, "%+v", period)
+		}
+	})
 }
 
 // paidPack funds the customer 50 credits at the paid priority, never
