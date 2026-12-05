@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -159,6 +160,10 @@ func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req bi
 		writeCtx, cancel := intents.LedgerWriteContext(ctx)
 		defer cancel()
 		return nil, false, errors.Join(err, s.rt.DestructiveAdmissions.Finish(writeCtx, action.MerchantID, action.ID, outcome, ""))
+	}
+	// Its reservation and operation committed; it has not run.
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: intents.TypeRefund, Operation: prepared.intentID}); err != nil {
+		return nil, false, err
 	}
 	return s.issuePreparedRefund(ctx, prepared)
 }

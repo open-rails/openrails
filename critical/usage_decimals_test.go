@@ -3,8 +3,10 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,13 +299,23 @@ products:
 		require.EqualValues(t, int64(1)<<53, used(consumed, "exact-uploads"))
 
 		// A gate's capture: the store refuses the one above, as the events
-		// route would, and counts the one at the bound.
+		// route would, and counts the one at the bound. Flush returns the
+		// refusal, and only it.
 		captured := customer()
 		above := gateAdmit(t, g, estimate(captured, "capture-above", "1", false))
 		require.NoError(t, above.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": "9007199254.740993"}}))
 		at := gateAdmit(t, g, estimate(captured, "capture-at", "1", false))
 		require.NoError(t, at.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": bound}}))
-		gateFlush(t, g)
+		flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		err = g.Flush(flush)
+		var joined interface{ Unwrap() []error }
+		require.ErrorAs(t, err, &joined)
+		require.Len(t, joined.Unwrap(), 1, "%v", err)
+		require.ErrorContains(t, err, `usage event "capture-above"`)
+		refusal := requireCode(t, err, billing.CodeInvalidParam)
+		require.NotNil(t, refusal.Param, "%v", err)
+		require.True(t, strings.HasSuffix(*refusal.Param, ".properties.mb"), *refusal.Param)
 		require.EqualValues(t, 1, storeCount(t, a.world, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'capture-above' AND outcome = 'refused'"))
 		require.EqualValues(t, int64(1)<<53, used(captured, "uploads"))
 
