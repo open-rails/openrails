@@ -495,7 +495,7 @@ func TestReplicaSet(t *testing.T) {
 	})
 
 	t.Run("OR-J04-S109/a-replica-running-openrails-alone-joins-the-set-and-agrees", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, false)
 		eventually(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) == 1 }, time.Minute, 100*time.Millisecond)
@@ -519,6 +519,56 @@ func TestReplicaSet(t *testing.T) {
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
 		require.Equal(t, 1, leaders)
+	})
+
+	t.Run("OR-J04-S137/replicas-with-no-redis-raise-the-deployments-incident-and-hold-no-write-until-one-runs-or-all-share-redis", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		set := newReplicaSet(t, a.world, 2, nil)
+		set.start(t, true)
+		checkReplicaSet(t, set)
+		_, open := replicaIncident(t, a.world, billing.MerchantID{})
+		require.False(t, open, "replicas younger than a rolling deploy raise nothing")
+
+		// Each keeps its own abuse state, a worker's request pacing too.
+		backdateReplicas(t, a.world, 10*time.Minute)
+		checkReplicaSet(t, set)
+		severity, open := replicaIncident(t, a.world, billing.MerchantID{})
+		require.True(t, open, "each replica keeps its own abuse state")
+		require.Equal(t, "high", severity)
+		var action string
+		var waits bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT action, (evidence->>'writes_wait')::boolean FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+
+			" WHERE merchant_id IS NULL AND type = $1", incidents.ReplicasDisagree).Scan(&action, &waits))
+		require.Contains(t, action, "2 replicas run OpenRails on this billing database with no Redis")
+		require.Contains(t, action, "redis.url")
+		require.NotContains(t, action, "different builds")
+		require.False(t, waits)
+		for _, m := range []billing.MerchantID{a.alpha.MerchantID(), a.beta.MerchantID()} {
+			require.False(t, controls.View{DB: worldDB(t, a.world)}.Posture(t.Context(), m.UUID()).ReadOnly(), "no Redis holds no write")
+			_, open := replicaIncident(t, a.world, m)
+			require.False(t, open)
+		}
+		require.NoError(t, replicaProbe(t, set.replicas[0].engine)(t.Context()))
+		a.clock.advanceTo(nextHour(due))
+		passOnEveryReplica(t, set)
+		renewalSettled(t, a, p, sub, due)
+
+		// One replica left: its own memory is the only one.
+		require.NoError(t, set.replicas[1].engine.Close(t.Context()))
+		set.replicas = set.replicas[:1]
+		checkReplicaSet(t, set)
+		_, open = replicaIncident(t, a.world, billing.MerchantID{})
+		require.False(t, open, "one replica with no Redis raises nothing")
+
+		// Every replica on the same Redis shares it.
+		w := newWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
+		shared := newReplicaSet(t, w, 2, nil)
+		shared.start(t, true)
+		backdateReplicas(t, w, 10*time.Minute)
+		checkReplicaSet(t, shared)
+		_, open = replicaIncident(t, w, billing.MerchantID{})
+		require.False(t, open, "replicas sharing a Redis raise nothing")
 	})
 }
 

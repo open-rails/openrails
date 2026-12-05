@@ -58,8 +58,9 @@ const (
 	// wait (HoldsPSPActing).
 	PSPStale = "psp.stale"
 	// ReplicasDisagree: the processes running OpenRails on this database
-	// disagree: for the deployment, on its version or shared services; for a
-	// merchant, on what its provider writes depend on.
+	// disagree: for the deployment, on its version or shared services, or
+	// several run with no Redis; for a merchant, on what its provider writes
+	// depend on.
 	ReplicasDisagree = "replicas.disagree"
 	// MessagesRateLimited: a customer reached the hourly message cap.
 	MessagesRateLimited = "messages.rate_limited"
@@ -200,7 +201,7 @@ var registry = []Type{
 	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldsPSPActing,
 		Fix: operator + "fix what the incident names (credentials, connection); it resolves once the PSP is read again and its gap caught up."},
 	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Resolver: ByCondition, Deployment: true, Hold: HoldsWrites,
-		Fix: deployment + "run one version and one configuration on every process sharing this database; it resolves when they agree."},
+		Fix: deployment + "run one version, one configuration and one Redis on every process sharing this database; it resolves when they agree."},
 	{Name: MessagesRateLimited, Label: "Customer messages rate-limited", Severity: Medium, Resolver: ByPerson,
 		Fix: engineering + "find what records so many billing facts for the customer, then resolve it."},
 	{Name: NoticesEndpoint, Label: "Customer notices wait for their destination", Severity: High, Resolver: ByRecovery,

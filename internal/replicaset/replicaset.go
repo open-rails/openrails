@@ -377,6 +377,13 @@ func Action(what string, held bool) string {
 		"(or stop the one that differs); writes resume once they agree."
 }
 
+// noRedisAction is the deployment incident's action while n replicas run
+// with no Redis: each keeps its abuse state in its own memory.
+func noRedisAction(n int) string {
+	return fmt.Sprintf("%d replicas run OpenRails on this billing database with no Redis: each keeps its own rate limits, card-testing counts, "+
+		"captcha challenges, lockouts and provider request pacing, so each limit is %d times looser. Give every replica the same Redis (redis.url, or Deps.Redis embedded), or run one replica.", n, n)
+}
+
 // Joined names what disagrees, in one phrase.
 func Joined(parts ...string) string {
 	var out []string

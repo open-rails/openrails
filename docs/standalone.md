@@ -662,7 +662,7 @@ plus `run-worker` processes if you want workers apart, and embedded engines in o
   `rate_limits`, `captcha`, `trusted_proxies`
   (a route some instances lack is a 404 on them), the signing key and `totp.key`
   (generated development keys are one instance only), the captcha
-  secret, the Redis and the ClickHouse. Each replica reports its version, Redis, ClickHouse and merchant configuration in `replicas`; while live replicas disagree on Redis, ClickHouse or a merchant's configuration for 5 minutes, the provider writes that depend on it wait (readonly posture) and a `replicas.disagree` incident names it, until they agree. Differing versions raise the incident and hold nothing: a replica takes only the job kinds it knows.
+  secret, the Redis and the ClickHouse. Each replica reports its version, Redis, ClickHouse and merchant configuration in `replicas`; while live replicas disagree on Redis, ClickHouse or a merchant's configuration for 5 minutes, the provider writes that depend on it wait (readonly posture) and a `replicas.disagree` incident names it, until they agree. Differing versions raise the incident and hold nothing: a replica takes only the job kinds it knows. So do two or more replicas with no Redis, `run-worker` processes included: each keeps its own rate limits, card-testing counts, captcha challenges, lockouts and request pacing, so give them one `redis.url`.
 - **Background work:** every instance with workers takes River jobs, each job on
   one instance. River's leader alone schedules periodic work; a crashed leader
   is replaced within about 20 seconds. Each instance works up to 20 billing
