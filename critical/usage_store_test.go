@@ -824,7 +824,7 @@ products:
 		require.Empty(t, usageDeductions(t, client, customer))
 		var queued bool
 		require.NoError(t, w.pool.QueryRow(ctx, "SELECT post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&queued))
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3", w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
 		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err, "running charges need only PostgreSQL")
