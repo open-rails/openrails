@@ -455,7 +455,8 @@ allowances:
 
 		monday := mondayAfter(start)
 		w.clock.advanceTo(monday.Add(ledger.AllowanceFoldDelay + time.Minute))
-		fleet := startFleet(t, w)
+		// Only the fold below reads the store while the query log is read.
+		fleet := quietFleet(t, w)
 		from := storeNow(t, w)
 		runRegistered(t, fleet, "openrails.allowance_folds", 1)
 		to := storeNow(t, w)
