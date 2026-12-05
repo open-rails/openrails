@@ -294,7 +294,7 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	require.Contains(t, string(raw), string(billing.CodeInsufficientCredits))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
 
-	settleUsage(t, a.alpha, stream, billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, stream, billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(),
 		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": 20}, Source: "critical", ID: "s21-held-work"})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 80, 100)
 	fleet := quietFleet(t, a.world)
@@ -478,7 +478,7 @@ func creditsBesideVoidedWin(t *testing.T) {
 	priceMeter(t, a.alpha, "credit-compute", "credit-compute", "units", walletUnit, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_000}})
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000, Source: "critical", SourceID: "s77-gift"}})
 	require.NoError(t, err)
-	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
 		EventType: "credit-compute", Properties: billing.UsageProperties{"units": 1}, Source: "critical", ID: "s77-later"})
 	ctx, service := paymentService(t, w)
 	chargeback, err := service.Refund(ctx, payment.UUID(), "s77-chargeback", 30_000_000, payments.ReversalChargeback)

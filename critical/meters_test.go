@@ -36,7 +36,7 @@ products:
 
 // chatEvent is one chat usage event of the customer's carrying properties.
 func chatEvent(customer billing.CustomerID, id string, properties billing.UsageProperties) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "chat",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "chat",
 		Properties: properties, Source: "critical", ID: id}
 }
 

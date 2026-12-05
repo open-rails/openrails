@@ -389,19 +389,6 @@ type BillingEventlogStream struct {
 	RecordedAt *time.Time
 }
 
-// Posted failed-usage positions per customer, currency and grace window (the billing policy's key and the window's span): what postings charged of the family of overlapping windows it ended last in, a family's posted charge being the sum over its windows; written only by postings, so a resend, a replayed posting or a restore never charges a family twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.
-type BillingFailedUsageTotal struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	Currency       string
-	WindowKey      string
-	WindowStartsAt time.Time
-	WindowEndsAt   time.Time
-	// What postings charged of the window's family while it ended last, in micros of its currency (never a merchant's unit): what the family's windows hold beyond their graces, each failure once.
-	Charged   int64
-	UpdatedAt time.Time
-}
-
 // Idempotency-Key records of API requests, one per merchant, operation and key: the first request's result, which a retry replays instead of acting twice. Retention: rows are deleted at expires_at.
 type BillingIdempotencyKey struct {
 	MerchantID     uuid.UUID
@@ -647,7 +634,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge, chargeback, failed_usage (what failed usage held beyond its grace windows), units:<unit> (a merchant's units bought on account) or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed.
+	// A usage line's kind: metered:<meter>, running_charge, chargeback, units:<unit> (a merchant's units bought on account) or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool
@@ -1571,7 +1558,7 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
-// What each write added to a usage invoice line (a posting, failed usage's included, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
+// What each write added to a usage invoice line (a posting, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
 type BillingUsageLinePosting struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID

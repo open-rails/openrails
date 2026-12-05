@@ -58,11 +58,6 @@ const (
 	// its read window: a read on a clock behind the cleanup's never finds
 	// the store's total of a period without what posted of it.
 	UsageTotals = UsageReadWindow + UsageTotalsMargin
-	// FailedUsageTotals keeps a grace window's posted position
-	// UsageTotalsMargin past the last read of the window: postings read grace
-	// windows that ended within UsageReadWindow, and the event store keeps
-	// them longer (eventstore.GraceRowsKept).
-	FailedUsageTotals = UsageReadWindow + UsageTotalsMargin
 	// ChargedUsage keeps what billing judges allowances with overage charge
 	// over (a meter's charged usage in the event store) 180 days past each
 	// bucket's end: a period is read UsageReadWindow, from the windows

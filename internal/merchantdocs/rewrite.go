@@ -69,7 +69,7 @@ func RewriteDocument(data []byte) (out []byte, changes, actions []string, err er
 }
 
 // policyTerms are a billing policy's terms, as both builds name them.
-var policyTerms = []string{"outstanding_cap_amount", "collection_threshold_amount", "delinquency_grace_days", "delinquency_amount_floor", "bad_spend_windows"}
+var policyTerms = []string{"outstanding_cap_amount", "collection_threshold_amount", "delinquency_grace_days", "delinquency_amount_floor"}
 
 // policyLevels rewrites an earlier build's named billing_policies and their
 // billing_policy_bindings as one billing_policy: the default binding's
@@ -111,10 +111,6 @@ func policyLevels(tree map[string]any) (changed bool, actions []string, err erro
 			case "outstanding_cap_amount", "collection_threshold_amount":
 				if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n == 0 {
 					continue // deferred to the usage terms
-				}
-			case "bad_spend_windows":
-				if windows, _ := value.([]any); len(windows) == 0 {
-					continue
 				}
 			}
 			out[key] = value
@@ -245,8 +241,6 @@ func merchantTerm(tree map[string]any, key, currency string) (value any, frozen 
 			return v, true, nil
 		}
 		return strconv.FormatInt(delinquency.DefaultAmountFloor(currency), 10), true, nil
-	case "bad_spend_windows":
-		return []any{}, false, nil
 	}
 	return nil, false, fmt.Errorf("%s has no merchant value", key)
 }

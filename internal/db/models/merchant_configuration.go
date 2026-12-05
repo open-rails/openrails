@@ -19,10 +19,6 @@ type MerchantConfiguration struct {
 	// is a valid choice.
 	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
 
-	// DelegatedInvokerWastedSpendWindows are merchant-wide abuse cutoffs for
-	// delegated invokers. Missing or empty windows use the service default.
-	DelegatedInvokerWastedSpendWindows []BudgetWindowPolicy `json:"delegated_invoker_wasted_spend_windows,omitempty"`
-
 	// RepriceNoticeWindowDays is the minimum advance notice a price migration
 	// must give a subscriber whose cost per unit of time rises; equal or lower
 	// cost is exempt.

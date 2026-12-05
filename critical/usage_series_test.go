@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/eventstore"
 )
 
 // seriesTotal sums a series' amounts, events and discount.
@@ -280,37 +278,6 @@ func TestUsageSeries(t *testing.T) {
 				require.True(t, b.StartsAt.Equal(second.Timestamp.Truncate(time.Hour)), "the discount is in the hour of the usage that crossed the band")
 			}
 		}
-	})
-
-	t.Run("OR-J24-S82/failed-usage-is-counted-on-its-event-row-not-a-row-of-its-own", func(t *testing.T) {
-		w := newWorld(t)
-		walletMeter(t, w.alpha, 100)
-		customer, _ := fundedCustomer(t, w)
-		failed := walletInput(customer, "failed", 1)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
-		settleUsage(t, w.alpha, newStream(), walletInput(customer, "ok", 2), failed)
-		store, ctx := usageStore(t, w)
-		history, err := store.UsageHistory(ctx, allTime)
-		require.NoError(t, err)
-		var events []eventstore.UsageBucket
-		for _, b := range history {
-			if b.Meter == "" {
-				events = append(events, b)
-			}
-		}
-		require.Len(t, events, 1, "one row for the bucket's events")
-		require.Equal(t, [2]int64{2, 1}, [2]int64{events[0].Requests, events[0].FailedRequests}, "the failure counts on the bucket's row")
-
-		now := w.clock.Now()
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
-		require.NoError(t, err)
-		require.Equal(t, compute(2, 200), report.Rows, "both items count; the failure charged nothing")
-		units := map[string]int64{}
-		for _, row := range metricTable(t, w.alpha, billing.QueryMetricsParams{Measures: []string{"usage_units"}, By: []string{"outcome"},
-			Range: &billing.MetricsRange{From: now.AddDate(0, 0, -1).Format(time.DateOnly), To: now.Format(time.DateOnly)}}) {
-			units[fmt.Sprint(row["outcome"])] += whole(t, row["usage_units"])
-		}
-		require.Equal(t, map[string]int64{"succeeded": 1, "failed": 1}, units, "metrics still split them by outcome")
 	})
 
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {

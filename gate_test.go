@@ -266,10 +266,6 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 			res.AllowanceSets = append(res.AllowanceSets, nil)
 			res.RefusedViews = append(res.RefusedViews, billing.ViewRefusal{Index: i, Status: 500, Error: &billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeInternalError}})
 			continue
-		case vp.InvokerType != billing.InvokerTypeCustomer && vp.InvokerType != billing.InvokerTypeDelegated:
-			res.AllowanceSets = append(res.AllowanceSets, nil)
-			res.RefusedViews = append(res.RefusedViews, billing.ViewRefusal{Index: i, Status: 400, Error: &billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeInvalidParam}})
-			continue
 		case f.deferred[vp.CustomerID]:
 			res.AllowanceSets = append(res.AllowanceSets, nil)
 			continue
@@ -857,11 +853,6 @@ func TestGateRefusesARequestItCannotViewAlone(t *testing.T) {
 		if _, err := g.Admit(t.Context(), bad); !hasCode(err, billing.CodeCurrencyUnsupported) {
 			t.Fatalf("an unsupported currency: %v", err)
 		}
-		bad = work(ok, "agent", 1)
-		bad.InvokerType = "agent"
-		if _, err := g.Admit(t.Context(), bad); !hasCode(err, billing.CodeInvalidParam) {
-			t.Fatalf("an unknown invoker type: %v", err)
-		}
 		// A view the server refuses answers its request alone, once.
 		before := syncCount(f)
 		if _, err := g.Admit(t.Context(), work(broken, "broken", 1)); !hasCode(err, billing.CodeInternalError) {
@@ -1297,8 +1288,8 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 		box := &memOutbox{items: map[string]billing.OutboxItem{}}
 		at := time.Now().UTC()
 		for n := 1; n <= 1500; n++ {
-			item := billing.UsageEvent{ID: fmt.Sprintf("earlier-%d", n), Source: "test", CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
-				Currency: "USD", Outcome: billing.UsageSucceeded, EventType: "work", Properties: billing.UsageProperties{"units": 1}, Timestamp: at}
+			item := billing.UsageEvent{ID: fmt.Sprintf("earlier-%d", n), Source: "test", CustomerID: customer, Invoker: customer.String(),
+				Currency: "USD", EventType: "work", Properties: billing.UsageProperties{"units": 1}, Timestamp: at}
 			box.items[fmt.Sprintf("%s/test/earlier-%d", earlier, n)] = billing.OutboxItem{StreamID: earlier, Event: item}
 		}
 		g := newTestGate(t, f, GateDeps{Outbox: box})
@@ -1523,7 +1514,7 @@ func TestGateCarriesAFullBatchInAFirstViewSync(t *testing.T) {
 func TestGateCaptureIsTheRequestsEvent(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	cust := billing.CustomerID(uuid.New())
-	tk := &Ticket{params: billing.AdmitParams{CustomerID: cust, Invoker: cust.String(), InvokerType: "customer", Currency: "USD", RequestID: "r1",
+	tk := &Ticket{params: billing.AdmitParams{CustomerID: cust, Invoker: cust.String(), Currency: "USD", RequestID: "r1",
 		Usage: &billing.UsageEstimate{EventType: "work"}}, admittedAt: now}
 
 	t.Run("by default the request id from admit", func(t *testing.T) {

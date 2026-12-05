@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -24,9 +23,9 @@ func TestBillingPolicyLevels(t *testing.T) {
 	t.Run("OR-J23-S98/each-trust-tier-level-raises-the-credit-line", tierLevels)
 	t.Run("OR-J23-S99/an-entitlement-level-listed-after-a-tier-level-overrides-it", entitlementLevelAfterTier)
 	t.Run("OR-J23-S100/a-customers-own-credit-limit-wins-over-the-policy", ownCreditLimitWins)
-	t.Run("OR-J23-S101/an-empty-bad-spend-windows-list-on-a-level-survives-the-api-and-vault", emptyLevelWindows)
 	t.Run("OR-J23-S102/a-customer-whose-entitlement-ends-falls-back-to-its-tier-level", entitlementEnds)
 	t.Run("OR-J23-S103/a-level-overrides-only-the-terms-it-names", levelMergesFieldByField)
+	t.Run("OR-J23-S127/a-document-naming-failed-usage-windows-is-refused-as-removed", failedUsageWindowsRemoved)
 }
 
 // levelsPolicy lends a new customer nothing, tier-1 $50 and tier-2 $500,
@@ -99,6 +98,35 @@ func basePolicyTerms(t *testing.T) {
 	require.Contains(t, reason, "billing_policies: removed: one billing_policy replaces them")
 }
 
+// Failed usage's grace windows and delegated invokers' cutoffs are gone: a
+// document naming them, at the root or in a level, is refused rather than
+// loaded without the abuse limits it declares.
+func failedUsageWindowsRemoved(t *testing.T) {
+	for _, key := range []string{
+		"billing_policy: {bad_spend_windows: [{key: hour, window_seconds: 3600, limit: 1 USD}]}",
+		"billing_policy: {levels: [{tier: t, bad_spend_windows: []}]}",
+		"delegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]",
+	} {
+		_, _, err := openrails.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\n" + key + "\n"))
+		require.ErrorContains(t, err, "removed: OpenRails no longer bills failed usage", key)
+	}
+
+	// In Vault too: the document is refused, the previous revision serving.
+	v, _ := newPSPWorld(t)
+	servedMerchantDoc(t, v)
+	editVaultDoc(t, v, "merchant", func(doc map[string]any) {
+		doc["billing_policy"] = map[string]any{"bad_spend_windows": []any{map[string]any{"key": "hour", "window_seconds": 3600, "limit": "1 USD"}}}
+	})
+	eventuallyRefused(t, v, "merchant")
+	var reason string
+	for _, f := range incidentsOf(t, v.alphaRemote, incidents.ConfigInvalid, merchantdocs.RefusedDocument, "") {
+		if f.Subject == merchantdocs.RefusedDocument+"merchant" && f.Action != nil {
+			reason = *f.Action
+		}
+	}
+	require.Contains(t, reason, "billing_policy.bad_spend_windows: removed: OpenRails no longer bills failed usage")
+}
+
 // tier-1's level lends $50 and tier-2's, listed after, $500.
 func tierLevels(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, true, levelsPolicy)
@@ -125,26 +153,6 @@ func ownCreditLimitWins(t *testing.T) {
 	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: catalog.Currency("USD"), Amount: 7_000_000}}})
 	require.NoError(t, err)
 	require.EqualValues(t, 7_000_000, creditLine(t, a.alpha, customer))
-}
-
-// A level naming an empty bad_spend_windows clears the base's: the list
-// survives the configuration API, Vault and the read back, present and empty.
-func emptyLevelWindows(t *testing.T) {
-	a, _ := newPSPWorld(t)
-	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"billing_policy": map[string]any{
-			"bad_spend_windows": []any{map[string]any{"key": "hourly", "window_seconds": 3600, "limit": "100", "currency": "USD"}},
-			"levels":            []any{map[string]any{"entitlement": "strict", "bad_spend_windows": []any{}}},
-		},
-	})
-	require.Equal(t, http.StatusOK, status, string(raw))
-	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
-	require.NoError(t, err)
-	level := held.Data["data"].(map[string]any)["billing_policy"].(map[string]any)["levels"].([]any)[0].(map[string]any)
-	require.Equal(t, []any{}, level["bad_spend_windows"], "Vault keeps the empty list")
-	announceReload(t, a)
-	served := merchantConfigState(t, a)["billing_policy"].(map[string]any)["levels"].([]any)[0].(map[string]any)
-	require.Equal(t, []any{}, served["bad_spend_windows"], "and serves it")
 }
 
 // A tier-1 customer lent $100,000 while it holds enterprise for an hour is

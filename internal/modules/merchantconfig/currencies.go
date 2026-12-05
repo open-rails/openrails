@@ -147,17 +147,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 	}
 	if p := in.BillingPolicy; p != nil {
 		add("billing_policy.policy_currency", p.PolicyCurrency)
-		for j, w := range windowsOf(p.BadSpendWindows) {
-			add(fmt.Sprintf("billing_policy.bad_spend_windows[%d].currency", j), w.Currency)
-		}
-		for i, level := range p.Levels {
-			for j, w := range windowsOf(level.BadSpendWindows) {
-				add(fmt.Sprintf("billing_policy.levels[%d].bad_spend_windows[%d].currency", i, j), w.Currency)
-			}
-		}
-	}
-	for i, w := range in.DelegatedInvokerWastedSpendLimits {
-		add(fmt.Sprintf("delegated_invoker_wasted_spend_limits[%d].currency", i), w.Currency)
 	}
 	if in.PSPRouting != nil {
 		for i, rule := range *in.PSPRouting {
@@ -192,11 +181,4 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 func UnitRefusal(param string, err error) error {
 	return apperr.New(http.StatusBadRequest, billing.CodeMerchantUnitUnsupported,
 		fmt.Sprintf("%s: %v; it takes a currency from OpenRails' registry", param, err)).WithParam(param)
-}
-
-func windowsOf(ws *[]billing.BudgetWindow) []billing.BudgetWindow {
-	if ws == nil {
-		return nil
-	}
-	return *ws
 }

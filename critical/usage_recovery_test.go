@@ -353,34 +353,6 @@ func TestUsageRecovery(t *testing.T) {
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 739, 0, 739)
 	})
-
-	t.Run("OR-J24-S87/a-failed-items-grace-counts-each-failure-once", func(t *testing.T) {
-		// Dollars, which the grace window counts in: what it charges is owed.
-		w := newWorld(t, meteredPolicy)
-		usageMeter(t, w.alpha, 1)
-		customer := billing.CustomerID(uuid.New())
-		failed := func(id string, amount int64) billing.UsageEvent {
-			v := usageInput(customer, id, 0)
-			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
-			return v
-		}
-
-		// A sync's commit fails after the store took its failure of 80. The
-		// resend settles the same failure: the stored copy is that failure,
-		// not an earlier one, so all of it is within the 100 of grace.
-		stream := newStream()
-		items := []billing.UsageEvent{failed("first", 80)}
-		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
-		require.Error(t, err)
-		resendUsage(t, w.alpha, stream, items...)
-		require.Zero(t, owed(t, w.alpha, customer))
-
-		// One sync's two failures share the window with the first: 80, 15
-		// and 15 are 110, 10 past the 100 of grace.
-		settleUsage(t, w.alpha, newStream(), failed("second", 15), failed("third", 15))
-		dollars(t, w.alpha, customer, 10, 0)
-	})
 }
 
 // unitItems are count one-unit events for a customer, named from first on.

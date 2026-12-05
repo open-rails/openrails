@@ -225,82 +225,6 @@ func TestUsageCounting(t *testing.T) {
 		require.Equal(t, billedUsage{Requests: 3, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
 	})
 
-	t.Run("OR-J24-S178/a-failed-item-neither-waits-on-another-sync-of-its-account-nor-is-owed-before-its-window-posts", func(t *testing.T) {
-		w := newWorld(t, meteredPolicy)
-		usageMeter(t, w.alpha, 1)
-		customer := billing.CustomerID(uuid.New())
-		settleUsage(t, w.alpha, newStream(), unitItems(customer, 1, 1)...)
-		held := newStream()
-		// A sync of the customer's usage is held inside its transaction,
-		// holding its queued account by key share.
-		entered, release := make(chan struct{}), make(chan struct{})
-		var hold, released sync.Once
-		let := func() { released.Do(func() { close(release) }) }
-		t.Cleanup(let)
-		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == held.UUID() {
-				hold.Do(func() {
-					close(entered)
-					<-release
-				})
-			}
-			return nil
-		}))
-		done := make(chan error, 1)
-		go func() {
-			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: unitItems(customer, 2, 1)})
-			done <- err
-		}()
-		<-entered
-		// Another sync's failed item takes no lock and moves nothing: it counts
-		// in its grace window, without waiting for the held sync.
-		failed := usageInput(customer, "s178-failed", 0)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
-		started := time.Now()
-		settleUsage(t, w.alpha, newStream(), failed)
-		require.Less(t, time.Since(started), time.Second, "the failed item waited on the held sync")
-		let()
-		require.NoError(t, <-done)
-		// 2 units and the 300 beyond the grace are pending; nothing is owed
-		// until the window posts.
-		dollars(t, w.alpha, customer, 302, 0)
-		require.Zero(t, failedCharged(t, w, customer))
-	})
-
-	t.Run("OR-J24-S188/a-failure-just-after-a-period-ends-posts-with-the-next-and-leaves-the-ended-periods-invoice-due-and-issued", func(t *testing.T) {
-		w := newWorld(t, calendarMonthsAtMonthEnd, meteredPolicy)
-		usageMeter(t, w.alpha, 1)
-		customer := billing.CustomerID(uuid.New())
-		now := w.clock.Now().UTC()
-		monthEnd := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "s188-before", 7))
-		// Ten minutes into the next month, before the month's posting is due,
-		// a failed item counts in the new month's grace window: the ended
-		// month's posting stays due.
-		w.clock.advanceTo(monthEnd.Add(10 * time.Minute))
-		failed := usageInput(customer, "s188-failed", 0)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
-		settleUsage(t, w.alpha, newStream(), failed)
-		var due time.Time
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT post_due_at FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&due))
-		require.True(t, due.Before(monthEnd.Add(24*time.Hour)), "the ended month's posting stays due: %s", due)
-		w.clock.advanceTo(monthEnd.Add(3 * time.Hour))
-		require.False(t, runPass(t, quietFleet(t, w)))
-		invoices := periodUsageInvoices(t, w.alpha, customer)
-		require.NotEmpty(t, invoices)
-		ended := invoices[0]
-		require.True(t, ended.Usage.PeriodEndsAt.Equal(monthEnd), "the ended month's invoice: %s", ended.Usage.PeriodEndsAt)
-		require.NotEqual(t, billing.InvoiceDraft, ended.Status, "issued at its posting")
-		require.EqualValues(t, 7, ended.Total, "its usage alone")
-		// The failure's hour ended at 01:00: its family posts an hour later,
-		// into the next period's draft.
-		require.Len(t, invoices, 2)
-		require.True(t, invoices[1].Usage.PeriodStartsAt.Equal(monthEnd), "the next month's draft: %s", invoices[1].Usage.PeriodStartsAt)
-		require.EqualValues(t, 300, failedCharged(t, w, customer), "the failure's window began after the period: it posts with the next")
-		dollars(t, w.alpha, customer, 0, 307)
-	})
-
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
 		var conn *downConn
 		w := newWorld(t, func(w *world) {
@@ -471,7 +395,7 @@ func TestUsageCounting(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), used...)
 		views := make([]billing.ViewParams, len(customers))
 		for i, c := range customers {
-			views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "CREDITS", EventType: ptr("compute")}
+			views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "CREDITS", EventType: ptr("compute")}
 		}
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.

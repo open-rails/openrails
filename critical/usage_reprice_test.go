@@ -67,7 +67,7 @@ func feePrice(t *testing.T, w *world) catalog.ApplyPrice {
 
 // volume is one settled payment's volume, as a fee input.
 func volume(customer billing.CustomerID, id string, amount int64, at time.Time) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: feeEvent,
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: feeEvent,
 		Properties: billing.UsageProperties{"amount_micros": amount}, Source: "critical", ID: id, Timestamp: at}
 }
 

@@ -15257,13 +15257,6 @@
           "invoker": {
             "type": "string"
           },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
-          },
           "resource": {
             "type": "string"
           },
@@ -15661,9 +15654,7 @@
             "enum": [
               "allowance_exhausted",
               "allowance_not_granted",
-              "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
-              "failure_rate_limited",
               "insufficient_balance",
               "insufficient_credit",
               "outstanding_cap_reached"
@@ -16657,12 +16648,6 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "bad_spend_windows": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
-          },
           "levels": {
             "type": "array",
             "items": {
@@ -16697,37 +16682,8 @@
           "delinquency_amount_floor": {
             "type": "string",
             "description": "A number as a decimal string."
-          },
-          "bad_spend_windows": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
           }
         }
-      },
-      "BudgetWindow": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "window_seconds": {
-            "type": "integer"
-          },
-          "limit": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "currency": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "window_seconds",
-          "limit"
-        ]
       },
       "CancelProviderIntentsParams": {
         "type": "object",
@@ -22664,12 +22620,6 @@
               "$ref": "#/components/schemas/TrustTier"
             }
           },
-          "delegated_invoker_wasted_spend_limits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
-          },
           "currencies": {
             "type": "array",
             "items": {
@@ -27547,9 +27497,7 @@
             "enum": [
               "allowance_exhausted",
               "allowance_not_granted",
-              "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
-              "failure_rate_limited",
               "insufficient_balance",
               "insufficient_credit",
               "outstanding_cap_reached"
@@ -29959,12 +29907,6 @@
               "$ref": "#/components/schemas/TrustTier"
             }
           },
-          "delegated_invoker_wasted_spend_limits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
-          },
           "currencies": {
             "type": "array",
             "items": {
@@ -30506,22 +30448,8 @@
           "currency": {
             "type": "string"
           },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "succeeded"
-            ]
-          },
           "invoker": {
             "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
           },
           "amount": {
             "type": "string",
@@ -30982,13 +30910,6 @@
           },
           "invoker": {
             "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
           },
           "roles": {
             "type": "array",
@@ -31886,7 +31807,7 @@
     "event_store_required": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."
+      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows and usage history are off."
     },
     "expected_count_mismatch": {
       "status": 409,

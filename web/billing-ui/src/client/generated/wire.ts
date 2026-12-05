@@ -32,7 +32,6 @@ export type AdmitParams = {
   request_id?: string
   customer_id?: string
   invoker?: string
-  invoker_type?: "customer" | "delegated"
   resource?: string
   currency?: string
   estimated_amount?: string
@@ -101,7 +100,7 @@ export type AllowanceSet = {
   allowances: string[]
   spend_rates: Record<string, number> | null
   credit_line: string
-  balance_deny_code: "allowance_exhausted" | "allowance_not_granted" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
+  balance_deny_code: "allowance_exhausted" | "allowance_not_granted" | "delinquent_unpaid_invoice" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
   refusal: Refusal | null
 }
 
@@ -252,7 +251,6 @@ export type BillingPolicy = {
   collection_threshold_amount?: string
   delinquency_grace_days?: number
   delinquency_amount_floor?: string
-  bad_spend_windows?: BudgetWindow[]
   levels?: BillingPolicyLevel[]
   policy_currency?: string
 }
@@ -264,14 +262,6 @@ export type BillingPolicyLevel = {
   collection_threshold_amount?: string
   delinquency_grace_days?: number
   delinquency_amount_floor?: string
-  bad_spend_windows?: BudgetWindow[]
-}
-
-export type BudgetWindow = {
-  key: string
-  window_seconds: number
-  limit: string
-  currency?: string
 }
 
 export type CancelProviderIntentsParams = {
@@ -1426,7 +1416,6 @@ export type MerchantConfigurationState = {
   accounting?: AccountingSettings
   billing_policy?: BillingPolicy
   trust_tiers?: TrustTier[]
-  delegated_invoker_wasted_spend_limits?: BudgetWindow[]
   currencies?: MerchantCurrency[]
 }
 
@@ -2345,7 +2334,7 @@ export type RefundPaymentParams = {
 }
 
 export type Refusal = {
-  deny_code: "allowance_exhausted" | "allowance_not_granted" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
+  deny_code: "allowance_exhausted" | "allowance_not_granted" | "delinquent_unpaid_invoice" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
   allowance: string | null
   resets_at: string | null
   retry_after_seconds: number | null
@@ -2860,7 +2849,6 @@ export type UpdateMerchantConfigurationParams = {
   accounting?: AccountingSettings
   billing_policy?: BillingPolicy
   trust_tiers?: TrustTier[]
-  delegated_invoker_wasted_spend_limits?: BudgetWindow[]
   currencies?: MerchantCurrency[]
 }
 
@@ -2973,9 +2961,7 @@ export type UsageEvent = {
   timestamp?: string
   properties?: Record<string, unknown>
   currency?: string
-  outcome?: "failed" | "succeeded"
   invoker?: string
-  invoker_type?: "customer" | "delegated"
   amount?: string
   admitted_at?: string
 }
@@ -3072,7 +3058,6 @@ export type ViewMeteredPrice = {
 export type ViewParams = {
   customer_id?: string
   invoker?: string
-  invoker_type?: "customer" | "delegated"
   roles?: string[]
   resource?: string | null
   currency?: string

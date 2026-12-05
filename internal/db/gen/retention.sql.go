@@ -90,34 +90,6 @@ func (q *Queries) DeleteAllowanceLogBefore(ctx context.Context, arg DeleteAllowa
 	return result.RowsAffected(), nil
 }
 
-const deleteClosedFailedUsageTotals = `-- name: DeleteClosedFailedUsageTotals :execrows
-DELETE FROM billing.failed_usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.window_key, t.window_starts_at, t.window_ends_at) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.window_key, e.window_starts_at, e.window_ends_at
-    FROM billing.failed_usage_totals e
-    WHERE e.merchant_id = $1::uuid AND e.window_ends_at < $2::timestamptz
-    ORDER BY e.window_ends_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteClosedFailedUsageTotalsParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A grace window's posted position two days after it is last read
-// (retention.FailedUsageTotals after its end).
-func (q *Queries) DeleteClosedFailedUsageTotals(ctx context.Context, arg DeleteClosedFailedUsageTotalsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteClosedFailedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
@@ -408,14 +380,9 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < $13::timestamptz
     )
-    OR EXISTS (
-        SELECT 1 FROM billing.failed_usage_totals ft
-        WHERE ft.merchant_id = m.id
-          AND ft.window_ends_at < $14::timestamptz
-    )
   )
 ORDER BY m.id
-LIMIT $15::int
+LIMIT $14::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
@@ -432,7 +399,6 @@ type ListRetentionWorkMerchantsParams struct {
 	AllowanceLogCutoff        time.Time
 	ReplayCutoff              time.Time
 	UsageTotalsCutoff         time.Time
-	FailedUsageTotalsCutoff   time.Time
 	MerchantLimit             int32
 }
 
@@ -456,7 +422,6 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.AllowanceLogCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,
-		arg.FailedUsageTotalsCutoff,
 		arg.MerchantLimit,
 	)
 	if err != nil {

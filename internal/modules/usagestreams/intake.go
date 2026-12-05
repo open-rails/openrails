@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // batch is a sync's or an endpoint call's events as read before its
@@ -34,31 +33,19 @@ import (
 type batch struct {
 	events []billing.UsageEvent
 	early  map[int]error
-	failed map[windowKey][]ledger.FailedUsageWindow
-}
-
-// windowKey names a failed event's grace windows.
-type windowKey struct {
-	customer    billing.CustomerID
-	invokerType billing.InvokerType
-	currency    string
-}
-
-func failedKey(u billing.UsageEvent) windowKey {
-	return windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), ledger.NormalizeCurrency(string(u.Currency))}
 }
 
 // prepare reads what a batch's transaction needs first, each in one read:
-// its customers' keys, the currency of each event naming none, and its
-// failed events' grace windows. An event with no id is given a UUIDv7, and
-// one that did not decode from JSON is refused early. A new
+// its customers' keys and the currency of each event naming none. An event
+// with no id is given a UUIDv7, and one that did not decode from JSON is
+// refused early. A new
 // customer's accounts then open, and their postings queue, in a short
 // transaction of their own: syncs that carry its first usage wait on each
 // other only for that, never for each other's whole sync. A stream that may
 // be forgotten (stream, zero for the events route) opens none ahead: its
 // sync opens what it takes, if it takes any.
 func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, stream uuid.UUID, events []billing.UsageEvent) (*batch, error) {
-	b := &batch{events: slices.Clone(events), early: map[int]error{}, failed: map[windowKey][]ledger.FailedUsageWindow{}}
+	b := &batch{events: slices.Clone(events), early: map[int]error{}}
 	for i := range b.events {
 		if b.events[i].ID == "" {
 			b.events[i].ID = uuid.Must(uuid.NewV7()).String()
@@ -72,20 +59,6 @@ func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, stream uuid.UUI
 	}
 	if err := s.currencies(ctx, merchant, b); err != nil {
 		return nil, err
-	}
-	for i, u := range b.events {
-		if b.early[i] != nil || u.Outcome != billing.UsageFailed || moneyutil.ValidateCurrency(ledger.NormalizeCurrency(string(u.Currency))) != nil {
-			continue
-		}
-		k := failedKey(u)
-		if _, ok := b.failed[k]; ok || s.FailedWindows == nil {
-			continue
-		}
-		windows, err := s.FailedWindows(ctx, u.CustomerID, k.invokerType, k.currency)
-		if err != nil {
-			return nil, err
-		}
-		b.failed[k] = windows
 	}
 	if stream != uuid.Nil && mayBeForgotten(stream, s.Now()) {
 		return b, nil
@@ -441,7 +414,7 @@ func (r *intake) refuse(i int, err error) {
 		admitted = u.AdmittedAt.UTC()
 	}
 	r.settled.Refuse(eventstore.UsageEvent{EventID: r.eventID(i), CustomerID: u.CustomerID, Currency: ledger.NormalizeCurrency(string(u.Currency)),
-		EventType: u.EventType, Invoker: u.Invoker, InvokerType: string(u.InvokerType), Refusal: details.Code, Source: u.Source, ID: u.ID,
+		EventType: u.EventType, Invoker: u.Invoker, Refusal: details.Code, Source: u.Source, ID: u.ID,
 		StreamID: r.streamID, OccurredAt: occurred, AdmittedAt: admitted})
 }
 
@@ -492,10 +465,6 @@ func (r *intake) checkEvent(u billing.UsageEvent) error {
 		return invalid("id", "id must be at most 255 bytes")
 	case len(u.Source) > 255:
 		return invalid("source", "source must be at most 255 bytes")
-	case u.Outcome != "" && u.Outcome != billing.UsageSucceeded && u.Outcome != billing.UsageFailed:
-		return invalid("outcome", `outcome must be "succeeded" or "failed"`)
-	case u.InvokerType != "" && u.InvokerType != billing.InvokerTypeCustomer && u.InvokerType != billing.InvokerTypeDelegated:
-		return invalid("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	}
 	return nil
 }
@@ -506,11 +475,7 @@ func (r *intake) usageItem(u billing.UsageEvent) (ledger.UsageItem, error) {
 	if err := r.checkEvent(u); err != nil {
 		return ledger.UsageItem{}, err
 	}
-	item := ledger.UsageItem{Customer: u.CustomerID, Invoker: u.Invoker, Delegated: u.InvokerType == billing.InvokerTypeDelegated,
+	return ledger.UsageItem{Customer: u.CustomerID, Invoker: u.Invoker,
 		Currency: string(u.Currency), EventType: u.EventType, Properties: u.Properties, Amount: u.Amount,
-		Failed: u.Outcome == billing.UsageFailed, OccurredAt: u.Timestamp, AdmittedAt: u.AdmittedAt, Source: u.Source, ID: u.ID}
-	if item.Failed && r.b != nil {
-		item.FailedWindows = r.b.failed[failedKey(u)]
-	}
-	return item, nil
+		OccurredAt: u.Timestamp, AdmittedAt: u.AdmittedAt, Source: u.Source, ID: u.ID}, nil
 }

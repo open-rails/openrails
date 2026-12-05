@@ -30,12 +30,12 @@ products:
 `
 
 func throttled(customer billing.CustomerID, id, event string) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: event, Properties: billing.UsageProperties{"units": 1}}}
 }
 
 func throttledUsage(customer billing.CustomerID, id, event string, units int64) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		EventType: event, Properties: billing.UsageProperties{"units": units}, Source: "critical", ID: id}
 }
 

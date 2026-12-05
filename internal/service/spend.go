@@ -355,8 +355,7 @@ type usageGroup struct {
 // usageGroups groups usage rows: by event type or invoker, counting the
 // events once, on their rows with no meter; by meter, what each meter and
 // matrix cell (joined by U+001F) charged. An amount is the charges at
-// intake's price, before any volume discount; failed usage counts its events
-// and charges nothing here (its grace windows' postings bill it).
+// intake's price, before any volume discount.
 // Ordered by amount, largest first, then key in byte order.
 func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usageGroup {
 	sums := map[string]*usageGroup{}

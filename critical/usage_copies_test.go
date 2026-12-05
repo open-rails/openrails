@@ -100,31 +100,6 @@ func TestUsageCopies(t *testing.T) {
 		})
 	})
 
-	t.Run("OR-J24-S120/a-syncs-failed-items-charge-nothing-at-intake-and-post-as-one-failed-usage-line", func(t *testing.T) {
-		w, _ := exactlyOnceWorld(t, calendarMonths)
-		customer, _ := fundedCustomer(t, w)
-		// 300 failed items of 1: the hourly grace forgives 100, the 200 left
-		// is pending, not charged item by item.
-		items := make([]billing.UsageEvent, 300)
-		for i := range items {
-			items[i] = usageInput(customer, fmt.Sprintf("failed-%d", i), 1)
-			items[i].Outcome, items[i].Amount = billing.UsageFailed, ptr(int64(1))
-		}
-		settleUsage(t, w.alpha, newStream(), items...)
-		// Nothing is owed or billed at intake: the 200 the grace left is
-		// pending until the posting bills it on one line of the usage invoice.
-		dollars(t, w.alpha, customer, 200, 0)
-		fleet := startFleet(t, w)
-		nextMonth(w)
-		postDays(t, fleet)
-		dollars(t, w.alpha, customer, 0, 200)
-		var lines int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "invoice_lines")+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'failed_usage'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&lines))
-		require.Equal(t, 1, lines, "one line, not one per item")
-		require.EqualValues(t, 200, failedCharged(t, w, customer))
-	})
-
 	t.Run("OR-J24-S122/a-sync-reads-the-event-store-only-to-settle-a-resend", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 1)

@@ -12,11 +12,6 @@ type BillingPolicy struct {
 	// to the merchant's usage terms; zero allows none.
 	OutstandingCapAmount *int64 `json:"outstanding_cap_amount,omitempty"`
 
-	// BadSpendWindows are wasted/failed-spend grace windows for the direct
-	// customer: at most Limit of wasted spend is forgiven per window, and overage
-	// is charged at report time.
-	BadSpendWindows []BudgetWindowPolicy `json:"bad_spend_windows,omitempty"`
-
 	// CollectionThresholdAmount is when the customer's accrued arrears are
 	// invoiced. Overrides its currency's usage_billing collection_threshold;
 	// nil defers to it.
@@ -37,9 +32,6 @@ type BillingPolicy struct {
 func (p BillingPolicy) Over(level BillingPolicy) BillingPolicy {
 	if level.OutstandingCapAmount != nil {
 		p.OutstandingCapAmount = level.OutstandingCapAmount
-	}
-	if level.BadSpendWindows != nil {
-		p.BadSpendWindows = level.BadSpendWindows
 	}
 	if level.CollectionThresholdAmount != nil {
 		p.CollectionThresholdAmount = level.CollectionThresholdAmount

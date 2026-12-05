@@ -199,7 +199,7 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 		voteRequest := func(id string) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+			return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(),
 				Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}}
 		}
 		// The gate syncs eight votes to the store and holds a ninth.
@@ -438,7 +438,7 @@ allowances:
 		seats := make([]billing.UsageEvent, 4000)
 		for i := range seats {
 			c := billing.CustomerID(uuid.New())
-			seats[i] = billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "seat",
+			seats[i] = billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: "seat",
 				Properties: billing.UsageProperties{"n": 1}, Source: "critical", ID: "seat-" + strconv.Itoa(i)}
 		}
 		for first := 0; first < len(seats); first += 1000 {

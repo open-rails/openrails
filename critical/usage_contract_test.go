@@ -38,15 +38,10 @@ func TestUsageContracts(t *testing.T) {
 
 		// A changed payload under the same id is not compared: the first
 		// copy stands and nothing is taken again.
-		for _, change := range []func(*billing.UsageEvent){
-			func(u *billing.UsageEvent) { u.Properties = billing.UsageProperties{"units": 99} },
-			func(u *billing.UsageEvent) { u.Outcome, u.Amount = billing.UsageFailed, ptr(int64(201)) },
-		} {
-			changed := items[0]
-			change(&changed)
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{changed}, Resend: true})
-			require.Empty(t, out.Refused)
-		}
+		changed := items[0]
+		changed.Properties = billing.UsageProperties{"units": 99}
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{changed}, Resend: true})
+		require.Empty(t, out.Refused)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// The month's usage posts once, at the month's end, on its invoice.
@@ -209,50 +204,6 @@ func TestUsageContracts(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, "usage keeps no free-form resource to group by: %s", raw)
 	})
 
-	t.Run("OR-J24-S05/charged-failure-replayed-past-raw-retention-is-refused-expired-and-charges-once", func(t *testing.T) {
-		w := newWorld(t, behindWall(36*24*time.Hour, "the event store keeps raw events, and dates a stream's stores, by real time"), func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
-		// Dollars, which the grace window counts in: a failure past its grace
-		// is owed once its window posts, as no wallet holds them.
-		customer := billing.CustomerID(uuid.New())
-		failed := func(id string, amount int64) billing.UsageEvent {
-			v := usageInput(customer, id, 0)
-			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
-			return v
-		}
-		stream := newStream()
-		first := []billing.UsageEvent{failed("failed-once", 400)}
-		first[0].Timestamp = w.clock.Now()
-		settleUsage(t, w.alpha, stream, first...)
-		// 300 past the 100 of grace is pending in its window: intake charges
-		// nothing.
-		dollars(t, w.alpha, customer, 300, 0)
-
-		// Past raw retention the gate's resend, marked so, could repeat a
-		// copy the store has dropped: it is refused usage_expired, changed or
-		// not, and charges nothing.
-		w.clock.Advance(36 * 24 * time.Hour)
-		storedAgo(t, w, stream, 36*24*time.Hour)
-		changed := first[0]
-		changed.Amount = ptr(int64(500))
-		for _, resend := range [][]billing.UsageEvent{{changed}, first} {
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: resend, Resend: true})
-			require.Equal(t, billing.CodeUsageExpired, refusedItem(t, out, 0).Error.Code)
-		}
-		dollars(t, w.alpha, customer, 300, 0)
-
-		// The resend counted nothing toward this window's grace.
-		settleUsage(t, w.alpha, stream, failed("failed-next", 100))
-		dollars(t, w.alpha, customer, 300, 0)
-
-		// The first period's posting charges its window's 300, once.
-		postDays(t, startFleet(t, w))
-		dollars(t, w.alpha, customer, 0, 300)
-		require.EqualValues(t, 300, failedCharged(t, w, customer))
-	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)
 		walletMeter(t, w.alpha, 100)

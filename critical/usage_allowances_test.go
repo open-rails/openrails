@@ -504,7 +504,7 @@ allowances:
 		grantAllowanceProduct(t, a.alphaRemote, customer, "free", 24*30)
 		grantAllowanceProduct(t, a.alphaRemote, customer, "pro", 24*30)
 		report := func(key string, units int64, admitted *time.Time) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+			return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(),
 				Currency: "USD", EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(int64(0)),
 				Source: "critical", ID: key, AdmittedAt: admitted}
 		}

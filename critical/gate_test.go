@@ -216,7 +216,7 @@ func newGate(t *testing.T, client *openrails.Client, cfg openrails.GateDeps) *op
 }
 
 func gateWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(int64(0))}}
 }
 
@@ -288,7 +288,7 @@ func (o *memOutbox) len() int {
 
 // computeWork is one compute request of units (usageMeter).
 func computeWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 }
 

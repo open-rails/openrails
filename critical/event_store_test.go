@@ -135,7 +135,7 @@ func noStoreRefusals(t *testing.T) {
 	remote, _ := gateRemote(t, a)
 	for _, md := range []clientMode{{"embedded", a.alpha}, {"remote", remote}} {
 		g := newGate(t, md.c, openrails.GateDeps{})
-		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(int64(0))}}
 		admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_, err = g.Admit(admitCtx, work)
@@ -154,14 +154,6 @@ func noStoreRefusals(t *testing.T) {
 func noStoreSettings(t *testing.T) {
 	a, _ := newPSPWorld(t, withoutEventStore)
 	ctx := t.Context()
-	window := []billing.BudgetWindow{{Key: "day", WindowSeconds: 86400, Limit: 1_000_000, Currency: "USD"}}
-	for _, settings := range []billing.MerchantSettings{
-		{DelegatedInvokerWastedSpendLimits: window},
-		{BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &window}}},
-	} {
-		_, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
-		requireNoStore(t, err)
-	}
 	updated, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha without usage")})
 	require.NoError(t, err)
 	require.Equal(t, "Alpha without usage", updated.DisplayName)

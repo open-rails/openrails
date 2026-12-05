@@ -157,7 +157,7 @@ WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 	// usageLineAt is when what a write added to a usage invoice line (p, a
 	// usage_line_postings row) accrued: by its line's period end, never after
 	// the write, nor before its invoice's period; a line without a period
-	// (failed usage) when billed. Each write's part dates on its own.
+	// when billed. Each write's part dates on its own.
 	usageLineAt = `GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', p.posted_at), p.posted_at), i.period_starts_at)`
 
 	// revenueUsageLinesSQL: the usage invoices' lines that accrued in

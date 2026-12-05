@@ -125,7 +125,7 @@ func fallPaysRise(t *testing.T) {
 	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
 	require.NoError(t, err)
 	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageEvent {
-		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
+		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: currency, EventType: eventType,
 			Properties: billing.UsageProperties{property: n}, Source: "critical", ID: id, Timestamp: at}
 	}
 	last := w.clock.Now().UTC()
@@ -165,7 +165,7 @@ func fallPaysRiseOwed(t *testing.T) {
 	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", tiers(catalog.TierModeVolume, 10, 5, 10))
 	priceMeter(t, w.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
 	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageEvent {
-		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: eventType,
+		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: eventType,
 			Properties: billing.UsageProperties{property: n}, Source: "critical", ID: id, Timestamp: at}
 	}
 	last := w.clock.Now().UTC()
@@ -349,7 +349,7 @@ func invoiceNetsAFall(t *testing.T) {
 	w.clock.Advance(10 * time.Hour)
 	late := walletInput(customer, "late", 4)
 	late.Timestamp = last.Add(time.Hour)
-	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "storage",
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: "storage",
 		Properties: billing.UsageProperties{"gb": 10}, Source: "critical", ID: "storage"}
 	settleUsage(t, w.alpha, stream, late, storage)
 	walletBalance(t, w.alpha, customer, 890, 30, 920)

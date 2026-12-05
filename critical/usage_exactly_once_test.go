@@ -5,6 +5,7 @@ package critical_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +46,7 @@ func holdMerges(t *testing.T, w *world) {
 func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusingInserts) {
 	t.Helper()
 	var conn *refusingInserts
-	w := newWorld(t, append(append([]func(*world){meteredPolicy}, configure...), refusable(&conn))...)
+	w := newWorld(t, append(slices.Clone(configure), refusable(&conn))...)
 	usageMeter(t, w.alpha, 1)
 	computeQuota(t, w.alpha)
 	return w, conn

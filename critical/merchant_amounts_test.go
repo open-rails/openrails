@@ -34,7 +34,6 @@ func merchantDocumentAmounts(t *testing.T) {
 display_name: Shop
 billing_policy:
   outstanding_cap_amount: 20 USD
-  bad_spend_windows: [{key: hourly, window_seconds: 3600, limit: 1 EUR}]
 trust_tiers:
   - name: builder
     requirements: [{net_paid_amount: 5 USD}]
@@ -45,7 +44,6 @@ balance_notices:
 	policy := m.BillingPolicy
 	require.EqualValues(t, 20_000_000, *policy.OutstandingCapAmount)
 	require.EqualValues(t, "USD", policy.PolicyCurrency, "the policy names its currency through its cap")
-	require.Equal(t, []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "EUR"}}, *policy.BadSpendWindows)
 	require.EqualValues(t, 5_000_000, m.TrustTiers[0].Requirements[0].NetPaidAmount)
 	require.EqualValues(t, "USD", m.TrustTiers[0].Requirements[0].Currency)
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_500_000}}, m.BalanceNotices.LowAmounts)
@@ -117,10 +115,9 @@ func rewriteNativeAmounts(t *testing.T) {
 	ctx := t.Context()
 	// The edit makes OpenRails' document an earlier build's.
 	servedMerchantDoc(t, a)
-	window := map[string]any{"key": "day", "window_seconds": 86400, "limit": "5000000"}
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
 		doc["trust_tiers"] = []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}}
-		doc["delegated_invoker_wasted_spend_limits"] = []any{window}
+		doc["balance_notices"] = map[string]any{"low_amounts": []any{map[string]any{"amount": "5000000"}}}
 	})
 	eventuallyRefused(t, a, "merchant")
 	source, err := merchantdocs.NewVaultSource(slog.Default(), vault.NewKVv2Adapter(a.deps.Vault, a.cfg.Vault.KVMount), "")
@@ -137,7 +134,7 @@ func rewriteNativeAmounts(t *testing.T) {
 	require.Zero(t, applied[0].Revision, "what cannot be rewritten is not written")
 
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
-		doc["delegated_invoker_wasted_spend_limits"] = []any{map[string]any{"key": "day", "window_seconds": 86400, "limit": "5000000", "currency": "USD"}}
+		doc["balance_notices"] = map[string]any{"low_amounts": []any{map[string]any{"amount": "5000000", "currency": "USD"}}}
 	})
 	native := vaultVersion(t, a, "merchant")
 	plan, err := source.PlanMerchantRewrites(ctx)

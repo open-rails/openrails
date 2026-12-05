@@ -385,7 +385,7 @@ func (g *gateState) release(t *Ticket) {
 // attributes when the gate has one.
 func (g *gateState) record(ctx context.Context, item billing.UsageEvent) error {
 	g.ensureStarted()
-	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, InvokerType: item.InvokerType, Currency: item.Currency,
+	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, Currency: item.Currency,
 		Usage: &billing.UsageEstimate{EventType: item.EventType}}
 	v, takes := g.holdRecord(attrsKey(p), p, item)
 	if err := g.enqueue(ctx, item, v, takes, nil); err != nil {

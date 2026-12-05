@@ -22,12 +22,12 @@ import (
 
 // computeView asks for a customer's view for compute requests.
 func computeView(customer billing.CustomerID) billing.ViewParams {
-	return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+	return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("compute")}
 }
 
 // workView asks for a customer's view for work requests (unitPlan).
 func workView(customer billing.CustomerID) billing.ViewParams {
-	return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("work")}
+	return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("work")}
 }
 
 // viewOf is an answer's view of a customer.
@@ -158,7 +158,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.NoError(t, err)
 		items := make([]billing.UsageEvent, 1000)
 		for i := range items {
-			items[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+			items[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
 				EventType: "chat", Properties: billing.UsageProperties{"input_tokens": 1234}, Source: "critical", ID: fmt.Sprintf("req-%d", i)}
 		}
 		settleUsage(t, w.alpha, newStream(), items...)
@@ -376,14 +376,13 @@ func TestUsageStreamSyncs(t *testing.T) {
 
 		btc := computeView(plain)
 		btc.Currency = "BTC"
-		agent := computeView(plain)
-		agent.InvokerType = "agent"
+		noCustomer := computeView(billing.CustomerID{})
 		goldJPY := computeView(gold)
 		goldJPY.Currency, goldJPY.EventType = "JPY", nil
 		// Every customer has the JPY cap, the plain one at its base of 0, so
 		// each USD view needs the rate; the JPY view does not.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
-			btc, agent, computeView(gold), computeView(plain), goldJPY,
+			btc, noCustomer, computeView(gold), computeView(plain), goldJPY,
 		}})
 		require.Len(t, out.RefusedViews, 4)
 		require.Equal(t, billing.CodeCurrencyUnsupported, out.RefusedViews[0].Error.Code)

@@ -30,22 +30,19 @@ var usageCharges = []string{"charged", "forgiven"}
 // usageReadTimeout bounds metrics reads of the event store.
 const usageReadTimeout = 10 * time.Second
 
-// usagePart is one outcome's share of a usage row: its events (event rows
-// only), what it charged and what a posting forgave.
+// usagePart is a usage row's units (event rows only), what it charged and what
+// a posting forgave.
 type usagePart struct {
 	outcome                  string
 	units, charged, forgiven int64
 }
 
-// usageParts splits a row by outcome: failed usage is counted beside the
-// rest, never a row of its own. What it was charged is read from the usage
-// invoices that billed it (ledger.Service.FailedUsageCharges).
-func usageParts(r eventstore.UsageBucket) [2]usagePart {
+func usageParts(r eventstore.UsageBucket) [1]usagePart {
 	ok := usagePart{outcome: "succeeded", charged: r.Amount - r.Discount}
 	if r.Meter == "" {
-		ok.units = r.Requests - r.FailedRequests
+		ok.units = r.Requests
 	}
-	return [2]usagePart{ok, {outcome: "failed", units: r.FailedRequests}}
+	return [1]usagePart{ok}
 }
 
 // byInvoker reports a plan that groups or filters usage by invoker.
@@ -100,30 +97,8 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 		return err
 	}
 	// Usage a merchant's unit forgave at posting moves from charged to
-	// forgiven, by rate card with no invoker: a posting knows none. What
-	// failed usage was charged beyond its grace windows is charged when its
-	// invoice's period ends, with neither.
+	// forgiven, by rate card with no invoker: a posting knows none.
 	if seen["usage_charged"] {
-		failed, err := svc.FailedUsageCharges(ctx, plan.From, plan.To)
-		if err != nil {
-			return err
-		}
-		for _, r := range failed {
-			var bucket time.Time
-			if plan.HasTime {
-				bucket = calendarutil.BucketStart(r.BucketAt, plan.Grain, plan.zone())
-			}
-			values := map[string]string{"currency": r.Currency, "customer": r.CustomerID.String(), "invoker": "",
-				"outcome": "failed", "rate_card": "", "charge": usageCharges[0]}
-			dims, ok := usageDimsOf(plan, values)
-			if !ok {
-				continue
-			}
-			g := ensureGroup(groups, bucket, dims)
-			v := g.vals["usage_charged"]
-			v.n += r.Amount
-			g.vals["usage_charged"] = v
-		}
 		forgiven, err := svc.UsageForgiveness(ctx, plan.From, plan.To)
 		if err != nil {
 			return err
