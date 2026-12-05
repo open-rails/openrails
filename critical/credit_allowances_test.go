@@ -279,13 +279,13 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		booksAudited(t, w)
 	})
 
-	t.Run("OR-J23-S182/a-read-after-a-week-ends-never-counts-its-leftover-credit-beside-the-next-weeks", func(t *testing.T) {
+	t.Run("OR-J23-S184/a-read-after-a-week-ends-never-counts-its-leftover-credit-beside-the-next-weeks", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
 		unread, early := creditCustomer(), creditCustomer()
 		for _, c := range []billing.CustomerID{unread, early} {
 			grantAllowanceProduct(t, w.alpha, c, "pro", 24*60)
 			ownRead(t, w, c)
-			settleUsage(t, w.alpha, newStream(), callUse(c, "s182-"+c.String(), 30))
+			settleUsage(t, w.alpha, newStream(), callUse(c, "s184-"+c.String(), 30))
 		}
 
 		// A minute into the next week early's own read issues it and posts
