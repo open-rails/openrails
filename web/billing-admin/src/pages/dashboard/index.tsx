@@ -43,6 +43,7 @@ import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
 import { WidgetEditor, type WidgetDraft } from "./widget-editor"
 import { isTile, WidgetTile, type PSPChoice } from "./widget-tile"
+import { PaymentHealthAlert } from "./payment-health-alert"
 import { PaymentSetup } from "./payment-setup"
 
 const COLS = 12
@@ -610,6 +611,7 @@ function MetricsDashboard() {
     <div className="flex flex-col gap-4">
       {header}
       <PaymentSetup />
+      <PaymentHealthAlert />
       {empty ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Nothing to show yet. Add products in "} />

@@ -68,13 +68,39 @@ func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
 		t.Fatalf("expected renewals tile: got %s W=%d, want W=%d", subCard[0].ID, subCard[0].Grid.W, tileW)
 	}
 	var content int
+	byID := map[string]Widget{}
 	for _, w := range subCard {
+		byID[w.ID] = w
 		if w.Viz != Heading {
 			content++
 		}
 	}
-	if content != 20 {
-		t.Errorf("subscriptions+cards default overview: got %d content widgets, want 20", content)
+	if content != 13 {
+		t.Errorf("subscriptions+cards default overview: got %d content widgets, want 13", content)
+	}
+	for _, want := range []string{"section-payment-health", "kpi-authorization-rate", "kpi-chargeback-ratio"} {
+		if _, ok := byID[want]; !ok {
+			t.Errorf("subscriptions+cards default overview missing %s", want)
+		}
+	}
+	for _, gone := range []string{"kpi-first-try-rebill", "kpi-refund-rate", "rebills-by-outcome", "dunning-recovery", "failed-first-payments", "authorization-by-psp", "dispute-programs"} {
+		if _, ok := byID[gone]; ok {
+			t.Errorf("subscriptions+cards default overview should not include %s", gone)
+		}
+	}
+
+	subOnly := DefaultWidgets(Profile{Subscriptions: true}, billing.AccountingAccrual)
+	subOnlyIDs := map[string]Widget{}
+	for _, w := range subOnly {
+		subOnlyIDs[w.ID] = w
+	}
+	if w, ok := subOnlyIDs["kpi-first-try-rebill"]; !ok || w.Chart == nil {
+		t.Errorf("subscriptions-only default overview should include charted kpi-first-try-rebill, got %+v", w)
+	}
+	for _, gone := range []string{"rebills-by-outcome", "dunning-recovery", "kpi-authorization-rate", "kpi-chargeback-ratio"} {
+		if _, ok := subOnlyIDs[gone]; ok {
+			t.Errorf("subscriptions-only default overview should not include %s", gone)
+		}
 	}
 }
 

@@ -536,25 +536,33 @@ func TestDeclineCauses(t *testing.T) {
 		near(map[string]float64{"sent": 2.0 / 3, "missing": 0.5},
 			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "network_transaction_id"), "network_transaction_id", "first_try_rebill_approval_rate"))
 
-		// The overview shows the executive payment health tiles and PSP cut,
-		// every one answering; the finer cuts and monthly renewal series remain
-		// queryable directly.
+		// The overview keeps only the headline payment health tiles; the
+		// forensic cuts and monthly renewal series live on /payments/health and
+		// remain queryable directly.
 		widgets := dashboard.DefaultWidgets(ops.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
 		shown := map[string]ops.DashboardWidget{}
 		for _, w := range widgets {
 			shown[w.ID] = w
 		}
-		for id, measure := range map[string]string{"kpi-authorization-rate": "authorization_rate", "kpi-first-try-rebill": "first_try_rebill_approval_rate"} {
+		for id, measure := range map[string]string{"kpi-authorization-rate": "authorization_rate", "kpi-chargeback-ratio": "vamp_ratio"} {
 			require.Equal(t, "kpi", shown[id].Viz, id)
 			require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
 		}
-		// The first-try tile opens on the renewals paid at the first try and
-		// after retries; Retention has no rebill rate of its own.
-		require.NotNil(t, shown["kpi-first-try-rebill"].Chart)
-		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["kpi-first-try-rebill"].Chart.Measures)
+		for _, moved := range []string{"kpi-first-try-rebill", "kpi-refund-rate", "rebills-by-outcome", "dunning-recovery", "failed-first-payments", "authorization-by-psp", "dispute-programs"} {
+			require.NotContains(t, shown, moved, "moved off default overview to /payments/health")
+		}
+		// Non-card subscription merchants keep the charted first-try rebill tile.
+		subOnly := map[string]ops.DashboardWidget{}
+		for _, w := range dashboard.DefaultWidgets(ops.DashboardProfile{Subscriptions: true}, billing.AccountingAccrual) {
+			subOnly[w.ID] = w
+		}
+		require.Equal(t, "kpi", subOnly["kpi-first-try-rebill"].Viz)
+		require.Equal(t, []string{"first_try_rebill_approval_rate"}, subOnly["kpi-first-try-rebill"].Query.Measures)
+		require.NotNil(t, subOnly["kpi-first-try-rebill"].Chart)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, subOnly["kpi-first-try-rebill"].Chart.Measures)
 		require.NotContains(t, shown, "rebill-rate")
 		require.NotContains(t, shown, "first-try-rebill")
-		answers := overviewAnswers(t, a.alpha, widgets, "")
+		overviewAnswers(t, a.alpha, widgets, "")
 		paid := false
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{
 			Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"}, By: []string{"time"}, Grain: "month", Range: &billing.MetricsRange{Last: "12m"},
@@ -563,8 +571,7 @@ func TestDeclineCauses(t *testing.T) {
 		}
 		require.True(t, paid, "both rates answer by month")
 		require.NotContains(t, shown, "declines-by-cause", "the decline mix is Payments > Health's alone")
-		require.NotEmpty(t, answers["authorization-by-psp"], "authorization-by-psp")
-		for _, dim := range []string{"card_brand", "card_bin", "token_type"} {
+		for _, dim := range []string{"psp", "card_brand", "card_bin", "token_type"} {
 			rows := metricTable(t, a.alpha, billing.QueryMetricsParams{
 				Measures: []string{"attempts", "authorization_rate", "issuer_discretion_decline_rate"},
 				By:       []string{dim}, Range: &billing.MetricsRange{Last: "30d"},

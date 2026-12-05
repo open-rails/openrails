@@ -45,6 +45,15 @@ function scoped(scope: Scope, extra: Filters = {}): Filters | undefined {
   return Object.keys(out).length ? out : undefined
 }
 
+// scopedPspOnly applies the PSP filter without owner, for measures whose
+// dimensions do not include subscription ownership (vamp_ratio, refund_rate,
+// disputes, fraud_warnings).
+function scopedPspOnly(scope: Scope, extra: Filters = {}): Filters | undefined {
+  const out: Filters = { ...extra }
+  if (scope.psp) out.psp = [scope.psp.id]
+  return Object.keys(out).length ? out : undefined
+}
+
 export interface Tile {
   id: string
   title: string
@@ -52,8 +61,8 @@ export interface Tile {
   // lower: a rise is bad news.
   better: "lower" | "higher"
   query: (scope: Scope) => QueryMetricsParams
-  list: "attempts" | "cycles"
-  listFilters: Filters
+  list?: "attempts" | "cycles"
+  listFilters?: Filters
 }
 
 const compared = (
@@ -67,11 +76,60 @@ const compared = (
   compare: "previous_period",
 })
 
-// TILES are the page's own figures. The overview's Payment health section
-// carries the headline ones (authorization, first-try and eventual renewal
-// payment, failed first payments, checkouts, card testing, dunning recovery)
-// and opens this page; none shows on both.
+const comparedPspOnly = (
+  measures: string[],
+  scope: Scope,
+  filters: Filters = {}
+): QueryMetricsParams => ({
+  measures,
+  range: { last: scope.last },
+  filters: scopedPspOnly(scope, filters),
+  compare: "previous_period",
+})
+
+// TILES are the six headline Payment Health KPIs rendered in STAT_TILES_6.
 export const TILES: Tile[] = [
+  {
+    id: "authorization-rate",
+    title: "Authorization rate",
+    measure: "authorization_rate",
+    better: "higher",
+    query: (scope) => compared(["authorization_rate"], scope),
+    list: "attempts",
+    listFilters: {},
+  },
+  {
+    id: "first-try-rebill",
+    title: "First-try rebill approval",
+    measure: "first_try_rebill_approval_rate",
+    better: "higher",
+    query: (scope) => compared(["first_try_rebill_approval_rate"], scope),
+    list: "cycles",
+    listFilters: {},
+  },
+  {
+    id: "rebill-rate",
+    title: "Renewals paid",
+    measure: "rebill_rate",
+    better: "higher",
+    query: (scope) => compared(["rebill_rate"], scope),
+    list: "cycles",
+    listFilters: {},
+  },
+  {
+    id: "vamp-ratio",
+    title: "Visa chargeback ratio (VAMP)",
+    measure: "vamp_ratio",
+    better: "lower",
+    query: (scope) => comparedPspOnly(["vamp_ratio"], scope),
+  },
+  {
+    id: "refund-rate",
+    title: "Refund rate",
+    measure: "refund_rate",
+    better: "lower",
+    query: (scope) => comparedPspOnly(["refund_rate"], scope),
+  },
   {
     id: "missed",
     title: "Missed rebills",
@@ -83,6 +141,51 @@ export const TILES: Tile[] = [
     listFilters: { first_outcome: ["missed"] },
   },
 ]
+
+export const riskQueries = (scope: Scope) => ({
+  // card_testers takes no psp or owner dimensions.
+  cardTesters: {
+    measures: ["card_testers"],
+    by: ["time"],
+    grain: "auto",
+    range: { last: scope.last },
+  } satisfies QueryMetricsParams,
+  fraudWarnings: {
+    measures: ["fraud_warnings"],
+    by: ["time", "outcome"],
+    grain: "auto",
+    range: { last: scope.last },
+    filters: scopedPspOnly(scope),
+  } satisfies QueryMetricsParams,
+  disputesByReason: {
+    measures: ["disputes"],
+    by: ["dispute_reason"],
+    range: { last: scope.last },
+    filters: scopedPspOnly(scope),
+    order: [{ measure: "disputes", dir: "desc" }],
+    limit: 10,
+  } satisfies QueryMetricsParams,
+})
+
+export const acquirerQueries = (scope: Scope) => {
+  const by = (dim: "psp" | "card_brand" | "card_bin"): QueryMetricsParams => ({
+    measures: [
+      "attempts",
+      "authorization_rate",
+      "issuer_discretion_decline_rate",
+    ],
+    by: [dim],
+    range: { last: scope.last },
+    filters: scoped(scope),
+    order: [{ measure: "attempts", dir: "desc" }],
+    limit: 10,
+  })
+  return {
+    byPsp: by("psp"),
+    byBrand: by("card_brand"),
+    byBin: by("card_bin"),
+  }
+}
 
 export interface TileValue {
   value: MetricsCell

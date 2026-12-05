@@ -116,31 +116,16 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		l.section("plans", "Plans", PlanTiles(), PlanCharts()...)
 	}
 
-	var tiles, charts []Widget
-	if p.Subscriptions {
-		tiles = append(tiles, charted(kpi("kpi-first-try-rebill", "Renewals paid at the first try", "first_try_rebill_approval_rate", nil), RenewalsPaid))
-		charts = append(charts,
-			chart("rebills-by-outcome", "Renewals by outcome", "bar", series([]string{"rebills"}, "outcome")),
-			chart("dunning-recovery", "Failed renewals recovered", "line", series([]string{"dunning_recovery_rate"})),
-		)
-	}
+	var tiles []Widget
 	if p.CardPayments {
 		tiles = append(tiles,
 			kpi("kpi-authorization-rate", "Authorization rate", "authorization_rate", nil),
 			kpi("kpi-chargeback-ratio", "Visa chargeback ratio (VAMP)", "vamp_ratio", nil),
-			kpi("kpi-refund-rate", "Refund rate", "refund_rate", nil))
-		charts = append(charts,
-			chart("failed-first-payments", "Failed first payments by cause", "bar", series([]string{"failed_first_payments"}, "decline_cause")),
-			chart("authorization-by-psp", "Authorization by PSP", "table", metrics.Query{
-				Measures: []string{"attempts", "authorization_rate", "issuer_discretion_decline_rate"},
-				By:       []string{"psp"},
-				Order:    []metrics.OrderTerm{{Measure: "attempts", Dir: "desc"}},
-				Limit:    intp(10),
-			}),
-			wide(Widget{ID: "dispute-programs", Title: "Dispute programs by PSP and network", Viz: Programs}),
 		)
+	} else if p.Subscriptions {
+		tiles = append(tiles, charted(kpi("kpi-first-try-rebill", "Renewals paid at the first try", "first_try_rebill_approval_rate", nil), RenewalsPaid))
 	}
-	l.section("payment-health", "Payment health", tiles, charts...)
+	l.section("payment-health", "Payment health", tiles)
 
 	if p.Checkouts {
 		l.section("checkouts", "Checkout and customers", []Widget{kpi("kpi-checkout-conversion", "Checkout conversion", "checkout_conversion_rate", nil)},
@@ -149,7 +134,8 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		)
 	}
 
-	tiles, charts = nil, nil
+	var charts []Widget
+	tiles = nil
 	if p.Usage {
 		tiles = append(tiles,
 			kpi("kpi-usage-charged", "Usage charged", "usage_charged", nil),

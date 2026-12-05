@@ -1051,12 +1051,19 @@ func disputeMetrics(t *testing.T) {
 	board, err := invoke[*ops.Dashboard](t.Context(), s.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	programs := 0
-	for _, w := range board.Widgets {
+	var chargebackTile *ops.DashboardWidget
+	for i := range board.Widgets {
+		w := &board.Widgets[i]
 		if w.Viz == dashboard.Programs {
 			programs++
 		}
+		if w.ID == "kpi-chargeback-ratio" {
+			chargebackTile = w
+		}
 	}
-	require.Equal(t, 1, programs, "a card merchant's payment health shows the dispute programs")
+	require.NotNil(t, chargebackTile, "a card merchant's payment health keeps the chargeback ratio headline KPI")
+	require.Equal(t, []string{"vamp_ratio"}, chargebackTile.Query.Measures)
+	require.Equal(t, 0, programs, "dispute programs table lives on /payments/health, not default overview")
 	standings, err := invoke[*billing.ListPage[billing.DisputeStanding]](t.Context(), s.a.alpha, "ListDisputePrograms", billing.DisputeProgramListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, standings.Items)

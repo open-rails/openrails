@@ -30,13 +30,19 @@ import {
   TableHeader,
   TableRow,
 } from "#orba/components/ui/table"
-import type { MetricsResult } from "#orba/lib/api/metrics"
+import type {
+  MetricsResult,
+  QueryMetricsParams,
+  WidgetViz,
+} from "#orba/lib/api/metrics"
 
 import { cn } from "#orba/lib/utils"
 import { formatMeasure } from "#orba/pages/dashboard/lib"
+import { ProgramsView } from "#orba/pages/dashboard/programs"
 import { WidgetVizView } from "#orba/pages/dashboard/widget-viz"
 
 import {
+  acquirerQueries,
   checkQueries,
   checkRows,
   coverageQuery,
@@ -56,6 +62,7 @@ import {
   RECOVERY_DAYS,
   recoveryCurves,
   recoveryQueries,
+  riskQueries,
   TILES,
   tileValue,
   trendQueries,
@@ -136,6 +143,8 @@ export function PaymentHealthPage() {
           query={trendQueries(scope).rebill}
         />
       </div>
+      <DisputeProgramsAndRisk scope={scope} />
+      <AcquirerBreakdowns scope={scope} />
       <Reasons scope={scope} />
       <Checks scope={scope} />
       <Recovery scope={scope} />
@@ -218,46 +227,153 @@ function Tiles({ scope }: { scope: Scope }) {
 }
 
 function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
+  const { text: adminText } = useAdminUI()
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(tile.query(scope)))
   const value = tileValue(data, tile)
+  const card = (
+    <Card
+      className={cn(
+        "h-full gap-2",
+        tile.list && "transition-colors hover:bg-muted/40"
+      )}
+    >
+      <CardHeader>
+        <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+          {adminText(tile.title)}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-1">
+        {isPending || !value ? (
+          <Skeleton className="h-8 w-20" />
+        ) : (
+          <>
+            <span className="text-2xl font-semibold tabular-nums">
+              {formatMeasure(value.value, value.unit)}
+            </span>
+            <span
+              className={cn(
+                "text-xs",
+                value.change === null || value.change === 0
+                  ? "text-muted-foreground"
+                  : value.worse
+                    ? "text-failed"
+                    : "text-settled"
+              )}
+            >
+              {formatChange(value)}
+            </span>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+  if (!tile.list) return card
   return (
     <Link
-      to={listURL(tile.list, tile.listFilters, scope, data?.range)}
+      to={listURL(tile.list, tile.listFilters ?? {}, scope, data?.range)}
       className="rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
-      <Card className="h-full gap-2 transition-colors hover:bg-muted/40">
-        <CardHeader>
-          <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-            {tile.title}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-1">
-          {isPending || !value ? (
-            <Skeleton className="h-8 w-20" />
-          ) : (
-            <>
-              <span className="text-2xl font-semibold tabular-nums">
-                {formatMeasure(value.value, value.unit)}
-              </span>
-              <span
-                className={cn(
-                  "text-xs",
-                  value.change === null || value.change === 0
-                    ? "text-muted-foreground"
-                    : value.worse
-                      ? "text-failed"
-                      : "text-settled"
-                )}
-              >
-                {formatChange(value)}
-              </span>
-            </>
-          )}
-        </CardContent>
-      </Card>
+      {card}
     </Link>
+  )
+}
+
+function VizPanel({
+  title,
+  viz,
+  query,
+  dataPanel,
+  heightClass = "h-56",
+}: {
+  title: string
+  viz: WidgetViz
+  query: QueryMetricsParams
+  dataPanel?: string
+  heightClass?: string
+}) {
+  const metrics = useAdminServices().adminQueries.widgetMetrics
+  const { data, isPending } = useQuery(metrics(query))
+  return (
+    <Card data-panel={dataPanel}>
+      <CardHeader>
+        <CardTitle className="text-sm">{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className={heightClass}>
+          {isPending || !data ? (
+            <Loading />
+          ) : (
+            <WidgetVizView viz={viz} result={data} query={query} />
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function DisputeProgramsAndRisk({ scope }: { scope: Scope }) {
+  const { text: adminText } = useAdminUI()
+  const queries = riskQueries(scope)
+  return (
+    <div className="flex flex-col gap-4">
+      <Panel title={adminText("Dispute programs by PSP and network")}>
+        <ProgramsView />
+      </Panel>
+      <div className="grid gap-4 @min-[64rem]/page:grid-cols-3">
+        <VizPanel
+          title={adminText("Card testers")}
+          viz="bar"
+          query={queries.cardTesters}
+          dataPanel="card-testers"
+        />
+        <VizPanel
+          title={adminText("Fraud warnings")}
+          viz="bar"
+          query={queries.fraudWarnings}
+          dataPanel="fraud-warnings"
+        />
+        <VizPanel
+          title={adminText("Disputes by reason")}
+          viz="table"
+          query={queries.disputesByReason}
+          dataPanel="disputes-by-reason"
+        />
+      </div>
+    </div>
+  )
+}
+
+function AcquirerBreakdowns({ scope }: { scope: Scope }) {
+  const { text: adminText } = useAdminUI()
+  const queries = acquirerQueries(scope)
+  return (
+    <div className="flex flex-col gap-4">
+      <VizPanel
+        title={adminText("Authorization by PSP")}
+        viz="table"
+        query={queries.byPsp}
+        dataPanel="authorization-by-psp"
+        heightClass="max-h-72"
+      />
+      <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
+        <VizPanel
+          title={adminText("Authorization by brand")}
+          viz="table"
+          query={queries.byBrand}
+          dataPanel="authorization-by-brand"
+          heightClass="max-h-72"
+        />
+        <VizPanel
+          title={adminText("Authorization by BIN")}
+          viz="table"
+          query={queries.byBin}
+          dataPanel="authorization-by-bin"
+          heightClass="max-h-72"
+        />
+      </div>
+    </div>
   )
 }
 

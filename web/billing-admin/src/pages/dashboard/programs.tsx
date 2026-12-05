@@ -20,7 +20,7 @@ import { cn } from "#orba/lib/utils"
 
 import { usePSPKeys } from "./widget-viz"
 
-const PROGRAMS: Record<DisputeStanding["program"], string> = {
+export const PROGRAMS: Record<DisputeStanding["program"], string> = {
   visa_vamp: "Visa VAMP",
   mastercard_ecp: "Mastercard ECM",
   mastercard_efm: "Mastercard EFM",
@@ -28,7 +28,7 @@ const PROGRAMS: Record<DisputeStanding["program"], string> = {
   acquirer: "Acquirer limit",
 }
 
-const LEVELS: Record<DisputeStanding["level"], string> = {
+export const LEVELS: Record<DisputeStanding["level"], string> = {
   none: "Below",
   warning: "Warning",
   excessive: "Excessive",
