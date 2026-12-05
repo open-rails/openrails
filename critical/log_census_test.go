@@ -7,15 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
-
-	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 // census counts what every world's logger takes at Info and above over the
@@ -129,9 +125,6 @@ func (h censusHandler) WithGroup(name string) slog.Handler {
 }
 
 func TestMain(m *testing.M) {
-	// Critical scenarios deliver notifications and event notices to local
-	// httptest servers on loopback; opt in here while keeping production strict.
-	config.EndpointPolicy = httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
 	code := m.Run()
 	if err := census.write(os.Getenv("OPENRAILS_CRITICAL_REPORT_DIR")); err != nil {
 		slog.Error("log census not written", "error", err)

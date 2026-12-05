@@ -145,6 +145,12 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 	if err := inspectRow(paymentsPlan, map[string]string{"metadata": `{"stripe_payment_intent_id": "pi_123", "order_ref": "ord-42"}`}); err != nil {
 		t.Errorf("valid payments.metadata refused: %v", err)
 	}
+	// A secret's short prefix inside a word is no secret.
+	for _, word := range []string{"campus_plan", "monkey_test_run", "archvb.x"} {
+		if err := inspectRow(customers, map[string]string{"invoice_memo": word}); err != nil {
+			t.Errorf("%s refused: %v", word, err)
+		}
+	}
 }
 
 // What an engine writes that may look card-like is exempt at its own path,

@@ -604,10 +604,7 @@ func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billin
 	if err != nil {
 		return customerOf{}, err
 	}
-	switch {
-	case c.Issuer == root.Authority:
-		return customerOf{self: !has || self || asserted(v)}, nil
-	case !bound:
+	if c.Issuer == root.Authority || !bound {
 		return customerOf{self: true}, nil
 	}
 	if asserted(v) {

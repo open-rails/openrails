@@ -291,8 +291,9 @@ var readColumns = []string{
 }
 
 // secretPrefixes are credentials' own prefixes, refused anywhere in text;
-// logx.ContainsSecretKey reads the same shapes on a word boundary.
-var secretPrefixes = []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_", "pus_", "key_prod_", "key_test_", "hvb."}
+// logx.ContainsSecretKey reads them and the shapes too short to refuse inside
+// a word (pus_, key_prod_, hvb.) on a word boundary.
+var secretPrefixes = []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"}
 
 // safeText reports whether s holds neither a card number nor a secret.
 func safeText(s string) bool { return !secretText(s) && !cardguard.ContainsPAN(s) }

@@ -463,14 +463,14 @@ func validateNotificationEndpoint(field, endpoint, producer, secret string) erro
 	return nil
 }
 
-// EndpointPolicy is what a notice endpoint may reach: a publicly routable
-// address only. Production wiring leaves Allow nil; test harnesses that run
-// local httptest receivers opt into loopback explicitly.
-var EndpointPolicy = httpx.Policy{}
+// EndpointPolicy is what a notice endpoint may reach: a public address, or
+// loopback for a receiver on the same host, as http is allowed there.
+var EndpointPolicy = httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
 
 // ValidateEventNotices checks a merchant's event notice destination: an https
-// URL (or http on loopback when EndpointPolicy allows it) targeting an
-// EndpointPolicy-allowed address, and a signing secret Standard Webhooks takes.
+// URL (http on a loopback host) whose host is no private, link-local or
+// metadata address (EndpointPolicy), and a signing secret Standard Webhooks
+// takes.
 // Nil is none.
 func ValidateEventNotices(n *billing.EventNoticesConfig) error {
 	if n == nil {
