@@ -103,7 +103,7 @@ func TestCardCustody(t *testing.T) {
 		// before any gateway is asked to charge it.
 		setNewPayments(t, a, primary.ID, false)
 		setNewPayments(t, a, backup.ID, true)
-		price := oneTimePrice(t, a, "custody-pass", 10_000_000)
+		price := oneTimePrice(t, a, "custody-pass", amount("10 USD"))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "nmi-vault-elsewhere"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
@@ -137,7 +137,7 @@ func TestCardCustody(t *testing.T) {
 		// gateway is charged through the second, by the vault's proxy.
 		setNewPayments(t, a, primary.ID, false)
 		setNewPayments(t, a, backup.ID, true)
-		price := oneTimePrice(t, a, "portable-pass", 10_000_000)
+		price := oneTimePrice(t, a, "portable-pass", amount("10 USD"))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{Token: vendor.collect(merchantBTTenant), PSPID: &backup.ID, BillingDetails: billedTo("US", "10001")}},
 			map[string]string{"Idempotency-Key": "neutral-card-elsewhere"})
@@ -240,10 +240,10 @@ func TestCardCustody(t *testing.T) {
 		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "vault-membership", DisplayName: "Vault membership", Entitlements: []string{"vault:member"}})
 		require.NoError(t, err)
-		membership, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
+		membership, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("23 USD"), BillingIntervalHours: ptr(24)}})
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: membership.ID}},
-			ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-membership"})
+			ExpectedTotal: ptr(amount("23 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 		journal.money(t, 1, 2300)
@@ -281,8 +281,8 @@ func TestCardCustody(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, current.Status, "the membership it paid is not canceled")
 		require.Nil(t, current.CanceledAt)
 
-		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: oneTimePrice(t, a, "vault-pass", 10_000_000)}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-card-gone"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: oneTimePrice(t, a, "vault-pass", amount("10 USD"))}},
+			ExpectedTotal: ptr(amount("10 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-card-gone"})
 		require.NotEqual(t, http.StatusCreated, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
 		journal.money(t, 1, 2300)

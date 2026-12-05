@@ -769,7 +769,7 @@ func TestRecordedRenewals(t *testing.T) {
 		require.NoError(t, err)
 		i := slices.IndexFunc(payments.Items, func(p billing.Payment) bool { return p.TransactionID == renewal.TransactionID })
 		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
-		require.EqualValues(t, 10_000_000, payments.Items[i].Amount)
+		require.EqualValues(t, amount("10 USD"), payments.Items[i].Amount)
 		require.Equal(t, billing.PaymentSucceeded, payments.Items[i].Status)
 		var windows int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "product_access")+

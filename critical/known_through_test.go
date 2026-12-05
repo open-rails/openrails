@@ -68,7 +68,7 @@ func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, ke
 	require.NoError(t, err)
 	// Declared terms stand in while NMI cannot be read.
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: key + "-monthly", PSP: key, PlanID: "monthly",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	b := legacyNMIBook{asOf: a.clock.Now().Truncate(time.Second)}
 	book := billing.DeclaredBilling{AsOf: b.asOf, DefaultPSP: billing.PSPRef{Key: key}}

@@ -70,6 +70,8 @@ type config struct {
 	// runs its background work, which tells the inbox.
 	Notices string
 	At      time.Time
+	// Units are the units every merchant declares: the parent's default.
+	Units []billing.MerchantCurrency
 }
 type merchant struct {
 	ID                                          billing.MerchantID
@@ -141,6 +143,34 @@ func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...
 }
 
 func (n *noticeFile) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
+
+// declareUnits declares units in the merchant's configuration where it
+// lives, as its operator would: Vault's document, or else the file's. No edit
+// is admitted or recorded as an actor's.
+func declareUnits(t *testing.T, engine *openrails.Engine, id billing.MerchantID, units []billing.MerchantCurrency) {
+	t.Helper()
+	require.NotEmpty(t, units, "the parent names the units every merchant declares")
+	config := embedded.Graph(engine).Runtime.MerchantConfig
+	ctx := merchantctx.WithID(t.Context(), id)
+	held, err := config.Reload(ctx, id)
+	require.NoError(t, err)
+	doc := held.Merchant.Value
+	doc.Currencies = units
+	switch source := config.Source().(type) {
+	case *merchantdocs.VaultSource:
+		_, err = source.PutMerchant(ctx, id, doc, held.Merchant.Revision)
+		require.NoError(t, err)
+	case *merchantdocs.FileSource:
+		held.Merchant, held.HasMerchant = merchantdocs.Doc[merchantdocs.Merchant]{Value: doc, UpdatedAt: time.Now().UTC()}, true
+		source.Put(id, held)
+	default:
+		t.Fatalf("merchant configuration in %T", source)
+	}
+	served, err := config.Reload(ctx, id)
+	require.NoError(t, err)
+	require.NotContains(t, served.Rejected, merchantdocs.MerchantDoc)
+	require.Len(t, served.Merchant.Value.Currencies, len(units), "%s serves its units", id)
+}
 
 // Only a parent critical scenario launches this owned process. Setup uses
 // the shipped Server, AuthKit, and merchant client interfaces exclusively.
@@ -300,24 +330,7 @@ func TestServerFixture(t *testing.T) {
 		require.NoError(t, err)
 		_, err = host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
 		require.NoError(t, err)
-		// Wallets hold a merchant's own units. Where Vault holds its
-		// configuration each declares CREDITS, written into its document as
-		// its operator would: no edit is admitted or recorded as an actor's.
-		// Without Vault configuration is read-only.
-		if cfg.VaultMount != "" {
-			config := embedded.Graph(srv.Engine()).Runtime.MerchantConfig
-			source, ok := config.Source().(*merchantdocs.VaultSource)
-			require.True(t, ok)
-			ctx := merchantctx.WithID(t.Context(), created.MerchantID)
-			held, err := config.Reload(ctx, created.MerchantID)
-			require.NoError(t, err)
-			doc := held.Merchant.Value
-			doc.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
-			_, err = source.PutMerchant(ctx, created.MerchantID, doc, held.Merchant.Revision)
-			require.NoError(t, err)
-			_, err = config.Reload(ctx, created.MerchantID)
-			require.NoError(t, err)
-		}
+		declareUnits(t, srv.Engine(), created.MerchantID, cfg.Units)
 		group := iam.GroupByID(created.GroupID)
 		owner, ok := server.MerchantRole("owner")
 		require.True(t, ok)

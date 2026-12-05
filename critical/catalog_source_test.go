@@ -558,7 +558,7 @@ products:
 		require.Empty(t, receipt.Failed)
 		require.Positive(t, iw.stripe.Reads("/v1/prices/price_cli"), "the CLI reads the price's terms from Stripe")
 		price := priceByKey(t, iw.alphaRemote, "cli-plan", "stripe-monthly")
-		require.EqualValues(t, 12_500_000, price.UnitAmount)
+		require.EqualValues(t, amount("12.5 USD"), price.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), price.Currency)
 		require.NotNil(t, price.BillingIntervalMonths)
 		require.Equal(t, 1, *price.BillingIntervalMonths)

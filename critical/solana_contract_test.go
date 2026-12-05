@@ -315,7 +315,7 @@ func (s *solanaWorld) solanaPrice(t *testing.T, recurring bool) billing.PriceID 
 	}
 	p, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: ownership, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
-	priceInput := billing.CreatePriceParams{ProductID: p.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}}
+	priceInput := billing.CreatePriceParams{ProductID: p.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), SellVia: []catalog.SellVia{catalog.SellViaSolana}}}
 	if recurring {
 		priceInput.BillingIntervalHours = ptr(168)
 		priceInput.AccessDurationHours = ptr(168)
@@ -477,7 +477,7 @@ func TestSolanaContracts(t *testing.T) {
 				require.NoError(t, err)
 				price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{
 					ProductID: product.ID, Currency: "USD", Kind: "fixed",
-					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}},
+					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), SellVia: []catalog.SellVia{catalog.SellViaSolana}},
 				})
 				require.NoError(t, err)
 				status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken,
@@ -758,7 +758,7 @@ func TestSolanaContracts(t *testing.T) {
 			s := newSolanaWorld(t, false, solanaFixtureOptions{network: "mainnet"})
 			product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "wrong-chain", DisplayName: "Wrong chain"})
 			require.NoError(t, err)
-			price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+			price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 			require.NoError(t, err)
 			status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))

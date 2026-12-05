@@ -256,11 +256,11 @@ func TestOperationsHistory(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
 		require.NoError(t, err)
-		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD"), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
 		// New terms on the key: a new version, which the key moves to.
-		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalMonths: ptr(1)}})
+		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("7 USD"), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		a.clock.Advance(time.Hour)
@@ -402,7 +402,7 @@ func TestOperationsHistory(t *testing.T) {
 
 	t.Run("OR-J43-S12/a-price-migrations-source-archive-waits-for-the-catalog-lock", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
-		target := migrationPrice(t, a, sub, "held-target", 30_000_000)
+		target := migrationPrice(t, a, sub, "held-target", amount("30 USD"))
 		// Another catalog writer holds the catalog lock.
 		holder, err := a.pool.Begin(t.Context())
 		require.NoError(t, err)

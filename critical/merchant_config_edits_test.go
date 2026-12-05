@@ -233,6 +233,19 @@ func timedEdit(t *testing.T, a *authorityWorld, method, path string, body any) (
 	return response.StatusCode, raw, response.Header.Get("Retry-After"), time.Since(started)
 }
 
+// configurationActions are the states of alpha's configuration actions, in
+// the order they were admitted: a scenario compares what its own edits add,
+// whatever its world's setup admitted.
+func configurationActions(t *testing.T, a *authorityWorld) []string {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND kind = 'configuration_change' ORDER BY admission_sequence", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return states
+}
+
 func TestMerchantConfigEdits(t *testing.T) {
 	t.Run("OR-J06-S143/day-settings-past-3650-days-are-refused-and-3650-is-accepted", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
@@ -510,6 +523,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
 		before := merchantConfigState(t, a)
+		spent := configurationActions(t, a)
 		var wrote atomic.Bool
 		gate.hold(func(r *http.Request) bool {
 			if r.Method != http.MethodGet {
@@ -526,11 +540,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
 		require.NoError(t, err)
 		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
-		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
-		require.NoError(t, err)
-		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		require.NoError(t, err)
-		require.Equal(t, []string{"succeeded"}, states)
+		require.Equal(t, append(spent, "succeeded"), configurationActions(t, a), "the write spent one action, which the window ended")
 	})
 
 	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {

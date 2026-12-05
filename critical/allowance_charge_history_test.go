@@ -101,7 +101,6 @@ func billedCredits(t *testing.T, w *world, customer billing.CustomerID) [2]int64
 }
 
 func TestAllowanceChargeHistory(t *testing.T) {
-	const u = catalog.Unit
 	t.Run("OR-J24-S224/usage-a-gate-admitted-before-the-ingest-window-is-refused-though-its-timestamp-is-within-it", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(overageMonday(w))
@@ -203,8 +202,8 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 
 		billNow(t, w, lost, walletUnit)
 		billNow(t, w, gained, walletUnit)
-		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, lost))
-		require.Equal(t, [2]int64{150 * u, 1_500}, billedCredits(t, w, gained))
+		require.Equal(t, [2]int64{qty("100"), 1_000}, billedCredits(t, w, lost))
+		require.Equal(t, [2]int64{qty("150"), 1_500}, billedCredits(t, w, gained))
 	})
 
 	t.Run("OR-J24-S227/an-allowance-edit-or-a-catalog-grant-applies-from-when-it-was-made-never-to-usage-before", func(t *testing.T) {
@@ -256,9 +255,9 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		for _, c := range []billing.CustomerID{lowered, raised, granted} {
 			billNow(t, w, c, walletUnit)
 		}
-		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, lowered))
-		require.Equal(t, [2]int64{150 * u, 1_500}, billedCredits(t, w, raised))
-		require.Equal(t, [2]int64{300 * u, 3_000}, billedCredits(t, w, granted))
+		require.Equal(t, [2]int64{qty("100"), 1_000}, billedCredits(t, w, lowered))
+		require.Equal(t, [2]int64{qty("150"), 1_500}, billedCredits(t, w, raised))
+		require.Equal(t, [2]int64{qty("300"), 3_000}, billedCredits(t, w, granted))
 	})
 
 	t.Run("OR-J24-S228/a-sync-answer-prices-a-request-against-billings-own-walk-and-a-posting-leaves-nothing-overbilled", func(t *testing.T) {
@@ -290,21 +289,21 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		at(90 * time.Minute)
 		five := fiveHours(customer)
-		require.EqualValues(t, [3]int64{100 * u, 50 * u, 50 * u}, [3]int64{five.Capacity, five.Used, five.Remaining})
+		require.EqualValues(t, [3]int64{qty("100"), qty("50"), qty("50")}, [3]int64{five.Capacity, five.Used, five.Remaining})
 		sameInstant(t, monday, *five.WindowStartsAt)
 		sameInstant(t, monday.Add(5*time.Hour), *five.WindowEndsAt)
 
 		// 100 tokens at 10:30: the 50 the answer left are free, 50 paid.
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "with-pro", 100))
 		walletBalance(t, w.alpha, customer, 0, 1_000, 1_000)
-		require.EqualValues(t, -50*u, fiveHours(customer).Remaining)
+		require.EqualValues(t, -qty("50"), fiveHours(customer).Remaining)
 
 		// Pro ended at 10:32, inside the bucket 10:30 opens: billing judges a
 		// use at 10:33 at the most Pro gave in it, and the answer gives that.
 		at(93 * time.Minute)
 		straddle := fiveHours(straddled)
 		require.Nil(t, straddle.WindowStartsAt, "no use opened the other customer's five hours")
-		require.EqualValues(t, [2]int64{100 * u, 100 * u}, [2]int64{straddle.Capacity, straddle.Remaining})
+		require.EqualValues(t, [2]int64{qty("100"), qty("100")}, [2]int64{straddle.Capacity, straddle.Remaining})
 		settleUsage(t, w.alpha, newStream(), tokenUse(straddled, "straddles", 30))
 		walletBalance(t, w.alpha, straddled, 1_000, 0, 1_000)
 
@@ -316,7 +315,7 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		at(5*time.Hour + ledger.AllowanceFoldDelay + time.Minute)
 		runRegistered(t, startFleet(t, w), "openrails.allowance_folds", 1)
 		billNow(t, w, customer, walletUnit)
-		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, customer))
+		require.Equal(t, [2]int64{qty("100"), 1_000}, billedCredits(t, w, customer))
 		walletBalance(t, w.alpha, customer, 0, 0, 0)
 		require.Empty(t, incidentsOf(t, w.alpha, "usage.overbilled", customer.String(), billing.IncidentOpen))
 	})
@@ -377,10 +376,10 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		// The five hours open at 09:00 for all four: before Pro, the 50 are
 		// paid and 50 of the 100 fit; with Pro, the late 10 and 90 of the 100
 		// fit, and 14:30 opens the next five hours.
-		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, posted))
-		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, unposted), "a posting changes nothing")
-		require.Equal(t, [2]int64{10 * u, 100}, billedCredits(t, w, before))
-		require.Equal(t, [2]int64{10 * u, 100}, billedCredits(t, w, after), "a fold changes nothing")
+		require.Equal(t, [2]int64{qty("100"), 1_000}, billedCredits(t, w, posted))
+		require.Equal(t, [2]int64{qty("100"), 1_000}, billedCredits(t, w, unposted), "a posting changes nothing")
+		require.Equal(t, [2]int64{qty("10"), 100}, billedCredits(t, w, before))
+		require.Equal(t, [2]int64{qty("10"), 100}, billedCredits(t, w, after), "a fold changes nothing")
 		for _, c := range []billing.CustomerID{posted, unposted, before, after} {
 			require.Empty(t, incidentsOf(t, w.alpha, "usage.overbilled", c.String(), billing.IncidentOpen), c.String())
 		}

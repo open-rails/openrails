@@ -39,7 +39,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	app := filepath.Join(directory, "test-results/critical-app/app.js")
 	_, err = os.Stat(app)
 	require.NoError(t, err, "build the SDK and its critical browser bundle before the default critical suite")
-	_, price := publicSale(t, a, "sdk-purchase", 9_990_000, nil)
+	_, price := publicSale(t, a, "sdk-purchase", amount("9.99 USD"), nil)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical-sdk", SourceID: "opening-balance"}})
 	require.NoError(t, err)

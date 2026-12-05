@@ -72,7 +72,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	t.Run("OR-J19-S01/an-engine-renewal-moves-on-or-after-the-date", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "bob-membership")
-		target := migrationPrice(t, a, alice, "migration-thirty", 30_000_000)
+		target := migrationPrice(t, a, alice, "migration-thirty", amount("30 USD"))
 		reserved := upgradePrice(t, a, alice)
 		_, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "bob-reserved-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Already accepted customer change"})
 		require.NoError(t, err)
@@ -113,7 +113,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S02/failed-provider-push-is-retried-by-its-operation", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "replacement-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "replacement-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("20 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		p.core.FailScheduleUpdates(1)
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
@@ -156,7 +156,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				a, p, sub := nmiMembership(t, c.schedule)
-				target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "unpushable-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+				target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "unpushable-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("20 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 				require.NoError(t, err)
 				migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				require.NoError(t, err)
@@ -199,7 +199,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 			t.Run(profile, func(t *testing.T) {
 				a, p, alice := purchasedMembership(t)
 				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "cancelable-bob")
-				target := migrationPrice(t, a, alice, "cancelable-migration", 30_000_000)
+				target := migrationPrice(t, a, alice, "cancelable-migration", amount("30 USD"))
 				migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				require.NoError(t, err)
 				require.Equal(t, 2, migration.Scheduled)
@@ -238,7 +238,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S04/active-renewal-keeps-its-admitted-price", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		target := migrationPrice(t, a, sub, "after-accepted-renewal", 30_000_000)
+		target := migrationPrice(t, a, sub, "after-accepted-renewal", amount("30 USD"))
 		due := *sub.CurrentPeriodEndsAt
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		p.mu.Lock()
@@ -270,7 +270,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S05/a-target-archived-since-moves-no-one", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "withdrawn-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "withdrawn-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("20 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
@@ -305,7 +305,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 					m.RepriceNoticeWindowDays = ptr(1)
 					setCfgMerchant(&w.cfg, "alpha", m)
 				})
-				target := migrationPrice(t, a, sub, "thirty-day", 30_000_000)
+				target := migrationPrice(t, a, sub, "thirty-day", amount("30 USD"))
 				// An hour into the period: the window ends an hour past its renewal.
 				a.clock.Advance(time.Hour)
 				migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: c.acknowledged})
@@ -456,7 +456,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S24/an-nmi-amount-is-pushed-in-the-last-period-and-the-subscription-moves", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "next-period-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "next-period-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("20 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		// The move is past the current period: NMI's next rebill keeps the old
@@ -491,10 +491,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 // manualFleet runs registered workers with no periodic pass.
 func manualFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
-	fleet := hostFleet(t, w)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, w)
 	return fleet
 }
 

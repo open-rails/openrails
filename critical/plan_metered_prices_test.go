@@ -114,11 +114,11 @@ func planRates(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "on-basic", 5), usageInput(onPro, "on-pro", 5))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5 * catalog.Unit, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 5 * catalog.Unit, amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: qty("5"), amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: qty("5"), amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
 }
 
 // Alice buys Basic, uses 2 units, upgrades to Pro an hour later and uses 3
@@ -147,11 +147,11 @@ func planUpgradeSplit(t *testing.T) {
 	late.Timestamp = upgradedAt.Add(-30 * time.Minute)
 	settleUsage(t, a.alpha, stream, usageInput(alice, "on-pro", 3), late)
 
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	nextDay(a.world)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3 * catalog.Unit, amount: 180},
-		{meter: "compute", price: basicRate, period: month, quantity: 3 * catalog.Unit, amount: 300}}, computeLines(t, a.alpha, alice),
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: qty("3"), amount: 180},
+		{meter: "compute", price: basicRate, period: month, quantity: qty("3"), amount: 300}}, computeLines(t, a.alpha, alice),
 		"the usage before the upgrade at Basic's rate, after it at Pro's")
 }
 
@@ -175,12 +175,12 @@ func planDefault(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "basic", 4), usageInput(onFree, "free", 4), usageInput(nobody, "nobody", 4))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4 * catalog.Unit, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: qty("4"), amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
 	for name, customer := range map[string]billing.CustomerID{"a plan without a compute price": onFree, "no plan": nobody} {
-		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: 4 * catalog.Unit, amount: 600}}, computeLines(t, w.alpha, customer), name)
+		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: qty("4"), amount: 600}}, computeLines(t, w.alpha, customer), name)
 	}
 }
 
@@ -243,7 +243,7 @@ func planChangeOwnTerms(t *testing.T) {
 		Entitlements: []string{"pro"}})
 	require.NoError(t, err)
 	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(500 * catalog.Unit), UnitAmount: 60}, {UnitAmount: 40}}}}})
+		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(qty("500")), UnitAmount: 60}, {UnitAmount: 40}}}}})
 	require.NoError(t, err)
 	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
 	require.NoError(t, err)
@@ -251,7 +251,7 @@ func planChangeOwnTerms(t *testing.T) {
 		Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval},
 		Levels: []catalog.AllowanceLevel{{Entitlement: ptr("basic"), Amount: "100"}, {Entitlement: ptr("pro"), Amount: "1000"}}})
 	require.NoError(t, err)
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	month, _ := monthOf(w.clock.Now())
 	billed, atEnd := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 	customers := []billing.CustomerID{billed, atEnd}
@@ -265,7 +265,7 @@ func planChangeOwnTerms(t *testing.T) {
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, usageInput(billed, "billed-on-basic", 150), usageInput(atEnd, "at-end-on-basic", 150))
 	for _, c := range customers {
-		require.EqualValues(t, -50*catalog.Unit, customerAllowance(t, w.alpha, c, "included-compute").Remaining, "Basic's hundred, 50 past it")
+		require.EqualValues(t, -qty("50"), customerAllowance(t, w.alpha, c, "included-compute").Remaining, "Basic's hundred, 50 past it")
 	}
 	runRegistered(t, fleet, "openrails.allowance_folds", 1)
 	billNow(t, w, billed, "USD")
@@ -284,8 +284,8 @@ func planChangeOwnTerms(t *testing.T) {
 	nextDay(w)
 	postDays(t, fleet)
 	for _, c := range customers {
-		same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 50 * catalog.Unit, amount: 5_000},
-			{meter: "compute", price: proRate, period: month, quantity: 850 * catalog.Unit, amount: 44_000}}, billedComputeLines(t, w.alpha, c),
+		same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: qty("50"), amount: 5_000},
+			{meter: "compute", price: proRate, period: month, quantity: qty("850"), amount: 44_000}}, billedComputeLines(t, w.alpha, c),
 			"each plan's usage is judged at the amount held when it was used, and bills on its own tiers")
 	}
 }
