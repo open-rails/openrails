@@ -93,8 +93,8 @@ func paymentGrant(t *testing.T, client *openrails.Client, customer billing.Custo
 	return billing.WalletGrantID{}
 }
 
-// spend draws the customer's grants as every spend does (balance.Book.Spend),
-// soonest expiry first, at its own key.
+// spend draws the customer's grants as every spend does (ledger.Book.Spend),
+// by priority, then soonest expiry, at its own key.
 func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
