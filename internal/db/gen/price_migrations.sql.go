@@ -551,6 +551,48 @@ func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationP
 	return items, nil
 }
 
+const listPriceCohortCredits = `-- name: ListPriceCohortCredits :many
+SELECT DISTINCT l.credit_grant
+FROM billing.subscriptions s
+CROSS JOIN LATERAL (
+    SELECT line.credit_grant FROM billing.invoice_lines line
+    JOIN billing.invoices o ON o.merchant_id = line.merchant_id AND o.id = line.invoice_id
+    WHERE line.merchant_id = s.merchant_id AND line.subscription_id = s.id AND line.product_id = s.product_id AND line.source IS NULL
+    ORDER BY o.created_at DESC, line.position DESC LIMIT 1
+) l
+WHERE s.merchant_id = $1::uuid AND s.price_id = ANY($2::uuid[])
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana')
+`
+
+type ListPriceCohortCreditsParams struct {
+	MerchantID uuid.UUID
+	PriceIds   []uuid.UUID
+}
+
+// The credit promises the prices' subscribers a migration moves carry,
+// distinct: each one's latest invoice line of its product, which its
+// renewals take (GetSubscriptionLastLine).
+func (q *Queries) ListPriceCohortCredits(ctx context.Context, arg ListPriceCohortCreditsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listPriceCohortCredits, arg.MerchantID, arg.PriceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var credit_grant []byte
+		if err := rows.Scan(&credit_grant); err != nil {
+			return nil, err
+		}
+		items = append(items, credit_grant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPriceMigrationSources = `-- name: ListPriceMigrationSources :many
 SELECT p.id, p.product_id, p.kind, p.amount, p.currency, p.archived, p.created_at, p.updated_at, p.merchant_id, p.access_duration_hours, p.key, p.revision, p.customer_amount, p.billing_interval_hours, p.quantity, p.deleted_at, p.public_id, p.provider_owned, p.provider_psp_id, p.provider_snapshot, p.billing_interval_months, p.provider_access_default, p.sell_via, p.meter_key, p.metered_terms, p.edits FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id

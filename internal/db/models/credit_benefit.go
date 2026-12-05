@@ -105,3 +105,16 @@ func AcceptCreditGrant(policy *CreditGrant, priceCurrency string, priceAmount in
 	out := &CreditGrantSnapshot{Amount: amount, Currency: code, ExpiresAfterDays: days}
 	return out, out.Validate()
 }
+
+// CreditCut reports whether a promise of next gives less than accepted: none
+// where there was some, another currency, a smaller amount or a shorter
+// expiry.
+func CreditCut(accepted, next *CreditGrantSnapshot) bool {
+	switch {
+	case accepted == nil:
+		return false
+	case next == nil:
+		return true
+	}
+	return next.Currency != accepted.Currency || next.Amount < accepted.Amount || next.ExpiresAfterDays < accepted.ExpiresAfterDays
+}

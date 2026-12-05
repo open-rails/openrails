@@ -21,6 +21,7 @@ package subscriptions
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -368,16 +369,108 @@ func (s *PriceMigrationService) noticeDays(ctx context.Context) (int, error) {
 	return days, nil
 }
 
-// noticeEnds is when the merchant's notice window from at ends, for a
-// migration that raises a source's price unacknowledged; nil otherwise.
-func (p *migrationPlan) noticeEnds(at time.Time, days int) *time.Time {
+// noticeEnds is when the merchant's notice window from at ends, for an
+// unacknowledged migration that raises a source's price or cuts a
+// subscriber's credit; nil otherwise. d reads the product as it stands: a
+// creation's, under its lock.
+func (p *migrationPlan) noticeEnds(ctx context.Context, d *db.DB, merchantID uuid.UUID, at time.Time, days int) (*time.Time, error) {
 	if p.acknowledge || days <= 0 || p.target == nil {
-		return nil
+		return nil, nil
 	}
+	end := at.Add(time.Duration(days) * 24 * time.Hour).UTC()
 	for _, id := range p.sourceIDs() {
 		if priceRises(p.sources[id], p.target) {
-			end := at.Add(time.Duration(days) * 24 * time.Hour).UTC()
-			return &end
+			return &end, nil
+		}
+	}
+	if cut, err := p.creditCut(ctx, d, merchantID); err != nil || !cut {
+		return nil, err
+	}
+	return &end, nil
+}
+
+// creditCut reports whether a renewal at the target, under its product's
+// credit as it stands, promises any subscriber the move takes less than the
+// credit its renewals carry (models.CreditCut). A product with recurring
+// prices never drops its credit, so one without has nothing to cut.
+func (p *migrationPlan) creditCut(ctx context.Context, d *db.DB, merchantID uuid.UUID) (bool, error) {
+	product, err := catalog.NewProductService(d).GetByID(ctx, p.target.ProductID)
+	if err != nil || product.CreditGrant == nil {
+		return false, err
+	}
+	next, err := priceCredit(ctx, d, merchantID, product.CreditGrant, p.target)
+	if err != nil {
+		return false, fmt.Errorf("price migration: target credit: %w", err)
+	}
+	accepted, err := d.Gen(ctx).ListPriceCohortCredits(ctx, gen.ListPriceCohortCreditsParams{MerchantID: merchantID, PriceIds: p.sourceIDs()})
+	if err != nil {
+		return false, err
+	}
+	for _, raw := range accepted {
+		var credit *models.CreditGrantSnapshot
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &credit); err != nil {
+				return false, fmt.Errorf("price migration: accepted credit is unreadable: %w", err)
+			}
+		}
+		if models.CreditCut(credit, next) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// errMigrationCreditCut: a live migration's notice was decided on the credit
+// its target granted then.
+var errMigrationCreditCut = apperr.New(http.StatusConflict, billing.CodeResourceConflict,
+	"a live price migration still moves subscribers onto this product; cancel it before cutting the credit, and migrate again to give the cut its notice")
+
+// RefuseMigrationCreditCut refuses changing product's credit from from to to
+// when a live price migration still moves an engine subscriber onto one of
+// its prices and its target would then promise less (models.CreditCut). It
+// takes the product's row lock a migration's creation takes: d is the edit's
+// transaction.
+func RefuseMigrationCreditCut(ctx context.Context, d *db.DB, product uuid.UUID, from, to *models.CreditGrant) error {
+	// A top-up is never recurring: the price checks refuse it.
+	if from == nil || to != nil && to.FromPayment {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := d.Gen(ctx)
+	if _, err := q.LockMigrationProduct(ctx, gen.LockMigrationProductParams{MerchantID: mid.UUID(), ID: product}); err != nil {
+		return err
+	}
+	live, err := q.ListLiveProductMigrations(ctx, gen.ListLiveProductMigrationsParams{MerchantID: mid.UUID(), ProductID: product})
+	if err != nil {
+		return err
+	}
+	for _, m := range live {
+		groups, err := q.CountMigrationCohort(ctx, gen.CountMigrationCohortParams{MerchantID: mid.UUID(), ID: m.ID})
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(groups, func(g gen.CountMigrationCohortRow) bool {
+			return g.Subscriptions > 0 && g.CollectionPolicy == string(models.CollectionPolicyEngine) && g.Rail != string(models.RailCCBill) && g.Rail != string(models.RailSolana)
+		}) {
+			continue
+		}
+		target, err := catalog.NewPriceService(d).GetByID(ctx, m.ToPriceID)
+		if err != nil {
+			return err
+		}
+		before, err := priceCredit(ctx, d, mid.UUID(), from, target)
+		if err != nil {
+			return err
+		}
+		after, err := priceCredit(ctx, d, mid.UUID(), to, target)
+		if err != nil {
+			return apperr.Invalidf("credit_grant: %v", err).WithParam("credit_grant")
+		}
+		if models.CreditCut(before, after) {
+			return errMigrationCreditCut
 		}
 	}
 	return nil
@@ -578,7 +671,9 @@ func (s *PriceMigrationService) Preview(ctx context.Context, p billing.CreatePri
 	if err != nil {
 		return nil, err
 	}
-	out.NoticeEndsAt = plan.noticeEnds(s.now(), days)
+	if out.NoticeEndsAt, err = plan.noticeEnds(ctx, s.db, mid.UUID(), s.now(), days); err != nil {
+		return nil, err
+	}
 	for _, g := range groups {
 		n := int(g.Subscriptions)
 		rail := out.ByRail[g.Rail]
@@ -639,7 +734,8 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		}
 	}
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		d := s.db.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
 		if _, err := q.LockMigrationProduct(ctx, gen.LockMigrationProductParams{MerchantID: mid.UUID(), ID: plan.productID}); err != nil {
 			return err
 		}
@@ -671,8 +767,12 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 			return err
 		}
 		now := s.now()
+		notice, err := plan.noticeEnds(ctx, d, mid.UUID(), now, days)
+		if err != nil {
+			return err
+		}
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(now, days), AcknowledgedShortNotice: plan.acknowledge, Now: now}
+			NoticeEndsAt: notice, AcknowledgedShortNotice: plan.acknowledge, Now: now}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {

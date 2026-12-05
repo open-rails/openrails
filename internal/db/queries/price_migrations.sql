@@ -187,6 +187,22 @@ WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid 
 ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListPriceCohortCredits :many
+-- The credit promises the prices' subscribers a migration moves carry,
+-- distinct: each one's latest invoice line of its product, which its
+-- renewals take (GetSubscriptionLastLine).
+SELECT DISTINCT l.credit_grant
+FROM billing.subscriptions s
+CROSS JOIN LATERAL (
+    SELECT line.credit_grant FROM billing.invoice_lines line
+    JOIN billing.invoices o ON o.merchant_id = line.merchant_id AND o.id = line.invoice_id
+    WHERE line.merchant_id = s.merchant_id AND line.subscription_id = s.id AND line.product_id = s.product_id AND line.source IS NULL
+    ORDER BY o.created_at DESC, line.position DESC LIMIT 1
+) l
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.price_id = ANY(sqlc.arg(price_ids)::uuid[])
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana');
+
 -- name: ListPushedStripeMigrationMoves :many
 -- A rule's Stripe subscribers still on a source whose push was sent, and
 -- whether the schedule it planted carries the move's key.
