@@ -897,12 +897,12 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 
 // Cancel stops the migration: moves not yet applied or pushed never happen,
 // and its pushes still waiting find it canceled. A renewal already accepted
-// at the target, and an NMI schedule already pushed, stay moved. For every
-// pushed Stripe subscription still on a source price, a durable
-// price_migration_release operation is queued in the cancel transaction to
-// release the Stripe schedule; RailReleaseRequired lists only subscriptions
-// whose rail has no automatic release configured. Canceled counts the moves
-// this call stopped; a second cancel stops none.
+// at the target, and an NMI schedule already pushed, stay moved. A pushed
+// Stripe subscription still on a source price whose schedule carries its
+// move's key has a price_migration_release queued in the cancel's
+// transaction; any other is in RailReleaseRequired, its schedule for the
+// merchant to release. Canceled counts the moves this call stopped; a second
+// cancel stops none.
 func (s *PriceMigrationService) Cancel(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -935,19 +935,19 @@ func (s *PriceMigrationService) Cancel(ctx context.Context, id billing.PriceMigr
 			return nil
 		}
 		subRepo := NewSubscriptionRepo(d)
-		for _, subID := range pushed {
-			sub, err := subRepo.GetByID(ctx, subID)
+		for _, row := range pushed {
+			sub, err := subRepo.GetByID(ctx, row.ID)
 			if err != nil {
 				return err
 			}
-			if s.pushes != nil && s.canRelease(sub.Rail) {
+			if row.Tagged && s.pushes != nil && s.canRelease(sub.Rail) {
 				if err := s.pushes.QueueRelease(ctx, d, m.ID, sub, m.ToPriceID, now); err != nil {
 					return err
 				}
 				queuedReleases++
 				continue
 			}
-			railReleaseRequired = append(railReleaseRequired, billing.SubscriptionID(subID))
+			railReleaseRequired = append(railReleaseRequired, billing.SubscriptionID(row.ID))
 		}
 		return nil
 	})

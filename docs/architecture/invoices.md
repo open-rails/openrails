@@ -39,7 +39,7 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 ## Guarantees
 
 ### 1. Exactly-once provider calls
-A card sale is the invoice's collection: a `provider_intents` row (`card_sale`, with 1-release legacy alias `nmi_sale`, `NMISaleIdempotencyKey`) bound to the invoice and committed before any provider call. `fenceSale` sets the `sale_submitted` fence (`RecordProgressIfAbsent`) so one execution submits; after it only a read-back runs (`Verify`, or `recoverStripeSale` on Stripe), which never resends. A replayed key must match its stored document, customer and request. A hosted page or wallet is a collection that waits on the customer (`requires_action`): OpenRails asks Stripe to open its Checkout Session after the collection commits, the customer pays on CCBill's page, or signs a Solana payment in their wallet.
+A card sale is the invoice's collection: a `provider_intents` row (`nmi_sale`, `NMISaleIdempotencyKey`) bound to the invoice and committed before any provider call. `fenceSale` sets the `sale_submitted` fence (`RecordProgressIfAbsent`) so one execution submits; after it only a read-back runs (`Verify`, or `recoverStripeSale` on Stripe), which never resends. A replayed key must match its stored document, customer and request. A hosted page or wallet is a collection that waits on the customer (`requires_action`): OpenRails asks Stripe to open its Checkout Session after the collection commits, the customer pays on CCBill's page, or signs a Solana payment in their wallet.
 
 Checks:
 - `payCard` enqueues the sale bound to the invoice in one `MerchantTx`; the live-collection index (`provider_intents_invoice_live_key`) serializes admission for the document.

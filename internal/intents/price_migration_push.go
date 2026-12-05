@@ -23,6 +23,10 @@ const TypePriceMigrationPush = "price_migration_push"
 // the new amount though the subscription was not moved yet.
 const pushSentKey = "push_sent_at"
 
+// scheduleTaggedKey marks a Stripe push whose schedule carries its move's
+// key: a cancel releases only such a schedule and lists any other.
+const scheduleTaggedKey = "schedule_tagged"
+
 // PriceMigrationPushPayload is the stored payload; the subscription is the
 // intent's.
 type PriceMigrationPushPayload struct {
@@ -107,8 +111,13 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 			return Parked("the NMI schedule waits for " + owner)
 		}
 	}
-	push, err := h.Migrations.PushMove(ctx, migration, subscription, func(ctx context.Context, at time.Time) error {
-		_, err := NewStore(h.DB).RecordProgressIfAbsent(ctx, intent.ID, pushSentKey, at.UTC().Format(time.RFC3339Nano))
+	tags := intent.Rail == string(models.RailStripe)
+	push, err := h.Migrations.PushMove(ctx, migration, subscription, func(ctx context.Context, d *db.DB, at time.Time) error {
+		store := NewStore(d)
+		if _, err := store.RecordProgressIfAbsent(ctx, intent.ID, pushSentKey, at.UTC().Format(time.RFC3339Nano)); err != nil || !tags {
+			return err
+		}
+		_, err := store.RecordProgressIfAbsent(ctx, intent.ID, scheduleTaggedKey, true)
 		return err
 	})
 	switch {
@@ -122,7 +131,11 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 	case push.Blocked != "":
 		return Terminal(push.Blocked)
 	}
-	return Succeeded(map[string]any{"resolution": push.Resolution})
+	evidence := map[string]any{"resolution": push.Resolution}
+	if tags {
+		evidence[scheduleTaggedKey] = true
+	}
+	return Succeeded(evidence)
 }
 
 // scheduleOwner is what else writes the subscription's NMI schedule now: a

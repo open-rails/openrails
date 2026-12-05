@@ -116,7 +116,7 @@ Does not apply: usage enters through syncs, bounded in [entitlements and limits]
 
 ### 9. Destructive-action safeguards
 Waiving or writing off a usage invoice is a `waive_order` or `mark_uncollectible`
-command (`MoneyService.destructiveUsageInvoice`). Settled usage is never reversed,
+command (`Collector.destructiveUsageInvoice`). Settled usage is never reversed,
 and settling it is never refused for money.
 Checks:
 - `destructiveUsageInvoice` (`internal/modules/checkout/usage_invoice.go`) uses

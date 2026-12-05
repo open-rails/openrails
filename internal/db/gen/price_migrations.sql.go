@@ -743,7 +743,8 @@ func (q *Queries) ListPriceMigrationsPage(ctx context.Context, arg ListPriceMigr
 }
 
 const listPushedStripeMigrationMoves = `-- name: ListPushedStripeMigrationMoves :many
-SELECT s.id FROM billing.price_migrations m
+SELECT s.id, (COALESCE(i.result_evidence, '{}'::jsonb) ? 'schedule_tagged')::boolean AS tagged
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
@@ -751,7 +752,7 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
 JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
-  AND (i.status IN ('succeeded', 'in_flight') OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
+  AND (i.status = 'succeeded' OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 ORDER BY s.id
 `
@@ -761,21 +762,26 @@ type ListPushedStripeMigrationMovesParams struct {
 	ID         uuid.UUID
 }
 
-// A rule's Stripe subscribers still on a source whose push succeeded, is in
-// flight, or recorded push_sent_at before a crash or lost response.
-func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPushedStripeMigrationMovesParams) ([]uuid.UUID, error) {
+type ListPushedStripeMigrationMovesRow struct {
+	ID     uuid.UUID
+	Tagged bool
+}
+
+// A rule's Stripe subscribers still on a source whose push was sent, and
+// whether the schedule it planted carries the move's key.
+func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPushedStripeMigrationMovesParams) ([]ListPushedStripeMigrationMovesRow, error) {
 	rows, err := q.db.Query(ctx, listPushedStripeMigrationMoves, arg.MerchantID, arg.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListPushedStripeMigrationMovesRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListPushedStripeMigrationMovesRow
+		if err := rows.Scan(&i.ID, &i.Tagged); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -843,6 +849,26 @@ func (q *Queries) ListSubscriptionMigrations(ctx context.Context, arg ListSubscr
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLivePriceMigration = `-- name: LockLivePriceMigration :one
+SELECT id FROM billing.price_migrations
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND canceled_at IS NULL
+FOR SHARE
+`
+
+type LockLivePriceMigrationParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A live migration, share-locked while a push records that it is sending:
+// a cancel waits for that record, or the push finds it canceled.
+func (q *Queries) LockLivePriceMigration(ctx context.Context, arg LockLivePriceMigrationParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockLivePriceMigration, arg.MerchantID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockMigrationProduct = `-- name: LockMigrationProduct :one

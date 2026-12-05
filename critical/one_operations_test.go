@@ -153,7 +153,7 @@ func TestOneOperationsTable(t *testing.T) {
 		// written before its provider call; the refused tab wrote none.
 		live := collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
 		require.Len(t, live, 1)
-		require.Equal(t, "card_sale", live[0].Type)
+		require.Equal(t, "nmi_sale", live[0].Type)
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, live[0].Status)
 		require.Equal(t, customerOf(a.alice).UUID(), *live[0].CustomerID)
 		require.EqualValues(t, invoice.Total, *live[0].Amount)
@@ -165,7 +165,7 @@ func TestOneOperationsTable(t *testing.T) {
 			a.alpha.MerchantID().UUID(), live[0].ID).Scan(&psp))
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, customer_id, invoice_id, amount, currency, bound_at)"+
-			" VALUES ($1, 'stripe', 'card_sale', 'critical-second-tab', 'pending', now(), 'user', $2, $3, $4, $5, 'USD', now())",
+			" VALUES ($1, 'stripe', 'nmi_sale', 'critical-second-tab', 'pending', now(), 'user', $2, $3, $4, $5, 'USD', now())",
 			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), invoice.Total)
 		var pgErr *pgconn.PgError
 		require.True(t, errors.As(err, &pgErr), "a second live collection is refused: %v", err)
@@ -251,7 +251,7 @@ func TestOneOperationsTable(t *testing.T) {
 		// customer authenticates; its customer and terms are the session's.
 		ops := collectionsOf(t, a.world, "checkout_session_id", waiting.ID.UUID())
 		require.Len(t, ops, 1)
-		require.Equal(t, "card_sale", ops[0].Type)
+		require.Equal(t, "nmi_sale", ops[0].Type)
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, ops[0].Status)
 		require.EqualValues(t, waiting.Total, *ops[0].Amount)
 		require.Nil(t, ops[0].PaymentID)

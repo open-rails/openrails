@@ -44,7 +44,7 @@ func StripeEngineParams(in gen.BillingProviderIntent) (rails.EnginePaymentParams
 		params.Currency = p.Terms.Currency
 		params.Initial = true
 		params.MerchantInitiated = p.Staff != nil
-	case payments.TypeCardSale, payments.TypeNMISale:
+	case payments.TypeCardSale:
 		p, err := payments.DecodeNMISalePayload(in)
 		if err != nil {
 			return params, err

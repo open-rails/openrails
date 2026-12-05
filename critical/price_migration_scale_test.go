@@ -472,7 +472,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, higher.ID, *moved.To.PriceID)
 	})
 
-	t.Run("OR-J19-S13/canceling-a-pushed-stripe-move-names-the-schedule-to-release", func(t *testing.T) {
+	t.Run("OR-J19-S13/canceling-a-pushed-stripe-move-releases-the-schedule-it-tagged", func(t *testing.T) {
 		s := stripeSeatMembership(t)
 		s.stripe.AddPrice(stripemock.Price{ID: "price_gold_v3", Product: "prod_gold", Amount: 2500, Interval: "month"})
 		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: s.gold.ProductID, Key: "stripe-gold-v3", PSP: "seats", PriceID: "price_gold_v3"})

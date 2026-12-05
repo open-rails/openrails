@@ -36,11 +36,8 @@ import (
 // idempotency key to observe the final result. It is never a decline.
 var ErrPurchaseProcessing = errors.New("payment is processing; retry with the same idempotency key to check the result")
 
-// NMISaleIdempotencyKey derives the card-sale intent idempotency key. The
-// "nmi_sale:" namespace is preserved so retries of in-flight pre-rename rows
-// resolve to their existing provider_intents entry.
 func NMISaleIdempotencyKey(key string) string {
-	return payments.TypeNMISale + ":" + strings.TrimSpace(key)
+	return payments.TypeCardSale + ":" + strings.TrimSpace(key)
 }
 
 type CardSaleIntentHandler struct {

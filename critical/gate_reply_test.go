@@ -14,11 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// pricedPlan prices inference per compute unit in USD: a customer's view is
-// its balance and one metered price, about 1.2 KB.
+// pricedPlan prices inference per compute unit in USD and gives every
+// customer two monthly allowances of it: a view of its balance, two
+// allowance lines and one metered price is about 2.6 KB, so a thousand views
+// answer about 2.5 MiB, past the client's general 1 MiB and within one reply.
 const pricedPlan = `schema_version: 1
 meters:
   inference-compute: {event_type: inference.request, value_property: compute_units, aggregation: sum}
+  inference-monthly-1: {event_type: inference.request, value_property: compute_units, aggregation: sum}
+  inference-monthly-2: {event_type: inference.request, value_property: compute_units, aggregation: sum}
+allowances:
+  inference-monthly-1: {meter: inference-monthly-1, amount: "1000000", usage_period: {interval: "1 month"}}
+  inference-monthly-2: {meter: inference-monthly-2, amount: "1000000", usage_period: {interval: "1 month"}}
 products:
   usage-inference:
     display_name: Usage inference

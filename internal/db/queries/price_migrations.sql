@@ -53,6 +53,13 @@ WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY m.created_at DESC, m.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: LockLivePriceMigration :one
+-- A live migration, share-locked while a push records that it is sending:
+-- a cancel waits for that record, or the push finds it canceled.
+SELECT id FROM billing.price_migrations
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND canceled_at IS NULL
+FOR SHARE;
+
 -- name: LockMigrationProduct :one
 -- A creation holds its sources' product: creations of one product's rules
 -- take turns.
@@ -181,9 +188,10 @@ ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListPushedStripeMigrationMoves :many
--- A rule's Stripe subscribers still on a source whose push succeeded, is in
--- flight, or recorded push_sent_at before a crash or lost response.
-SELECT s.id FROM billing.price_migrations m
+-- A rule's Stripe subscribers still on a source whose push was sent, and
+-- whether the schedule it planted carries the move's key.
+SELECT s.id, (COALESCE(i.result_evidence, '{}'::jsonb) ? 'schedule_tagged')::boolean AS tagged
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
@@ -191,7 +199,7 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
 JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
-  AND (i.status IN ('succeeded', 'in_flight') OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
+  AND (i.status = 'succeeded' OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
 ORDER BY s.id;
 

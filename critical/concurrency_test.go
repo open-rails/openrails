@@ -367,7 +367,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	t.Cleanup(releaseOnce)
 	var once sync.Once
 	t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-		if site.Point == failpoint.BeforeComplete && site.Kind == "card_sale" {
+		if site.Point == failpoint.BeforeComplete && site.Kind == "nmi_sale" {
 			once.Do(func() { close(arrived); <-release })
 		}
 		return nil
@@ -418,7 +418,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	require.Equal(t, *done.InvoiceID, *booked[0].InvoiceID, "on the checkout's own invoice")
 	var state string
 	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{nmi.schema, "provider_intents"}.Sanitize()+
-		" WHERE merchant_id = $1 AND checkout_session_id = $2 AND intent_type = 'card_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
+		" WHERE merchant_id = $1 AND checkout_session_id = $2 AND intent_type = 'nmi_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
 	require.Equal(t, intents.StatusSucceeded, state)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
 	require.Len(t, charged(), 1, "a later read books nothing more")
