@@ -23,6 +23,7 @@ type memCustomer struct {
 	takes   map[string]memTake
 	holds   map[memHold]int64
 	leases  map[uuid.UUID]time.Time
+	epochs  map[uuid.UUID]string
 	rolling map[Throttle]map[int64]int64
 	rate    map[Throttle]memRate
 	written time.Time
@@ -71,7 +72,7 @@ func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write boo
 	k := [2]uuid.UUID{merchant, customer}
 	c := m.customers[k]
 	if c == nil && write {
-		c = &memCustomer{takes: map[string]memTake{}, holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]memRate{}}
+		c = &memCustomer{takes: map[string]memTake{}, holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, epochs: map[uuid.UUID]string{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]memRate{}}
 		m.customers[k] = c
 	}
 	if c != nil && write {
@@ -80,7 +81,7 @@ func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write boo
 	return c
 }
 
-func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold) {
+func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold, sharedEpoch string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	index := [2]uuid.UUID{merchant, stream}
@@ -92,6 +93,7 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 				}
 			}
 			delete(c.leases, stream)
+			delete(c.epochs, stream)
 		}
 	}
 	delete(m.streams, index)
@@ -99,6 +101,11 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 		c := m.customer(merchant, h.Customer, now, true)
 		c.holds[memHold{HoldKey{h.Allowance, h.Unit}, stream}] = h.Amount
 		c.leases[stream] = now.Add(Lease)
+		if sharedEpoch != "" {
+			c.epochs[stream] = sharedEpoch
+		} else {
+			delete(c.epochs, stream)
+		}
 		if m.streams[index] == nil {
 			m.streams[index] = map[uuid.UUID]bool{}
 		}
@@ -151,7 +158,7 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 		c := m.customer(r.Merchant, r.Customer, now, false)
 		if c != nil {
 			for h, amount := range c.holds {
-				if h.stream != r.Except && c.leases[h.stream].After(now) {
+				if !holdExcluded(r, h.stream, c.epochs[h.stream]) && c.leases[h.stream].After(now) {
 					rd.Held[h.key] = addSat(rd.Held[h.key], amount)
 				}
 			}
@@ -162,6 +169,19 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 		out[i] = rd
 	}
 	return out
+}
+
+func holdExcluded(r ReadRequest, stream uuid.UUID, storedEpoch string) bool {
+	if r.Self != uuid.Nil {
+		if stream == r.Self {
+			return true
+		}
+		return r.SharedEpoch != "" && storedEpoch == r.SharedEpoch && slices.Contains(r.Except, stream)
+	}
+	if r.SharedEpoch != "" {
+		return storedEpoch == r.SharedEpoch && slices.Contains(r.Except, stream)
+	}
+	return slices.Contains(r.Except, stream)
 }
 
 // level is a throttle's level at now at capacity.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/gateview"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
@@ -174,8 +175,12 @@ type lineState struct {
 	key, unit, meter string
 	line             parsedViewAllowance
 	// asOf is when the sync that answered the line was sent, by the gate's
-	// clock.
-	asOf time.Time
+	// clock; answeredAt the view's own instant, by OpenRails'; version,
+	// coveredSeq and ownSeq are server-ordered transaction sequences; epoch
+	// is the SharedEpoch sent on the sync that answered the line.
+	asOf, answeredAt            time.Time
+	version, coveredSeq, ownSeq int64
+	epoch                       string
 	// cur is the line's window as answered (no bounds: one that never ends);
 	// next the window after it, once the gate decided in it.
 	cur, next *span
@@ -205,6 +210,8 @@ type take struct {
 	cost            int64
 	allowance, unit string
 	scale           int
+	// key is the line's in the shared view, when it decided the take.
+	key string
 }
 
 func takeOf(l *lineState, s *span, cost int64) take {
@@ -317,6 +324,8 @@ type decision struct {
 	refusal *billing.Refusal
 	takes   []take
 	err     error
+	// shared are the lines the shared view decides, after the view.
+	shared []sharedClaim
 }
 
 // pricer is what a request takes of each allowance, given what of each
@@ -359,7 +368,11 @@ func included(lines []*lineState, spans []*span, now time.Time) free {
 // share of it, of a view answered about when the outage began. A stale view
 // decides one request (probe) and holds the rest for a sync. The customer's
 // lock is held.
-func (v *custView) decideLocked(set parsedAllowanceSet, price pricer, now time.Time, down outage) decision {
+//
+// With a shared view every take (current or next window) is keyed there.
+// Claiming, the view takes it without deciding it and the shared view
+// decides; otherwise the shared view is told of it.
+func (v *custView) decideLocked(set parsedAllowanceSet, price pricer, now time.Time, down outage, sh *sharedDecide) decision {
 	offline := down.on()
 	v.used = now
 	if v.malformed != nil {
@@ -397,6 +410,17 @@ func (v *custView) decideLocked(set parsedAllowanceSet, price pricer, now time.T
 		if l.charges() {
 			continue
 		}
+		if sh != nil {
+			takes[i].key = sharedKey(sh.sv, sh.customer, l, s)
+			if sh.claim {
+				claim := sharedClaim{Claim: gateview.Claim{Key: takes[i].key, Cost: c, WhilePositive: awp, Answer: sharedAnswer(l, s)}, line: l, span: s}
+				if l.key == catalog.BalanceAllowance {
+					claim.Credit = set.creditLine
+				}
+				out.shared = append(out.shared, claim)
+				continue
+			}
+		}
 		r := l.room(s, now, set.creditLine)
 		if awp && r <= 0 || !awp && r < c {
 			if out.verdict != verdictRefuse {
@@ -430,6 +454,9 @@ func (v *custView) decideLocked(set parsedAllowanceSet, price pricer, now time.T
 	out.takes = takes
 	for _, t := range out.takes {
 		t.span.open = satAdd(t.span.open, t.cost)
+		if !sh.claiming() {
+			sh.sv.Move(t.key, t.cost)
+		}
 	}
 	v.tickets++
 	return out
@@ -471,13 +498,25 @@ func ceilSeconds(d time.Duration) int64 {
 // parsedView is an answer's view read at its units' scales, before any
 // lock; err is why it could not be read.
 type parsedView struct {
-	lines []parsedViewAllowance
-	err   error
+	lines      []parsedViewAllowance
+	asOf       time.Time
+	version    int64
+	coveredSeq int64
+	ownSeq     int64
+	epoch      string
+	err        error
 }
 
 // parseView reads an answer's view whole, or not at all.
-func parseView(view billing.View, unitScales map[string]int) parsedView {
-	out := parsedView{lines: make([]parsedViewAllowance, len(view.Allowances))}
+func parseView(view billing.View, unitScales map[string]int, commitSeq int64, epoch string) parsedView {
+	out := parsedView{
+		lines:      make([]parsedViewAllowance, len(view.Allowances)),
+		asOf:       view.AsOf,
+		version:    view.Version,
+		coveredSeq: view.CoveredSeq,
+		ownSeq:     commitSeq,
+		epoch:      epoch,
+	}
 	for i, raw := range view.Allowances {
 		var err error
 		if out.lines[i], err = parseViewAllowance(raw, unitScales); err != nil {
@@ -531,7 +570,8 @@ func (v *custView) apply(view parsedView, sent time.Time) {
 			cur = &span{}
 		}
 		cur.start, cur.end, cur.remaining = nl.WindowStartsAt, nl.WindowEndsAt, nl.Remaining
-		l.cur, l.line, l.asOf = cur, nl, sent
+		l.cur, l.line, l.asOf, l.answeredAt = cur, nl, sent, view.asOf
+		l.version, l.coveredSeq, l.ownSeq, l.epoch = view.version, view.coveredSeq, view.ownSeq, view.epoch
 		for _, s := range []*span{cur, l.next} {
 			if s != nil {
 				s.base, s.avail = s.held(), l.room(s, sent, 0)

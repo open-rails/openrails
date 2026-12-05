@@ -11,6 +11,7 @@ func TestMemory(t *testing.T) { exercise(t, New(nil)) }
 
 func exercise(t *testing.T, s *Store) {
 	t.Run("holds", func(t *testing.T) { holdsCase(t, s) })
+	t.Run("shared-epoch", func(t *testing.T) { sharedEpochCase(t, s) })
 	t.Run("throttles", func(t *testing.T) { throttleCase(t, s) })
 	t.Run("takes", func(t *testing.T) { takeCase(t, s) })
 }
@@ -30,7 +31,7 @@ func holdsCase(t *testing.T, s *Store) {
 	m, c, stream, other := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	read := func(at time.Time, except uuid.UUID) Read {
 		t.Helper()
-		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: except}}))[0]
+		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: []uuid.UUID{except}}}))[0]
 	}
 	holds := []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 3}, {Customer: c, Allowance: "votes", Unit: "votes", Amount: 2},
 		{Customer: c, Allowance: "balance", Unit: "USD", Amount: 100}}
@@ -66,6 +67,42 @@ func holdsCase(t *testing.T, s *Store) {
 	}
 	if got := read(t0, other).Held[HoldKey{"balance", "USD"}]; got != 2*MaxAmount {
 		t.Fatalf("two streams at the bound hold %d, want %d", got, 2*MaxAmount)
+	}
+}
+
+func sharedEpochCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c := uuid.New(), uuid.New()
+	a, b, reader := uuid.New(), uuid.New(), uuid.New()
+	if err := s.ReplaceHoldsWithEpoch(ctx, m, a, t0, []Hold{{Customer: c, Allowance: "balance", Unit: "USD", Amount: 100}}, "E1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceHoldsWithEpoch(ctx, m, b, t0, []Hold{{Customer: c, Allowance: "balance", Unit: "USD", Amount: 50}}, "E1"); err != nil {
+		t.Fatal(err)
+	}
+	read := func(self uuid.UUID, peers []uuid.UUID, epoch string) int64 {
+		t.Helper()
+		return must(s.Read(ctx, t0, []ReadRequest{{Merchant: m, Customer: c, Self: self, Except: peers, SharedEpoch: epoch}}))[0].Held[HoldKey{"balance", "USD"}]
+	}
+	// Matching epoch excludes both peers.
+	if got := read(reader, []uuid.UUID{a, b}, "E1"); got != 0 {
+		t.Fatalf("matching epoch held = %d, want 0", got)
+	}
+	// Stream A loses Redis and syncs with empty epoch: A's hold is immediately
+	// counted for reader even if reader still lists A in Except.
+	if err := s.ReplaceHoldsWithEpoch(ctx, m, a, t0, []Hold{{Customer: c, Allowance: "balance", Unit: "USD", Amount: 100}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(reader, []uuid.UUID{a, b}, "E1"); got != 100 {
+		t.Fatalf("unshared peer held = %d, want 100", got)
+	}
+	// Redis wiped (epoch E2): neither A nor B matches E2, so both are counted.
+	if got := read(reader, []uuid.UUID{a, b}, "E2"); got != 150 {
+		t.Fatalf("mismatched epoch held = %d, want 150", got)
+	}
+	// Self is always excluded even with empty SharedEpoch.
+	if got := read(a, []uuid.UUID{b}, ""); got != 50 {
+		t.Fatalf("self with empty epoch held = %d, want 50", got)
 	}
 }
 

@@ -181,10 +181,15 @@ type Hold struct {
 type HoldKey struct{ Allowance, Unit string }
 
 // ReadRequest asks where one customer stands: the holds of every live
-// stream but Except, and the level of each throttle at its capacity.
+// stream not excluded (Self is always excluded; streams in Except are
+// excluded when SharedEpoch matches the epoch they reported with their holds,
+// or unconditionally when Self and SharedEpoch are both empty), and the level
+// of each throttle at its capacity.
 type ReadRequest struct {
 	Merchant, Customer uuid.UUID
-	Except             uuid.UUID
+	Self               uuid.UUID
+	Except             []uuid.UUID
+	SharedEpoch        string
 	Throttles          []Throttle
 	Capacities         []int64
 }
@@ -216,12 +221,19 @@ func (r Read) HeldOf(allowance string) int64 {
 // ReplaceHolds makes holds the stream's usage holds at now, each lapsing a
 // Lease after it. No holds clears them.
 func (s *Store) ReplaceHolds(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold) error {
+	return s.ReplaceHoldsWithEpoch(ctx, merchant, stream, now, holds, "")
+}
+
+// ReplaceHoldsWithEpoch makes holds the stream's usage holds at now and tags
+// them with sharedEpoch (the host Redis instance epoch the stream shares with
+// its peers, empty when not sharing). No holds clears them.
+func (s *Store) ReplaceHoldsWithEpoch(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold, sharedEpoch string) error {
 	holds = merged(holds)
 	if s.rdb == nil {
-		s.mem.replace(merchant, stream, now, holds)
+		s.mem.replace(merchant, stream, now, holds, sharedEpoch)
 		return nil
 	}
-	return s.redisReplace(ctx, merchant, stream, now, holds)
+	return s.redisReplace(ctx, merchant, stream, now, holds, sharedEpoch)
 }
 
 // Count adds each count to its throttle.

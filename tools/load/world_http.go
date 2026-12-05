@@ -240,6 +240,9 @@ func (e *env) gateSpec(proc int, mode, prefix, schema string, seeds map[string]*
 	plan := e.plan
 	gs := gateSpec{Proc: proc, Mode: mode, Prefix: prefix, DSN: plan.DSN, Schema: schema, RedisURL: plan.RedisURL, ClickHouse: plan.ClickHouse, CHDatabase: schema,
 		Units: plan.Units, UnitPrice: plan.UnitPrice, WorkMeanMS: plan.WorkMeanMS, LongShare: plan.LongShare, ReleaseShare: plan.ReleaseShare}
+	if plan.GateRedis {
+		gs.SharedView = "load:" + schema + ":"
+	}
 	for _, m := range ms {
 		s := seeds[m.Slug]
 		gs.Merchants = append(gs.Merchants, gateMerchant{Slug: s.slug, ID: s.id, Key: s.key, Class: s.class, Customers: s.customers, Drains: s.drains})
