@@ -197,10 +197,19 @@ func (r *Rail) CancelCardSetup(ctx context.Context, target rails.PSPTarget, setu
 func (r *Rail) EnsureRemoteCustomer(ctx context.Context, target rails.PSPTarget, email, _, userID string) (string, error) {
 	ctx = r.scopedContext(ctx, target)
 	svc := r.requestService()
-	if existing, err := svc.FindCustomerIDByAppUserID(ctx, userID); err == nil && existing != "" {
+	// A failed search proves no customer absent: creating one could duplicate it.
+	existing, err := svc.FindCustomerIDByAppUserID(ctx, userID)
+	if err != nil {
+		return "", fmt.Errorf("search stripe customer: %w", err)
+	}
+	if existing = strings.TrimSpace(existing); existing != "" {
 		return existing, nil
 	}
-	return svc.CreateCustomer(ctx, email, userID)
+	created, err := svc.CreateCustomer(ctx, email, userID)
+	if err != nil {
+		return "", fmt.Errorf("create stripe customer: %w", err)
+	}
+	return created, nil
 }
 
 func cardSetupFromEngine(customerRef string, s StripeEngineSetup) rails.CardSetupResult {
