@@ -418,6 +418,30 @@ func TestUsageCounting(t *testing.T) {
 		require.Empty(t, statementsDiff(ranFew, ranMany), "a sync of one customer and of twenty run the same statements")
 	})
 
+	t.Run("OR-J24-S240/syncs-of-calls-a-credit-allowance-with-levels-stamps-run-the-same-statements-for-one-customer-as-for-twenty", func(t *testing.T) {
+		counter := &statementCounter{}
+		w := newWorld(t, calendarMonths, traced(t, counter))
+		applyAllowances(t, w.alpha, apiCredits)
+		customers := make([]billing.CustomerID, 20)
+		for i := range customers {
+			customers[i] = billing.CustomerID(uuid.New())
+			grantAllowanceProduct(t, w.alpha, customers[i], "pro", 24)
+			settleUsage(t, w.alpha, newStream(), callUse(customers[i], "first-use", 1))
+		}
+		// Each call is stamped in its customer's week of a credit allowance
+		// only Pro gives: whether the week issues a grant, which sets when
+		// its posting falls due, is read once for every customer.
+		few, many := make([]billing.UsageEvent, 2), make([]billing.UsageEvent, 2*len(customers))
+		for i := range many {
+			many[i] = callUse(customers[i/2], "call-"+strconv.Itoa(i), 1)
+		}
+		copy(few, many)
+		ranFew, _ := syncStatements(t, w, counter, few)
+		ranMany, _ := syncStatements(t, w, counter, many)
+		require.Contains(t, ranMany, "ListCustomersProductEntitlementIntervals", "the levels are read")
+		require.Empty(t, statementsDiff(ranFew, ranMany), "a sync of one customer and of twenty run the same statements")
+	})
+
 	t.Run("OR-J25-S302/a-balance-alert-is-recorded-within-ten-seconds-of-the-usage-that-crossed", func(t *testing.T) {
 		w := newWorld(t, lowAt600)
 		walletMeter(t, w.alpha, 100)

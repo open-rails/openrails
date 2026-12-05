@@ -372,7 +372,7 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 // now, each once what came before its lapse posted.
 func (b *Book) SettleRunningCharges(ctx context.Context, customer uuid.UUID, currency string, through time.Time) (bool, error) {
 	if !through.Before(b.now()) {
-		if _, err := b.ExpireLapsedBy(ctx, customer, currency, b.now()); err != nil {
+		if _, idle, err := b.issueAndExpire(ctx, customer, currency, b.now()); err != nil || idle {
 			return false, err
 		}
 	}
@@ -415,10 +415,19 @@ func (b *Book) ExpireLapsed(ctx context.Context, customer uuid.UUID, currency st
 // allowances in currency first issue the windows the customer's usage was
 // stamped in (IssueCredit), so each window's usage posts against its grant.
 func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (int64, error) {
-	if err := b.IssueCredit(ctx, customer, currency, false); err != nil {
-		return 0, err
+	expired, _, err := b.issueAndExpire(ctx, customer, currency, by)
+	return expired, err
+}
+
+// issueAndExpire is ExpireLapsedBy, reporting an account the issuer found
+// idle: its lapsed grants expire with nothing posted, and the transaction
+// posts none of its usage.
+func (b *Book) issueAndExpire(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (expired int64, idle bool, err error) {
+	if idle, err = b.issueCredit(ctx, customer, currency, false); err != nil {
+		return 0, false, err
 	}
-	return b.expireLapsedBy(ctx, customer, currency, by)
+	expired, err = b.expireLapsedBy(ctx, customer, currency, by, !idle)
+	return expired, idle, err
 }
 
 // IssueCredit issues what the customer's credit allowances in currency owe it
@@ -426,9 +435,14 @@ func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 // transaction): the windows its usage was stamped in, and with current the
 // window now falls in, as the customer's own read or a spend does.
 func (b *Book) IssueCredit(ctx context.Context, customer uuid.UUID, currency string, current bool) error {
+	_, err := b.issueCredit(ctx, customer, currency, current)
+	return err
+}
+
+func (b *Book) issueCredit(ctx context.Context, customer uuid.UUID, currency string, current bool) (idle bool, err error) {
 	l := db.UsageLedgerOf(b.q)
 	if l == nil {
-		return nil
+		return false, nil
 	}
 	return l.IssueAllowanceCredit(ctx, b.q, b.merchant, customer, currency, b.now(), current)
 }
@@ -436,7 +450,7 @@ func (b *Book) IssueCredit(ctx context.Context, customer uuid.UUID, currency str
 // settleBefore posts the customer's usage before at: each grant that lapsed
 // by then once what came before its lapse posted, then the rest.
 func (b *Book) settleBefore(ctx context.Context, customer uuid.UUID, currency string, at time.Time) error {
-	if _, err := b.expireLapsedBy(ctx, customer, currency, at); err != nil {
+	if _, err := b.expireLapsedBy(ctx, customer, currency, at, true); err != nil {
 		return err
 	}
 	if !at.Before(b.now()) {
@@ -448,8 +462,8 @@ func (b *Book) settleBefore(ctx context.Context, customer uuid.UUID, currency st
 
 // expireLapsedBy is ExpireLapsedBy without issuing credit: a credit
 // allowance's grant that expired by by lapses once AllowanceFoldDelay has
-// passed since.
-func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (int64, error) {
+// passed since. Without post nothing posts first.
+func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time, post bool) (int64, error) {
 	if err := b.LockCustomer(ctx, customer); err != nil {
 		return 0, err
 	}
@@ -463,8 +477,10 @@ func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 	}
 	var expired int64
 	for _, grant := range lapsed {
-		if _, err := b.settleUsage(ctx, customer, currency, grant.ExpiresAt, grant.ExpiresAt); err != nil {
-			return expired, fmt.Errorf("balance: settle running charges at grant %s: %w", grant.ID, err)
+		if post {
+			if _, err := b.settleUsage(ctx, customer, currency, grant.ExpiresAt, grant.ExpiresAt); err != nil {
+				return expired, fmt.Errorf("balance: settle running charges at grant %s: %w", grant.ID, err)
+			}
 		}
 		// What settled at an earlier grant's lapse may have drawn this one.
 		current, err := b.Grant(ctx, grant.ID)
