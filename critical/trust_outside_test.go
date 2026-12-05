@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
@@ -63,6 +65,21 @@ func trustTiersRemoved(t *testing.T) {
 		}
 	}
 	require.Contains(t, reason, "trust_tiers: removed: OpenRails has no trust tiers")
+
+	// The rewrite tool lists an earlier build's policy bound to a trust tier
+	// as one it cannot rewrite, rather than writing a level the merchant
+	// would refuse.
+	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+		delete(doc, "trust_tiers")
+		doc["billing_policies"] = []any{map[string]any{"name": "gold", "policy_currency": "USD", "outstanding_cap_amount": "500000000"}}
+		doc["billing_policy_bindings"] = []any{map[string]any{"policy": "gold", "tier": "gold"}}
+	})
+	source, err := merchantdocs.NewVaultSource(slog.Default(), vault.NewKVv2Adapter(a.deps.Vault, a.cfg.Vault.KVMount), "")
+	require.NoError(t, err)
+	plan, err := source.PlanMerchantRewrites(t.Context())
+	require.NoError(t, err)
+	require.Len(t, plan, 1)
+	require.ErrorContains(t, plan[0].Err, `binds trust tier "gold": OpenRails has no trust tiers`)
 }
 
 // Alice pays $10 twice and Bob $10 twice; one of Alice's is charged back
