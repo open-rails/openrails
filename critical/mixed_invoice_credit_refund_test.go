@@ -95,7 +95,7 @@ func mixedPendingRefund(t *testing.T) {
 	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	// Credit without expiry, given at a paid grant's priority, is drawn
 	// after the purchased grant.
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill",
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill",
 		Priority: ptr(2)}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
@@ -159,9 +159,9 @@ func mixedPendingRefund(t *testing.T) {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
-	// Settlement posts the usage first, then removes 20 purchased units
-	// and 5 gift units. The later top-up remains.
-	walletBalance(t, a.alpha, m.customer, 1_000_000, 0, 1_000_000)
+	// Settlement posts the usage first, which draws the pack, then withdraws
+	// the 20 the pack holds. The gift and the later top-up remain.
+	walletBalance(t, a.alpha, m.customer, 6_000_000, 0, 6_000_000)
 	grant = grantMatchesTransactions(t, a.world, grantID)
 	require.Equal(t, billing.WalletGrantSpent, grant.State)
 	require.EqualValues(t, 20_000_000, grant.RefundedAmount)
@@ -173,10 +173,11 @@ func mixedPendingRefund(t *testing.T) {
 			refundedUnits -= entry.Amount
 		}
 	}
-	require.EqualValues(t, 25_000_000, refundedUnits)
-	require.Equal(t, []int64{-20_000_000}, grantTransactions(t, a.world, grantID, "refund"), "the pack's 20 left; the gift gave the other 5")
+	require.EqualValues(t, 20_000_000, refundedUnits)
+	require.Equal(t, []int64{-20_000_000}, grantTransactions(t, a.world, grantID, "refund"), "the pack's 20 left; the 5 spent stay spent")
+	require.Empty(t, grantTransactions(t, a.world, gift[0].ID, "refund"), "the gift keeps its credit")
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 31_000_000, billing.WalletTransactionSpend: -5_000_000,
-		billing.WalletTransactionRefund: -25_000_000}, balanceMoves(t, a.alpha, m.customer, walletUnit))
+		billing.WalletTransactionRefund: -20_000_000}, balanceMoves(t, a.alpha, m.customer, walletUnit))
 	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "usage_revenue": 2_000_000, "refunds": -2_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 		"five credits spent at the pack's rate, then refunded with the rest")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))

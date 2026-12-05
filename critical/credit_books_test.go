@@ -31,6 +31,7 @@ func TestCreditBooks(t *testing.T) {
 	t.Run("OR-J40-S11/credit-expiry-releases-the-unspent-value-to-breakage", creditBreakage)
 	t.Run("OR-J40-S12/what-a-wallet-cannot-pay-is-forgiven-never-owed-and-later-credit-repays-nothing", giftSpendAndRepaidOwed)
 	t.Run("OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute", creditRefundsAndWonDispute)
+	t.Run("OR-J40-S89/a-refund-of-a-partly-spent-pack-withdraws-only-its-own-rest-and-leaves-other-packs-and-gifts", refundWithdrawsOwnGrant)
 }
 
 // creditShop sells packs of CREDITS for USD by card.
@@ -274,5 +275,42 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 55_000_000, billing.WalletTransactionSpend: -27_500_000,
 		billing.WalletTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
+	booksAudited(t, w)
+}
+
+// Pack A, 100 credits for $10, has 80 spent; pack B (50 for $5) and a gift
+// (20) are held beside it. Refunding A withdraws the 20 A still holds and
+// nothing else: the 80 spent stay spent, owed in no unit, and B and the gift
+// keep their credit. The spent credits' $8 is the refund's contra; B's $5
+// stays deferred.
+func refundWithdrawsOwnGrant(t *testing.T) {
+	s := newCreditShop(t)
+	a, w := s.a, s.a.world
+	paymentA, packA := s.buy(t, s.pack(t, "pack-a", 100_000_000, amount("10 USD"), 365), 10_000_000, "pack-a")
+	s.spend(t, 80_000_000, "eighty-of-a")
+	require.EqualValues(t, 20_000_000, grantUnits(t, w, packA.UUID()))
+	_, packB := s.buy(t, s.pack(t, "pack-b", 50_000_000, amount("5 USD"), 365), 5_000_000, "pack-b")
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 20_000_000, Source: "critical", SourceID: "gift"}})
+	require.NoError(t, err)
+	walletBalance(t, a.alpha, s.customer, 90_000_000, 0, 90_000_000)
+
+	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-a-back", paymentA, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return pack A"})
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refund.Status)
+	require.EqualValues(t, 20_000_000, creditAdjustmentUnits(t, w, refund.ID.UUID()), "the 20 A held, of the 100 its cash bought")
+	require.Equal(t, []int64{-20_000_000}, grantTransactions(t, w, packA, "refund"))
+	require.Empty(t, grantTransactions(t, w, packB, "refund"), "another pack keeps its credit")
+	require.Empty(t, grantTransactions(t, w, gift[0].ID, "refund"), "a gift keeps its credit")
+	require.EqualValues(t, 50_000_000, grantUnits(t, w, packB.UUID()))
+	require.EqualValues(t, 20_000_000, grantUnits(t, w, gift[0].ID.UUID()))
+	walletBalance(t, a.alpha, s.customer, 70_000_000, 0, 70_000_000)
+	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
+	require.NoError(t, err)
+	require.Zero(t, owedOf(after), "the 80 spent are owed by no one")
+	require.Equal(t, map[string]int64{"usage_revenue": 8_000_000, "refunds": -8_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
+		"the 80 spent earned $8, which the refund takes back as contra; nothing is breakage")
+	require.EqualValues(t, 5_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's price, unspent")
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 170_000_000, billing.WalletTransactionSpend: -80_000_000,
+		billing.WalletTransactionRefund: -20_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 	booksAudited(t, w)
 }
