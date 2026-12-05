@@ -74,56 +74,6 @@ func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg List
 	return items, nil
 }
 
-const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, a.assigned_tier, a.earned_tier,
-    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
-FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
-JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
-LEFT JOIN billing.receivables a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency
-`
-
-type ListCustomerPolicyInputsParams struct {
-	CustomerIds []uuid.UUID
-	Currencies  []string
-	MerchantID  uuid.UUID
-}
-
-type ListCustomerPolicyInputsRow struct {
-	CustomerID   uuid.UUID
-	Currency     string
-	AssignedTier *string
-	EarnedTier   *string
-	TierWaiting  bool
-}
-
-// What sets each named customer's billing policy in its currency, settings
-// or not: its tiers.
-func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomerPolicyInputsParams) ([]ListCustomerPolicyInputsRow, error) {
-	rows, err := q.db.Query(ctx, listCustomerPolicyInputs, arg.CustomerIds, arg.Currencies, arg.MerchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCustomerPolicyInputsRow
-	for rows.Next() {
-		var i ListCustomerPolicyInputsRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.Currency,
-			&i.AssignedTier,
-			&i.EarnedTier,
-			&i.TierWaiting,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listDelinquencyCandidates = `-- name: ListDelinquencyCandidates :many
 SELECT DISTINCT o.customer_id, o.currency
 FROM unnest($1::timestamptz[], $2::timestamptz[]) AS w (lo, hi)

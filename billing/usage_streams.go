@@ -176,18 +176,16 @@ type ViewWindow struct {
 }
 
 // AllowanceSet names the allowances claimed by a request after resolving
-// its effective tier and entitlements. SpendRates quotes the view currency
-// in each target currency used by a rated-spend allowance. Its own currency has rate one.
+// its entitlements. SpendRates quotes the view currency in each target
+// currency used by a rated-spend allowance. Its own currency has rate one.
 type AllowanceSet struct {
-	CustomerID       CustomerID         `json:"customer_id"`
-	Currency         catalog.Currency   `json:"currency"`
-	TrustLevel       string             `json:"trust_level"`
-	TrustLevelSource TrustLevelSource   `json:"trust_level_source"`
-	Allowances       []string           `json:"allowances"`
-	SpendRates       map[string]float64 `json:"spend_rates"`
-	CreditLine       int64              `json:"credit_line,string"`
-	BalanceDenyCode  DenyCode           `json:"balance_deny_code"`
-	Refusal          *Refusal           `json:"refusal"`
+	CustomerID      CustomerID         `json:"customer_id"`
+	Currency        catalog.Currency   `json:"currency"`
+	Allowances      []string           `json:"allowances"`
+	SpendRates      map[string]float64 `json:"spend_rates"`
+	CreditLine      int64              `json:"credit_line,string"`
+	BalanceDenyCode DenyCode           `json:"balance_deny_code"`
+	Refusal         *Refusal           `json:"refusal"`
 }
 
 // ViewPricing is how a gate costs a request of CustomerID's of EventType in

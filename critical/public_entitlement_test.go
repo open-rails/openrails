@@ -371,11 +371,11 @@ func TestPublicEntitlements(t *testing.T) {
 		_, err := invoke[*billing.AccessTenure](t.Context(), a.alphaRemote, "GetAccessTenure", grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}, At: a.clock.Now().Add(time.Hour)})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 	})
-	t.Run("OR-J27-S23/checks-answer-keys-granted-every-customer-and-a-trust-tier", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
-		applyAllowances(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: ['site:priority']}\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
+	t.Run("OR-J27-S23/checks-answer-keys-granted-every-customer", func(t *testing.T) {
+		w := newWorld(t)
+		applyAllowances(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
 		customer := billing.CustomerID(uuid.New())
-		keys := []string{"site:plus", "site:priority", "site:read"}
+		keys := []string{"site:plus", "site:read"}
 		check := func(validity bool) *billing.EntitlementCheck {
 			t.Helper()
 			out, err := w.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys, IncludeValidity: validity})
@@ -391,32 +391,29 @@ func TestPublicEntitlements(t *testing.T) {
 		// A customer OpenRails has never seen holds every customer's key.
 		for _, validity := range []bool{false, true} {
 			got := check(validity)
-			require.Equal(t, map[string]bool{"site:plus": false, "site:priority": false, "site:read": true}, got.Entitlements)
+			require.Equal(t, map[string]bool{"site:plus": false, "site:read": true}, got.Entitlements)
 			require.Nil(t, got.Quantities["site:read"], "a granted key has no seats")
 			require.Nil(t, got.ValidUntil, "nor a scheduled end")
 		}
 		require.Equal(t, []string{"site:read"}, held())
 
-		// Its trust tier's keys, then a product's beside them.
-		setCustomerTier(t, w, customer, "USD", "gold")
-		require.True(t, check(false).Entitlements["site:priority"])
+		// A product's key beside the default key.
 		grantAllowanceProduct(t, w.alpha, customer, "plus", 24)
-		require.Equal(t, map[string]bool{"site:plus": true, "site:priority": true, "site:read": true}, check(true).Entitlements)
+		require.Equal(t, map[string]bool{"site:plus": true, "site:read": true}, check(true).Entitlements)
 		require.Equal(t, keys, held(), "in byte order")
 		page, err := invoke[*billing.ListPage[billing.CustomerEntitlement]](t.Context(), w.alpha, "ListEntitlements", billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})
 		require.NoError(t, err)
-		require.Len(t, page.Items, 3)
+		require.Len(t, page.Items, 2)
 
 		// A file that grants every customer nothing takes the key from everyone.
 		doc, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, catalog.Value([]string{"site:read"}), doc.DefaultEntitlements)
-		require.Equal(t, map[string][]string{"gold": {"site:priority"}}, doc.TierEntitlements)
 		applied, err := declare(t, w.alpha, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{})})
 		require.NoError(t, err)
 		require.Len(t, applied.Changes, 1)
 		require.False(t, check(false).Entitlements["site:read"])
-		require.Equal(t, []string{"site:plus", "site:priority"}, held())
+		require.Equal(t, []string{"site:plus"}, held())
 
 		// The history keeps each grant's keys added and removed.
 		logged := func(objectID string) []string {
@@ -432,7 +429,6 @@ func TestPublicEntitlements(t *testing.T) {
 			return out
 		}
 		require.Equal(t, []string{"key_remove site:read", "key_add site:read"}, logged("default"), "newest first")
-		require.Equal(t, []string{"key_add site:priority"}, logged("tier:gold"))
 	})
 
 	t.Run("OR-J27-S22/a-products-keys-follow-it-through-every-window", func(t *testing.T) {

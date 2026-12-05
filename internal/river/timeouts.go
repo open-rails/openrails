@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -46,7 +45,6 @@ var kinds = map[string]time.Duration{
 	jobargs.KindCustomerConverge:         DefaultTimeout,
 	jobargs.KindDisputeMonitor:           DefaultTimeout,
 	jobargs.KindDisputeResponse:          DefaultTimeout,
-	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	incidents.NoticeKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,

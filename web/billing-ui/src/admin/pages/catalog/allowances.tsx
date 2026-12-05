@@ -13,8 +13,7 @@ import type { Allowance, AllowanceLevel, ListPage, SetAllowanceParams, UsagePeri
 type Spends = "meter" | "rated-spend" | "credit"
 
 interface LevelDraft {
-  by: "tier" | "entitlement"
-  name: string
+  entitlement: string
   amount: string
   maxRollover: string
   minRollover: string
@@ -77,8 +76,7 @@ function spendsOf(allowance: Allowance): Spends {
 
 function levelDraft(level: AllowanceLevel): LevelDraft {
   return {
-    by: level.tier !== null ? "tier" : "entitlement",
-    name: level.tier ?? level.entitlement ?? "",
+    entitlement: level.entitlement,
     amount: level.amount,
     maxRollover: level.max_rollover_amount ?? "",
     minRollover: level.min_rollover_amount ?? "",
@@ -87,8 +85,7 @@ function levelDraft(level: AllowanceLevel): LevelDraft {
 
 function levelParams(level: LevelDraft): AllowanceLevel {
   return {
-    tier: level.by === "tier" ? level.name : null,
-    entitlement: level.by === "entitlement" ? level.name : null,
+    entitlement: level.entitlement,
     amount: level.amount,
     max_rollover_amount: level.maxRollover || null,
     min_rollover_amount: level.minRollover || null,
@@ -183,7 +180,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
             <div className="font-medium">{allowance.key}</div>
             <div className="text-sm text-muted-foreground">
               {allowance.amount} · {describePeriod(allowance.usage_period, text)}
-              {allowance.levels.length > 0 && ` · ${allowance.levels.map((l) => `${l.tier ?? l.entitlement} ${l.amount}`).join(", ")}`}
+              {allowance.levels.length > 0 && ` · ${allowance.levels.map((l) => `${l.entitlement} ${l.amount}`).join(", ")}`}
               {!zero(allowance.max_rollover_amount) && ` · ${text("rolls over up to")} ${allowance.max_rollover_amount}`}
               {` · ${allowance.meter ?? text("credit")}`}
             </div>
@@ -282,17 +279,10 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
           <fieldset className="grid gap-2 sm:col-span-2">
             <legend className="text-sm font-medium">{text("Levels (the last one a customer qualifies for applies)")}</legend>
             {draft.levels.map((level, i) => (
-              <div key={i} className="grid items-end gap-2 sm:grid-cols-[8rem_1fr_1fr_1fr_1fr_auto]">
+              <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_1fr_1fr_auto]">
                 <label className="grid gap-1 text-sm">
-                  {text("Qualifies by")}
-                  <select className={selectClass} value={level.by} onChange={(e) => setLevel(i, { by: e.target.value as LevelDraft["by"] })}>
-                    <option value="tier">{text("Trust tier")}</option>
-                    <option value="entitlement">{text("Entitlement")}</option>
-                  </select>
-                </label>
-                <label className="grid gap-1 text-sm">
-                  {level.by === "tier" ? text("Tier, or higher") : text("Entitlement held")}
-                  <Input required value={level.name} onChange={(e) => setLevel(i, { name: e.target.value })} />
+                  {text("Entitlement held")}
+                  <Input required value={level.entitlement} onChange={(e) => setLevel(i, { entitlement: e.target.value })} />
                 </label>
                 <label className="grid gap-1 text-sm">
                   {text("Level amount")}
@@ -314,7 +304,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
               </div>
             ))}
             <div>
-              <Button type="button" variant="outline" onClick={() => setDraft({ ...draft, levels: [...draft.levels, { by: "tier", name: "", amount: "", maxRollover: "", minRollover: "" }] })}>{text("Add level")}</Button>
+              <Button type="button" variant="outline" onClick={() => setDraft({ ...draft, levels: [...draft.levels, { entitlement: "", amount: "", maxRollover: "", minRollover: "" }] })}>{text("Add level")}</Button>
             </div>
           </fieldset>
           {save.error && <p className="text-destructive sm:col-span-2" role="alert">{save.error.message}</p>}

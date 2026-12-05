@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
 // An allowance with overage charge includes its meter's usage: a use's units
@@ -92,26 +91,17 @@ type Held struct {
 }
 
 // GrantVersion is a catalog grant from From on: the boolean entitlements
-// every customer (Tier "") or one trust tier's customers hold.
+// every customer holds.
 type GrantVersion struct {
-	Tier         string
 	Entitlements []string
 	From         time.Time
 }
 
-// TierSet is the trust tiers a customer qualifies on from At on.
-type TierSet struct {
-	At    time.Time
-	Tiers []string
-}
-
 // History is what a customer's levels read over time: the entitlements its
-// products gave it, the catalog's grants, and its trust tiers (none: the
-// tiers it qualifies on now, throughout).
+// products gave it and the catalog's default grants.
 type History struct {
 	Held   []Held
 	Grants []GrantVersion
-	Tiers  []TierSet
 }
 
 // Version is an allowance's amount and levels from From on.
@@ -159,43 +149,23 @@ func inForce(def Definition, versions []Version, at time.Time) Definition {
 	return def
 }
 
-// tiersAt are the trust tiers the customer qualified on at at.
-func (h History) tiersAt(at time.Time, now []string) []string {
-	if len(h.Tiers) == 0 {
-		return now
-	}
-	out := []string{merchantconfig.DefaultTrustLevel}
-	for _, s := range h.Tiers {
-		if s.At.After(at) {
-			break
-		}
-		out = s.Tiers
-	}
-	return out
-}
-
 // entitledAt is what the customer's levels read at at: what its products
-// gave it then, and the catalog grants in force then to everyone and to the
-// tiers it qualified on.
-func (h History) entitledAt(at time.Time, tiers []string) Entitled {
+// gave it then, and the catalog grants in force then to everyone.
+func (h History) entitledAt(at time.Time) Entitled {
 	e := Entitled{Entitlements: map[string]bool{}}
 	for _, held := range h.Held {
 		if !at.Before(held.From) && (held.To == nil || at.Before(*held.To)) {
 			e.Entitlements[held.Entitlement] = true
 		}
 	}
-	grants := map[string][]string{}
+	var granted []string
 	for _, g := range h.Grants {
 		if !g.From.After(at) {
-			grants[g.Tier] = g.Entitlements
+			granted = g.Entitlements
 		}
 	}
-	for tier, keys := range grants {
-		if tier == "" || slices.Contains(tiers, tier) {
-			for _, k := range keys {
-				e.Entitlements[k] = true
-			}
-		}
+	for _, k := range granted {
+		e.Entitlements[k] = true
 	}
 	return e
 }
@@ -222,15 +192,10 @@ func (c Customer) Steps(def Definition, versions []Version, h History, from, to 
 	for _, g := range h.Grants {
 		add(g.From)
 	}
-	for _, s := range h.Tiers {
-		add(s.At)
-	}
 	slices.SortFunc(instants, time.Time.Compare)
 	var out []Step
 	for _, at := range slices.CompactFunc(instants, time.Time.Equal) {
-		reader := c
-		reader.Tiers = h.tiersAt(at, c.Tiers)
-		amount := reader.resolve(inForce(def, versions, at), h.entitledAt(at, reader.Tiers)).Amount
+		amount := c.resolve(inForce(def, versions, at), h.entitledAt(at)).Amount
 		if n := len(out); n > 0 && out[n-1].Amount == amount {
 			continue
 		}

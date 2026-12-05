@@ -15,7 +15,7 @@ var customersRoutes = []Route{
 		Errors: codes("invalid_cursor", "invalid_param", "service_unavailable"), Handler: h(handlers.ListCustomers)},
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "GetCustomer", Level: LevelRead,
 		Doc: "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its " +
-			"balance and its effective trust tier.",
+			"balance and payment summary.",
 		Responses: []Reply{{200, billing.Customer{}}}, Errors: withCustomer("customer_not_found", "service_unavailable"), Handler: h(handlers.GetCustomer)},
 	{Method: PATCH, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "UpdateCustomer", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Doc: "UpdateCustomer changes one customer's key and settings, only the fields params names, and returns its ID, " +

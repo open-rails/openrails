@@ -55,7 +55,6 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 		return out
 	}
 	products, meters, allowances := map[string]object{}, map[string]object{}, map[string]object{}
-	tiers := object{}
 	var defaults json.RawMessage
 	for obj, st := range state {
 		switch {
@@ -67,10 +66,8 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 		case obj.kind == billing.CatalogObjectAllowance:
 			allowances[obj.key] = declared(obj.kind, st)
 		case obj.kind == billing.CatalogObjectGrant && emptyCatalogValue(st.fields["entitlements"]):
-		case obj.kind == billing.CatalogObjectGrant && obj.key == "":
-			defaults = st.fields["entitlements"]
 		case obj.kind == billing.CatalogObjectGrant:
-			tiers[obj.key] = st.fields["entitlements"]
+			defaults = st.fields["entitlements"]
 		}
 	}
 	for obj, st := range state {
@@ -106,9 +103,6 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 	if defaults != nil {
 		document["default_entitlements"] = defaults
 	}
-	if len(tiers) > 0 {
-		document["tier_entitlements"] = tiers
-	}
 	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "allowances": allowances} {
 		if len(collection) > 0 {
 			document[name] = collection
@@ -130,7 +124,6 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 type nativeDocument struct {
 	SchemaVersion       int                                   `json:"schema_version"`
 	DefaultEntitlements catalogwire.Field[[]string]           `json:"default_entitlements,omitzero"`
-	TierEntitlements    map[string][]string                   `json:"tier_entitlements,omitempty"`
 	Products            map[string]nativeProduct              `json:"products,omitempty"`
 	Meters              map[string]catalogwire.ApplyMeter     `json:"meters,omitempty"`
 	Allowances          map[string]catalogwire.ApplyAllowance `json:"allowances,omitempty"`
@@ -149,7 +142,7 @@ type nativeProduct struct {
 }
 
 func (d nativeDocument) application() *catalogwire.Application {
-	app := &catalogwire.Application{SchemaVersion: d.SchemaVersion, DefaultEntitlements: d.DefaultEntitlements, TierEntitlements: d.TierEntitlements, Meters: d.Meters, Allowances: d.Allowances}
+	app := &catalogwire.Application{SchemaVersion: d.SchemaVersion, DefaultEntitlements: d.DefaultEntitlements, Meters: d.Meters, Allowances: d.Allowances}
 	if len(d.Products) > 0 {
 		app.Products = make(map[string]catalogwire.ApplyProduct, len(d.Products))
 	}

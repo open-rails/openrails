@@ -176,27 +176,19 @@ func storedBalancesOf(t *testing.T, w *world, merchant billing.MerchantID, custo
 	return out
 }
 
-// goldTrust declares the named tier a fixture can give a customer, so a
-// level may name it; only assignment reaches it.
-func goldTrust(w *world) {
-	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("gold", 1_000_000_000_000_000, 0)}
-	setCfgMerchant(&w.cfg, "alpha", m)
-}
-
 // setGoldSpendAllowances caps every customer's monthly rated spend at 1000
-// native USD, and a gold customer's, by its level, at 5000.
+// native USD, and a gold-entitled customer's, by its level, at 5000.
 func setGoldSpendAllowances(t *testing.T, w *world) {
 	t.Helper()
+	applyAllowances(t, w.alpha, "schema_version: 1\nproducts:\n  gold: {display_name: Gold, entitlements: [gold]}\n")
 	_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "monthly", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter,
-		Amount: "0.001 USD", Levels: []catalog.AllowanceLevel{{Tier: ptr("gold"), Amount: "0.005 USD"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}})
+		Amount: "0.001 USD", Levels: []catalog.AllowanceLevel{{Entitlement: "gold", Amount: "0.005 USD"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}})
 	require.NoError(t, err)
 }
 
-func setCustomerTier(t *testing.T, w *world, customer billing.CustomerID, currency catalog.Currency, tier string) {
+func grantGoldEntitlement(t *testing.T, w *world, customer billing.CustomerID) {
 	t.Helper()
-	_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: currency, TrustLevel: tier}}})
-	require.NoError(t, err)
+	grantAllowanceProduct(t, w.alpha, customer, "gold", 24*30)
 }
 
 // boundOf is a pricing's highest marginal price of a meter.
@@ -448,7 +440,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "monthly").Used)
 		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, customer), "monthly").Capacity)
 
-		setCustomerTier(t, w, customer, "USD", "gold")
+		grantGoldEntitlement(t, w, customer)
 		req.Invoker = "apiKey:gold"
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{req}})
 		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
@@ -607,7 +599,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// tier.
 		free, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		onCredit(t, w.alpha, free, gold)
-		setCustomerTier(t, w, gold, "USD", "gold")
+		grantGoldEntitlement(t, w, gold)
 
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(free), computeView(gold)}})
 		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)

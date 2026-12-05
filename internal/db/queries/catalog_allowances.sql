@@ -65,15 +65,12 @@ ORDER BY l.key;
 
 -- The boolean entitlements the allowances' levels name that customers hold
 -- at at, one row per customer and entitlement: every customer's
--- (default_entitlements), a trust tier's of the customer's
--- (tier_customer_ids, tiers), or a live window's product. Each customer
--- also has one row with an empty entitlement: since is when its record
--- began (the epoch without one).
+-- (default_entitlements), or a live window's product. Each customer also has
+-- one row with an empty entitlement: since is when its record began (the
+-- epoch without one).
 -- name: ListCustomersLevelEntitlements :many
 WITH c AS (
     SELECT DISTINCT x.id FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS x(id)
-), ct AS (
-    SELECT x.customer_id, x.tier FROM unnest(sqlc.arg(tier_customer_ids)::uuid[], sqlc.arg(tiers)::text[]) AS x(customer_id, tier)
 ), named AS (
     SELECT DISTINCT lv->>'entitlement' AS key
     FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
@@ -82,7 +79,6 @@ WITH c AS (
     SELECT c.id AS customer_id, g.entitlements
     FROM c
     JOIN billing.catalog_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid
-        AND (g.tier = '' OR EXISTS (SELECT 1 FROM ct WHERE ct.customer_id = c.id AND ct.tier = g.tier))
     UNION ALL
     SELECT pa.customer_id, p.entitlements
     FROM billing.product_access pa
@@ -115,19 +111,12 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = ANY(sqlc
   AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > sqlc.arg(held_from)::timestamptz)
 ORDER BY 1, 2, 3;
 
--- The catalog's grants as each revision gave them, by tier and revision.
+-- The catalog's grants as each revision gave them, by revision.
 -- name: ListCatalogGrantVersions :many
-SELECT tier, entitlements::text[] AS entitlements, effective_from
+SELECT entitlements::text[] AS entitlements, effective_from
 FROM billing.catalog_grant_versions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-ORDER BY tier, revision;
-
--- Customers' trust tier changes, by customer, currency and instant.
--- name: ListCustomersTierChanges :many
-SELECT customer_id, currency, changed_at, assigned_tier, earned_tier
-FROM billing.tier_changes
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-ORDER BY customer_id, changed_at, currency;
+ORDER BY revision;
 
 -- Whether an allowance has a customer's grant or log row, and where the
 -- fold job read ended windows through (the epoch before its first pass):
@@ -187,42 +176,24 @@ SELECT (EXISTS (
     WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.entitlements @> ARRAY[sqlc.arg(key)::text]
 ))::boolean AS granted;
 
--- The trust tiers allowances' levels name, by allowance: what the
--- merchant's settings may not stop declaring.
--- name: ListAllowanceLevelTiers :many
-SELECT DISTINCT l.key AS allowance_key, (lv->>'tier')::text AS tier
-FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
-WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND lv ? 'tier'
-ORDER BY 1, 2;
-
--- The keys some trust tier's grant names: entitlements whose holders depend
--- on the customer's tier.
--- name: ListTierGrantedKeys :many
-SELECT DISTINCT k.key::text AS entitlement
-FROM billing.catalog_grants g
-CROSS JOIN LATERAL unnest(g.entitlements) AS k(key)
-WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.tier <> ''
-ORDER BY 1;
-
 -- name: ListCatalogGrants :many
-SELECT tier, entitlements, revision, created_at, updated_at
+SELECT entitlements, revision, created_at, updated_at
 FROM billing.catalog_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-ORDER BY tier;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: UpsertCatalogGrant :execrows
 -- Writes a grant and, when it changed, its revision's version, in force
 -- from effective_from.
 WITH up AS (
-    INSERT INTO billing.catalog_grants AS prior (merchant_id, tier, entitlements)
-    VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(tier)::text, sqlc.arg(entitlements)::text[])
-    ON CONFLICT (merchant_id, tier) DO UPDATE SET
+    INSERT INTO billing.catalog_grants AS prior (merchant_id, entitlements)
+    VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(entitlements)::text[])
+    ON CONFLICT (merchant_id) DO UPDATE SET
         entitlements = EXCLUDED.entitlements, updated_at = now(), revision = prior.revision + 1
     WHERE prior.entitlements IS DISTINCT FROM EXCLUDED.entitlements
-    RETURNING prior.merchant_id, prior.tier, prior.revision, prior.entitlements
+    RETURNING prior.merchant_id, prior.revision, prior.entitlements
 )
-INSERT INTO billing.catalog_grant_versions (merchant_id, tier, revision, entitlements, effective_from)
-SELECT up.merchant_id, up.tier, up.revision, up.entitlements, sqlc.arg(effective_from)::timestamptz FROM up;
+INSERT INTO billing.catalog_grant_versions (merchant_id, revision, entitlements, effective_from)
+SELECT up.merchant_id, up.revision, up.entitlements, sqlc.arg(effective_from)::timestamptz FROM up;
 
 -- name: MeterHasMeteredPrice :one
 SELECT EXISTS (

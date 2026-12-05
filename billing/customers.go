@@ -2,6 +2,8 @@ package billing
 
 import (
 	"time"
+
+	"github.com/open-rails/openrails/catalog"
 )
 
 // Customer is one merchant-scoped billing record. Its ID is the host's stable
@@ -24,10 +26,18 @@ type Customer struct {
 	// usage invoices in every fiat currency and every card subscription
 	// without its own card. Null without one.
 	DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
-	// TrustLevels are its effective trust tier in each currency it holds an
-	// explicit level in, has paid in, or the merchant's trust_tiers name;
-	// in any other it is the default tier, free.
-	TrustLevels []EffectiveTrustLevel `json:"trust_levels"`
+	// PaymentSummaries are read-only lifetime payment totals in each currency
+	// the customer has settled payments or reversals in, ordered by currency.
+	PaymentSummaries []CustomerPaymentSummary `json:"payment_summaries"`
+}
+
+// CustomerPaymentSummary is read-only lifetime payment history in one
+// currency, computed from settled receipts net of succeeded refunds and
+// chargebacks.
+type CustomerPaymentSummary struct {
+	Currency      catalog.Currency `json:"currency"`
+	NetPaidAmount int64            `json:"net_paid_amount,string"`
+	FirstPaidAt   *time.Time       `json:"first_paid_at"`
 }
 
 // CustomerContact is how to reach a customer, as the merchant's directory

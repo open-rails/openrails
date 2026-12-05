@@ -48,10 +48,9 @@ func allowanceObject(key string) catalogObject {
 	return catalogObject{kind: billing.CatalogObjectAllowance, key: key}
 }
 
-// grantObject is the keys catalog_grants give a tier's customers, or every
-// customer's with tier "".
-func grantObject(tier string) catalogObject {
-	return catalogObject{kind: billing.CatalogObjectGrant, key: tier}
+// grantObject is the keys catalog_grants give every customer.
+func grantObject() catalogObject {
+	return catalogObject{kind: billing.CatalogObjectGrant}
 }
 
 // ownKey is the object's own key: a price's key, otherwise key.
@@ -74,10 +73,8 @@ func (o catalogObject) String() string {
 	switch {
 	case o.kind == billing.CatalogObjectPrice:
 		return fmt.Sprintf("price %s/%s", o.key, o.priceKey)
-	case o.kind == billing.CatalogObjectGrant && o.key == "":
-		return "default_entitlements"
 	case o.kind == billing.CatalogObjectGrant:
-		return fmt.Sprintf("tier_entitlements %s", o.key)
+		return "default_entitlements"
 	}
 	return fmt.Sprintf("%s %s", o.kind, o.key)
 }
@@ -290,7 +287,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		return nil, err
 	}
 	for _, g := range grants {
-		state[grantObject(g.Tier)] = &catalogObjectState{revision: g.Revision, fields: map[string]json.RawMessage{
+		state[grantObject()] = &catalogObjectState{revision: g.Revision, fields: map[string]json.RawMessage{
 			"entitlements": catalogJSON(append([]string{}, slices.Sorted(slices.Values(g.Entitlements))...)),
 		}}
 	}
