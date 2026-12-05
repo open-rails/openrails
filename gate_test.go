@@ -1743,6 +1743,42 @@ func TestGateEvictDropsAViewsPricing(t *testing.T) {
 	}
 }
 
+// A view an open ticket holds is kept, though the answer that moved its line
+// into the next window left the ticket's takes in the last.
+func TestGateKeepsAViewAnOpenTicketHoldsAcrossWindows(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	customer := billing.CustomerID(uuid.New())
+	g := newGateState(nil, nil)
+	g.amu.Lock()
+	c := g.customerAmuLocked(customer)
+	g.amu.Unlock()
+	window := func(start time.Time) parsedView {
+		end := start.Add(time.Hour)
+		return parseView(billing.View{CustomerID: customer, Currency: "USD", Allowances: []billing.ViewAllowance{{Allowance: "hourly", Meter: "work", Unit: "units",
+			Overrun: catalog.OverrunRequireEstimate, Capacity: catalog.FormatDecimal(100, catalog.UnitScale), Remaining: catalog.FormatDecimal(100, catalog.UnitScale),
+			WindowStartsAt: &start, WindowEndsAt: &end}}}, nil)
+	}
+	set, err := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", Allowances: []string{"hourly"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	v := c.view(viewKey{customer, "USD"})
+	g.views.Add(1)
+	v.apply(window(t0), t0)
+	if d := v.decideLocked(set, fixedCosts([]int64{10}), t0.Add(time.Minute), outage{}); d.verdict != verdictLocal {
+		c.mu.Unlock()
+		t.Fatalf("verdict %d", d.verdict)
+	}
+	v.apply(window(t0.Add(time.Hour)), t0.Add(time.Hour))
+	v.used = time.Now().Add(-(viewKeep + time.Hour))
+	c.mu.Unlock()
+	g.evict()
+	if g.customer(customer) == nil {
+		t.Fatal("a view an open ticket holds was evicted")
+	}
+}
+
 func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
 	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
 	f.pool(t, 1)

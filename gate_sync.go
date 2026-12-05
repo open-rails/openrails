@@ -486,6 +486,7 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 		tk.span.open = satAdd(tk.span.open, -tk.cost)
 		tk.span.unsent = satAdd(tk.span.unsent, actual[i].cost)
 	}
+	v.tickets--
 	v.mu.Unlock()
 	if err := g.enqueue(ctx, item, v, actual, t); err != nil {
 		v.mu.Lock()
@@ -493,6 +494,7 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 			tk.span.open = satAdd(tk.span.open, tk.cost)
 			tk.span.unsent = satAdd(tk.span.unsent, -actual[i].cost)
 		}
+		v.tickets++
 		v.mu.Unlock()
 		return err
 	}
@@ -507,6 +509,7 @@ func (g *gateState) release(t *Ticket) {
 		for _, tk := range t.takes {
 			tk.span.open = satAdd(tk.span.open, -tk.cost)
 		}
+		t.view.tickets--
 		t.view.mu.Unlock()
 	}
 	g.poke()
@@ -1404,8 +1407,12 @@ func (g *gateState) dropCustomerLocked(c *customerViews) {
 	s.mu.Unlock()
 }
 
-// busyLocked reports a view holding something in a window it decides in.
+// busyLocked reports a view an open ticket holds, or holding something in a
+// window it decides in.
 func (v *custView) busyLocked() bool {
+	if v.tickets > 0 {
+		return true
+	}
 	held := func(s *span) bool { return s != nil && (s.open != 0 || s.unsent != 0) }
 	for _, l := range v.lines {
 		if held(l.cur) || held(l.next) {

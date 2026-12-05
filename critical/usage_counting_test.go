@@ -452,8 +452,18 @@ func TestUsageCounting(t *testing.T) {
 		// The levels, grants and unfolded usage each line reads are read
 		// once for every customer.
 		viewStatements(t, w, counter, views[20:])
-		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:2]), viewStatements(t, w, counter, views[:20])),
-			"views of two customers and of twenty run the same statements")
+		ranFew := viewStatements(t, w, counter, views[:2])
+		warmReplica(t, w, views[0])
+		out, ranMany, _ := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Views: views[:20]})
+		require.Empty(t, out.RefusedViews)
+		require.Len(t, out.Views, 20)
+		require.Equal(t, 1, ranFew["ListCustomersLevelEntitlements"], "the levels of two customers are read once")
+		require.Equal(t, 1, ranMany["ListCustomersLevelEntitlements"], "the levels of twenty customers are read once")
+		require.Empty(t, statementsDiff(ranFew, ranMany), "views of two customers and of twenty run the same statements")
+		// Each line has the amount the customer's level gives, not the base.
+		for _, customer := range customers[:20] {
+			require.Equal(t, decQty(1_000_000*catalog.Unit), lineOf(t, viewOf(t, &out, customer), "weekly").Capacity, "the line has the level's amount")
+		}
 	})
 
 	t.Run("OR-J24-S240/syncs-of-calls-a-credit-allowance-with-levels-stamps-run-the-same-statements-for-one-customer-as-for-twenty", func(t *testing.T) {

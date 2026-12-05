@@ -59,6 +59,10 @@ type custView struct {
 	visible []string
 	// probing is a stale view deciding its one request until a sync answers.
 	probing bool
+	// tickets counts its open tickets, whose takes may sit in a window an
+	// answer has since moved its line out of: evict keeps the view while any
+	// is open.
+	tickets int
 	used    time.Time
 	// malformed is why the last answer could not be read: it decides nothing
 	// until an answer reads.
@@ -427,6 +431,7 @@ func (v *custView) decideLocked(set parsedAllowanceSet, price pricer, now time.T
 	for _, t := range out.takes {
 		t.span.open = satAdd(t.span.open, t.cost)
 	}
+	v.tickets++
 	return out
 }
 
