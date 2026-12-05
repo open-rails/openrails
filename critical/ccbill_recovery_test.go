@@ -487,10 +487,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000801", At: now.Add(-30 * time.Minute), Expires: lapsed})
 		dataLink.AddExpiry(ccbillmock.Expiry{SubscriptionID: "0223344556600000802", Expires: lapsed})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		kind := func(customer billing.CustomerID) string {

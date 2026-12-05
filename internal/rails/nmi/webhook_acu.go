@@ -99,7 +99,7 @@ func (s *NMIWebhookService) handleACUEvent(ctx context.Context) error {
 }
 
 // acuCards are the stored cards a summary's entries name, once each.
-func (s *NMIWebhookService) acuCards(ctx context.Context, merchantID, psp uuid.UUID, entries []webhooks.NMIACUEntry) ([]gen.BillingPaymentMethod, error) {
+func (s *NMIWebhookService) acuCards(ctx context.Context, merchantID, psp uuid.UUID, entries []NMIACUEntry) ([]gen.BillingPaymentMethod, error) {
 	q := s.DB.Gen(ctx)
 	seen := map[uuid.UUID]bool{}
 	var out []gen.BillingPaymentMethod

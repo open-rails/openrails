@@ -16,6 +16,8 @@ import (
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
 	"github.com/open-rails/openrails/server"
 )
 
@@ -119,6 +121,9 @@ func serveCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return fmt.Errorf("provision %s: %w", slug, err)
 		}
+		if err := declare(ctx, srv.Engine(), created.MerchantID, merchantDocument(slug)); err != nil {
+			return fmt.Errorf("declare %s: %w", slug, err)
+		}
 		apiKey, err := srv.AuthKit().CreateAPIKey(ctx, iam.SystemIdentity(), iam.GroupByID(created.GroupID), iam.NewAPIKey{Name: "load backend", Role: owner})
 		if err != nil {
 			return fmt.Errorf("api key %s: %w", slug, err)
@@ -132,6 +137,19 @@ func serveCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	return <-served
+}
+
+// declare puts a provisioned merchant's declaration in place as the server's
+// manifest does at boot: without Vault, the file is its configuration.
+func declare(ctx context.Context, eng *openrails.Engine, id billing.MerchantID, doc billing.MerchantDocument) error {
+	g := engine.Graph(eng)
+	_, refused, err := merchantbootstrap.ProvisionMerchant(ctx, merchantbootstrap.ProvisionMerchantParams{
+		MerchantID: id, Config: g.Config, Database: g.Runtime.DB, Merchants: g.Runtime.Merchants, Slug: doc.Slug, Merchant: doc,
+	})
+	if err == nil && len(refused) > 0 {
+		err = merchantbootstrap.Rejected(refused)
+	}
+	return err
 }
 
 // waitReady waits for /health/ready, or after 45s for /health/live: an

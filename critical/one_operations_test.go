@@ -199,7 +199,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J08-S99/a-conflicting-checkout-waits-for-a-live-collection-and-goes-ahead-once-it-ends", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "one-at-a-time", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "one-at-a-time", amount("5 USD"), nil, nil)
 		phone := newCheckout(t, a, "phone", price)
 		startHosted(t, a, phone, "phone-pay")
 		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'stripe_checkout' AND status = 'requires_action' AND expires_at IS NOT NULL", phone.ID.UUID()),
@@ -224,7 +224,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 		// A collection that stalls holds another device back for the
 		// in-progress window only.
-		_, other := soleProduct(t, a, "stalled-first", 3_000_000, nil, nil)
+		_, other := soleProduct(t, a, "stalled-first", amount("3 USD"), nil, nil)
 		stalled := newCheckout(t, a, "stalled", other)
 		startHosted(t, a, stalled, "stalled-pay")
 		waiting := newCheckout(t, a, "waiting", other)
@@ -332,10 +332,10 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
-		_, abandonedPrice := soleProduct(t, a, "abandoned-page", 5_000_000, nil, nil)
-		_, paidPrice := soleProduct(t, a, "paid-page", 3_000_000, nil, nil)
+		_, abandonedPrice := soleProduct(t, a, "abandoned-page", amount("5 USD"), nil, nil)
+		_, paidPrice := soleProduct(t, a, "paid-page", amount("3 USD"), nil, nil)
 		abandoned := newCheckout(t, a, "abandoned", abandonedPrice)
 		startHosted(t, a, abandoned, "abandoned-pay")
 		status, raw := a.request(t, http.MethodPost, checkoutPath(abandoned)+"/expire", a.aliceToken, nil)
@@ -372,7 +372,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles", func(t *testing.T) {
 		a, _, lines, page := ccbillMembership(t)
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
@@ -412,7 +412,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J28-S25/a-paid-stripe-page-that-names-no-collection-raises-a-refund-repair-once", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "orphan-page", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "orphan-page", amount("5 USD"), nil, nil)
 		session := newCheckout(t, a, "orphan", price)
 		page := startHosted(t, a, session, "orphan-pay")
 		// The page's collection is gone (a book restored without it): the
@@ -434,7 +434,7 @@ func TestOneOperationsTable(t *testing.T) {
 	})
 	t.Run("OR-J28-S29/a-stripe-delivery-refused-for-good-is-answered-refused-with-its-code", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "refused-page", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "refused-page", amount("5 USD"), nil, nil)
 		session := newCheckout(t, a, "refused", price)
 		page := startHosted(t, a, session, "refused-pay")
 		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",

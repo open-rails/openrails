@@ -1215,67 +1215,6 @@ func (q *Queries) ListItemsOfIntent(ctx context.Context, arg ListItemsOfIntentPa
 	return items, nil
 }
 
-const listOpenIncidentsOfType = `-- name: ListOpenIncidentsOfType :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
-WHERE merchant_id = $1::uuid AND type = $2::text AND state = 'open'
-ORDER BY subject, id
-LIMIT $3::int
-`
-
-type ListOpenIncidentsOfTypeParams struct {
-	MerchantID uuid.UUID
-	Type       string
-	RowLimit   int32
-}
-
-func (q *Queries) ListOpenIncidentsOfType(ctx context.Context, arg ListOpenIncidentsOfTypeParams) ([]BillingIncident, error) {
-	rows, err := q.db.Query(ctx, listOpenIncidentsOfType, arg.MerchantID, arg.Type, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingIncident
-	for rows.Next() {
-		var i BillingIncident
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Type,
-			&i.Rail,
-			&i.PspID,
-			&i.Subject,
-			&i.Severity,
-			&i.State,
-			&i.NeedsPerson,
-			&i.Episode,
-			&i.Action,
-			&i.Evidence,
-			&i.ItemsDropped,
-			&i.OpenedAt,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.ResolvedBy,
-			&i.Reason,
-			&i.ExpiresAt,
-			&i.AcknowledgedAt,
-			&i.AcknowledgedBy,
-			&i.SnoozedUntil,
-			&i.SnoozedBy,
-			&i.LastSeenRun,
-			&i.ImportID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listOpenItemsOnPSP = `-- name: ListOpenItemsOnPSP :many
 SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_ids, i.created_at, i.updated_at, n.subject FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id

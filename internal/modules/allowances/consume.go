@@ -230,6 +230,38 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	return line, nil
 }
 
+// chargeLine is where the customer stands on a charge allowance, as
+// billing's walk stands for a use now (s): Capacity is the most it gives in
+// now's bucket, Used the meter's usage of the window a use now counts in,
+// Remaining what it still includes less what live streams hold. A first-use
+// window none is open has no window: the next use opens it.
+func (c Customer) chargeLine(ctx context.Context, defs []Definition, def Definition, s ChargeStanding) (Line, error) {
+	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
+		Capacity: s.Amount, Used: s.Used, Held: c.Holds[def.Key]}}
+	if s.Allowance == "" {
+		line.Capacity = def.Amount
+	}
+	line.Remaining = subSat(subSat(line.Capacity, line.Used), line.Held)
+	if s.Window == nil || s.Window.EndsAt == nil {
+		return line, nil
+	}
+	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
+	line.Next = &billing.ViewWindow{Remaining: def.Amount}
+	if FirstUse(def.UsagePeriod) {
+		return line, nil
+	}
+	anchors, err := c.anchors(ctx, def, defs)
+	if err != nil {
+		return line, err
+	}
+	next, err := clockWindow(def, anchors, *s.Window.EndsAt)
+	if err != nil || next == nil {
+		return line, err
+	}
+	line.Next.StartsAt, line.Next.EndsAt = s.Window.EndsAt, next.EndsAt
+	return line, nil
+}
+
 // Folded is what a fold moved of one customer's grant of one allowance.
 type Folded struct {
 	Customer   uuid.UUID
@@ -316,11 +348,13 @@ type Consumed struct {
 // the event store's usage. The caller holds the customer's lock. No line on
 // the meters, or one whose amount is 0 for the customer, is refused
 // allowance_not_granted; a line its meter's units do not fit
-// allowance_exhausted. Counters decide in the admission store, in one step
-// that takes from every counter or none less live holds, recorded under id,
-// before the transaction commits; a rollback gives the take back, and a
-// store that cannot answer refuses (ErrAdmissionUnavailable). Every grant
-// taken from, and every meter only counters count, is logged.
+// allowance_exhausted. A charge allowance refuses neither: what does not fit
+// it continues, its balance below zero. Counters decide in the admission
+// store, in one step that takes from every counter or none less live holds,
+// recorded under id, before the transaction commits; a rollback gives the
+// take back, and a store that cannot answer refuses
+// (ErrAdmissionUnavailable). Every grant taken from, and every meter only
+// counters count, is logged.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
@@ -350,7 +384,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	var taking []Line
 	for _, line := range lines {
 		def, want := line.Def, units[line.Def.Meter]
-		if def.Amount == 0 {
+		if def.Amount == 0 && !def.Charge() {
 			// An allowance that gives the customer none refuses what it counts.
 			key := def.Key
 			return Consumed{Lines: customerAllowances(lines), Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}}, nil
@@ -361,6 +395,9 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 				return Consumed{}, err
 			}
 			settled[def.Key] = s
+		}
+		if def.Charge() {
+			continue
 		}
 		awp := def.Overrun == catalog.OverrunAdmitWhilePositive
 		if def.Throttle() {

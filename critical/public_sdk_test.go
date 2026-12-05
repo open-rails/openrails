@@ -39,7 +39,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	app := filepath.Join(directory, "test-results/critical-app/app.js")
 	_, err = os.Stat(app)
 	require.NoError(t, err, "build the SDK and its critical browser bundle before the default critical suite")
-	_, price := publicSale(t, a, "sdk-purchase", 9_990_000, nil)
+	_, price := publicSale(t, a, "sdk-purchase", amount("9.99 USD"), nil)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical-sdk", SourceID: "opening-balance"}})
 	require.NoError(t, err)
@@ -47,7 +47,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "sdk-units", billing.SetMeterParams{EventType: "sdk-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 10, DivideBy: 1}}}}, Currency: "USD"})
 	require.NoError(t, err)
-	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "sdk-compute",
+	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "sdk-compute",
 		Properties: billing.UsageProperties{"units": 2}, Source: "critical-sdk", ID: "worked-usage"})
 	for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 		known, err := invoke[*billing.Price](t.Context(), client, "GetPrice", price.ID)

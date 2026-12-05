@@ -67,7 +67,7 @@ func TestRunningChargeContracts(t *testing.T) {
 				// Each period's end posts the charge through it: 23:50-00:05
 				// is ten minutes on the ending month's invoice and five on the
 				// next's, each once.
-				fleet := startFleet(t, w)
+				fleet := quietFleet(t, w)
 				postDays(t, fleet)
 				require.Equal(t, []int64{-600, 1000}, ledgerAmounts(t, w.alpha, customer))
 				walletBalance(t, w.alpha, customer, 100, 0, 400)
@@ -124,7 +124,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		same(t, stopped.StoppedAt, final.StoppedAt)
 		// The period's end posts the exact segment once, as a charge line of
 		// the period's invoice naming the charge.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "a day's end posts nothing")
@@ -204,7 +204,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		_, err = w.alpha.Charges().Start(t.Context(), input)
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
 		walletBalance(t, w.alpha, customer, 700, 0, 1000)
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		postDays(t, fleet)

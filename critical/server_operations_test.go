@@ -26,11 +26,7 @@ import (
 // hosted product calling server.Server's merchant operations.
 func newServerOpsWorld(t *testing.T) (*standaloneWorld, *nmimock.Mock, *vaulttest.Vault) {
 	t.Helper()
-	addr, token := os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"), os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN")
-	require.NotEmpty(t, addr, "critical configuration cases require real Vault")
-	t.Setenv(vaulttest.AddrEnv, addr)
-	t.Setenv(vaulttest.TokenEnv, token)
-	vault := vaulttest.New(t)
+	vault := standaloneVault(t)
 	gateway := nmimock.New(nmimock.Options{})
 	t.Cleanup(gateway.Close)
 	w := newStandaloneWorld(t, func(s map[string]any) {
@@ -41,6 +37,17 @@ func newServerOpsWorld(t *testing.T) (*standaloneWorld, *nmimock.Mock, *vaulttes
 		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants[slug].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
 	}
 	return w, gateway, vault
+}
+
+// standaloneVault is a fresh KV mount of the critical Vault for a standalone
+// world's merchant configuration: its merchants then declare CREDITS.
+func standaloneVault(t *testing.T) *vaulttest.Vault {
+	t.Helper()
+	addr, token := os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"), os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN")
+	require.NotEmpty(t, addr, "critical configuration cases require real Vault")
+	t.Setenv(vaulttest.AddrEnv, addr)
+	t.Setenv(vaulttest.TokenEnv, token)
+	return vaulttest.New(t)
 }
 
 // serverCall runs fixture command op, one server.Server method for merchant

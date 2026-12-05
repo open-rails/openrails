@@ -9,7 +9,7 @@ import (
 
 func TestCheck(t *testing.T) {
 	on := true
-	if err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_renewed": {Enabled: &on}}}); err != nil {
+	if err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewed": {Enabled: &on}}}); err != nil {
 		t.Fatal(err)
 	}
 	err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"invoice.paid": {Enabled: &on}}})
@@ -21,10 +21,10 @@ func TestCheck(t *testing.T) {
 func TestEnabled(t *testing.T) {
 	off, on := false, true
 	s := billing.MessageSettings{Events: map[string]billing.MessageEventSettings{
-		"one_off_purchase_completed": {Enabled: &off}, "premium_renewed": {Enabled: &on}, "refund_completed": {},
+		"one_off_purchase_completed": {Enabled: &off}, "subscription_renewed": {Enabled: &on}, "refund_completed": {},
 	}}
 	for kind, want := range map[string]bool{
-		"one_off_purchase_completed": false, "premium_renewed": true, "refund_completed": true,
+		"one_off_purchase_completed": false, "subscription_renewed": true, "refund_completed": true,
 		"subscription_canceled": true, "usage_charged": false, "not_a_type": false,
 	} {
 		if got := Enabled(s, kind, billing.NotificationData{}); got != want {
@@ -38,16 +38,16 @@ func TestAnEndingConfirmsTheCancellationsItWasCausedBy(t *testing.T) {
 		"user_cancel": true, "admin": true, "expired": true, "non_recoverable": true,
 		"refund": false, "chargeback": false, "rail_cancel": false, "access_ended": false, "unknown": false, "": false,
 	} {
-		if got := Enabled(billing.MessageSettings{}, "premium_ended", billing.NotificationData{Reason: reason}); got != want {
-			t.Errorf("premium_ended %q: %v", reason, got)
+		if got := Enabled(billing.MessageSettings{}, "subscription_ended", billing.NotificationData{Reason: reason}); got != want {
+			t.Errorf("subscription_ended %q: %v", reason, got)
 		}
 	}
 	off, on := false, true
 	refund := billing.NotificationData{Reason: "refund"}
-	if !Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_ended": {Enabled: &on}}}, "premium_ended", refund) {
+	if !Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_ended": {Enabled: &on}}}, "subscription_ended", refund) {
 		t.Error("the merchant's enabled overrides the default")
 	}
-	if Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_ended": {Enabled: &off}}}, "premium_ended", billing.NotificationData{Reason: "admin"}) {
+	if Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_ended": {Enabled: &off}}}, "subscription_ended", billing.NotificationData{Reason: "admin"}) {
 		t.Error("the merchant's enabled overrides the default")
 	}
 	ended := billing.NotificationData{RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryResubscribe}

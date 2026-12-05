@@ -22,9 +22,16 @@ var RetiredMerchantKeys = map[string]string{
 // meaning changed, with what replaced them: a document naming one is
 // refused.
 var RemovedMerchantKeys = map[string]string{
-	"billing_policies":        "one billing_policy replaces them: its terms apply to every customer and its levels match a trust tier or an entitlement",
-	"billing_policy_bindings": "a billing_policy level names the tier it applies to",
+	"billing_policies":                          "one billing_policy replaces them: its terms apply to every customer and its levels match a trust tier or an entitlement",
+	"billing_policy_bindings":                   "a billing_policy level names the tier it applies to",
+	"billing_policy.bad_spend_windows":          failedUsageRemoved,
+	"billing_policy.levels[].bad_spend_windows": failedUsageRemoved,
+	"delegated_invoker_wasted_spend_limits":     failedUsageRemoved,
 }
+
+// failedUsageRemoved is why failed usage's grace and cutoff windows refuse a
+// document: OpenRails neither bills failed usage nor cuts off an invoker.
+const failedUsageRemoved = "OpenRails no longer bills failed usage or cuts off delegated invokers; refuse abusive usage in the host"
 
 // GuardedTypes are the configuration types whose empty object means
 // "everything": a psp_routing rule's match. A document whose match a dropped

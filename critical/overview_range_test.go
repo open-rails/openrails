@@ -52,7 +52,7 @@ func dayOf(at time.Time) string { return at.UTC().Truncate(24 * time.Hour).Forma
 func voluntaryCancelsByDay(t *testing.T) {
 	day := 24 * time.Hour
 	a, p := newPaymentWorld(t)
-	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	alice := buyCard(t, a, p, a.aliceToken, plan, "cancels-alice", "4242")
 	bob := buyCard(t, a, p, a.bobToken, plan, "cancels-bob", "4343")
@@ -191,7 +191,7 @@ func widget(t *testing.T, widgets []billing.DashboardWidget, id string) billing.
 func rangeTiles(t *testing.T) {
 	day := 24 * time.Hour
 	a, p := newPaymentWorld(t)
-	monthly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
+	monthly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	plan, other := mrrPlan(t, a.alpha, "range-monthly", monthly), mrrPlan(t, a.alpha, "range-other", monthly)
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	carol := buyCard(t, a, p, carolToken, plan, "range-carol", "4444")

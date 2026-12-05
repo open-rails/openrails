@@ -4,7 +4,6 @@ package admission
 
 import (
 	"context"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
@@ -13,8 +12,7 @@ import (
 
 // Admitter checks refusals that apply to requests regardless of their cost.
 type Admitter struct {
-	delinquency  *delinquency.Service
-	failedCutoff FailedUsageCutoff
+	delinquency *delinquency.Service
 }
 
 func NewAdmitter() *Admitter { return &Admitter{} }
@@ -24,29 +22,9 @@ func (a *Admitter) WithDelinquency(g *delinquency.Service) *Admitter {
 	return a
 }
 
-// FailedUsageCutoff answers whether a delegated invoker has reached its cutoff.
-type FailedUsageCutoff interface {
-	CutoffReached(ctx context.Context, customer billing.CustomerID, invoker, currency string) (bool, error)
-}
-
-func (a *Admitter) WithFailedUsageCutoff(c FailedUsageCutoff) *Admitter {
-	a.failedCutoff = c
-	return a
-}
-
-// Check returns the refusal for failed-usage cutoffs, delinquency or a
-// delegated invoker. The gate checks spendable balance and metered allowances.
-func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, invoker string, invokerType billing.InvokerType, currency string) (*billing.Refusal, error) {
-	delegated := strings.TrimSpace(string(invokerType)) != string(billing.InvokerTypeCustomer)
-	if a.failedCutoff != nil && delegated && invoker != "" {
-		reached, err := a.failedCutoff.CutoffReached(ctx, customer, invoker, currency)
-		if err != nil {
-			return nil, err
-		}
-		if reached {
-			return &billing.Refusal{DenyCode: billing.DenyFailureRateLimited}, nil
-		}
-	}
+// Check returns the refusal for delinquency. The gate checks spendable balance
+// and metered allowances.
+func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Refusal, error) {
 	if a.delinquency != nil {
 		delinquent, err := a.delinquency.IsDelinquent(ctx, customer, currency)
 		if err != nil {
@@ -55,9 +33,6 @@ func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, invok
 		if delinquent {
 			return &billing.Refusal{DenyCode: billing.DenyDelinquentUnpaidInvoice}, nil
 		}
-	}
-	if delegated {
-		return &billing.Refusal{DenyCode: billing.DenyDelegatedSpendNotAllowed}, nil
 	}
 	return nil, nil
 }

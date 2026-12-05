@@ -308,9 +308,9 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 	if err := s.cancelRefusal(ctx, subscription, revokeAccess, stopDunning); err != nil {
 		return err
 	}
-	cancelType, endedReason, kind := models.CancelTypeMerchant, PremiumEndReasonAdmin, lifecycle.CancelMerchant
+	cancelType, endedReason, kind := models.CancelTypeMerchant, SubscriptionEndReasonAdmin, lifecycle.CancelMerchant
 	if stopDunning {
-		cancelType, endedReason, kind = models.CancelTypeExpired, PremiumEndReasonExpired, lifecycle.CancelExpired
+		cancelType, endedReason, kind = models.CancelTypeExpired, SubscriptionEndReasonExpired, lifecycle.CancelExpired
 	}
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana || subscription.Status == models.StatusCanceled && revokeAccess {
 		command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion, stopDunning)
@@ -416,7 +416,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 				}
 			}
 			if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
-				ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:admin:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationPremiumEnded, CreatedAt: now,
+				ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:admin:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationSubscriptionEnded, CreatedAt: now,
 				Data: billing.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 			}); err != nil {
 				return fmt.Errorf("record cancellation notification: %w", err)

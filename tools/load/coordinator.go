@@ -616,21 +616,49 @@ type seeded struct {
 	drains      []billing.CustomerID
 }
 
-const steadyFunding = 10_000_000_000 // $10,000: never runs out
+// loadUnit is the unit every load merchant declares, prices usage in and
+// funds customers in: wallets hold only a merchant's units. At
+// catalog.UnitScale its native amounts are a catalog declaration's
+// millionths, so the plan's amounts serve both unchanged.
+var loadUnit = billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: catalog.UnitScale}
 
-// seed gives a merchant its meter (UnitPrice per unit) and funds its
-// customers: steady ones generously, draining ones with DrainFunding.
-func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, customers, drains int) error {
-	doc := &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+// merchantDocument is a load merchant's configuration, as a file declares it.
+func merchantDocument(slug string) billing.MerchantDocument {
+	return billing.MerchantDocument{Slug: slug, DisplayName: strings.ToUpper(slug), MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{loadUnit}}}
+}
+
+// credits writes an amount of loadUnit as a person reads it.
+func credits(native int64) string {
+	if native < 0 {
+		return "-" + credits(-native)
+	}
+	return catalog.Amount{Value: native, Currency: loadUnit.Code}.String()
+}
+
+const steadyFunding = 10_000_000_000 // 10,000 credits: never runs out
+
+// meteredCatalog prices each unit of compute at UnitPrice of loadUnit.
+func meteredCatalog(plan Plan) *catalog.Application {
+	return &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
 		Meters: map[string]catalog.ApplyMeter{"compute": {EventType: catalog.Value("compute"), ValueProperty: catalog.Value("units"), Aggregation: catalog.Value(catalog.AggregationSum)}},
 		Products: map[string]catalog.ApplyProduct{"usage-compute": {DisplayName: catalog.Value("Usage compute"), Prices: map[string]catalog.ApplyPrice{"compute": {
-			Kind: catalog.PriceMetered, Currency: catalog.Value(catalog.Currency("USD")),
+			Kind: catalog.PriceMetered, Currency: catalog.Value(loadUnit.Code),
 			Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
 				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: plan.UnitPrice, DivideBy: 1}},
 			}},
 		}}}},
 	}
-	if _, err := c.Catalog().Apply(ctx, doc); err != nil {
+}
+
+// grant is a wallet grant of amount loadUnit.
+func grant(customer billing.CustomerID, amount int64, sourceID string, expiresAt *time.Time) billing.CreateWalletGrantParams {
+	return billing.CreateWalletGrantParams{CustomerID: customer, Currency: loadUnit.Code, Amount: amount, Source: "load", SourceID: sourceID, ExpiresAt: expiresAt}
+}
+
+// seed gives a merchant its meter (UnitPrice per unit) and funds its
+// customers: steady ones generously, draining ones with DrainFunding.
+func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, customers, drains int) error {
+	if _, err := c.Catalog().Apply(ctx, meteredCatalog(plan)); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}
 	var grants []billing.CreateWalletGrantParams
@@ -643,7 +671,7 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 			s.drains = append(s.drains, id)
 			amount = plan.DrainFunding
 		}
-		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: id, Currency: "USD", Amount: amount, Source: "load", SourceID: "fund-" + id.String()})
+		grants = append(grants, grant(id, amount, "fund-"+id.String(), nil))
 	}
 	return grantAll(ctx, c, grants)
 }

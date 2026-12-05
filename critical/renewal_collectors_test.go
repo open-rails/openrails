@@ -151,7 +151,7 @@ func TestRenewalCollectors(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "202")
 		a.clock.advanceTo(due)
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		dunned := dunnedOnce(t, a, sub.ID)
 		declined := p.core.LastDecline()

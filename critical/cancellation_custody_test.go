@@ -424,7 +424,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					require.NoError(t, err)
 					product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "replacement", DisplayName: "Replacement membership", TierGroup: ptr("nmi-level"), TierRank: 2, Entitlements: []string{"nmi:replacement"}})
 					require.NoError(t, err)
-					price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+					price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 					require.NoError(t, err)
 					priceID, entitlement = price.ID, "nmi:replacement"
 				}
@@ -437,7 +437,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, http.StatusOK, status, string(raw))
 				canceled := subscriptionState(t, a, sub.ID, "canceled")
 				a.clock.Advance(time.Hour)
-				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: priceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
+				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: priceID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 				status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "replacement-membership"})
 				require.Equal(t, http.StatusCreated, status, string(raw))
 				invoice := paidCheckoutInvoice(t, a, raw)

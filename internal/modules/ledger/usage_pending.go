@@ -19,13 +19,14 @@ import (
 )
 
 // The event store's running totals (usage_periods) are what usage counts:
-// intake stamps, the store sums, and a posting takes a period's total less
-// what earlier postings took (usage_totals, the posted positions), so each
-// event posts once and late usage on the next posting. Pending usage is that
-// difference priced, per period never below zero: a volume tier's fall is
-// credited when it posts, not before. A total below what posted (a store
-// restored from an older copy) is read as what posted: nothing is credited
-// back, and the posting raises usage.store_behind_postings.
+// intake stamps, the store sums, and a posting takes a period's total (of a
+// meter allowances with overage charge include, what they leave of it:
+// usage_excess.go), less what earlier postings took (usage_totals, the
+// posted positions), so each event posts once and late usage on the next
+// posting. Pending usage is that difference priced, per period never below
+// zero: a volume tier's fall is credited when it posts, not before. What posted stays posted. A total below what
+// posted (a store restored from an older copy) is read as what posted, and
+// the posting raises usage.store_behind_postings.
 
 // UsageReadLag is how long a read of the event store may miss an insert it
 // acknowledged (a replica catching up, a copy committed late into a window
@@ -49,8 +50,17 @@ func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageRe
 // totals and the posted positions, by period (its start), meter cell and
 // price version.
 type customerUsage struct {
+	// total is what is billable: the store's totals, of a charged meter what
+	// allowances leave of them, never below what posted.
 	total  periodTotals
 	posted periodTotals
+	// charged are the meters an allowance with overage charge includes;
+	// excess what they leave billable of each line, bucket by bucket.
+	charged map[string]bool
+	excess  []excessLine
+	// moved are the charged lines usage that reached their buckets later
+	// left below what posted of them.
+	moved []movedLine
 	// recorded is when each posted position was written.
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
@@ -63,6 +73,14 @@ type customerUsage struct {
 type periodLine struct {
 	period time.Time
 	key    lineKey
+}
+
+// movedLine is a charged line owed less than posted of it: what posted,
+// what its allowances leave of it, and what the meter's lines not yet
+// posted could not take off, so stays overbilled.
+type movedLine struct {
+	line                     periodLine
+	posted, owed, overbilled int64
 }
 
 // behindLine is a posted line the store's total is under: what the store
@@ -79,7 +97,7 @@ type behindLine struct {
 func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time) (map[uuid.UUID]*customerUsage, error) {
 	out := make(map[uuid.UUID]*customerUsage, len(customers))
 	for _, c := range customers {
-		out[c] = &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
+		out[c] = newCustomerUsage()
 	}
 	if len(customers) == 0 {
 		return out, nil
@@ -121,10 +139,19 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 			u.addStored(r)
 		}
 	}
-	for _, u := range out {
-		u.settle()
+	ex, err := s.readExcess(ctx, q, merchantID, customers, now)
+	if err != nil {
+		return nil, err
+	}
+	for c, u := range out {
+		u.charged = ex.charged
+		u.settle(ex.of(c, currency))
 	}
 	return out, nil
+}
+
+func newCustomerUsage() *customerUsage {
+	return &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
 }
 
 // addStored adds a store total; one past int64 is also an overflow line.
@@ -136,25 +163,103 @@ func (u *customerUsage) addStored(r eventstore.PeriodUsage) {
 	}
 }
 
-// settle reads a total below what posted, none included, as what posted,
-// each of quantity and stated at least its posted part, recording it, and
-// gives every posted line a total.
-func (u *customerUsage) settle() {
+// settle makes the totals billable: a line of a charged meter bills what
+// allowances leave of it (excess), any other line its total; neither below
+// what posted. A total below what posted (a store restored from an older
+// copy) is recorded, and read as what posted. Where usage that reached a
+// bucket later left a charged line below what posted of it (it moved what a
+// bucket leaves between its lines), the meter's lines billing past what
+// posted bill that much less, newest period first: a meter never bills past
+// what its allowances leave.
+func (u *customerUsage) settle(excess []excessLine) {
+	u.excess = excess
+	left := periodTotals{}
+	for _, e := range excess {
+		left.add(e.line.period, e.line.key, e.units, 0)
+	}
 	for period, lines := range u.posted {
 		for k, p := range lines {
 			t := u.total.get(period, k)
-			if t != nil && t.quantity >= p.quantity && t.stated >= p.stated {
-				continue
-			}
 			if t == nil {
 				t = &periodQuantity{period: period, key: k}
+				u.total.set(period, k, 0, 0)
 			}
 			if t.quantity < p.quantity || t.stated < p.stated {
 				u.behind = append(u.behind, behindLine{stored: *t, posted: *p, recorded: u.recorded[periodLine{period, k}]})
 			}
-			u.total.set(period, k, max(t.quantity, p.quantity), max(t.stated, p.stated))
 		}
 	}
+	over := map[string]int64{}
+	for period, lines := range u.total {
+		for k, t := range lines {
+			quantity, stated := t.quantity, t.stated
+			if u.charged[k.meter] {
+				quantity = 0
+				if l := left.get(period, k); l != nil {
+					quantity = min(l.quantity, t.quantity)
+				}
+				stated = proRata(t.stated, quantity, t.quantity)
+			}
+			if p := u.posted.get(period, k); p != nil {
+				if u.charged[k.meter] && quantity < p.quantity && t.quantity >= p.quantity {
+					over[k.meter] = addSat(over[k.meter], p.quantity-quantity)
+					u.moved = append(u.moved, movedLine{line: periodLine{period, k}, posted: p.quantity, owed: quantity})
+				}
+				quantity, stated = max(quantity, p.quantity), max(stated, p.stated)
+			}
+			t.quantity, t.stated = quantity, stated
+		}
+	}
+	for meter, o := range over {
+		var lines []*periodQuantity
+		for _, period := range u.total {
+			for k, t := range period {
+				if k.meter == meter {
+					lines = append(lines, t)
+				}
+			}
+		}
+		slices.SortFunc(lines, func(a, b *periodQuantity) int {
+			return cmp.Or(b.period.Compare(a.period), compareLineKeys(a.key, b.key))
+		})
+		for _, t := range lines {
+			was := int64(0)
+			if p := u.posted.get(t.period, t.key); p != nil {
+				was = p.quantity
+			}
+			take := min(o, max(t.quantity-was, 0))
+			if take == 0 {
+				continue
+			}
+			t.stated = max(t.stated-proRata(t.stated, take, t.quantity), 0)
+			t.quantity -= take
+			if o -= take; o == 0 {
+				break
+			}
+		}
+		// What no line could take stays billed past what is owed.
+		slices.SortFunc(u.moved, func(a, b movedLine) int {
+			return cmp.Or(b.line.period.Compare(a.line.period), compareLineKeys(a.line.key, b.line.key))
+		})
+		for i := range u.moved {
+			if m := &u.moved[i]; m.line.key.meter == meter && o > 0 {
+				m.overbilled = min(o, m.posted-m.owed)
+				o -= m.overbilled
+			}
+		}
+	}
+}
+
+// excessBefore is what allowances leave billable of a charged line in the
+// buckets that end by cut.
+func (u *customerUsage) excessBefore(period time.Time, k lineKey, cut time.Time) int64 {
+	out := int64(0)
+	for _, e := range u.excess {
+		if e.line.period.Equal(period) && e.line.key == k && !e.end.After(cut) {
+			out = addSat(out, e.units)
+		}
+	}
+	return out
 }
 
 // unposted reports a period whose total differs from what posted.
@@ -259,23 +364,23 @@ func (s *Service) PendingUsage(ctx context.Context, q *gen.Queries, merchantID, 
 }
 
 // QueueUsage queues, in the transaction of the sync that stores events, the
-// posting of each account their priced usage counts in, due an hour's grace
-// after the end of the usage's earliest period, holding the accounts already
-// queued by key share: a posting, which locks its account for update, either
-// finished before the store took the usage or waits for the sync to commit
-// (its insert is the sync's last step before) and then sees it. Those
-// balances (alerts, the collection threshold) are checked once it has
-// committed.
+// posting of each account their priced usage or grace windows count in
+// (postsUsage), due when the earliest of them is (postingDue), holding the
+// accounts already queued by key share: a posting, which locks its account
+// for update, either finished before the store took the usage or waits for
+// the sync to commit (its insert is the sync's last step before) and then
+// sees it. Those balances (alerts, the collection threshold) are checked
+// once it has committed.
 func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	due := map[account]time.Time{}
 	var accounts []account
 	for _, e := range events {
-		if len(e.Charges) == 0 {
+		if !postsUsage(e) {
 			continue
 		}
 		a := account{e.CustomerID.UUID(), e.Currency}
-		d := e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
+		d := postingDue(e)
 		if have, ok := due[a]; !ok {
 			accounts = append(accounts, a)
 			due[a] = d
@@ -297,6 +402,27 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 		return nil
 	}
 	return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: merchantID, Accounts: changed, Usage: true})
+}
+
+// postingDue is when an event's posting falls due: an hour's grace after its
+// pricing period ends, or AllowanceFoldDelay after the window of a credit
+// allowance it used ends if that is sooner, so that window's grant is issued
+// and its usage posts against it.
+func postingDue(e eventstore.UsageEvent) time.Time {
+	due := e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
+	for _, l := range e.Limits {
+		if strings.HasPrefix(l.Key, eventstore.CreditPrefix) && l.WindowEndsAt != nil {
+			if end := l.WindowEndsAt.UTC().Add(AllowanceFoldDelay); end.Before(due) {
+				due = end
+			}
+		}
+	}
+	return due
+}
+
+// postsUsage reports an event a posting takes: priced usage.
+func postsUsage(e eventstore.UsageEvent) bool {
+	return len(e.Charges) > 0
 }
 
 // queueUsage queues each account's usage for posting, due when due says, in

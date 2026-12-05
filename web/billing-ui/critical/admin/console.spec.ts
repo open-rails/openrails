@@ -902,6 +902,9 @@ async function idle(page: Page) {
 
 test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   test.setTimeout(300_000)
+  // The page's own clock: an idle minute passes at once, every timer due in
+  // it run.
+  await page.clock.install()
   const watch = await idle(page)
   await open(page, "/")
   // The note beside the range comes from the widgets' own reads.
@@ -917,7 +920,9 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   const metrics = watch.seen.metrics
   const commits = await watch.commits()
   const changes = await watch.chartChanges()
-  await page.waitForTimeout(65_000)
+  await page.clock.runFor(65_000)
+  await expect.poll(() => watch.seen.inflight).toBe(0)
+  await page.waitForTimeout(500)
   soft(watch.seen.metrics - metrics, "metrics reads while idle").toBe(0)
   soft((await watch.commits()) - commits, "React commits while idle").toBe(0)
   soft(await watch.chartLog(changes), "chart changes while idle").toEqual([])
@@ -1307,6 +1312,9 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
 
 test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
   const fx = await fixture<{ import: string }>(page)
+  // The page's own clock, so the polls a failed read stops can be run at
+  // once.
+  await page.clock.install()
   // Each toast shown, by its text: one dismisses itself after 4 s.
   await page.addInitScript(() => {
     const w = window as unknown as { __toasts: string[] }
@@ -1346,7 +1354,9 @@ test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
   const failed = page.getByText("Couldn't load PSP import")
   await expect(failed).toBeVisible()
   const stopped = reads
-  await page.waitForTimeout(10_000)
+  // Every poll the next ten seconds would make, run at once.
+  await page.clock.runFor(10_000)
+  await page.waitForTimeout(500)
   soft(reads, "reads after the failed one").toBe(stopped)
   soft(
     await toasts("Couldn't load PSP import"),
@@ -1709,7 +1719,8 @@ test("console-allowance-edit-keeps-rollover", async ({ page }) => {
   })
   await expect(allowances).toContainText("rolls over up to 20")
   await allowances.getByRole("button", { name: "Edit" }).click()
-  await expect(allowances.getByLabel("Meter", { exact: true })).toHaveValue("ai-requests")
+  // A label wrapping a select holds its options' text too: by role.
+  await expect(allowances.getByRole("combobox", { name: "Meter", exact: true })).toHaveValue("ai-requests")
   await expect(allowances.getByLabel("Carries over at most")).toHaveValue("20")
   await allowances.getByLabel("Amount", { exact: true }).fill("12")
   await allowances.getByRole("button", { name: "Save allowance" }).click()

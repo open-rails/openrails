@@ -89,10 +89,9 @@ type ApplyProviderPrice struct {
 // MeteredPriceDocument is catalog.MeteredPrice in a document: its rate
 // card's amounts written, and its quantities in the meter's unit.
 type MeteredPriceDocument struct {
-	Meter    string              `json:"meter"`
-	Filter   map[string][]string `json:"filter,omitempty"`
-	Included string              `json:"included,omitempty" contract:"quantity"`
-	Pricing  RatePriceDocument   `json:"pricing"`
+	Meter   string              `json:"meter"`
+	Filter  map[string][]string `json:"filter,omitempty"`
+	Pricing RatePriceDocument   `json:"pricing"`
 }
 
 // RatePriceDocument is catalog.RatePrice in a document.

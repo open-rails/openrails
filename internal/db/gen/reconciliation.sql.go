@@ -48,79 +48,6 @@ func (q *Queries) ConvergeObservedFrom(ctx context.Context) (time.Time, error) {
 	return observed_from, err
 }
 
-const countSubscriptionFunnel = `-- name: CountSubscriptionFunnel :one
-SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
-       count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
-       count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
-       count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(entered.occurred_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
-FROM billing.subscriptions s
-LEFT JOIN LATERAL (
-    SELECT c.occurred_at FROM billing.subscription_changes c
-    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
-      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
-    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
-) entered ON s.status = 'unverified'
-WHERE s.merchant_id = $2::uuid
-  AND s.deleted_at IS NULL
-  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-`
-
-type CountSubscriptionFunnelParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-}
-
-type CountSubscriptionFunnelRow struct {
-	Active                     int64
-	PastDue                    int64
-	AwaitingMethod             int64
-	Unverified                 int64
-	OldestUnverifiedAgeSeconds int64
-}
-
-// LIFE life.dunning.funnel: live subscriptions by lifecycle state and the age of
-// the oldest unverified entry (0 when none).
-func (q *Queries) CountSubscriptionFunnel(ctx context.Context, arg CountSubscriptionFunnelParams) (CountSubscriptionFunnelRow, error) {
-	row := q.db.QueryRow(ctx, countSubscriptionFunnel, arg.Now, arg.MerchantID)
-	var i CountSubscriptionFunnelRow
-	err := row.Scan(
-		&i.Active,
-		&i.PastDue,
-		&i.AwaitingMethod,
-		&i.Unverified,
-		&i.OldestUnverifiedAgeSeconds,
-	)
-	return i, err
-}
-
-const countUnknownOperations = `-- name: CountUnknownOperations :one
-SELECT count(*)::bigint AS open_count,
-       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(created_at))), 0)::bigint AS oldest_age_seconds
-FROM billing.provider_intents
-WHERE merchant_id = $2::uuid
-  AND status = 'unknown_needs_verify'
-`
-
-type CountUnknownOperationsParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-}
-
-type CountUnknownOperationsRow struct {
-	OpenCount        int64
-	OldestAgeSeconds int64
-}
-
-// life.dunning.funnel: provider operations whose outcome is unknown (a charge
-// that may or may not have happened), with the oldest one's age.
-func (q *Queries) CountUnknownOperations(ctx context.Context, arg CountUnknownOperationsParams) (CountUnknownOperationsRow, error) {
-	row := q.db.QueryRow(ctx, countUnknownOperations, arg.Now, arg.MerchantID)
-	var i CountUnknownOperationsRow
-	err := row.Scan(&i.OpenCount, &i.OldestAgeSeconds)
-	return i, err
-}
-
 const listAbandonedProviderIntents = `-- name: ListAbandonedProviderIntents :many
 SELECT id, intent_type, status, rail FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
@@ -743,6 +670,13 @@ WHERE e.merchant_id = $1::uuid
         AND nw.deleted_at IS NULL AND nw.revoked_at IS NULL
         AND (nw.ends_at IS NULL OR nw.ends_at > $4::timestamptz)
   ))
+  -- An erased customer's ends are told no more: its erasure (customer.erased
+  -- on the log) erased the facts that told them.
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.eventlog_events erased
+      WHERE erased.merchant_id = e.merchant_id AND erased.subject_id = e.customer_id::text
+        AND erased.event_type = 'customer.erased' AND erased.source = 'host' AND erased.subject_type = 'customer'
+  )
 ORDER BY e.customer_id, e.product_id,
          LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) DESC
 `
@@ -769,7 +703,8 @@ type ListRecentlyClosedLastAccessWindowsRow struct {
 // notify.access_ended: customers whose last window of a product closed
 // (LEAST(ends_at, revoked_at)) in (closed_after, now] with no other live window
 // of it. One row per customer and product (latest close): one notice per
-// product, whatever ended the access. NULL customer_id = merchant-wide.
+// product, whatever ended the access; none of a customer its erasure erased.
+// NULL customer_id = merchant-wide.
 func (q *Queries) ListRecentlyClosedLastAccessWindows(ctx context.Context, arg ListRecentlyClosedLastAccessWindowsParams) ([]ListRecentlyClosedLastAccessWindowsRow, error) {
 	rows, err := q.db.Query(ctx, listRecentlyClosedLastAccessWindows,
 		arg.MerchantID,

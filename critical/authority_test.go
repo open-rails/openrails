@@ -106,7 +106,11 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			d.Postgres = a.authPool
 			d.KeySource = keys.Static{Signing: []keys.Signer{a.signer}}
 		}))
-		setCfgMerchant(&w.cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: authtest.Issuer})
+		// Alpha's customers sign in at the issuer; it keeps the world's
+		// declaration (its units).
+		alpha := cfgMerchant(w.cfg, "alpha")
+		alpha.Issuer = authtest.Issuer
+		setCfgMerchant(&w.cfg, "alpha", alpha)
 		w.deps.UserInfo, w.deps.Contacts = a.auth.UserInfo(), a.auth.Contacts()
 		for _, change := range configure {
 			change(w)
@@ -267,7 +271,7 @@ func TestAuthority(t *testing.T) {
 		before, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
 		require.NoError(t, err)
 		status, raw := a.request(t, "POST", "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
-			Events: []billing.UsageEvent{{CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call", Outcome: billing.UsageSucceeded}}})
+			Events: []billing.UsageEvent{{CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call"}}})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"application_required"`)
 		after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})

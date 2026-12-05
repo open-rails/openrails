@@ -24,7 +24,7 @@ func TestPriceKeyEdits(t *testing.T) {
 		product, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "edited", DisplayName: "Edited"})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "pass", Currency: "USD", Kind: catalog.PriceFixed,
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000, AccessDurationHours: ptr(24)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("9.99 USD"), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		read := price.Revision
 
@@ -37,7 +37,7 @@ func TestPriceKeyEdits(t *testing.T) {
 			},
 			func() error {
 				_, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "pass", Currency: "USD", Kind: catalog.PriceFixed, ExpectedRevision: &read,
-					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_990_000, AccessDurationHours: ptr(24)}})
+					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12.99 USD"), AccessDurationHours: ptr(24)}})
 				return err
 			},
 		}
@@ -86,7 +86,7 @@ func TestPriceKeyEdits(t *testing.T) {
 		product, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "linked", DisplayName: "Linked", Entitlements: []string{"linked:member"}})
 		require.NoError(t, err)
 		terms := billing.CreateProviderPriceParams{ProductID: product.ID, PSP: "ccbill", RecurringBillingOptionID: "0000000041",
-			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)}
+			Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)}
 		earlier := terms
 		earlier.Key, earlier.Archived = "earlier-monthly", true
 		old, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreateProviderPrice", earlier)
@@ -128,7 +128,7 @@ func TestPriceKeyEdits(t *testing.T) {
 		product, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "railed", DisplayName: "Railed", Entitlements: []string{"railed:member"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "monthly", PSP: "ccbill",
-			FlexID: "critical-railed-flex", RecurringBillingOptionID: "0000000042", Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+			FlexID: "critical-railed-flex", RecurringBillingOptionID: "0000000042", Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 
 		bindings, prices := pgx.Identifier{a.schema, "price_psp_bindings"}.Sanitize(), pgx.Identifier{a.schema, "prices"}.Sanitize()

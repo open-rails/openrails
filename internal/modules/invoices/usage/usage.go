@@ -344,9 +344,9 @@ func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	if err != nil {
 		return invoice, err
 	}
-	if err := q.AddUsageChargebackLine(ctx, gen.AddUsageChargebackLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
-		CustomerID: invoice.CustomerID, Amount: -amount, Now: now}); err != nil {
-		return after, err
+	n, err := q.WriteDownChargebackLine(ctx, gen.WriteDownChargebackLineParams{MerchantID: invoice.MerchantID, Amount: amount, Now: now, InvoiceID: invoice.ID})
+	if err != nil || n != 1 {
+		return after, errors.Join(err, fmt.Errorf("usage invoice %s: its chargeback line did not take the write-down", invoice.ID))
 	}
 	if err := moveDue(ctx, q, after, -amount, now); err != nil {
 		return after, err

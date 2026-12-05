@@ -40,6 +40,9 @@ type storeUsage struct {
 	reads     map[uuid.UUID]admissionstate.Read
 	balances  map[uuid.UUID]map[string]allowances.Stored
 	uses      map[uuid.UUID]map[string][]allowances.Use
+	// charges are where viewed customers' allowances with overage charge
+	// stand now, as billing's walk reaches it.
+	charges map[uuid.UUID]map[string]allowances.ChargeStanding
 }
 
 // prefetch reads the money of every customer and currency the views name in
@@ -130,15 +133,7 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 		return u.balances[customer], u.uses[customer], nil
 	}
 	r := u.v.run
-	var ids []uuid.UUID
-	for _, vp := range r.p.Views {
-		if c := vp.CustomerID.UUID(); !vp.CustomerID.IsZero() && (r.Allows == nil || r.Allows(vp.CustomerID)) && !slices.Contains(ids, c) {
-			ids = append(ids, c)
-		}
-	}
-	if !slices.Contains(ids, customer) {
-		ids = append(ids, customer)
-	}
+	ids := u.viewed(customer)
 	balances, err := allowances.LoadBalances(ctx, u.v.q, r.merchant, ids)
 	if err != nil {
 		return nil, nil, err
@@ -153,4 +148,36 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 	}
 	u.balances, u.uses = balances, uses
 	return balances[customer], uses[customer], nil
+}
+
+// viewed are the customers the sync's views name that it may read, and
+// customer.
+func (u *storeUsage) viewed(customer uuid.UUID) []uuid.UUID {
+	r := u.v.run
+	var ids []uuid.UUID
+	for _, vp := range r.p.Views {
+		if c := vp.CustomerID.UUID(); !vp.CustomerID.IsZero() && (r.Allows == nil || r.Allows(vp.CustomerID)) && !slices.Contains(ids, c) {
+			ids = append(ids, c)
+		}
+	}
+	if !slices.Contains(ids, customer) {
+		ids = append(ids, customer)
+	}
+	return ids
+}
+
+// chargeStandings are where a viewed customer's allowances with overage
+// charge stand now, by key: billing's own walk of their meters, every viewed
+// customer's read at once, so a gate prices what billing bills.
+func (u *storeUsage) chargeStandings(ctx context.Context, customer uuid.UUID) (map[string]allowances.ChargeStanding, error) {
+	if u.charges != nil {
+		return u.charges[customer], nil
+	}
+	r := u.v.run
+	charges, err := u.v.ledger.ChargeStandings(ctx, u.v.q, r.merchant, u.viewed(customer), r.now)
+	if err != nil {
+		return nil, err
+	}
+	u.charges = charges
+	return charges[customer], nil
 }

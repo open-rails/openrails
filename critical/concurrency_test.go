@@ -347,8 +347,8 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 func nmiReadDefersInFlightSale(t *testing.T) {
 	nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 	fleet := quietFleet(t, nmi.world)
-	_, book := soleProduct(t, nmi, "x1-book", 5_000_000, nil, nil)
-	_, film := soleProduct(t, nmi, "x1-film", 3_000_000, nil, nil)
+	_, book := soleProduct(t, nmi, "x1-book", amount("5 USD"), nil, nil)
+	_, film := soleProduct(t, nmi, "x1-film", amount("3 USD"), nil, nil)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
 
 	first := newCheckout(t, nmi, "x1-first", book)

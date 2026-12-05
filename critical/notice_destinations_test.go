@@ -356,17 +356,17 @@ func TestNoticeDestinations(t *testing.T) {
 		held.send(t, fleet)
 
 		// The purchase's confirmation is told once, under its fact's key.
-		started := loggedFacts(t, a.world, "premium_started")
+		started := loggedFacts(t, a.world, "subscription_started")
 		require.Len(t, started, 1)
 		var receipts []uinotify.Item
 		for _, item := range oneTimeNotices(t, inbox, a.alice.ID) {
-			if item.Kind == "openrails.premium_started" {
+			if item.Kind == "openrails.subscription_started" {
 				receipts = append(receipts, item)
 			}
 		}
 		require.Len(t, receipts, 1, "the subscription's start is published to the host's inbox")
 		require.Equal(t, noticeOf(a.alpha, "event:"+strings.TrimPrefix(started[0].ID, "ntf_")), receipts[0].Origin.ID)
-		require.Equal(t, "openrails.premium_started", receipts[0].Kind)
+		require.Equal(t, "openrails.subscription_started", receipts[0].Kind)
 		require.False(t, receipts[0].ActionRequested)
 		require.Equal(t, "Your subscription to Alpha has started", noticeContent(t, receipts[0].Data).Title)
 

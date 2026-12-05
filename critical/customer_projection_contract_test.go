@@ -17,12 +17,17 @@ import (
 func TestCustomerProjectionContracts(t *testing.T) {
 	t.Run("OR-J07-S05/merchant-customer-reads-survive-hosted-link-storage-transfer", func(t *testing.T) {
 		var schema string
-		w := newStandaloneWorld(t, func(settings map[string]any) { schema = settings["Schema"].(string) })
+		// Its merchants declare CREDITS, which needs Vault-held configuration.
+		vault := standaloneVault(t)
+		w := newStandaloneWorld(t, func(settings map[string]any) {
+			schema = settings["Schema"].(string)
+			settings["VaultAddr"], settings["VaultToken"], settings["VaultMount"] = vault.Addr, vault.Token, vault.Mount
+		})
 		customer := w.Merchants["alpha"].CustomerID
 		foreign := w.Merchants["beta"].CustomerID
 		_, err := w.beta.Customers().Update(t.Context(), foreign, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("5 USD")}}}
 		_, err = w.alpha.Customers().Update(t.Context(), customer, settings)
 		require.NoError(t, err)
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{

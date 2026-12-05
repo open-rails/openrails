@@ -90,7 +90,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 - `/v1/me/subscriptions`: `GET`, `GET /{id}`, `GET /{id}/change/options`,
   `PUT /{id}/payment-method`, `POST` on `/{id}/cancel`, `/{id}/resume`,
   `/{id}/change`, `/{id}/confirm`, `/{id}/change/preview`, `/{id}/retry-now`.
-- Events ([events](../client.md#events)): `premium_started`, `premium_renewed`, `premium_ended`, `subscription_canceled`, `subscription_changed`, `payment_method_failed`, `payment_method_update_required`.
+- Events ([events](../client.md#events)): `subscription_started`, `subscription_renewed`, `subscription_ended`, `subscription_canceled`, `subscription_changed`, `payment_method_failed`, `payment_method_update_required`.
 - Config: `dunning_policy`; the destructive-action breaker's quotas are fixed; the merchant's controls (`openrails merchant rebills hold|release`, [merchant controls](../standalone.md#merchant-controls)).
 
 ## Guarantees

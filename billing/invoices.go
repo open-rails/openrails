@@ -205,8 +205,8 @@ type InvoiceLine struct {
 	ID InvoiceLineID `json:"id"`
 	// PriceID, ProductID and Ownership are what a purchased line sold. A
 	// usage line has no product and names its kind in Source (metered:<meter>,
-	// running_charge, chargeback); a metered one's PriceID is the price
-	// version that priced it.
+	// running_charge, chargeback); a metered one's PriceID is
+	// the price version that priced it.
 	PriceID     *PriceID   `json:"price_id"`
 	ProductID   *ProductID `json:"product_id"`
 	Source      *string    `json:"source"`

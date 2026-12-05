@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -33,6 +36,21 @@ func (c *Custodian) applyWebhook(ctx context.Context, d *webhooks.WebhookDispatc
 	}
 	if strings.TrimSpace(evt.ID) == "" {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory webhook has no event id"))
+	}
+	// Basis Theory's RSA-PSS signature covers the body without a timestamp
+	// header, so a captured delivery verifies forever; its event id is
+	// deduplicated only while webhook_events keeps it. One dated before that
+	// is a replay, applied never, and a person is told.
+	now := d.Now()
+	if evt.DeliveredAt != nil && !evt.DeliveredAt.IsZero() && evt.DeliveredAt.Before(now.Add(-webhooks.WebhookEventRetention)) {
+		at := evt.DeliveredAt.UTC()
+		logx.Or(d.Log).WarnContext(ctx, "basistheory webhook refused as a replay", "event_id", evt.ID, "event_type", evt.Type, "dated_at", at)
+		if d.DB != nil {
+			if err := incidents.RecordWebhookReplay(ctx, d.DB, now, incidents.WebhookReplay{Provider: string(models.EventSourceBasisTheory), EventID: evt.ID, EventType: evt.Type, DatedAt: at}); err != nil {
+				return fmt.Errorf("record refused basistheory replay %s: %w", evt.ID, err)
+			}
+		}
+		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory webhook %s is dated %s, before its replay record would be kept: refused as a replay", evt.ID, at.Format(time.RFC3339)))
 	}
 	svc := &webhookService{d: d, accountID: msg.CustodianAccountID, log: d.Log}
 	return d.DeduplicationService.ProcessWebhook(ctx, evt.ID, evt.Type, models.EventSourceBasisTheory, func(ctx context.Context) error {

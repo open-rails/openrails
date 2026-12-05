@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestPlanMeteredPrices(t *testing.T) {
 	t.Run("OR-J24-S136/a-mid-period-upgrade-splits-the-period-at-the-change", planUpgradeSplit)
 	t.Run("OR-J24-S137/a-customer-with-no-plan-price-uses-the-meters-default", planDefault)
 	t.Run("OR-J05-S35/a-declaration-a-customer-could-hold-two-prices-of-one-meter-under-is-refused", planOverlapRefused)
-	t.Run("OR-J24-S152/a-plan-change-rates-each-plans-usage-on-its-own-included-units-and-tiers", planChangeOwnTerms)
+	t.Run("OR-J24-S152/a-plan-change-judges-each-plans-usage-at-the-amount-held-when-used-and-rates-it-on-its-own-tiers-whenever-it-posts", planChangeOwnTerms)
 	t.Run("OR-J24-S153/a-customer-whose-plan-lapsed-or-was-revoked-is-refused-on-a-meter-only-plans-price", planOnlyRefused)
 	t.Run("OR-J05-S36/a-document-renaming-a-tier-group-and-swapping-its-ranks-applies", planGroupRenamed)
 }
@@ -99,7 +100,7 @@ func planRates(t *testing.T) {
 
 	// A gate's views price each holder at its own plan.
 	view := func(customer billing.CustomerID) billing.ViewParams {
-		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("compute")}
 	}
 	views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view(onBasic), view(onPro)}})
 	priced := map[billing.CustomerID][]billing.PriceID{}
@@ -113,11 +114,11 @@ func planRates(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "on-basic", 5), usageInput(onPro, "on-pro", 5))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5 * catalog.Unit, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 5 * catalog.Unit, amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: qty("5"), amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: qty("5"), amount: 300}}, computeLines(t, w.alpha, onPro), "Pro's rate")
 }
 
 // Alice buys Basic, uses 2 units, upgrades to Pro an hour later and uses 3
@@ -146,11 +147,11 @@ func planUpgradeSplit(t *testing.T) {
 	late.Timestamp = upgradedAt.Add(-30 * time.Minute)
 	settleUsage(t, a.alpha, stream, usageInput(alice, "on-pro", 3), late)
 
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	nextDay(a.world)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3 * catalog.Unit, amount: 180},
-		{meter: "compute", price: basicRate, period: month, quantity: 3 * catalog.Unit, amount: 300}}, computeLines(t, a.alpha, alice),
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: qty("3"), amount: 180},
+		{meter: "compute", price: basicRate, period: month, quantity: qty("3"), amount: 300}}, computeLines(t, a.alpha, alice),
 		"the usage before the upgrade at Basic's rate, after it at Pro's")
 }
 
@@ -174,12 +175,12 @@ func planDefault(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "basic", 4), usageInput(onFree, "free", 4), usageInput(nobody, "nobody", 4))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4 * catalog.Unit, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: qty("4"), amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
 	for name, customer := range map[string]billing.CustomerID{"a plan without a compute price": onFree, "no plan": nobody} {
-		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: 4 * catalog.Unit, amount: 600}}, computeLines(t, w.alpha, customer), name)
+		same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: qty("4"), amount: 600}}, computeLines(t, w.alpha, customer), name)
 	}
 }
 
@@ -226,44 +227,85 @@ products:
 	}
 }
 
-// Basic includes 100 units, then 100 a unit; Pro includes 1000, then 60 a
-// unit for 500 and 40 beyond. Pro's price is the older row. A customer uses
-// 150 units on Basic, moves to Pro and uses 1700: each plan rates its own
-// usage from zero, as if the other had none. Basic bills its 50 past 100
-// (5,000) and Pro its 700 past 1000 (500 at 60 and 200 at 40, 38,000).
+// Basic includes 100 units of compute a billing period and Pro 1000, each
+// plan pricing its own usage. 150 used on Basic are judged at Basic's 100,
+// so 50 bill at Basic's rate; from the upgrade the period includes 1000, of
+// which its 150 used leave 850, so 850 of Pro's 1700 bill on Pro's tiers.
+// One customer's usage is folded and billed before the upgrade and after it,
+// the other's only at the period's end: both bill the same.
 func planChangeOwnTerms(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
 	computeMeter(t, w.alpha)
-	basic, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "basic", TierGroup: ptr("plans"), TierRank: 1})
+	basic, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "basic", TierGroup: ptr("plans"), TierRank: 1,
+		Entitlements: []string{"basic"}})
 	require.NoError(t, err)
-	pro, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "pro", TierGroup: ptr("plans"), TierRank: 2})
+	pro, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "pro", TierGroup: ptr("plans"), TierRank: 2,
+		Entitlements: []string{"pro"}})
 	require.NoError(t, err)
-	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Included: 1000 * catalog.Unit, Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(500 * catalog.Unit), UnitAmount: 60}, {UnitAmount: 40}}}}})
+	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
+		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(qty("500")), UnitAmount: 60}, {UnitAmount: 40}}}}})
 	require.NoError(t, err)
-	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Included: 100 * catalog.Unit, Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
+	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
 	require.NoError(t, err)
-	customer := billing.CustomerID(uuid.New())
-	fund(t, w.alpha, customer, "funded-"+customer.String(), 1_000_000)
-	onBasic, err := w.alpha.Access().Grant(t.Context(), "basic", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+	_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "included-compute", billing.SetAllowanceParams{Meter: "compute", Amount: "0",
+		Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval},
+		Levels: []catalog.AllowanceLevel{{Entitlement: ptr("basic"), Amount: "100"}, {Entitlement: ptr("pro"), Amount: "1000"}}})
 	require.NoError(t, err)
+	fleet := quietFleet(t, w)
 	month, _ := monthOf(w.clock.Now())
+	billed, atEnd := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+	customers := []billing.CustomerID{billed, atEnd}
+	onBasic := map[billing.CustomerID]billing.ProductAccessID{}
+	for _, c := range customers {
+		fund(t, w.alpha, c, "funded-"+c.String(), 1_000_000)
+		granted, err := w.alpha.Access().Grant(t.Context(), "basic-"+c.String(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		onBasic[c] = granted[0].ID
+	}
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, usageInput(customer, "on-basic", 150))
+	settleUsage(t, w.alpha, stream, usageInput(billed, "billed-on-basic", 150), usageInput(atEnd, "at-end-on-basic", 150))
+	for _, c := range customers {
+		require.EqualValues(t, -qty("50"), customerAllowance(t, w.alpha, c, "included-compute").Remaining, "Basic's hundred, 50 past it")
+	}
+	runRegistered(t, fleet, "openrails.allowance_folds", 1)
+	billNow(t, w, billed, "USD")
 
 	w.clock.Advance(time.Hour)
-	require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[0].ID, billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
-	_, err = w.alpha.Access().Grant(t.Context(), "pro", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
-	require.NoError(t, err)
+	for _, c := range customers {
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[c], billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
+		_, err = w.alpha.Access().Grant(t.Context(), "pro-"+c.String(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+	}
 	w.clock.Advance(time.Minute)
-	settleUsage(t, w.alpha, stream, usageInput(customer, "on-pro", 1700))
+	settleUsage(t, w.alpha, stream, usageInput(billed, "billed-on-pro", 1700), usageInput(atEnd, "at-end-on-pro", 1700))
+	runRegistered(t, fleet, "openrails.allowance_folds", 1)
+	billNow(t, w, billed, "USD")
 
-	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 150 * catalog.Unit, amount: 5_000},
-		{meter: "compute", price: proRate, period: month, quantity: 1700 * catalog.Unit, amount: 38_000}}, computeLines(t, w.alpha, customer),
-		"each plan's included units and tiers count its own usage")
+	for _, c := range customers {
+		same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: qty("50"), amount: 5_000},
+			{meter: "compute", price: proRate, period: month, quantity: qty("850"), amount: 44_000}}, billedComputeLines(t, w.alpha, c),
+			"each plan's usage is judged at the amount held when it was used, and bills on its own tiers")
+	}
+}
+
+// billedComputeLines are a customer's metered lines over all its usage
+// invoices, each price's and period's summed, cheapest first.
+func billedComputeLines(t *testing.T, client *openrails.Client, customer billing.CustomerID) []meteredLine {
+	t.Helper()
+	var out []meteredLine
+	for _, invoice := range periodUsageInvoices(t, client, customer) {
+		for _, l := range meteredLines(t, invoice) {
+			i := slices.IndexFunc(out, func(o meteredLine) bool { return o.meter == l.meter && o.price == l.price && o.period.Equal(l.period) })
+			if i < 0 {
+				out = append(out, l)
+				continue
+			}
+			out[i].quantity, out[i].amount, out[i].forgiven = out[i].quantity+l.quantity, out[i].amount+l.amount, out[i].forgiven+l.forgiven
+		}
+	}
+	return sortedLines(out)
 }
 
 // Only Basic prices compute: it has no default. A customer whose Basic grant
@@ -286,7 +328,7 @@ func planOnlyRefused(t *testing.T) {
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"}))
 	w.clock.Advance(2 * time.Hour)
 	view := func(customer billing.CustomerID) billing.ViewParams {
-		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("compute")}
 	}
 	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(),
 		Events: []billing.UsageEvent{usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)},

@@ -25,14 +25,14 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 		{"invoice failure", PaymentFailed, onInvoice, Change{Key: "invoice:" + invoice.String() + ":" + PaymentFailed, Kind: PaymentFailed}, true},
 		{"checkout failure", PaymentFailed, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, Source: "customer_checkout"}, Change{}, false},
 		{"update", Updated, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, NoticeKind: UpdateMethod}, Change{Key: subKey + UpdateMethod, Kind: UpdateMethod}, true},
-		{"update of no notice", Updated, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, NoticeKind: "premium_started"}, Change{}, false},
+		{"update of no notice", Updated, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, NoticeKind: "subscription_started"}, Change{}, false},
 		{"resolution", Resolved, Subscription(sub, AccessEnded).Data(), Change{Key: subKey + AccessEnded, Kind: AccessEnded, Withdrawn: true}, true},
 		{"resolution of nothing", Resolved, billing.NotificationData{NoticeKind: PaymentFailed}, Change{Key: "", Kind: PaymentFailed, Withdrawn: true}, false},
 		{"access kept", AccessEnded, onSub, Change{}, false},
 		{"access ended", AccessEnded, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, AccessEnded: true}, Change{Key: subKey + AccessEnded, Kind: AccessEnded}, true},
-		{"downgrade", "premium_renewed", billing.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "premium_renewed"}, true},
-		{"renewal", "premium_renewed", onSub, Change{}, false},
-		{"receipt", "premium_started", onSub, Change{}, false},
+		{"downgrade", "subscription_renewed", billing.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "subscription_renewed"}, true},
+		{"renewal", "subscription_renewed", onSub, Change{}, false},
+		{"receipt", "subscription_started", onSub, Change{}, false},
 	} {
 		got, ok := Of(c.eventType, c.data, "ntf_"+fact.String())
 		if ok != c.ok || ok && got != c.want {

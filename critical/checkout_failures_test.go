@@ -42,7 +42,7 @@ func TestCheckoutFailures(t *testing.T) {
 
 	t.Run("OR-J45-S18/a-customer-who-fails-then-pays-is-friction-one-who-gives-up-is-lost", func(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare, futureNoon)
-		_, price := publicSale(t, a, "checkout-outcomes", 9_990_000, nil)
+		_, price := publicSale(t, a, "checkout-outcomes", amount("9.99 USD"), nil)
 		start := a.clock.Now()
 		carol := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 		dave := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
@@ -90,7 +90,7 @@ func TestCheckoutFailures(t *testing.T) {
 
 	t.Run("OR-J45-S19/a-burst-of-cards-on-one-account-from-many-networks-is-card-testing-kept-out-of-the-customer-figures", func(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare, futureNoon)
-		_, price := publicSale(t, a, "card-testing", 1_000_000, nil)
+		_, price := publicSale(t, a, "card-testing", amount("1 USD"), nil)
 		start := a.clock.Now()
 
 		// Alice fails once and pays: a customer. Within four minutes Bob's

@@ -68,10 +68,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "223", "Expired card" })
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 				a.clock.advanceTo(due.Add(time.Hour))
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				convergeNMISubscription(t, a, fleet, sub)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
 				require.Equal(t, billing.DeclineExpiredCard, rebill.Reason)
@@ -121,10 +118,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := nmiMembership(t)
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				quietFleet(t, a.world)
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 				summary := runAccountUpdater(t, a, p, tc.result, tc.named(vault, *sub.RailSubscriptionID))
 				require.True(t, p.core.Schedule(*sub.RailSubscriptionID).Paused, "NMI pauses the schedule")
@@ -157,10 +151,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := nmiMembership(t)
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 				// The updater pauses the schedule: its renewal never charges.
 				runAccountUpdater(t, a, p, tc.result, tc.named(vault, *sub.RailSubscriptionID))

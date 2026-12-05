@@ -5,22 +5,26 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -116,7 +120,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		Database: billing.DatabaseConfig{Schema: w.schema},
 		Merchants: []billing.MerchantDeclaration{
 			// Wallets hold a merchant's own units: every world's merchants
-			// declare CREDITS.
+			// declare walletUnit.
 			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
 			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
 		},
@@ -125,6 +129,24 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.cfg.ClickHouse.Database = w.schema
 	for _, change := range configure {
 		change(w)
+	}
+	// A configure that rebuilt alpha's or beta's declaration (a Vault
+	// world's slug-only one) keeps walletUnit.
+	for i := range w.cfg.Merchants {
+		if m := &w.cfg.Merchants[i]; (m.Slug == "alpha" || m.Slug == "beta") && len(m.Currencies) == 0 {
+			m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		}
+	}
+	// Where Vault holds merchant configuration a declaration names only its
+	// slug: its units are written to Vault once the engine runs.
+	vaultUnits := map[string][]billing.MerchantCurrency{}
+	if w.cfg.Vault.KVMount != "" {
+		for i := range w.cfg.Merchants {
+			if units := w.cfg.Merchants[i].Currencies; len(units) > 0 {
+				vaultUnits[w.cfg.Merchants[i].Slug] = units
+			}
+			w.cfg.Merchants[i].Currencies = nil
+		}
 	}
 	w.deps.Logger = census.logger(w.deps.Logger)
 	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
@@ -135,6 +157,14 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
 	require.NoError(t, err)
+	// A mount named without a Vault client holds nothing.
+	if w.deps.Vault != nil {
+		for _, slug := range slices.Sorted(maps.Keys(vaultUnits)) {
+			id, err := w.engine.DeclaredMerchant(slug)
+			require.NoError(t, err)
+			holdUnitsInVault(t, w, id, vaultUnits[slug])
+		}
+	}
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
 		// the world's posture. Scenarios build their catalogs through the
@@ -151,6 +181,28 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		t.Cleanup(func() { worldsByMerchant.Delete(id) })
 	}
 	return w
+}
+
+// holdUnitsInVault writes units into the merchant's Vault document as its
+// operator would, outside OpenRails: no edit is admitted or recorded as an
+// actor's. The reload that serves them records the document as Vault's, as a
+// file world's start records its declaration as the file's.
+func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []billing.MerchantCurrency) {
+	t.Helper()
+	cache := embedded.Graph(w.engine).Runtime.MerchantConfig
+	source, ok := cache.Source().(*merchantdocs.VaultSource)
+	require.True(t, ok, "Vault holds the merchants' configuration")
+	ctx := merchant.WithID(t.Context(), id)
+	held, err := cache.Reload(ctx, id)
+	require.NoError(t, err)
+	doc := held.Merchant.Value
+	doc.Currencies = units
+	_, err = source.PutMerchant(ctx, id, doc, held.Merchant.Revision)
+	require.NoError(t, err)
+	served, err := cache.Reload(ctx, id)
+	require.NoError(t, err)
+	require.NotContains(t, served.Rejected, merchantdocs.MerchantDoc)
+	require.Len(t, served.Merchant.Value.Currencies, len(units), "Vault serves %s's units", id)
 }
 
 // worldsByMerchant finds a fixture's world from one of its merchants.
@@ -459,6 +511,47 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 	require.Equal(t, posted, b.Balance)
 }
 
-// walletUnit is the merchant's unit scenarios fund wallets in: no wallet
-// holds a real currency.
+// walletUnit is the unit every world's merchants declare by default, and
+// creditsUnit its declaration: no wallet holds a real currency, so scenarios
+// fund wallets in it.
 const walletUnit = "CREDITS"
+
+var creditsUnit = billing.MerchantCurrency{Code: walletUnit, Name: "Credits", Scale: 2}
+
+// amount is a written amount in native units, as a catalog document writes
+// it: "40 USD" is 40_000_000 and "1.5 CREDITS" 150. A currency counts at
+// OpenRails' registry's scale; a merchant's unit at its declaration's, from
+// units or else the suite's (creditsUnit, goldUnit).
+func amount(written string, units ...billing.MerchantCurrency) int64 {
+	value, code, ok := strings.Cut(strings.TrimSpace(written), " ")
+	if !ok {
+		panic(fmt.Sprintf("amount %q: write a decimal and its currency, as in \"40 USD\"", written))
+	}
+	for _, unit := range append(units, creditsUnit, goldUnit) {
+		if string(unit.Code) == code {
+			n, err := catalog.AllowanceAmount(value).Native(unit.Scale)
+			if err != nil {
+				panic(fmt.Sprintf("amount %q: %v", written, err))
+			}
+			return n
+		}
+	}
+	if _, ok := currency.Lookup(code); !ok {
+		panic(fmt.Sprintf("amount %q: %s is no currency; pass its unit's declaration", written, code))
+	}
+	a, err := catalog.ParseAmount(written)
+	if err != nil {
+		panic(fmt.Sprintf("amount %q: %v", written, err))
+	}
+	return a.Value
+}
+
+// qty is a meter quantity written in the meter's unit, in micro-units, as a
+// document writes it: "7" is 7_000_000 and "0.25" 250_000.
+func qty(written string) int64 {
+	n, err := catalog.ParseQuantity(written)
+	if err != nil {
+		panic(fmt.Sprintf("qty %q: %v", written, err))
+	}
+	return n
+}

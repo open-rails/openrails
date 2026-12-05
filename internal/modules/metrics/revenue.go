@@ -104,26 +104,26 @@ ORDER BY p.occurred_at, p.id`
 
 	// revenueCreditSQL: the wallet grant each payment bought, and the money of
 	// the units each reversal's adjustment withdrew from it.
-	revenueCreditSQL = revenueScope + `SELECT grant.payment_id, grant.paid_amount, grant.amount, x.payment_id, x.amount,
+	revenueCreditSQL = revenueScope + `SELECT g.payment_id, g.paid_amount, g.amount, x.payment_id, x.amount,
        (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
-JOIN billing.wallet_grants grant ON grant.merchant_id = p.merchant_id AND grant.payment_id = p.id AND grant.funding_source = 'purchase'
+JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'purchase'
 LEFT JOIN LATERAL (
     SELECT x.merchant_id, x.grant_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.wallet_transactions x
     JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id
-    WHERE x.merchant_id = grant.merchant_id AND x.grant_id = grant.id AND x.type = 'refund' AND r.refunded_payment_id = grant.payment_id
+    WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'refund' AND r.refunded_payment_id = g.payment_id
 ) x ON true`
 
 	// revenueUnitSQL: the grants' money each line priced in a merchant's unit
 	// was paid with, by spend.
-	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source,
+	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, g.paid_amount, COALESCE(g.paid_currency, g.currency), g.amount, g.source,
        (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
 JOIN billing.wallet_transactions x ON x.merchant_id = b.merchant_id AND x.invoice_id = b.id AND x.type = 'spend' AND x.amount < 0 AND x.source = 'order_line'
-JOIN billing.wallet_grants grant ON grant.merchant_id = x.merchant_id AND grant.id = x.grant_id
+JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 ORDER BY x.created_at, x.id`
 
 	// revenueNonCashSQL: what each provider bill settled without money: its
@@ -143,13 +143,13 @@ WHERE (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner
 	// own (its cash returns the money).
 	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
-       grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''),
+       g.paid_amount, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''),
        COALESCE((SELECT sum(y.amount) FROM billing.wallet_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
-       COALESCE(r.refunded_payment_id = grant.payment_id AND ri.origin <> 'usage', false)
+       COALESCE(r.refunded_payment_id = g.payment_id AND ri.origin <> 'usage', false)
 FROM billing.wallet_transactions x
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
-JOIN billing.wallet_grants grant ON grant.merchant_id = x.merchant_id AND grant.id = x.grant_id
+JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id AND x.type = 'refund'
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
@@ -157,7 +157,7 @@ WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 	// usageLineAt is when what a write added to a usage invoice line (p, a
 	// usage_line_postings row) accrued: by its line's period end, never after
 	// the write, nor before its invoice's period; a line without a period
-	// (failed usage) when billed. Each write's part dates on its own.
+	// when billed. Each write's part dates on its own.
 	usageLineAt = `GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', p.posted_at), p.posted_at), i.period_starts_at)`
 
 	// revenueUsageLinesSQL: the usage invoices' lines that accrued in
@@ -208,12 +208,12 @@ ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversa
 
 	// revenueGrantsSQL: the grants with money (bought, or usage given back in
 	// a currency) open at $2, with their movements before $3.
-	revenueGrantsSQL = `SELECT grant.id, grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''), x.amount, x.occurred_at
-FROM billing.wallet_grants grant
-JOIN billing.wallet_transactions x ON x.merchant_id = grant.merchant_id AND x.grant_id = grant.id AND x.occurred_at < $3
-WHERE grant.merchant_id = $1 AND COALESCE(grant.emptied_at, 'infinity'::timestamptz) > $2
-  AND (grant.paid_amount > 0 OR grant.source = 'usage_reversal')
-ORDER BY grant.id, x.created_at, x.id`
+	revenueGrantsSQL = `SELECT g.id, g.paid_amount, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''), x.amount, x.occurred_at
+FROM billing.wallet_grants g
+JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.occurred_at < $3
+WHERE g.merchant_id = $1 AND COALESCE(g.emptied_at, 'infinity'::timestamptz) > $2
+  AND (g.paid_amount > 0 OR g.source = 'usage_reversal')
+ORDER BY g.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held in each currency as each edge passes:
 	// today's opened wallets less what moved from the edge on.

@@ -167,29 +167,6 @@ func (s *SubscriptionLifecycleService) ProviderCancelScheduler() ProviderCancelS
 // now returns the current time from the service's clock
 func (s *SubscriptionLifecycleService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
-// CreateMembership creates a new subscription and grants associated roles
-func (s *SubscriptionLifecycleService) CreateMembership(ctx context.Context, params *CreateMembershipParams) (*models.Subscription, error) {
-	var (
-		subscription *models.Subscription
-	)
-
-	procSubID := normalize.FromPtr(params.RailSubscriptionID)
-
-	s.Log.DebugContext(ctx, "Starting membership creation flow", "user_id", params.UserID, "price_id", params.PriceID, "rail", params.Rail, "rail_subscription_id", procSubID, "transaction_id", params.TransactionID, "amount", suppliedAmount(params.Amount, params.Currency))
-
-	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		dbb := db.NewWithPgxTx(s.Log, tx)
-		var err error
-		subscription, _, err = s.CreateMembershipTx(ctx, dbb, params)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return subscription, nil
-}
-
 // CreateMembershipTx executes the membership creation logic using the provided transactional DB.
 // The caller owns the transaction; notification facts commit with it.
 func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, txDB *db.DB, params *CreateMembershipParams) (*models.Subscription, []*models.NotificationEvent, error) {
@@ -622,9 +599,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			data.Amount, data.Currency = &amount, catalogwire.Currency(currency)
 		}
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"),
+			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"), // a derived-id namespace keeps its word
 			CustomerID: subscription.CustomerID,
-			EventType:  models.NotificationPremiumStarted,
+			EventType:  models.NotificationSubscriptionStarted,
 			Data:       data,
 		}
 		if err := CreateNotificationIfAbsent(ctx, dbb, notification); err != nil {
@@ -1510,15 +1487,15 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	if reason == "" {
 		switch params.CancelType {
 		case models.CancelTypeUser:
-			reason = PremiumEndReasonUserCancel
+			reason = SubscriptionEndReasonUserCancel
 		case models.CancelTypeExpired:
-			reason = PremiumEndReasonExpired
+			reason = SubscriptionEndReasonExpired
 		case models.CancelTypeChargeback:
-			reason = PremiumEndReasonChargeback
+			reason = SubscriptionEndReasonChargeback
 		case models.CancelTypeMerchant:
-			reason = PremiumEndReasonRail
+			reason = SubscriptionEndReasonRail
 		default:
-			reason = PremiumEndReasonUnknown
+			reason = SubscriptionEndReasonUnknown
 		}
 	}
 	// The row version the decision wrote identifies this cancellation,
@@ -1527,7 +1504,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	notification := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.RowVersion)),
 		CustomerID: subscription.CustomerID,
-		EventType:  models.NotificationPremiumEnded,
+		EventType:  models.NotificationSubscriptionEnded,
 		Data:       billing.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		CreatedAt:  now,
 	}
@@ -1789,88 +1766,6 @@ func samePeriodEnd(belief, current *time.Time) bool {
 		return true
 	}
 	return current != nil && current.Equal(*belief)
-}
-
-// ExpireMembership expires a subscription and revokes associated roles
-func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, subscriptionID uuid.UUID) error {
-	notifications := make([]*models.NotificationEvent, 0, 1)
-
-	s.Log.DebugContext(ctx, "Starting membership expiration flow", "subscription_id", subscriptionID)
-
-	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		db := db.NewWithPgxTx(s.Log, tx)
-		subRepo := NewSubscriptionRepo(db, s.Clock())
-		entSvc := s.newLifecycleEntitlementService(db)
-
-		subscription, err := subRepo.GetByIDForUpdate(ctx, subscriptionID)
-		if err != nil {
-			s.Log.WarnContext(ctx, "Failed to locate subscription for expiration", logx.Err(err))
-			return fmt.Errorf("subscription not found: %w", err)
-		}
-
-		// A late event must preserve the existing cancellation and its terminal reason.
-		if subscription.Status == models.StatusCanceled {
-			return nil
-		}
-
-		// The provider ended it (expired = canceled, never rebilled again).
-		now := s.now()
-		if _, err := Transition(subscription, lifecycle.ProviderCanceled{At: now}, now); err != nil {
-			return fmt.Errorf("expire membership %s: %w", subscription.ID, err)
-		}
-		// Access is revoked now below, so the row ends now too.
-		subscription.EndedAt = &now
-		subscription.CanceledAt = &now
-
-		if err := subRepo.Update(ctx, subscription); err != nil {
-			s.Log.ErrorContext(ctx, "Failed to update subscription during expiration", logx.Err(err), "subscription_id", subscription.ID)
-			return fmt.Errorf("failed to update subscription: %w", err)
-		}
-		s.Log.DebugContext(ctx, "Marked subscription as expired", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String())
-
-		// Provider expiration stops billing and renewal grace, preserving paid access.
-		if entSvc != nil {
-			graceProducts, err := entSvc.ListLiveProductsBySource(ctx, models.AccessSourceGrace, subscription.ID.String())
-			if err != nil {
-				return fmt.Errorf("list grace access for expired subscription %s: %w", subscription.ID, err)
-			}
-			st := models.AccessSourceGrace
-			sid := subscription.ID.String()
-			for _, product := range graceProducts {
-				if err := entSvc.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-					UserID:     subscription.CustomerID.String(),
-					ProductID:  product,
-					SourceType: &st,
-					SourceID:   &sid,
-					Reason:     models.AccessRevokeDunning,
-				}); err != nil {
-					return fmt.Errorf("revoke grace access to %s for expired subscription %s: %w", product, subscription.ID, err)
-				}
-			}
-		}
-
-		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("expired:%d", subscription.RowVersion)),
-			CustomerID: subscription.CustomerID,
-			EventType:  models.NotificationPremiumEnded,
-			Data:       billing.NotificationData{Reason: string(PremiumEndReasonExpired), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
-			CreatedAt:  now,
-		}
-		if err := CreateNotificationIfAbsent(ctx, db, notification); err != nil {
-			return fmt.Errorf("record membership expired notification: %w", err)
-		}
-		notifications = append(notifications, notification)
-
-		return nil
-	})
-
-	if err != nil {
-		return err
-	}
-
-	s.Log.DebugContext(ctx, "Membership expiration flow completed", "subscription_id", subscriptionID)
-
-	return nil
 }
 
 // TerminalHeld is the renewal.stalled subject of terminal declines whose
@@ -2169,9 +2064,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// the payment that failed. It is the customer's confirmation.
 		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
 		if subscription.Status == models.StatusCanceled {
-			reason := PremiumEndReasonExpired
+			reason := SubscriptionEndReasonExpired
 			if params.Decline == decline.NonRecoverable {
-				reason = PremiumEndReasonNonRecoverable
+				reason = SubscriptionEndReasonNonRecoverable
 			}
 			notice := billing.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
 			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())

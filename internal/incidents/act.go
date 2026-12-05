@@ -2,10 +2,13 @@ package incidents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -43,6 +46,53 @@ func Acted(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, key stri
 		}
 		return clearActed(ctx, q, merchant, []gen.BillingIncidentItem{item}, actor, reason)
 	})
+}
+
+// approval is a person's approval of an action on one open item, carried by
+// the context its work runs in, with the operations that work queued.
+type approval struct {
+	incident uuid.UUID
+	key      string
+	action   Action
+	actor    string
+	mu       sync.Mutex
+	queued   []uuid.UUID
+}
+
+type approvalKey struct{}
+
+// Approving binds actor's approval of action on the open item key of
+// incident id to the context its work runs in. What the work commits can
+// end the item's condition before Acted records the approval; each
+// operation it queues records it first (Queued).
+func Approving(ctx context.Context, id uuid.UUID, key string, action Action, actor string) context.Context {
+	return context.WithValue(ctx, approvalKey{}, &approval{incident: id, key: key, action: action, actor: actor})
+}
+
+// Queued records, in the transaction that queues intent, the approval ctx
+// carries on its open item, waiting for every operation its work queued so
+// far: a system clear leaves the item open until they succeed. One whose
+// transaction then rolled back is gone, which counts as done. Without an
+// approval, or once the item is no longer open, it does nothing.
+func Queued(ctx context.Context, q *gen.Queries, merchant, intent uuid.UUID) error {
+	a, ok := ctx.Value(approvalKey{}).(*approval)
+	if !ok {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !slices.Contains(a.queued, intent) {
+		a.queued = append(a.queued, intent)
+	}
+	if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{a.incident}, MerchantID: &merchant}); err != nil {
+		return err
+	}
+	_, err := q.ActOnIncidentItem(ctx, gen.ActOnIncidentItemParams{IncidentID: a.incident, Key: a.key, MerchantID: merchant,
+		Action: string(a.action), Actor: a.actor, IntentIds: slices.Clone(a.queued)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 // WorkDone clears the open items whose approved action queued intent and

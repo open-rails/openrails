@@ -145,7 +145,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 	t.Run("OR-J37-S64/an-upgrade-the-wallet-lands-and-never-confirms-is-recorded-from-the-chain", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 
@@ -194,7 +194,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 	t.Run("OR-J37-S65/a-downgrade-the-wallet-lands-and-never-confirms-is-recorded-from-the-chain", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		basic := s.planTier(t, sub, "basic", 1, 5_000_000, 168)
+		basic := s.planTier(t, sub, "basic", 1, amount("5 USD"), 168)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 
@@ -227,7 +227,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 	t.Run("OR-J37-S66/a-prepared-change-that-never-landed-is-released", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 
@@ -258,7 +258,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 	t.Run("OR-J37-S67/a-confirm-that-arrives-and-the-chain-read-record-one-change", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 
@@ -288,7 +288,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 	t.Run("OR-J37-S68/a-pull-due-while-its-change-is-pending-waits-for-it-and-cancels-nothing", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 
@@ -322,7 +322,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 	t.Run("OR-J37-S91/an-operator-cancel-leaves-a-plan-change-the-wallet-may-still-land", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
@@ -392,7 +392,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.NoError(t, lines.Scan(&served))
 		require.Equal(t, 1, served, "the pulled renewal's invoice line serves the period it paid")
 
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		s.clock.Advance(84 * time.Hour)
 		change, _ := s.prepareChange(t, sub, gold)
 		require.Equal(t, "now", change.Effective)
@@ -402,7 +402,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		t.Run("a-change-prepared-before-the-pull", func(t *testing.T) {
 			s := newSolanaWorld(t, true)
 			_, sub := s.subscribe(t)
-			gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+			gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 			fleet := startFleet(t, s.world)
 			settleOperations(t, fleet)
 			sends := s.wire.sends()
@@ -431,7 +431,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		t.Run("a-change-asked-while-the-pull-is-signed", func(t *testing.T) {
 			s := newSolanaWorld(t, true)
 			_, sub := s.subscribe(t)
-			gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+			gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 			due := *sub.CurrentPeriodEndsAt
 			s.clock.advanceTo(due.Add(pullMargin))
 			gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}

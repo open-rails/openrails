@@ -358,6 +358,9 @@ func (r *Request) Query(key string) string { return r.Request.URL.Query().Get(ke
 // Header returns a request header value.
 func (r *Request) Header(key string) string { return r.Request.Header.Get(key) }
 
+// Writer returns the underlying http.ResponseWriter (e.g. for http.MaxBytesReader).
+func (r *Request) Writer() http.ResponseWriter { return r.w }
+
 // SetHeader sets a response header.
 func (r *Request) SetHeader(key, value string) { r.w.Header().Set(key, value) }
 

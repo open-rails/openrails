@@ -416,7 +416,8 @@ ORDER BY id;
 -- notify.access_ended: customers whose last window of a product closed
 -- (LEAST(ends_at, revoked_at)) in (closed_after, now] with no other live window
 -- of it. One row per customer and product (latest close): one notice per
--- product, whatever ended the access. NULL customer_id = merchant-wide.
+-- product, whatever ended the access; none of a customer its erasure erased.
+-- NULL customer_id = merchant-wide.
 -- name: ListRecentlyClosedLastAccessWindows :many
 SELECT DISTINCT ON (e.customer_id, e.product_id)
        e.id, e.customer_id, e.product_id,
@@ -447,6 +448,13 @@ WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
         AND nw.deleted_at IS NULL AND nw.revoked_at IS NULL
         AND (nw.ends_at IS NULL OR nw.ends_at > sqlc.arg(now)::timestamptz)
   ))
+  -- An erased customer's ends are told no more: its erasure (customer.erased
+  -- on the log) erased the facts that told them.
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.eventlog_events erased
+      WHERE erased.merchant_id = e.merchant_id AND erased.subject_id = e.customer_id::text
+        AND erased.event_type = 'customer.erased' AND erased.source = 'host' AND erased.subject_type = 'customer'
+  )
 ORDER BY e.customer_id, e.product_id,
          LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) DESC;
 
@@ -529,35 +537,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.status = 'unverified'
 ORDER BY 5, s.id
 LIMIT sqlc.arg(row_limit)::int;
-
--- LIFE life.dunning.funnel: live subscriptions by lifecycle state and the age of
--- the oldest unverified entry (0 when none).
--- name: CountSubscriptionFunnel :one
-SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
-       count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
-       count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
-       count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - min(entered.occurred_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
-FROM billing.subscriptions s
-LEFT JOIN LATERAL (
-    SELECT c.occurred_at FROM billing.subscription_changes c
-    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
-      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
-    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
-) entered ON s.status = 'unverified'
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND s.deleted_at IS NULL
-  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
-
--- life.dunning.funnel: provider operations whose outcome is unknown (a charge
--- that may or may not have happened), with the oldest one's age.
--- name: CountUnknownOperations :one
-SELECT count(*)::bigint AS open_count,
-       COALESCE(EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - min(created_at))), 0)::bigint AS oldest_age_seconds
-FROM billing.provider_intents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND status = 'unknown_needs_verify';
-
 
 -- name: ListSubscriptionVaultRefs :many
 SELECT s.id, pm.rail_customer_ref

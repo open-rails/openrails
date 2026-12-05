@@ -148,6 +148,12 @@ UPDATE billing.customers SET collection_revoked_at = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
   AND collection_revoked_at IS NOT NULL;
 
+-- name: ListCustomersCollection :many
+-- The named customers' default cards and whether each revoked collection,
+-- GetCustomerCollection for many; a customer with no row is absent.
+SELECT id AS customer_id, default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(customer_ids)::uuid[]);
+
 -- name: ListCustomersDefaultPaymentMethods :many
 -- The named customers' default cards; a customer without one is absent.
 SELECT id AS customer_id, default_payment_method_id::uuid AS default_payment_method_id

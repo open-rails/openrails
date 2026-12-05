@@ -70,10 +70,10 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 	return CreateNotificationIfAbsent(ctx, database, &models.NotificationEvent{
 		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
 		CustomerID: customer,
-		EventType:  models.NotificationPremiumEnded,
+		EventType:  models.NotificationSubscriptionEnded,
 		CreatedAt:  now,
 		Data: billing.NotificationData{
-			Reason:         string(PremiumEndReasonAccessEnded),
+			Reason:         string(SubscriptionEndReasonAccessEnded),
 			EndedAt:        &closedAt,
 			AccessEnded:    true,
 			ProductID:      product,
@@ -112,7 +112,7 @@ func buildNotificationFact(ctx context.Context, database *db.DB, notification *m
 // in the same transaction. A canceled renewal cannot claim that retained paid
 // access ended.
 func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n *models.NotificationEvent) error {
-	if n.EventType != models.NotificationPremiumEnded || n.Data.SubscriptionID.IsZero() {
+	if n.EventType != models.NotificationSubscriptionEnded || n.Data.SubscriptionID.IsZero() {
 		return nil
 	}
 	if n.CreatedAt.IsZero() {

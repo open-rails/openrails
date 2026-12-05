@@ -116,8 +116,8 @@ var allTime = eventstore.HistoryFilter{From: time.Unix(0, 0).UTC(), To: time.Dat
 
 // billedUsage is a merchant's usage as billing reads it, the rollups up to
 // their mark and the raw events after it: history's requests (its event
-// rows) and meter quantity, the pricing periods' quantity and the limits'
-// units (failed-usage windows aside).
+// rows) and meter quantity, the pricing periods' quantity in dollars and
+// walletUnit, and its allowances' units.
 type billedUsage struct {
 	Requests, Quantity, PeriodQuantity, Units int64
 }
@@ -151,15 +151,17 @@ UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND m
 	}
 	require.NoError(t, rows.Err())
 	rows.Close()
-	periods, err := store.UsagePeriods(ctx, customers, "USD", time.Unix(0, 0).UTC())
-	require.NoError(t, err)
-	for _, p := range periods {
-		out.PeriodQuantity += p.Quantity
+	for _, currency := range []string{"USD", walletUnit} {
+		periods, err := store.UsagePeriods(ctx, customers, currency, time.Unix(0, 0).UTC())
+		require.NoError(t, err)
+		for _, p := range periods {
+			out.PeriodQuantity += p.Quantity
+		}
 	}
 	limits, err := store.LimitUsage(ctx, customers, time.Unix(0, 0).UTC())
 	require.NoError(t, err)
 	for _, l := range limits {
-		if !strings.HasPrefix(l.Key, "failed:") {
+		if strings.HasPrefix(l.Key, "allowance:") {
 			out.Units += l.Units
 		}
 	}
@@ -297,15 +299,6 @@ func (b *usageAckBatch) Send() error {
 	return nil
 }
 
-// meteredPolicy gives every customer of alpha an hourly grace of 100 for
-// failed usage.
-func meteredPolicy(w *world) {
-	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{
-		BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-	setCfgMerchant(&w.cfg, "alpha", m)
-}
-
 // storeCounts are what counts alpha's usage: its raw copies as stored (with
 // merges held, holdMerges, a second copy of an event shows), its raw events
 // FINAL (one row an event), history's requests as billing reads them, and
@@ -346,7 +339,7 @@ func TestUsageStore(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-counts-without-a-resend", func(t *testing.T) {
-		w := newWorld(t, meteredPolicy, calendarMonthsAtMonthEnd)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
@@ -368,9 +361,9 @@ func TestUsageStore(t *testing.T) {
 		require.NotNil(t, views.AllowanceSets[1])
 		require.Len(t, views.Views, 2)
 
-		// The gate resends what it never heard settle: it answers settled and
-		// the store takes nothing again.
-		settleUsage(t, w.alpha, stream, items...)
+		// The gate resends what it never heard settle, marked a resend: it
+		// finds the copies, answers settled and the store takes nothing again.
+		resendUsage(t, w.alpha, stream, items...)
 		walletBalance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		settleUsage(t, w.alpha, stream, walletInput(customer, "next", 1))
@@ -386,23 +379,25 @@ func TestUsageStore(t *testing.T) {
 
 	t.Run("OR-J24-S86/a-missing-acknowledgment-and-an-outage-each-recover-once", func(t *testing.T) {
 		var conn *refusingInserts
-		w := newWorld(t, meteredPolicy, refusable(&conn))
+		w := newWorld(t, refusable(&conn))
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 1)
 		computeQuota(t, w.alpha)
 		stream := newStream()
 		// ClickHouse takes the sync's usage and the reply is lost: the sync
-		// answers 503 and commits nothing. Its resend, marked one as a gate
-		// marks a batch it sent without an answer, finds the copies and takes
-		// none again.
+		// answers 503 and commits nothing, but the store is the truth for
+		// usage: what it took counts, the quota included. Its resend, marked
+		// one as a gate marks a batch it sent without an answer, finds the
+		// copies and takes none again.
 		first := walletItems(customer, 1, 3)
 		conn.loseAck.Store(1)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: first})
 		requireUnavailable(t, err)
 		require.Zero(t, conn.loseAck.Load())
 		storeAnswers(t, w)
-		require.Equal(t, [4]uint64{3, 3, 3, 0}, storeCounts(t, w), "the store took the attempt; PostgreSQL took nothing of the quota")
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt, and its quota lines with it")
+		require.EqualValues(t, qty("3"), quotaUsed(t, w, customer), "the customer's quota counts what the store took")
 		resendUsage(t, w.alpha, stream, first...)
 		walletBalance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "its resend took nothing again")
@@ -435,7 +430,7 @@ func TestUsageStore(t *testing.T) {
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, walletInput(user, "before", 1))
 		walletBalance(t, w.alpha, user, 900, 100, 1000)
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 
 		conn.down.Store(true)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(user, "during", 2)}})
@@ -501,7 +496,7 @@ func TestUsageStore(t *testing.T) {
 			require.EqualValues(t, -60, deductions[1].Amount)
 			late := postedOn(t, w.alpha, deductions[0])
 			require.NotEqual(t, *deductions[1].InvoiceID, late.ID, "the next period's invoice")
-			same(t, []meteredLine{{meter: "compute", quantity: 6 * catalog.Unit, amount: 50}}, periodless(t, day, late))
+			same(t, []meteredLine{{meter: "compute", quantity: qty("6"), amount: 50}}, periodless(t, day, late))
 		})
 		t.Run("a-volume-crossing-is-credited-at-the-posting-that-takes-it", func(t *testing.T) {
 			w := newWorld(t, calendarMonthsAtMonthEnd)
@@ -529,7 +524,7 @@ func TestUsageStore(t *testing.T) {
 			require.EqualValues(t, 20, deductions[0].Amount, "the posting that takes the crossing credits it")
 			fall := postedOn(t, w.alpha, deductions[0])
 			require.Equal(t, [2]any{int64(-20), billing.InvoicePaid}, [2]any{fall.Total, fall.Status})
-			same(t, []meteredLine{{meter: "compute", quantity: 4 * catalog.Unit, amount: -20}}, periodless(t, day, fall))
+			same(t, []meteredLine{{meter: "compute", quantity: qty("4"), amount: -20}}, periodless(t, day, fall))
 			// Its late window closing changes nothing.
 			w.clock.Advance(70 * 24 * time.Hour)
 			postDays(t, fleet)
@@ -546,14 +541,14 @@ func TestUsageStore(t *testing.T) {
 			_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 			require.NoError(t, err)
 			settleUsage(t, w.alpha, stream, walletInput(customer, "new-card", 1))
-			fleet := startFleet(t, w)
+			fleet := quietFleet(t, w)
 			used := w.clock.Now()
 			nextMonth(w)
 			postDays(t, fleet)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
 			require.EqualValues(t, -500, deductions[0].Amount)
-			same(t, []meteredLine{{meter: "compute", quantity: 2 * catalog.Unit, amount: 200}, {meter: "compute", quantity: catalog.Unit, amount: 300}},
+			same(t, []meteredLine{{meter: "compute", quantity: qty("2"), amount: 200}, {meter: "compute", quantity: qty("1"), amount: 300}},
 				sortedLines(periodless(t, used, postedOn(t, w.alpha, deductions[0]))), "a line per price version")
 		})
 	})
@@ -579,7 +574,7 @@ func TestUsageStore(t *testing.T) {
 		rows, _ := positions()
 		require.Zero(t, rows, "intake writes no running total: the store keeps it")
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		used := w.clock.Now()
 		nextDay(w)
 		postDays(t, fleet)
@@ -587,9 +582,9 @@ func TestUsageStore(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -110, deductions[0].Amount, "R(12) less R(0)")
-		same(t, []meteredLine{{meter: "compute", quantity: 12 * catalog.Unit, amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+		same(t, []meteredLine{{meter: "compute", quantity: qty("12"), amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		rows, quantity := positions()
-		require.Equal(t, [2]int64{1, 12 * catalog.Unit}, [2]int64{rows, quantity}, "the posting recorded the total it took, in micro-units")
+		require.Equal(t, [2]int64{1, qty("12")}, [2]int64{rows, quantity}, "the posting recorded the total it took, in micro-units")
 		queued := func() (n int) {
 			t.Helper()
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND post_due_at IS NOT NULL",
@@ -614,10 +609,10 @@ func TestUsageStore(t *testing.T) {
 		deductions = usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2)
 		require.EqualValues(t, -15, deductions[0].Amount)
-		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 15}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])),
+		same(t, []meteredLine{{meter: "compute", quantity: qty("3"), amount: 15}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])),
 			"on the next invoice, its line naming its period")
 		_, quantity = positions()
-		require.EqualValues(t, 15*catalog.Unit, quantity)
+		require.EqualValues(t, qty("15"), quantity)
 	})
 
 	t.Run("OR-J24-S56/usage-is-billed-in-the-utc-period-it-falls-in-whatever-the-accounting-zone", func(t *testing.T) {
@@ -635,7 +630,7 @@ func TestUsageStore(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		month, end := monthOf(w.clock.Now())
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "last-evening", 2))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "its period has just begun")
 		// New York's month ends: its day and month are not the period.
@@ -701,7 +696,7 @@ func TestUsageStore(t *testing.T) {
 		utc := report(evening)
 		require.Equal(t, [2]int64{2, 450}, [2]int64{utc.EventCount, utc.Amount}, "a zone change regroups the past")
 
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		nextMonth(a.world)
 		postDays(t, fleet)
 		require.EqualValues(t, first.Amount+second.Amount, owed(t, a.alphaRemote, alice), "the days sum to what posts")
@@ -711,7 +706,7 @@ func TestUsageStore(t *testing.T) {
 		w := newWorld(t, earlyInMonth, calendarMonths)
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		stream := newStream()
 		occurred := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, usageInput(customer, "in-month", 2))
@@ -731,7 +726,7 @@ func TestUsageStore(t *testing.T) {
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 2)
 		require.Equal(t, [2]int64{200, 100}, [2]int64{invoices[0].Total, invoices[1].Total})
-		same(t, []meteredLine{{meter: "compute", quantity: catalog.Unit, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
+		same(t, []meteredLine{{meter: "compute", quantity: qty("1"), amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
 	t.Run("OR-J24-S51/every-allowance-kind-takes-synced-usage-in-the-window-it-was-admitted-in", func(t *testing.T) {
@@ -759,17 +754,17 @@ products:
 		admitted := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, workReport(customer, "first", 10))
 		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
-			require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, w.alpha, customer, key).Used, key)
+			require.EqualValues(t, qty("10"), customerAllowance(t, w.alpha, customer, key).Used, key)
 		}
 		// The metered entitlements read it from the store's windows, one line
 		// each, and PostgreSQL stores nothing of it; the rate allowances
 		// counted it in Redis.
 		require.Empty(t, storedBalances(t, w, customer))
-		require.EqualValues(t, 40, readUsage(t, w, w.alpha.MerchantID()).Units)
+		require.EqualValues(t, qty("40"), readUsage(t, w, w.alpha.MerchantID()).Units)
 		// The rate allowance drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "rate").Used)
-		require.EqualValues(t, 10*catalog.Unit, customerAllowance(t, w.alpha, customer, "rolling").Used)
+		require.EqualValues(t, qty("10"), customerAllowance(t, w.alpha, customer, "rolling").Used)
 		// Past the fixed window's end, an item admitted before it is taken in
 		// the window it was admitted in, not from the next one's refill.
 		w.clock.Advance(time.Hour)
@@ -777,7 +772,7 @@ products:
 		before.AdmittedAt = &admitted
 		settleUsage(t, w.alpha, stream, before)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "fixed").Used, "the new window")
-		require.EqualValues(t, 15*catalog.Unit, customerAllowance(t, w.alpha, customer, "ever").Used)
+		require.EqualValues(t, qty("15"), customerAllowance(t, w.alpha, customer, "ever").Used)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
 	})
 
@@ -822,7 +817,7 @@ products:
 		require.Empty(t, usageDeductions(t, client, customer))
 		var queued bool
 		require.NoError(t, w.pool.QueryRow(ctx, "SELECT post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&queued))
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3", w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
 		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err, "running charges need only PostgreSQL")
@@ -899,12 +894,51 @@ products:
 		resendUsage(t, a.alpha, stream, queued...)
 		require.Zero(t, storeCount(t, w, personal), "the resend stored nothing personal again")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
-		require.EqualValues(t, 3*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).Quantity, "quantities stay")
+		require.EqualValues(t, qty("3"), readUsage(t, w, w.alpha.MerchantID()).Quantity, "quantities stay")
 		walletBalance(t, a.alpha, customer, 700, 300, 1000)
 	})
 
+	t.Run("OR-J24-S233/a-copy-erased-before-its-resend-counts-what-it-measured-in-every-allowance", func(t *testing.T) {
+		// An event is measured once, when the store takes it: its rate
+		// allowances count then, and its other allowances read the windows
+		// stamped on it. The erasure clears the copy's properties, which
+		// carry the units the meter reads; its resend still counts them.
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		applyAllowances(t, a.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+  work-ever: {event_type: work, value_property: units, aggregation: sum}
+allowances:
+  rolling: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
+  ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "100"}]}
+products:
+  plan: {display_name: Plan, entitlements: [plan]}
+`)
+		customer := keptCustomer(t, a, "erased-work")
+		grantAllowanceProduct(t, a.alpha, customer, "plan", 24*90)
+		w := a.world
+		stream := newStream()
+		queued := []billing.UsageEvent{workReport(customer, "erased-work", 10)}
+		failAfterStore(t, stream)
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: queued})
+		require.Error(t, err)
+
+		events := erasureEvents(t, w)
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		for kind := awaitErasure(t, events); kind != river.EventKindJobCompleted; kind = awaitErasure(t, events) {
+			require.Equal(t, river.EventKindJobSnoozed, kind)
+			w.clock.Advance(time.Minute)
+		}
+		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND properties != ''"), "the copy keeps no units to measure")
+
+		resendUsage(t, a.alpha, stream, queued...)
+		for _, key := range []string{"rolling", "ever"} {
+			require.EqualValues(t, qty("10"), customerAllowance(t, a.alpha, customer, key).Used, "%s counts the erased copy's units", key)
+		}
+	})
+
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
-		source := newWorld(t, meteredPolicy)
+		source := newWorld(t)
 		product, _ := walletMeter(t, source.alpha, 100)
 		computeQuota(t, source.alpha)
 		fixed, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
@@ -994,9 +1028,9 @@ products:
 		// window the job passes over.
 		mid := source.alpha.MerchantID()
 		billed := readUsage(t, source, mid)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit, Units: 3 * catalog.Unit}, billed, "the quota's usage is its limit units in the store")
+		require.Equal(t, billedUsage{Requests: 1, Quantity: qty("3"), PeriodQuantity: qty("3"), Units: qty("3")}, billed, "the quota's usage is its limit units in the store")
 		quota := customerAllowance(t, source.alpha, customer, "compute-quota")
-		require.EqualValues(t, 3*catalog.Unit, quota.Used)
+		require.EqualValues(t, qty("3"), quota.Used)
 		same(t, quota, customerAllowance(t, client, customer, "compute-quota"), "the quota's balance moved with the book")
 		require.Equal(t, billed, readUsage(t, target, mid))
 		rollUp(t, target)

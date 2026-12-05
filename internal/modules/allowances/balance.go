@@ -18,9 +18,9 @@ import (
 // bound.
 
 // Balanced reports an allowance kept as a balance: on a named meter, it
-// refills, neither a counter nor rated spend.
+// refills, neither a counter nor rated spend. A charge allowance always is.
 func (d Definition) Balanced() bool {
-	return !d.Restriction() && !d.Credit() && !IsThrottle(d.UsagePeriod)
+	return !d.Restriction() && !d.Credit() && (d.Charge() || !IsThrottle(d.UsagePeriod))
 }
 
 // Terms are what a grant issues each window and keeps of an ending balance
@@ -100,13 +100,16 @@ func (d Definition) width() time.Duration {
 // use opens: tiles from the epoch of the largest width that divides the
 // window and is at most a sixtieth of it, so a window opened at one ends at
 // one and a bucket never straddles a window's end.
-func useBucket(d Definition, at time.Time) time.Time {
+func useBucket(d Definition, at time.Time) time.Time { return tile(Epoch, at.UTC(), useWidth(d)) }
+
+// useWidth is the width of useBucket's buckets.
+func useWidth(d Definition) time.Duration {
 	seconds := max(d.UsagePeriod.Seconds(), 1)
 	width := max(seconds/RollingBuckets, 1)
 	for seconds%width != 0 {
 		width--
 	}
-	return tile(Epoch, at.UTC(), time.Duration(width)*time.Second)
+	return time.Duration(width) * time.Second
 }
 
 // Use is the event store's usage of one window of an allowance's line, or of
@@ -154,9 +157,11 @@ func (s Settled) Fold(d Definition) Stored {
 // the current one reset under the terms it was stored with; only the
 // current one takes d's, its amount moved by the difference (at most to
 // what a reset leaves), so what it used stays used and a level never pays
-// out for periods before the customer had it. A grant never stored starts at
-// its first use's window, a use being stamped only while the customer holds
-// the allowance, else at the current one: nothing is banked from before.
+// out for periods before the customer had it. An open first-use window runs
+// the length d declares now from its start, so a resize moves its end, past
+// now ending it. A grant never stored starts at its first use's window, a
+// use being stamped only while the customer holds the allowance, else at the
+// current one: nothing is banked from before.
 // Usage the store places before the stored window counts toward none; a
 // clock behind prior's never moves it back.
 func Settle(d Definition, prior *Stored, anchors Anchors, now time.Time, uses []Use) (Settled, error) {
@@ -168,6 +173,11 @@ func Settle(d Definition, prior *Stored, anchors Anchors, now time.Time, uses []
 		w.t, w.bal, w.win = prior.Terms, prior.Balance, prior.Window
 		if now.Before(w.win.StartsAt) {
 			now = w.win.StartsAt
+		}
+		if FirstUse(d.UsagePeriod) && w.win.Open {
+			if end := w.win.StartsAt.Add(d.width()); w.win.EndsAt == nil || !end.Equal(*w.win.EndsAt) {
+				w.win.EndsAt, w.moved = &end, true
+			}
 		}
 	case Never(d.UsagePeriod):
 		w.win = Window{StartsAt: Epoch, Open: true}
@@ -236,10 +246,10 @@ func (w *walk) counted(uses []Use, now time.Time) []Use {
 	return out
 }
 
-// through counts the uses before at, each in its window, and brings the walk
-// to at; it answers the uses left.
+// through counts the uses at or before at, each in its window, and brings
+// the walk to at; it answers the uses left.
 func (w *walk) through(uses []Use, at time.Time) ([]Use, error) {
-	for len(uses) > 0 && uses[0].Start.Before(at) {
+	for len(uses) > 0 && !uses[0].Start.After(at) {
 		u := uses[0]
 		uses = uses[1:]
 		if err := w.to(u.Start); err != nil {

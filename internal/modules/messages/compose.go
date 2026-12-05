@@ -183,7 +183,7 @@ func compose(f fact) message.Message {
 			m.field("amount", "Refunded", amount(d.Amount))
 		}
 		m.field("occurred_at", "Date", occurred)
-	case models.NotificationPremiumStarted:
+	case models.NotificationSubscriptionStarted:
 		m.title = "Your subscription" + with(" to ", merchant) + " has started"
 		m.say("Thank you for subscribing" + with(" to ", product) + ". Your subscription is active.")
 		if d.Amount != nil {
@@ -195,7 +195,7 @@ func compose(f fact) message.Message {
 		}
 		m.field("occurred_at", "Date", occurred)
 		m.act("Manage or cancel your subscription", billingURL)
-	case models.NotificationPremiumRenewed:
+	case models.NotificationSubscriptionRenewed:
 		m.title = "Your subscription" + with(" to ", merchant) + " has renewed"
 		m.say("Your " + with("", product, " ") + "subscription has renewed" + with(" and runs until ", day(d.PeriodEndsAt)) + ".")
 		if d.DowngradeApplied {
@@ -203,7 +203,7 @@ func compose(f fact) message.Message {
 		}
 		m.field("amount", "Amount", amount(d.Amount))
 		m.act("Manage or cancel your subscription", billingURL)
-	case models.NotificationPremiumEnded:
+	case models.NotificationSubscriptionEnded:
 		yours := "your subscription" + with(" to ", product)
 		switch d.Reason {
 		case "user_cancel":

@@ -83,13 +83,12 @@ type UsageHold struct {
 // AdmitParams names them, whose view a sync answers. EventType is null for
 // requests that state an amount.
 type ViewParams struct {
-	CustomerID  CustomerID       `json:"customer_id"`
-	Invoker     string           `json:"invoker"`
-	InvokerType InvokerType      `json:"invoker_type"`
-	Roles       []uuid.UUID      `json:"roles"`
-	Resource    *string          `json:"resource"`
-	Currency    catalog.Currency `json:"currency"`
-	EventType   *string          `json:"event_type"`
+	CustomerID CustomerID       `json:"customer_id"`
+	Invoker    string           `json:"invoker"`
+	Roles      []uuid.UUID      `json:"roles"`
+	Resource   *string          `json:"resource"`
+	Currency   catalog.Currency `json:"currency"`
+	EventType  *string          `json:"event_type"`
 }
 
 // SyncUsageResult answers a sync: the stream, the events it refused (every
@@ -145,11 +144,15 @@ type View struct {
 // balance, what the customer may spend before any credit line). Each counts
 // in Unit: micro-units of a named meter's unit, native units of a currency.
 // A first-use window not yet open has none. A null UsagePeriod never resets.
+// Overage charge includes its meter's usage while every charge allowance on
+// the meter has room, and refuses nothing: what is beyond costs the meter's
+// metered price, and spends balance.
 type ViewAllowance struct {
 	Allowance      string               `json:"allowance"`
 	Meter          string               `json:"meter"`
 	Unit           string               `json:"unit"`
 	UsagePeriod    *catalog.UsagePeriod `json:"usage_period"`
+	Overage        catalog.Overage      `json:"overage"`
 	Overrun        catalog.Overrun      `json:"overrun"`
 	Capacity       int64                `json:"capacity,string"`
 	Used           int64                `json:"used,string"`
@@ -214,7 +217,7 @@ type ViewCount struct {
 }
 
 // ViewMeteredPrice is a meter as the catalog declares it and the money rate
-// card that prices it; Included counts micro-units, as Price's quantities do.
+// card that prices it; Price's quantities count micro-units.
 type ViewMeteredPrice struct {
 	Currency      catalog.Currency    `json:"currency,omitempty"`
 	PriceID       PriceID             `json:"price_id,omitzero"`
@@ -224,7 +227,6 @@ type ViewMeteredPrice struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Dimensions    map[string]string   `json:"dimensions"`
 	Filter        map[string][]string `json:"filter"`
-	Included      int64               `json:"included,string"`
 	Price         catalog.RatePrice   `json:"price"`
 }
 

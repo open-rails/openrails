@@ -192,30 +192,3 @@ type DelinquencyHostEvent struct {
 	GraceDays        int64            `json:"grace_days"`
 	AmountFloor      int64            `json:"amount_floor,string"`
 }
-
-// HostEvent is a typed host-fact projection with one payload selected by Type.
-// The retained Event log is the transport; reading never mutates a fact.
-type HostEvent struct {
-	ID          HostEventID           `json:"id"`
-	MerchantID  MerchantID            `json:"merchant_id"`
-	Type        HostEventType         `json:"type"`
-	OccurredAt  time.Time             `json:"occurred_at"`
-	Payment     *PaymentSettledEvent  `json:"payment"`
-	Delinquency *DelinquencyHostEvent `json:"delinquency"`
-	// ProductEntitlements is set for product.entitlements_changed.
-	ProductEntitlements *ProductEntitlementsChangedEvent `json:"product_entitlements"`
-	// Invoice is set for the invoice.* events.
-	Invoice *InvoiceHostEvent `json:"invoice"`
-	// Mandate is set for mandate.revoked.
-	Mandate *MandateHostEvent `json:"mandate"`
-	// Balance is set for balance.low and balance.depleted.
-	Balance *BalanceHostEvent `json:"balance"`
-	// Receivable is set for receivable.high.
-	Receivable *ReceivableHostEvent `json:"receivable"`
-	// PSP is set for psp.stale and psp.recovered.
-	PSP *PSPHostEvent `json:"psp"`
-	// Incident is set for the incident.* events.
-	Incident *IncidentHostEvent `json:"incident"`
-	// CustomerErased is set for customer.erased.
-	CustomerErased *CustomerErasedHostEvent `json:"customer_erased"`
-}

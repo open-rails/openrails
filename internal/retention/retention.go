@@ -58,6 +58,11 @@ const (
 	// its read window: a read on a clock behind the cleanup's never finds
 	// the store's total of a period without what posted of it.
 	UsageTotals = UsageReadWindow + UsageTotalsMargin
+	// ChargedUsage keeps what billing judges allowances with overage charge
+	// over (a meter's charged usage in the event store) 180 days past each
+	// bucket's end: a period is read UsageReadWindow, from the windows
+	// holding its start, up to a pricing period earlier.
+	ChargedUsage = UsageReadWindow + MaxPricingPeriod + 7*Day
 	// UsageTotalsMargin is how far a reader's clock may trail the cleanup's.
 	UsageTotalsMargin = 2 * Day
 	// MaxPricingPeriod is the longest a pricing period runs: a month, two when

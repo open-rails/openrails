@@ -494,7 +494,7 @@ func TestPSPImport(t *testing.T) {
 		reads := iw.nmi.Reads()["v5:plans/{id}"]
 		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, price.UnitAmount)
+		require.EqualValues(t, amount("20 USD"), price.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), price.Currency)
 		require.Equal(t, 720, *price.BillingIntervalHours)
 		require.False(t, price.Archived)
@@ -966,7 +966,7 @@ func TestPSPImport(t *testing.T) {
 			{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold", Archived: true},
 			{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic", Archived: true},
 			{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023",
-				UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
+				UnitAmount: ptr(amount("23 USD")), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
 		} {
 			price, err := invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", p)
 			require.NoError(t, err)
@@ -1324,7 +1324,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "declared terms")
 		gold := price("nmi-gold")
-		require.EqualValues(t, 20_000_000, gold.UnitAmount)
+		require.EqualValues(t, amount("20 USD"), gold.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), gold.Currency)
 		require.Equal(t, 720, *gold.BillingIntervalHours)
 		require.Equal(t, "gold", gold.Provider.IDs["plan_id"])
@@ -1349,7 +1349,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, "nmi-silver", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "12.00")
 		silver := price("nmi-silver")
-		require.EqualValues(t, 10_000_000, silver.UnitAmount)
+		require.EqualValues(t, amount("10 USD"), silver.UnitAmount)
 		require.Equal(t, gold.ID, price("nmi-gold").ID, "confirmed terms keep the declared price")
 		require.Empty(t, iw.nmi.Unexpected())
 	})
@@ -1399,17 +1399,17 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, err)
 		silverPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: goldProduct.ID, Key: "nmi-silver", PSP: "nmi", PlanID: "silver", Archived: true})
 		require.NoError(t, err)
-		require.EqualValues(t, 12_000_000, silverPrice.UnitAmount)
+		require.EqualValues(t, amount("12 USD"), silverPrice.UnitAmount)
 		goldPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: goldProduct.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, goldPrice.UnitAmount)
+		require.EqualValues(t, amount("20 USD"), goldPrice.UnitAmount)
 		require.False(t, goldPrice.Provider.Retired)
 		// The plan NMI deleted maps on its subscription's terms, retired.
 		legacyProduct, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy", DisplayName: "Legacy", Entitlements: []string{"member:legacy"}})
 		require.NoError(t, err)
 		legacyPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "nmi-legacy", PSP: "nmi", PlanID: "legacy", Archived: true})
 		require.NoError(t, err, "a plan gone from the gateway still maps")
-		require.EqualValues(t, 15_000_000, legacyPrice.UnitAmount)
+		require.EqualValues(t, amount("15 USD"), legacyPrice.UnitAmount)
 		require.Equal(t, 720, *legacyPrice.BillingIntervalHours)
 		require.False(t, legacyPrice.Provider.Retired, "NMI's lone not-found is no evidence: a plausible pull decides")
 		// One neither NMI nor a staged subscription knows is refused.
@@ -1462,7 +1462,7 @@ func TestPSPImport(t *testing.T) {
 		reads = map[string]int{"price": iw.stripe.Reads("/v1/prices/price_inline")}
 		inlinePrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "stripe-inline", PSP: "stripe", PriceID: "price_inline", Archived: true})
 		require.NoError(t, err)
-		require.EqualValues(t, 15_000_000, inlinePrice.UnitAmount)
+		require.EqualValues(t, amount("15 USD"), inlinePrice.UnitAmount)
 		require.Equal(t, reads["price"]+1, iw.stripe.Reads("/v1/prices/price_inline"))
 		require.Empty(t, iw.nmi.Unexpected())
 	})

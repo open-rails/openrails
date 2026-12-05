@@ -402,8 +402,8 @@ func statedAmount(p billing.AdmitParams) *int64 {
 func captureEvent(t *Ticket, u billing.CaptureUsage, now time.Time) billing.UsageEvent {
 	p := t.params
 	at := t.admittedAt.UTC()
-	return billing.UsageEvent{ID: u.ID, Source: u.Source, CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Currency: p.Currency,
-		Outcome: billing.UsageSucceeded, EventType: u.EventType, Properties: u.Properties, Amount: statedAmount(p), Timestamp: now.UTC(), AdmittedAt: &at}
+	return billing.UsageEvent{ID: u.ID, Source: u.Source, CustomerID: p.CustomerID, Invoker: p.Invoker, Currency: p.Currency,
+		EventType: u.EventType, Properties: u.Properties, Amount: statedAmount(p), Timestamp: now.UTC(), AdmittedAt: &at}
 }
 
 // recordEvent checks an event a gate records, and gives it the id and
@@ -416,8 +416,6 @@ func recordEvent(e billing.UsageEvent) (billing.UsageEvent, error) {
 		return billing.UsageEvent{}, invalidParam("customer_id", "name the customer by customer_id or customer_key, exactly one")
 	case e.Currency != "" && moneyutil.ValidateBalanceCurrency(string(e.Currency)) != nil:
 		return billing.UsageEvent{}, currencyUnsupported()
-	case !validInvokerType(e.InvokerType):
-		return billing.UsageEvent{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	case e.EventType == "":
 		return billing.UsageEvent{}, invalidParam("event_type", "event_type is required")
 	case len(e.ID) > 255 || len(e.Source) > 255:
@@ -427,12 +425,6 @@ func recordEvent(e billing.UsageEvent) (billing.UsageEvent, error) {
 	}
 	if e.ID == "" {
 		e.ID = uuid.Must(uuid.NewV7()).String()
-	}
-	if e.InvokerType == "" {
-		e.InvokerType = billing.InvokerTypeCustomer
-	}
-	if e.Outcome == "" {
-		e.Outcome = billing.UsageSucceeded
 	}
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now().UTC()
@@ -454,8 +446,6 @@ func normalizeGateAdmit(p *billing.AdmitParams) error {
 		return invalidParam("currency", "currency is required")
 	case moneyutil.ValidateBalanceCurrency(string(p.Currency)) != nil:
 		return currencyUnsupported()
-	case !validInvokerType(p.InvokerType):
-		return invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	case p.EstimatedAmount < 0:
 		return invalidParam("estimated_amount", "estimated_amount must be nonnegative")
 	case p.Usage != nil && p.EstimatedAmount != 0:
@@ -470,15 +460,8 @@ func normalizeGateAdmit(p *billing.AdmitParams) error {
 			return invalidParam("usage.amount", "usage.amount must be nonnegative")
 		}
 	}
-	if p.InvokerType == "" {
-		p.InvokerType = billing.InvokerTypeCustomer
-	}
 	p.Resource = strings.TrimSpace(p.Resource)
 	return nil
-}
-
-func validInvokerType(t billing.InvokerType) bool {
-	return t == "" || t == billing.InvokerTypeCustomer || t == billing.InvokerTypeDelegated
 }
 
 func currencyUnsupported() error {
@@ -495,7 +478,7 @@ func attrsKey(p billing.AdmitParams) string {
 		roles[i] = r.String()
 	}
 	slices.Sort(roles)
-	return strings.Join([]string{p.CustomerID.String(), p.Invoker, string(p.InvokerType), strings.Join(roles, ","), p.Resource, string(p.Currency), eventTypeOf(p)}, "\x00")
+	return strings.Join([]string{p.CustomerID.String(), p.Invoker, strings.Join(roles, ","), p.Resource, string(p.Currency), eventTypeOf(p)}, "\x00")
 }
 
 func eventTypeOf(p billing.AdmitParams) string {
@@ -507,7 +490,7 @@ func eventTypeOf(p billing.AdmitParams) string {
 
 // viewParams asks for the view of a request's customer and attributes.
 func viewParams(p billing.AdmitParams) billing.ViewParams {
-	v := billing.ViewParams{CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Roles: p.Roles, Currency: p.Currency}
+	v := billing.ViewParams{CustomerID: p.CustomerID, Invoker: p.Invoker, Roles: p.Roles, Currency: p.Currency}
 	if v.Roles == nil {
 		v.Roles = []uuid.UUID{}
 	}

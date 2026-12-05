@@ -208,8 +208,6 @@ psp_routing:
       price: ""
       # one_off | subscription.
       mode: ""
-      # unsupported; nonempty values are rejected.
-      country: ""
     # Prefer are purchase selectors in preference order: PSP keys ("mobius"), or a rail kind, which resolves to that rail's one armed PSP.
     prefer: []
 # DunningPolicy replaces the built-in dunning schedule.
@@ -256,7 +254,7 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# BillingPolicy sets arrears, collection and failed-usage terms, for every customer and by level; a patch replaces it whole.
+# BillingPolicy sets arrears and collection terms, for every customer and by level; a patch replaces it whole.
 billing_policy:
   # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
   outstanding_cap_amount: 0 USD
@@ -266,14 +264,6 @@ billing_policy:
   delinquency_grace_days: 0
   # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
   delinquency_amount_floor: 0 USD
-  # BadSpendWindows are the per-customer direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
-  bad_spend_windows:
-      # Key names the window.
-    - key: ""
-      # WindowSeconds is the rolling window, at most 31 days.
-      window_seconds: 0
-      # Limit is the spend allowed per window, in Currency's units.
-      limit: 0 USD
   # Levels are the terms of customers in a trust tier or holding an entitlement, applied in list order.
   levels:
       # Tier is the trust tier the level matches, in the request's currency.
@@ -288,14 +278,6 @@ billing_policy:
       delinquency_grace_days: 0
       # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
       delinquency_amount_floor: 0 USD
-      # BadSpendWindows are the per-customer direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
-      bad_spend_windows:
-          # Key names the window.
-        - key: ""
-          # WindowSeconds is the rolling window, at most 31 days.
-          window_seconds: 0
-          # Limit is the spend allowed per window, in Currency's units.
-          limit: 0 USD
 # TrustTiers are the tiers customers graduate to by what they paid, lowest first.
 trust_tiers:
     # Name is the tier, as billing policy levels and trust levels name it.
@@ -306,14 +288,6 @@ trust_tiers:
       - net_paid_amount: 0 USD
         # DaysSinceFirstPayment is the least time since its first settled payment in it, in 24-hour days.
         days_since_first_payment: 0
-# DelegatedInvokerWastedSpendLimits bound the wasted spend a delegated invoker is forgiven per window.
-delegated_invoker_wasted_spend_limits:
-    # Key names the window.
-  - key: ""
-    # WindowSeconds is the rolling window, at most 31 days.
-    window_seconds: 0
-    # Limit is the spend allowed per window, in Currency's units.
-    limit: 0 USD
 # Currencies are the merchant's own units (MerchantCurrency), at most 32.
 currencies:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

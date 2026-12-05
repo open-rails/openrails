@@ -180,7 +180,7 @@ func stripeAccountCheck(ctx context.Context, key, environment, accountID string,
 	client := clients.ReadOnlyClient(credentialProbeTimeout)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	read := func(path string, target any) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.stripe.com"+path, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+path, nil)
 		if err != nil {
 			return rails.ProbeUnavailable(errors.New("build Stripe identity probe"))
 		}

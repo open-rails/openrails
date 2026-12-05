@@ -31,7 +31,7 @@ import {
 } from "#orck/admin/components/ui/table"
 import { ApiError } from "#orck/admin/lib/api/client"
 import type { Meter, Price } from "#orck/client/generated/wire"
-import { formatDate, formatQuantity } from "#orck/admin/lib/format"
+import { formatDate } from "#orck/admin/lib/format"
 
 import { useCatalogWrites } from "#orck/admin/lib/capabilities"
 
@@ -533,14 +533,6 @@ function DefaultRateSection({
                     .map(([key, values]) => `${key}: ${values.join(", ")}`)
                     .join(" · ")
                 : "All matching events"
-            }
-          />
-          <ContractFact
-            label={adminText("Allowance")}
-            value={
-              card.included !== undefined
-                ? `${formatQuantity(card.included)} included`
-                : "None"
             }
           />
           <ContractFact

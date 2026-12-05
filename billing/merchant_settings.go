@@ -22,13 +22,12 @@ type PSPRoutingMatch struct {
 	Product  string           `json:"product,omitempty"`  // product key
 	Price    string           `json:"price,omitempty"`    // price key
 	Mode     string           `json:"mode,omitempty"`     // one_off | subscription
-	Country  string           `json:"country,omitempty"`  // unsupported; nonempty values are rejected
 }
 
 // IsCatchAll reports a match with no conditions — it accepts every input, so
 // no later rule can ever be reached.
 func (m PSPRoutingMatch) IsCatchAll() bool {
-	return m.Currency == "" && m.Product == "" && m.Price == "" && m.Mode == "" && m.Country == ""
+	return m.Currency == "" && m.Product == "" && m.Price == "" && m.Mode == ""
 }
 
 // ProviderRefundAccess is what a refund made in the provider's own dashboard

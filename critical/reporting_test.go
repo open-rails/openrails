@@ -257,7 +257,7 @@ func consolidatedMeasures(t *testing.T) {
 	a, p := m.a, m.p
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	refunded := m.buy(t, "j53-refunded")
-	refund, err := a.alpha.Payments().Refund(t.Context(), "j53-refund", refunded, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Part back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "j53-refund", refunded, billing.RefundPaymentParams{Amount: amount("30 USD"), Reason: "Part back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	disputed := m.buy(t, "j53-disputed")
@@ -270,7 +270,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, read.Refunds, 2, "the chargeback and the won dispute are recorded")
 	recovered := m.decline(t, "j53-recovered")
-	pay := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: 100_000_000, Reusable: ptr(true)}
+	pay := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: amount("100 USD"), Reusable: ptr(true)}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+recovered.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "j53-recovered-pay"})
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
@@ -385,9 +385,9 @@ func healthOverview(t *testing.T) {
 	// The currency switch lists each currency with cash, apart, and filters
 	// every widget to one: no widget's money ever adds the other currency.
 	window := &billing.MetricsRange{Last: "30d"}
-	require.Equal(t, map[string]int64{"USD": 10_000_000, "EUR": 50_000_000},
+	require.Equal(t, map[string]int64{"USD": amount("10 USD"), "EUR": amount("50 EUR")},
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"currency"}, Range: window}), "currency", "cash"))
-	for currency, cash := range map[string]int64{"USD": 10_000_000, "EUR": 50_000_000} {
+	for currency, cash := range map[string]int64{"USD": amount("10 USD"), "EUR": amount("50 EUR")} {
 		for id, rows := range overviewAnswers(t, a.alpha, board.Widgets, currency) {
 			var sum int64
 			for _, row := range rows {
@@ -544,7 +544,7 @@ func moneyPerCurrency(t *testing.T) {
 		}
 	}
 	require.Subset(t, money, []string{"cash", "mrr", "credits_sold", "usage_charged", "recognized_revenue", "balance"})
-	perCurrency := map[string]int64{"USD": 10_000_000, "EUR": 50_000_000}
+	perCurrency := map[string]int64{"USD": amount("10 USD"), "EUR": amount("50 EUR")}
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window}), "currency", "cash"))
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window,
 		Filters: map[string][]string{"currency": {"usd", "EUR"}}}), "currency", "cash"), "two currencies named stay apart")

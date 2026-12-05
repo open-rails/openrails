@@ -3,15 +3,10 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 // Per-subscription provider probes are snapshot sources for the one decision
@@ -85,111 +80,4 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 		return nil, errors.New("nmi client not configured")
 	}
 	return prober.ProbeSubscription(ctx, subj)
-}
-
-// StripeRemoteStatus maps a Stripe-owned subscription's status. Stripe runs
-// the retries of the subscriptions it owns, so its word is final: unpaid
-// grants nothing, and past_due is live only while Stripe will still retry the
-// open invoice.
-func StripeRemoteStatus(status string, retryExhausted bool) SubscriptionStatus {
-	switch status {
-	case "active", "trialing":
-		return SubscriptionStatusActive
-	case "canceled":
-		return SubscriptionStatusCanceled
-	case "incomplete_expired", "unpaid":
-		return SubscriptionStatusExpired
-	case "past_due":
-		if retryExhausted {
-			return SubscriptionStatusExpired
-		}
-		return SubscriptionStatusPastDue
-	default: // incomplete, anything new
-		return SubscriptionStatusUnknown
-	}
-}
-
-// StripeCancelKind is why Stripe says a subscription ended, in OpenRails'
-// cancel vocabulary; "" when it does not say.
-func StripeCancelKind(reason string) string {
-	switch reason {
-	case "cancellation_requested":
-		return string(models.CancelTypeUser)
-	case "payment_failed":
-		return string(models.CancelTypeExpired)
-	case "payment_disputed":
-		return string(models.CancelTypeChargeback)
-	}
-	return ""
-}
-
-// StripeSnapshotFromLiveness maps one fetched Stripe subscription record onto a
-// narrow RemoteSnapshot for the decider. Shared by the Verifier's probe and
-// the webhook fetch-and-converge path.
-func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivenessRecord, now time.Time) *RemoteSnapshot {
-	snap := &RemoteSnapshot{
-		Provider:  ProviderStripe,
-		FetchedAt: now,
-		// Found=false is Stripe's resource_missing: exhaustive for this subject.
-		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
-		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-	}
-	if !rec.Found {
-		return snap
-	}
-	sub := RemoteSubscription{
-		RailSubscriptionID: railSubID,
-		Status:             StripeRemoteStatus(rec.Status, rec.LatestInvoiceRetryExhausted),
-		RawStatus:          rec.Status,
-		Paused:             rec.Status == "paused",
-		CustomerID:         rec.CustomerID,
-		PlanID:             rec.PriceID,
-	}
-	if !rec.CurrentPeriodEnd.IsZero() {
-		end := rec.CurrentPeriodEnd
-		sub.NextBillingAt = &end
-	}
-	if !rec.CurrentPeriodStart.IsZero() {
-		start := rec.CurrentPeriodStart
-		sub.PeriodStart = &start
-	}
-	if !rec.StartedAt.IsZero() {
-		began := rec.StartedAt
-		sub.StartedAt = &began
-	}
-	// Only a subscription Stripe ended states its cancel, as the full read
-	// does: whose and when.
-	if rec.Status == "canceled" || rec.Status == "incomplete_expired" {
-		if !rec.CanceledAt.IsZero() {
-			at := rec.CanceledAt
-			sub.CanceledAt = &at
-		}
-		sub.CancelKind = StripeCancelKind(rec.CancellationReason)
-	}
-	snap.Subscriptions = []RemoteSubscription{sub}
-	// Invoice settlement is an obligation fact, not a fabricated Charge.
-	// Actual cash is verified and recorded from each invoice payment.
-	if rec.LatestBill != nil {
-		snap.Transactions = append(snap.Transactions, StripeBillFact(*rec.LatestBill))
-	}
-	// Stripe's failed collection attempt on the latest invoice is decline
-	// evidence and the cycle's attempt history, dated by the invoice and named
-	// by its charge, else its invoice. It is never money. A dead
-	// subscription's failed invoice is no decline in progress, and an unpaid
-	// proration (a tier change) is no declined renewal.
-	attempt := normalize.FirstNonEmpty(rec.LatestInvoiceTransactionID, rec.LatestInvoiceID)
-	if rec.LatestInvoiceCollectionFailed && rec.LatestInvoiceAmountDue > 0 && sub.Status != SubscriptionStatusExpired &&
-		!strings.EqualFold(rec.LatestInvoiceBillingReason, "subscription_update") &&
-		attempt != "" && !rec.LatestInvoiceCreated.IsZero() {
-		snap.Transactions = append(snap.Transactions, RemoteTransaction{
-			TransactionID:  "failed:" + attempt,
-			SubscriptionID: railSubID,
-			Type:           TransactionTypeDecline,
-			AmountCents:    rec.LatestInvoiceAmountDue,
-			Currency:       rec.LatestInvoiceCurrency,
-			OccurredAt:     rec.LatestInvoiceCreated,
-		})
-	}
-
-	return snap
 }

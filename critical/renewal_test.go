@@ -22,9 +22,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// startFleet starts the engine and a fleet of two workers that also queues
+// OpenRails' periodic passes, on River's clock, which is the world's: a pass
+// a clock jump makes due runs when River gets to it.
 func startFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
+	require.NoError(t, w.engine.Start(t.Context()))
+	require.NoError(t, fleet.Start(t.Context()))
+	return fleet
+}
+
+// quietFleet starts the engine and a fleet that queues no periodic pass, of
+// two workers or the number given: each pass is the scenario's, at the hour
+// it says (postDays, runPass, runRegistered). A scenario that moves the clock
+// and reads what posted drives its own folds and postings on one, so no
+// scheduled pass races its jumps.
+func quietFleet(t *testing.T, w *world, workers ...int) *river.Client[pgx.Tx] {
+	t.Helper()
+	fleet := hostFleet(t, w, workers...)
+	fleet.PeriodicJobs().Clear()
 	require.NoError(t, w.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
@@ -238,7 +255,7 @@ func TestRenewal(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("accepted renewal never reached the provider wire")
 		}
-		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("50 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()

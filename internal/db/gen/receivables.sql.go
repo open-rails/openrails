@@ -644,47 +644,6 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 	return items, nil
 }
 
-const lockReceivable = `-- name: LockReceivable :one
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
-FOR NO KEY UPDATE
-`
-
-type LockReceivableParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Never FOR UPDATE: that would wait on the intakes holding the row by key
-// share.
-func (q *Queries) LockReceivable(ctx context.Context, arg LockReceivableParams) (BillingReceivable, error) {
-	row := q.db.QueryRow(ctx, lockReceivable, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i BillingReceivable
-	err := row.Scan(
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.AmountDue,
-		&i.BillingMode,
-		&i.CreditLimit,
-		&i.AssignedTier,
-		&i.EarnedTier,
-		&i.TierNextAt,
-		&i.TierRulesGeneration,
-		&i.UsageBillingAnchor,
-		&i.UsageNextBillAt,
-		&i.UsagePeriodStartsAt,
-		&i.UsageMinimumInvoiceAmount,
-		&i.UsageDueAt,
-		&i.DueAlertAmount,
-		&i.DueAlertedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const moveReceivable = `-- name: MoveReceivable :one
 UPDATE billing.receivables
 SET amount_due = amount_due + $1::bigint, updated_at = $2::timestamptz
@@ -744,27 +703,37 @@ func (q *Queries) RearmDueAlerts(ctx context.Context, arg RearmDueAlertsParams) 
 }
 
 const setReceivableAssignedTier = `-- name: SetReceivableAssignedTier :exec
-UPDATE billing.receivables
-SET assigned_tier = NULLIF($3::text, ''), updated_at = $4
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = $5
+WITH prior AS (
+    SELECT r.assigned_tier FROM billing.receivables r
+    WHERE r.merchant_id = $2::uuid AND r.customer_id = $3::uuid AND r.currency = $4::text
+), up AS (
+    UPDATE billing.receivables r
+    SET assigned_tier = NULLIF($5::text, ''), updated_at = $1::timestamptz
+    WHERE r.merchant_id = $2::uuid AND r.customer_id = $3::uuid AND r.currency = $4::text
+    RETURNING r.merchant_id, r.customer_id, r.currency, r.assigned_tier, r.earned_tier
+)
+INSERT INTO billing.tier_changes (merchant_id, customer_id, currency, changed_at, assigned_tier, earned_tier)
+SELECT up.merchant_id, up.customer_id, up.currency, $1::timestamptz, up.assigned_tier, up.earned_tier
+FROM up, prior WHERE prior.assigned_tier IS DISTINCT FROM up.assigned_tier
+ON CONFLICT (merchant_id, customer_id, currency, changed_at) DO UPDATE SET assigned_tier = EXCLUDED.assigned_tier, earned_tier = EXCLUDED.earned_tier
 `
 
 type SetReceivableAssignedTierParams struct {
+	Now        time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	Tier       string
-	Now        time.Time
 	Currency   string
+	Tier       string
 }
 
-// Sets or, with ”, clears the tier staff assigned.
+// Sets or, with ”, clears the tier staff assigned, recording a change.
 func (q *Queries) SetReceivableAssignedTier(ctx context.Context, arg SetReceivableAssignedTierParams) error {
 	_, err := q.db.Exec(ctx, setReceivableAssignedTier,
+		arg.Now,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.Tier,
-		arg.Now,
 		arg.Currency,
+		arg.Tier,
 	)
 	return err
 }

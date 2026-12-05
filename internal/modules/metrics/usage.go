@@ -30,21 +30,19 @@ var usageCharges = []string{"charged", "forgiven"}
 // usageReadTimeout bounds metrics reads of the event store.
 const usageReadTimeout = 10 * time.Second
 
-// usagePart is one outcome's share of a usage row: its events (event rows
-// only), what it charged and what grace forgave.
+// usagePart is a usage row's units (event rows only), what it charged and what
+// a posting forgave.
 type usagePart struct {
 	outcome                  string
 	units, charged, forgiven int64
 }
 
-// usageParts splits a row by outcome: failed usage is counted beside the
-// rest, never a row of its own.
-func usageParts(r eventstore.UsageBucket) [2]usagePart {
+func usageParts(r eventstore.UsageBucket) [1]usagePart {
 	ok := usagePart{outcome: "succeeded", charged: r.Amount - r.Discount}
 	if r.Meter == "" {
-		ok.units = r.Requests - r.FailedRequests
+		ok.units = r.Requests
 	}
-	return [2]usagePart{ok, {outcome: "failed", units: r.FailedRequests, charged: r.FailedAmount, forgiven: r.Forgiven}}
+	return [1]usagePart{ok}
 }
 
 // byInvoker reports a plan that groups or filters usage by invoker.

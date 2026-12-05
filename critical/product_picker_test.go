@@ -40,7 +40,7 @@ func pageWithoutUsageStore(t *testing.T) {
 		hung.hung.Store(false)
 	})
 	price := mrrPlan(t, a.alpha, "s43-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyAs(t, a, p, a.aliceToken, price, 10_000_000, "s43-monthly")
 	a.clock.Advance(time.Hour)
 

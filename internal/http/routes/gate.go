@@ -584,13 +584,17 @@ type customerOf struct {
 // user of the issuer the merchant declares), an account of the
 // Authenticator's own authority bound to the merchant, and the customer the
 // merchant's own backend names in an assertion (auth.Asserted). Any other
-// bound credential's user is its issuer's, pinned to it. A token of the
-// Authenticator's own authority that carries scopes but not ScopeSelf, such
-// as a console's, was not issued to act as a customer; one that says nothing
-// of its scopes is the host's own mint. A trusted issuer's token acts as the
-// customer only with ScopeSelf: one granted openrails:merchant is a staff
-// member's.
+// bound credential's user is its issuer's, pinned to it. Any non-asserted
+// token that carries OAuth scopes (e.g. a console or staff token) acts as the
+// customer only with ScopeSelf, whether bound to a scope or unbound; a
+// credential that says nothing of its scopes is a native session or the host's
+// own mint.
 func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billingauth.Identity) (customerOf, error) {
+	scoped, has := v.(interface{ Scopes() []string })
+	self := has && slices.Contains(scoped.Scopes(), billing.ScopeSelf)
+	if has && !asserted(v) && !self {
+		return customerOf{}, nil
+	}
 	_, isRoot := a.(auth.Root)
 	bound := boundScope(v) != (billingauth.Scope{})
 	if !bound && !isRoot {
@@ -600,12 +604,7 @@ func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billin
 	if err != nil {
 		return customerOf{}, err
 	}
-	scoped, has := v.(interface{ Scopes() []string })
-	self := has && slices.Contains(scoped.Scopes(), billing.ScopeSelf)
-	switch {
-	case c.Issuer == root.Authority:
-		return customerOf{self: !bound || !has || self}, nil
-	case !bound:
+	if c.Issuer == root.Authority || !bound {
 		return customerOf{self: true}, nil
 	}
 	if asserted(v) {

@@ -40,7 +40,7 @@ func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *mo
 // cutoff): the reason, and the renewal it did not pay.
 func UnpaidEndOptions(ctx context.Context, d *db.DB, sub *models.Subscription) EffectOptions {
 	amount, currency := renewalAmountDue(ctx, catalog.NewPriceService(d), sub, &FailMembershipParams{})
-	return EffectOptions{EndedReason: PremiumEndReasonExpired, Notice: billing.NotificationData{AmountDue: amount, Currency: currency}}
+	return EffectOptions{EndedReason: SubscriptionEndReasonExpired, Notice: billing.NotificationData{AmountDue: amount, Currency: currency}}
 }
 
 // retriesLeft is how many more times a case's renewal is retried under the

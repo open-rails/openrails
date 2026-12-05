@@ -304,7 +304,7 @@ func unitPackInEUR(t *testing.T) {
 	require.Equal(t, catalog.Currency("EUR"), *goldGrants[1].PaidCurrency)
 	require.EqualValues(t, 18_000_000, goldGrants[1].PaidAmount)
 	require.EqualValues(t, 400, goldGrants[1].Amount)
-	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 18_000_000},
+	require.Equal(t, map[string]int64{"USD": amount("20 USD"), "EUR": amount("18 EUR")},
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: window(a.world)}), "currency", "credits_sold"),
 		"each pack is sold in the money it is priced in; a merchant's unit is never money")
 	for _, currency := range []catalog.Currency{"USD", "EUR"} {
@@ -436,7 +436,7 @@ func imageMeter(t *testing.T, a *authorityWorld) billing.ProductID {
 // admitImages admits n images of customer's in GOLD.
 func admitImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) decided {
 	t.Helper()
-	return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
+	return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "GOLD",
 		Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": n}}})
 }
 
@@ -447,7 +447,7 @@ func imageUse(n int64) billing.CaptureUsage {
 // useImages settles n images of customer's usage through a stream of its own.
 func useImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) {
 	t.Helper()
-	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: customer, Invoker: customer.String(),
 		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": n}, Source: "critical", ID: id})
 }
 
@@ -477,11 +477,10 @@ func unitUsage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	admit := func(id, event string, properties billing.UsageProperties) decided {
-		return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(),
 			Currency: map[string]catalog.Currency{"image": "GOLD", "completion": "CREDITS"}[event], Usage: &billing.UsageEstimate{EventType: event, Properties: properties}})
 	}
-	_, err = newGate(t, a.alpha, openrails.GateDeps{}).Admit(t.Context(), billing.AdmitParams{RequestID: "pings", CustomerID: customer, Invoker: customer.String(),
-		InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", Usage: &billing.UsageEstimate{EventType: "ping", Properties: billing.UsageProperties{"n": 3}}})
+	_, err = newGate(t, a.alpha, openrails.GateDeps{}).Admit(t.Context(), billing.AdmitParams{RequestID: "pings", CustomerID: customer, Invoker: customer.String(), Currency: "GOLD", Usage: &billing.UsageEstimate{EventType: "ping", Properties: billing.UsageProperties{"n": 3}}})
 	requireCode(t, err, billing.CodeUsageNotPriced)
 	// An open ticket holds nothing on the server; captured usage is pending.
 	three := admit("three-images", "image", billing.UsageProperties{"images": 3})
@@ -531,10 +530,7 @@ func unitUsage(t *testing.T) {
 }
 
 func unitOverrun(t *testing.T) {
-	// A delegated invoker's failed-usage limit in dollars binds no unit.
-	s, _ := unitPaymentWorld(t, calendarMonthDeclared, func(alpha *billing.MerchantDeclaration) {
-		alpha.DelegatedInvokerWastedSpendLimits = []billing.BudgetWindow{{Key: "burst", WindowSeconds: 900, Limit: 5_000_000, Currency: "USD"}}
-	})
+	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
 	a := s.a
 	imageMeter(t, a)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
@@ -544,7 +540,7 @@ func unitOverrun(t *testing.T) {
 	// request beyond what is left is refused.
 	g := newGate(t, a.alpha, openrails.GateDeps{})
 	images := func(id, invoker string, n int64) decided {
-		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
+		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, Currency: "GOLD",
 			Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": n}}})
 		require.NoError(t, err)
 		return decided{g, ticket}
@@ -553,12 +549,6 @@ func unitOverrun(t *testing.T) {
 	require.True(t, first.Allowed())
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
 	requireDenied(t, images("beyond", s.alice.String(), 3), billing.DenyInsufficientBalance)
-	delegated := admitOne(t, a.alpha, billing.AdmitParams{RequestID: "agent", CustomerID: s.alice, Invoker: "agent-1", InvokerType: billing.InvokerTypeDelegated, Currency: "GOLD",
-		Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": 1}}})
-	// Nothing grants a delegated invoker spend; its failed-usage gate, which
-	// runs first, neither converts the dollar limit into GOLD (no rate
-	// does) nor cuts it off.
-	requireDenied(t, delegated, billing.DenyDelegatedSpendNotAllowed)
 	phone := images("second", "alice-phone", 2)
 	require.True(t, phone.Allowed())
 
@@ -659,7 +649,7 @@ func unitExpiry(t *testing.T) {
 	captured := b.clock.Now()
 	useImages(t, b, lapsing, "before-lapse", 2)
 	b.clock.Advance(26 * time.Hour)
-	runRegistered(t, startFleet(t, b.world), "openrails.billing_pass", 1)
+	runRegistered(t, quietFleet(t, b.world), "openrails.billing_pass", 1)
 	grant = grants(t, b.alpha, lapsing, "GOLD")[0]
 	require.Equal(t, billing.WalletGrantExpired, grant.State)
 	require.EqualValues(t, 8, grant.SpentAmount, "the grant pays the usage of its life")
@@ -784,7 +774,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	toolkit, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
 	require.NoError(t, err)
-	toolkitPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+	toolkitPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 USD")}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: toolkitPrice.ID}}, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -898,7 +888,7 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", -10, 20, 10)
 	// Five images cost 20: the period's end posting takes the 10 and
 	// forgives 10.
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	nextMonth(a.world)
 	postDays(t, fleet)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
@@ -906,7 +896,7 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	// A sixth of the same day, reported late, brings the period's price to
 	// 6: it billed 20. Its marginal price is never below zero.
-	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(),
 		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "sixth", Timestamp: day.Add(time.Hour)})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	nextMonth(a.world)
@@ -938,12 +928,12 @@ func unitLeaseUsage(t *testing.T) {
 	imageMeter(t, a)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
-	item := billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
+	item := billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), Currency: "GOLD", EventType: "image",
 		Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "gate"}
 	undeclared := item
 	undeclared.Currency, undeclared.ID = "SILVER", "undeclared"
 	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item, undeclared}})
-	require.Equal(t, billing.CodeCurrencyUnsupported, refusedItem(t, out, 2).Error.Code, "a unit the merchant does not declare is refused")
+	require.Equal(t, billing.CodeCurrencyUnsupported, refusedItem(t, out, 1).Error.Code, "a unit the merchant does not declare is refused")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 16, 4, 20)
 }
 
@@ -1069,16 +1059,16 @@ func unitInvoiceRevenue(t *testing.T) {
 	statueRevenue := func() map[string]int64 {
 		return map[string]int64{"USD": revenueIn(t, a.alpha, window(a.world), "USD")["one_time_revenue"], "EUR": revenueIn(t, a.alpha, window(a.world), "EUR")["one_time_revenue"]}
 	}
-	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
+	require.Equal(t, map[string]int64{"USD": amount("20 USD"), "EUR": amount("9 EUR")}, statueRevenue())
 	// Recording the invoice's service again changes nothing.
 	reapplyInvoice(t, a, bought.ID)
-	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
+	require.Equal(t, map[string]int64{"USD": amount("20 USD"), "EUR": amount("9 EUR")}, statueRevenue())
 
 	// A 30-day pass of 100 GOLD is €4.50 of the euro grant, recognised over
 	// its 30 days.
 	invoice(pass.ID, "pass")
 	require.Positive(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "recognised as the pass runs")
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(31 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Zero(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "all of it once the pass ends")
@@ -1167,7 +1157,7 @@ func unitPackChargeback(t *testing.T) {
 	require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"])
 
 	// The pass earns its $10 by its end.
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(11 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Equal(t, map[string]int64{"one_time_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))

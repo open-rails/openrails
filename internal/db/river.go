@@ -162,19 +162,30 @@ func (d *DB) MerchantConfig() MerchantConfig {
 	return d.river.config
 }
 
-// MerchantConfigOf is the merchant configuration bound to the DB whose
-// transaction q runs in; nil outside one.
+// MerchantConfigOf is the merchant configuration bound to the DB q runs on,
+// in a transaction or on its pool; nil when none is bound. It lives outside
+// Postgres, so a read outside a transaction (a quote) reads it too.
 func MerchantConfigOf(q *gen.Queries) MerchantConfig {
 	if q == nil {
 		return nil
 	}
-	tx, ok := q.DBTX().(schemaTx)
-	if !ok || tx.river == nil {
+	h := q.DBTX()
+	if s, ok := h.(schemaDBTX); ok {
+		h = s.inner
+	}
+	var binding *runtimeBinding
+	switch h := h.(type) {
+	case schemaTx:
+		binding = h.river
+	case pooledDBTX:
+		binding = h.river
+	}
+	if binding == nil {
 		return nil
 	}
-	tx.river.mu.RLock()
-	defer tx.river.mu.RUnlock()
-	return tx.river.config
+	binding.mu.RLock()
+	defer binding.mu.RUnlock()
+	return binding.config
 }
 
 // ErrRiverTablesMissing reports a River schema that was never migrated.

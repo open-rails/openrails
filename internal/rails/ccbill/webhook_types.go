@@ -1,200 +1,6 @@
-package webhooks
+package ccbill
 
-import (
-	"encoding/json"
-	"fmt"
-	"strconv"
-	"strings"
-)
-
-// Stringish handles inconsistent NMI payload encoding where identifiers might be
-// transmitted as strings or bare numbers.
-type Stringish string
-
-// UnmarshalJSON normalises string/number/null payloads into Stringish
-func (s *Stringish) UnmarshalJSON(data []byte) error {
-	if len(data) == 0 {
-		return nil
-	}
-	if string(data) == "null" {
-		*s = ""
-		return nil
-	}
-	if data[0] == '"' {
-		var str string
-		if err := json.Unmarshal(data, &str); err != nil {
-			return err
-		}
-		*s = Stringish(str)
-		return nil
-	}
-	// UseNumber keeps a bare JSON number as its literal digits: decoding into
-	// `any` yields float64, which mangles an id past 2^53 and would route a
-	// webhook to the wrong subscription. Amounts never round-trip through float.
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.UseNumber()
-	var raw any
-	if err := dec.Decode(&raw); err != nil {
-		return err
-	}
-	switch v := raw.(type) {
-	case json.Number:
-		*s = Stringish(trimTrailingZeroFraction(v.String()))
-	case bool:
-		*s = Stringish(strconv.FormatBool(v))
-	default:
-		*s = Stringish(fmt.Sprint(v))
-	}
-	return nil
-}
-
-// trimTrailingZeroFraction normalises "12.0" to "12" so a number-encoded
-// identifier compares equal however the rail wrote it. Purely textual — the
-// digits are never reinterpreted through a float.
-func trimTrailingZeroFraction(text string) string {
-	dot := strings.IndexByte(text, '.')
-	if dot < 0 || strings.ContainsAny(text, "eE") {
-		return text
-	}
-	if strings.Trim(text[dot+1:], "0") != "" {
-		return text
-	}
-	return text[:dot]
-}
-
-// String returns the raw string value.
-func (s Stringish) String() string {
-	return string(s)
-}
-
-// Trimmed returns the value without surrounding whitespace.
-func (s Stringish) Trimmed() string {
-	return strings.TrimSpace(string(s))
-}
-
-// IsEmpty reports whether the value is blank after trimming.
-func (s Stringish) IsEmpty() bool {
-	return strings.TrimSpace(string(s)) == ""
-}
-
-type NMIWebhookEventType = string
-
-type NMIWebhookEvent struct {
-	EventID   string              `json:"event_id" validate:"required"`
-	EventType NMIWebhookEventType `json:"event_type" validate:"required"`
-	EventBody json.RawMessage     `json:"event_body" validate:"required"`
-}
-
-// NMI webhooks are wake-ups: OpenRails reads what happened from the Query API,
-// so a body carries only the references that find it.
-type NMIRecurringEventBody struct {
-	SubscriptionID Stringish `json:"subscription_id"`
-}
-
-type NMITransactionEventBody struct {
-	TransactionID     Stringish             `json:"transaction_id"`
-	Amount            Stringish             `json:"amount"`
-	Currency          Stringish             `json:"currency"`
-	OrderID           Stringish             `json:"order_id"`
-	PONumber          Stringish             `json:"ponumber"`
-	CustomerID        Stringish             `json:"customerid"`
-	CustomerVaultID   Stringish             `json:"customer_vault_id"`
-	Subscription      *NMISubscriptionRef   `json:"subscription"`
-	Action            *NMIAction            `json:"action"`
-	TransactionDetail *NMITransactionDetail `json:"transaction"`
-	// MerchantDefinedFields carry the billing book that created the transaction.
-	MerchantDefinedFields json.RawMessage `json:"merchant_defined_fields"`
-}
-
-type NMITransactionDetail struct {
-	TransactionID   Stringish           `json:"transaction_id"`
-	Amount          Stringish           `json:"amount"`
-	Currency        Stringish           `json:"currency"`
-	OrderID         Stringish           `json:"order_id"`
-	PONumber        Stringish           `json:"ponumber"`
-	CustomerID      Stringish           `json:"customerid"`
-	CustomerVaultID Stringish           `json:"customer_vault_id"`
-	Subscription    *NMISubscriptionRef `json:"subscription"`
-	Action          *NMIAction          `json:"action"`
-}
-
-// NMIACUEventBody is an Account Updater summary: the vault cards and the
-// schedules whose cards it changed, or advised about. It is a wake-up: only
-// the ids are read; each card comes from NMI's vault.
-type NMIACUEventBody struct {
-	VaultUpdatedCards               []NMIACUEntry `json:"vault_updated_cards"`
-	VaultUpdatedExpirationDates     []NMIACUEntry `json:"vault_updated_expiration_dates"`
-	RecurringUpdatedCards           []NMIACUEntry `json:"recurring_updated_cards"`
-	RecurringUpdatedExpirationDates []NMIACUEntry `json:"recurring_updated_expiration_dates"`
-	// VaultUpdates and RecurringUpdates are a closed-account or
-	// contact-customer summary's cards.
-	VaultUpdates     []NMIACUEntry `json:"vault_updates"`
-	RecurringUpdates []NMIACUEntry `json:"recurring_updates"`
-}
-
-// NMIACUEntry is one card a summary names: a vault's billing entry, or a
-// schedule.
-type NMIACUEntry struct {
-	CustomerVaultID Stringish `json:"customer_vault_id"`
-	BillingID       Stringish `json:"billing_id"`
-	SubscriptionID  Stringish `json:"subscription_id"`
-}
-
-// Entries are every card the summary names.
-func (b NMIACUEventBody) Entries() []NMIACUEntry {
-	var out []NMIACUEntry
-	for _, list := range [][]NMIACUEntry{b.VaultUpdatedCards, b.VaultUpdatedExpirationDates, b.RecurringUpdatedCards, b.RecurringUpdatedExpirationDates, b.VaultUpdates, b.RecurringUpdates} {
-		out = append(out, list...)
-	}
-	return out
-}
-
-// NMIChargebackBatchEventBody is NMI's chargeback.batch.complete payload. It
-// carries no transaction or subscription id, so each entry is matched to a
-// charge by card last4, amount and date.
-type NMIChargebackBatchEventBody struct {
-	Merchant         *NMIMerchant         `json:"merchant"`
-	Rail             *NMIRailRef          `json:"processor"`
-	Batch            *NMIChargebackBatch  `json:"batch"`
-	Count            int                  `json:"count"`
-	ChargebackAmount string               `json:"chargeback_amount"`
-	Chargebacks      []NMIChargebackEntry `json:"chargebacks"`
-}
-
-type NMIRailRef struct {
-	ID   Stringish `json:"id"`
-	Name Stringish `json:"name"`
-	Type Stringish `json:"type"`
-}
-
-type NMIChargebackBatch struct {
-	Count       int    `json:"count"`
-	TotalAmount string `json:"total_amount"`
-}
-
-type NMIChargebackEntry struct {
-	ID           Stringish `json:"id"`
-	Date         string    `json:"date"`
-	CustomerName string    `json:"customer_name"`
-	CCNumber     string    `json:"cc_number"` // Last 4 digits masked
-	Amount       string    `json:"amount"`
-	ReasonCode   string    `json:"reason_code"`
-	Reason       string    `json:"reason"`
-}
-
-type NMISubscriptionRef struct {
-	SubscriptionID Stringish `json:"subscription_id"`
-	PlanID         Stringish `json:"plan_id"`
-}
-
-type NMIAction struct {
-	Amount Stringish `json:"amount"`
-}
-
-type NMIMerchant struct {
-	ID   Stringish `json:"id"`
-	Name string    `json:"name"`
-}
+import "github.com/open-rails/openrails/internal/rails"
 
 type CCBillWebhookEventType = string
 
@@ -205,10 +11,10 @@ type CCBillWebhookEvent struct {
 }
 
 type CCBillCommonFields struct {
-	ClientAccnum   Stringish `json:"clientAccnum" validate:"required"`
-	ClientSubacc   string    `json:"clientSubacc" validate:"required"`
-	SubscriptionID string    `json:"subscriptionId" validate:"required"`
-	Timestamp      string    `json:"timestamp" validate:"required"`
+	ClientAccnum   rails.Stringish `json:"clientAccnum" validate:"required"`
+	ClientSubacc   string          `json:"clientSubacc" validate:"required"`
+	SubscriptionID string          `json:"subscriptionId" validate:"required"`
+	Timestamp      string          `json:"timestamp" validate:"required"`
 }
 
 // CCBillNewSaleSuccessEvent represents official CCBill NewSaleSuccess webhook v8 (April 2025)
@@ -241,22 +47,22 @@ type CCBillNewSaleSuccessEvent struct {
 	RecurringPriceDescription string `json:"recurringPriceDescription"`
 
 	// Pricing information
-	BilledInitialPrice         string    `json:"billedInitialPrice"`
-	BilledRecurringPrice       string    `json:"billedRecurringPrice"`
-	BilledCurrencyCode         Stringish `json:"billedCurrencyCode"`
-	SubscriptionInitialPrice   string    `json:"subscriptionInitialPrice"`
-	SubscriptionRecurringPrice string    `json:"subscriptionRecurringPrice"`
-	SubscriptionCurrencyCode   Stringish `json:"subscriptionCurrencyCode"`
-	AccountingInitialPrice     string    `json:"accountingInitialPrice"`
-	AccountingRecurringPrice   string    `json:"accountingRecurringPrice"`
-	AccountingCurrencyCode     Stringish `json:"accountingCurrencyCode"`
+	BilledInitialPrice         string          `json:"billedInitialPrice"`
+	BilledRecurringPrice       string          `json:"billedRecurringPrice"`
+	BilledCurrencyCode         rails.Stringish `json:"billedCurrencyCode"`
+	SubscriptionInitialPrice   string          `json:"subscriptionInitialPrice"`
+	SubscriptionRecurringPrice string          `json:"subscriptionRecurringPrice"`
+	SubscriptionCurrencyCode   rails.Stringish `json:"subscriptionCurrencyCode"`
+	AccountingInitialPrice     string          `json:"accountingInitialPrice"`
+	AccountingRecurringPrice   string          `json:"accountingRecurringPrice"`
+	AccountingCurrencyCode     rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Subscription details
-	InitialPeriod      Stringish `json:"initialPeriod"`
-	RecurringPeriod    Stringish `json:"recurringPeriod"`
-	Rebills            Stringish `json:"rebills"`
-	NextRenewalDate    string    `json:"nextRenewalDate"`
-	SubscriptionTypeID string    `json:"subscriptionTypeId"`
+	InitialPeriod      rails.Stringish `json:"initialPeriod"`
+	RecurringPeriod    rails.Stringish `json:"recurringPeriod"`
+	Rebills            rails.Stringish `json:"rebills"`
+	NextRenewalDate    string          `json:"nextRenewalDate"`
+	SubscriptionTypeID string          `json:"subscriptionTypeId"`
 
 	// Payment information
 	PaymentType    string `json:"paymentType"`
@@ -272,12 +78,12 @@ type CCBillNewSaleSuccessEvent struct {
 	CardSubType    string `json:"cardSubType"`
 
 	// Additional fields
-	ReservationID                  string    `json:"reservationId"`
-	DynamicPricingValidationDigest string    `json:"dynamicPricingValidationDigest"`
-	AffiliateSystem                string    `json:"affiliateSystem"`
-	ReferringURL                   string    `json:"referringUrl"`
-	LifeTimeSubscription           Stringish `json:"lifeTimeSubscription"`
-	LifeTimePrice                  string    `json:"lifeTimePrice"`
+	ReservationID                  string          `json:"reservationId"`
+	DynamicPricingValidationDigest string          `json:"dynamicPricingValidationDigest"`
+	AffiliateSystem                string          `json:"affiliateSystem"`
+	ReferringURL                   string          `json:"referringUrl"`
+	LifeTimeSubscription           rails.Stringish `json:"lifeTimeSubscription"`
+	LifeTimePrice                  string          `json:"lifeTimePrice"`
 }
 
 // CCBillUpgradeSuccessEvent represents official CCBill UpgradeSuccess webhook v5 (April 2025)
@@ -314,26 +120,26 @@ type CCBillUpgradeSuccessEvent struct {
 	RecurringPriceDescription string `json:"recurringPriceDescription"`
 
 	// Billing information
-	BilledInitialPrice   string    `json:"billedInitialPrice"`
-	BilledRecurringPrice string    `json:"billedRecurringPrice"`
-	BilledCurrencyCode   Stringish `json:"billedCurrencyCode"`
+	BilledInitialPrice   string          `json:"billedInitialPrice"`
+	BilledRecurringPrice string          `json:"billedRecurringPrice"`
+	BilledCurrencyCode   rails.Stringish `json:"billedCurrencyCode"`
 
 	// Subscription information
-	SubscriptionInitialPrice   string    `json:"subscriptionInitialPrice"`
-	SubscriptionRecurringPrice string    `json:"subscriptionRecurringPrice"`
-	SubscriptionCurrencyCode   Stringish `json:"subscriptionCurrencyCode"`
+	SubscriptionInitialPrice   string          `json:"subscriptionInitialPrice"`
+	SubscriptionRecurringPrice string          `json:"subscriptionRecurringPrice"`
+	SubscriptionCurrencyCode   rails.Stringish `json:"subscriptionCurrencyCode"`
 
 	// Accounting information
-	AccountingInitialPrice   Stringish `json:"accountingInitialPrice"`
-	AccountingRecurringPrice Stringish `json:"accountingRecurringPrice"`
-	AccountingCurrencyCode   Stringish `json:"accountingCurrencyCode"`
+	AccountingInitialPrice   rails.Stringish `json:"accountingInitialPrice"`
+	AccountingRecurringPrice rails.Stringish `json:"accountingRecurringPrice"`
+	AccountingCurrencyCode   rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Subscription terms
-	InitialPeriod      Stringish `json:"initialPeriod"`
-	RecurringPeriod    Stringish `json:"recurringPeriod"`
-	Rebills            Stringish `json:"rebills"`
-	NextRenewalDate    string    `json:"nextRenewalDate"`
-	SubscriptionTypeID string    `json:"subscriptionTypeId"`
+	InitialPeriod      rails.Stringish `json:"initialPeriod"`
+	RecurringPeriod    rails.Stringish `json:"recurringPeriod"`
+	Rebills            rails.Stringish `json:"rebills"`
+	NextRenewalDate    string          `json:"nextRenewalDate"`
+	SubscriptionTypeID string          `json:"subscriptionTypeId"`
 
 	// Security and validation
 	DynamicPricingValidationDigest string `json:"dynamicPricingValidationDigest"`
@@ -352,18 +158,17 @@ type CCBillUpgradeSuccessEvent struct {
 	CardSubType    string `json:"cardSubType"`
 
 	// Additional information
-	AffiliateSystem      string    `json:"affiliateSystem"`
-	ReferringURL         string    `json:"referringUrl"`
-	LifeTimeSubscription Stringish `json:"lifeTimeSubscription"`
-	LifeTimePrice        string    `json:"lifeTimePrice"`
+	AffiliateSystem      string          `json:"affiliateSystem"`
+	ReferringURL         string          `json:"referringUrl"`
+	LifeTimeSubscription rails.Stringish `json:"lifeTimeSubscription"`
+	LifeTimePrice        string          `json:"lifeTimePrice"`
 
 	// -------- UpgradeSuccess-only fields (v5) --------
-	OriginalSubscriptionID string    `json:"originalSubscriptionId"`
-	OriginalClientAccnum   Stringish `json:"originalClientAccnum"`
-	OriginalClientSubacc   string    `json:"originalClientSubacc"`
-	Source                 string    `json:"source"`            // FORM | API | PHONE
-	SCAResponseStatus      string    `json:"scaResponseStatus"` // E | Y | N | A | U | R
-
+	OriginalSubscriptionID string          `json:"originalSubscriptionId"`
+	OriginalClientAccnum   rails.Stringish `json:"originalClientAccnum"`
+	OriginalClientSubacc   string          `json:"originalClientSubacc"`
+	Source                 string          `json:"source"`            // FORM | API | PHONE
+	SCAResponseStatus      string          `json:"scaResponseStatus"` // E | Y | N | A | U | R
 }
 
 // CCBillUpgradeFailureEvent represents official CCBill UpgradeFailure webhook v4 (April 2025)
@@ -398,25 +203,25 @@ type CCBillUpgradeFailureEvent struct {
 	RecurringPriceDescription string `json:"recurringPriceDescription"`
 
 	// Billing information
-	BilledInitialPrice   string    `json:"billedInitialPrice"`
-	BilledRecurringPrice string    `json:"billedRecurringPrice"`
-	BilledCurrencyCode   Stringish `json:"billedCurrencyCode"`
+	BilledInitialPrice   string          `json:"billedInitialPrice"`
+	BilledRecurringPrice string          `json:"billedRecurringPrice"`
+	BilledCurrencyCode   rails.Stringish `json:"billedCurrencyCode"`
 
 	// Subscription information
-	SubscriptionInitialPrice   string    `json:"subscriptionInitialPrice"`
-	SubscriptionRecurringPrice string    `json:"subscriptionRecurringPrice"`
-	SubscriptionCurrencyCode   Stringish `json:"subscriptionCurrencyCode"`
+	SubscriptionInitialPrice   string          `json:"subscriptionInitialPrice"`
+	SubscriptionRecurringPrice string          `json:"subscriptionRecurringPrice"`
+	SubscriptionCurrencyCode   rails.Stringish `json:"subscriptionCurrencyCode"`
 
 	// Accounting information
-	AccountingInitialPrice   string    `json:"accountingInitialPrice"`
-	AccountingRecurringPrice string    `json:"accountingRecurringPrice"`
-	AccountingCurrencyCode   Stringish `json:"accountingCurrencyCode"`
+	AccountingInitialPrice   string          `json:"accountingInitialPrice"`
+	AccountingRecurringPrice string          `json:"accountingRecurringPrice"`
+	AccountingCurrencyCode   rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Subscription terms
-	InitialPeriod      Stringish `json:"initialPeriod"`
-	RecurringPeriod    Stringish `json:"recurringPeriod"`
-	Rebills            Stringish `json:"rebills"`
-	SubscriptionTypeID string    `json:"subscriptionTypeId"`
+	InitialPeriod      rails.Stringish `json:"initialPeriod"`
+	RecurringPeriod    rails.Stringish `json:"recurringPeriod"`
+	Rebills            rails.Stringish `json:"rebills"`
+	SubscriptionTypeID string          `json:"subscriptionTypeId"`
 
 	// Security and validation
 	DynamicPricingValidationDigest string `json:"dynamicPricingValidationDigest"`
@@ -433,10 +238,10 @@ type CCBillUpgradeFailureEvent struct {
 	ThreeDSecure   string `json:"threeDSecure"`
 
 	// Additional information
-	AffiliateSystem      string    `json:"affiliateSystem"`
-	ReferringURL         string    `json:"referringUrl"`
-	LifeTimeSubscription Stringish `json:"lifeTimeSubscription"`
-	LifeTimePrice        string    `json:"lifeTimePrice"`
+	AffiliateSystem      string          `json:"affiliateSystem"`
+	ReferringURL         string          `json:"referringUrl"`
+	LifeTimeSubscription rails.Stringish `json:"lifeTimeSubscription"`
+	LifeTimePrice        string          `json:"lifeTimePrice"`
 
 	// Failure information
 	FailureReason string `json:"failureReason"`
@@ -444,10 +249,10 @@ type CCBillUpgradeFailureEvent struct {
 
 	// -------- UpgradeFailure-specific fields (v4) --------
 	OriginalSubscriptionID string                 `json:"originalSubscriptionId"`
-	OriginalClientAccnum   Stringish              `json:"originalClientAccnum"`
+	OriginalClientAccnum   rails.Stringish        `json:"originalClientAccnum"`
 	OriginalClientSubacc   string                 `json:"originalClientSubacc"`
 	Source                 string                 `json:"source"` // FORM | API | PHONE
-	Bin                    Stringish              `json:"bin"`
+	Bin                    rails.Stringish        `json:"bin"`
 	SCAResponseStatus      string                 `json:"scaResponseStatus"` // E | Y | N | A | U | R
 	CardSubType            string                 `json:"cardSubType"`       // v4 addition
 	PassThrough            map[string]interface{} `json:"passThrough"`       // Custom pass-through data
@@ -488,10 +293,10 @@ type CCBillCustomerDataUpdateEvent struct {
 	Password       string `json:"password"`
 
 	// Payment information
-	PaymentType string    `json:"paymentType"`
-	CardType    string    `json:"cardType"`
-	Bin         Stringish `json:"bin"`
-	ExpDate     string    `json:"expDate"`
+	PaymentType string          `json:"paymentType"`
+	CardType    string          `json:"cardType"`
+	Bin         rails.Stringish `json:"bin"`
+	ExpDate     string          `json:"expDate"`
 }
 
 // CCBillUserReactivationEvent represents official CCBill UserReactivation webhook v2 (Feb 2025)
@@ -518,14 +323,14 @@ type CCBillRenewalSuccessEvent struct {
 	Timestamp      string `json:"timestamp" validate:"required"`
 
 	// Billing information
-	BilledAmount       string    `json:"billedAmount"`
-	BilledCurrency     string    `json:"billedCurrency"`
-	BilledCurrencyCode Stringish `json:"billedCurrencyCode"`
+	BilledAmount       string          `json:"billedAmount"`
+	BilledCurrency     string          `json:"billedCurrency"`
+	BilledCurrencyCode rails.Stringish `json:"billedCurrencyCode"`
 
 	// Accounting information
-	AccountingAmount       string    `json:"accountingAmount"`
-	AccountingCurrency     string    `json:"accountingCurrency"`
-	AccountingCurrencyCode Stringish `json:"accountingCurrencyCode"`
+	AccountingAmount       string          `json:"accountingAmount"`
+	AccountingCurrency     string          `json:"accountingCurrency"`
+	AccountingCurrencyCode rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Renewal information
 	NextRenewalDate string `json:"nextRenewalDate"`
@@ -600,21 +405,21 @@ type CCBillNewSaleFailureEvent struct {
 	RecurringPriceDescription string `json:"recurringPriceDescription"`
 
 	// Pricing information
-	BilledInitialPrice         string    `json:"billedInitialPrice"`
-	BilledRecurringPrice       string    `json:"billedRecurringPrice"`
-	BilledCurrencyCode         Stringish `json:"billedCurrencyCode"`
-	SubscriptionInitialPrice   string    `json:"subscriptionInitialPrice"`
-	SubscriptionRecurringPrice string    `json:"subscriptionRecurringPrice"`
-	SubscriptionCurrencyCode   Stringish `json:"subscriptionCurrencyCode"`
-	AccountingInitialPrice     string    `json:"accountingInitialPrice"`
-	AccountingRecurringPrice   string    `json:"accountingRecurringPrice"`
-	AccountingCurrencyCode     Stringish `json:"accountingCurrencyCode"`
+	BilledInitialPrice         string          `json:"billedInitialPrice"`
+	BilledRecurringPrice       string          `json:"billedRecurringPrice"`
+	BilledCurrencyCode         rails.Stringish `json:"billedCurrencyCode"`
+	SubscriptionInitialPrice   string          `json:"subscriptionInitialPrice"`
+	SubscriptionRecurringPrice string          `json:"subscriptionRecurringPrice"`
+	SubscriptionCurrencyCode   rails.Stringish `json:"subscriptionCurrencyCode"`
+	AccountingInitialPrice     string          `json:"accountingInitialPrice"`
+	AccountingRecurringPrice   string          `json:"accountingRecurringPrice"`
+	AccountingCurrencyCode     rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Subscription details
-	InitialPeriod      Stringish `json:"initialPeriod"`
-	RecurringPeriod    Stringish `json:"recurringPeriod"`
-	Rebills            Stringish `json:"rebills"`
-	SubscriptionTypeID string    `json:"subscriptionTypeId"`
+	InitialPeriod      rails.Stringish `json:"initialPeriod"`
+	RecurringPeriod    rails.Stringish `json:"recurringPeriod"`
+	Rebills            rails.Stringish `json:"rebills"`
+	SubscriptionTypeID string          `json:"subscriptionTypeId"`
 
 	// Payment information
 	PaymentType    string `json:"paymentType"`
@@ -631,12 +436,12 @@ type CCBillNewSaleFailureEvent struct {
 	FailureCode   string `json:"failureCode"`
 
 	// Additional fields
-	ReservationID                  string    `json:"reservationId"`
-	DynamicPricingValidationDigest string    `json:"dynamicPricingValidationDigest"`
-	AffiliateSystem                string    `json:"affiliateSystem"`
-	ReferringURL                   string    `json:"referringUrl"`
-	LifeTimeSubscription           Stringish `json:"lifeTimeSubscription"`
-	LifeTimePrice                  string    `json:"lifeTimePrice"`
+	ReservationID                  string          `json:"reservationId"`
+	DynamicPricingValidationDigest string          `json:"dynamicPricingValidationDigest"`
+	AffiliateSystem                string          `json:"affiliateSystem"`
+	ReferringURL                   string          `json:"referringUrl"`
+	LifeTimeSubscription           rails.Stringish `json:"lifeTimeSubscription"`
+	LifeTimePrice                  string          `json:"lifeTimePrice"`
 }
 
 // CCBillRefundEvent represents official CCBill Refund webhook v5
@@ -649,15 +454,15 @@ type CCBillRefundEvent struct {
 	Timestamp      string `json:"timestamp" validate:"required"`
 
 	// Refund information
-	Amount       string    `json:"amount"`
-	Currency     string    `json:"currency"`
-	CurrencyCode Stringish `json:"currencyCode"`
-	Reason       string    `json:"reason"`
+	Amount       string          `json:"amount"`
+	Currency     string          `json:"currency"`
+	CurrencyCode rails.Stringish `json:"currencyCode"`
+	Reason       string          `json:"reason"`
 
 	// Accounting information
-	AccountingAmount       string    `json:"accountingAmount"`
-	AccountingCurrency     string    `json:"accountingCurrency"`
-	AccountingCurrencyCode Stringish `json:"accountingCurrencyCode"`
+	AccountingAmount       string          `json:"accountingAmount"`
+	AccountingCurrency     string          `json:"accountingCurrency"`
+	AccountingCurrencyCode rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Payment information
 	CardType       string `json:"cardType"`
@@ -677,15 +482,15 @@ type CCBillChargebackEvent struct {
 	Timestamp      string `json:"timestamp" validate:"required"`
 
 	// Chargeback information
-	Amount       string    `json:"amount"`
-	Currency     string    `json:"currency"`
-	CurrencyCode Stringish `json:"currencyCode"`
-	Reason       string    `json:"reason"`
+	Amount       string          `json:"amount"`
+	Currency     string          `json:"currency"`
+	CurrencyCode rails.Stringish `json:"currencyCode"`
+	Reason       string          `json:"reason"`
 
 	// Accounting information
-	AccountingAmount       string    `json:"accountingAmount"`
-	AccountingCurrency     string    `json:"accountingCurrency"`
-	AccountingCurrencyCode Stringish `json:"accountingCurrencyCode"`
+	AccountingAmount       string          `json:"accountingAmount"`
+	AccountingCurrency     string          `json:"accountingCurrency"`
+	AccountingCurrencyCode rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Payment information
 	CardType       string `json:"cardType"`
@@ -706,15 +511,15 @@ type CCBillVoidEvent struct {
 	Timestamp      string `json:"timestamp" validate:"required"`
 
 	// Void information
-	Amount       string    `json:"amount"`
-	Currency     string    `json:"currency"`
-	CurrencyCode Stringish `json:"currencyCode"`
-	Reason       string    `json:"reason"`
+	Amount       string          `json:"amount"`
+	Currency     string          `json:"currency"`
+	CurrencyCode rails.Stringish `json:"currencyCode"`
+	Reason       string          `json:"reason"`
 
 	// Accounting information
-	AccountingAmount       string    `json:"accountingAmount"`
-	AccountingCurrency     string    `json:"accountingCurrency"`
-	AccountingCurrencyCode Stringish `json:"accountingCurrencyCode"`
+	AccountingAmount       string          `json:"accountingAmount"`
+	AccountingCurrency     string          `json:"accountingCurrency"`
+	AccountingCurrencyCode rails.Stringish `json:"accountingCurrencyCode"`
 
 	// Payment information
 	CardType       string `json:"cardType"`

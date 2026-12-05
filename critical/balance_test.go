@@ -113,25 +113,34 @@ func endingBalancesRun(t *testing.T, w *world, customer billing.CustomerID, curr
 func balanceIsGrantsAndTransactions(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	_, first := s.buy(t, s.pack(t, "s64-pack", 11_000_000, 10_000_000, 1), 10_000_000, "s64-pack")
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s64-gift"}})
+	_, first := s.buy(t, s.pack(t, "s64-pack", 11_000_000, amount("10 USD"), 1), 10_000_000, "s64-pack")
+	gifts, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s64-gift"}})
 	require.NoError(t, err)
+	require.Len(t, gifts, 1)
 	require.EqualValues(t, 16_000_000, balanceAgrees(t, w, s.customer, walletUnit))
 
 	s.spend(t, 12_000_000, "s64-spend")
-	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the pack expiring first went first, then the gift")
-	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", first)
+	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the free gift went first, then the paid pack")
+	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", gifts[0].ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.WalletGrantSpent, read.State)
+	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", first)
+	require.NoError(t, err)
+	require.Equal(t, billing.WalletGrantActive, read.State)
+	require.EqualValues(t, 4_000_000, read.RemainingAmount)
 
 	a.clock.Advance(49 * time.Hour)
 	expireLapsed(t, s)
-	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the spent pack had nothing left to lapse")
+	require.EqualValues(t, 0, balanceAgrees(t, w, s.customer, walletUnit), "the pack lapsed what it still held")
+	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", first)
+	require.NoError(t, err)
+	require.Equal(t, billing.WalletGrantExpired, read.State)
+	require.EqualValues(t, 4_000_000, read.ExpiredAmount)
 
-	payment, second := s.buy(t, s.pack(t, "s64-second", 10_000_000, 10_000_000, 30), 10_000_000, "s64-second")
+	payment, second := s.buy(t, s.pack(t, "s64-second", 10_000_000, amount("10 USD"), 30), 10_000_000, "s64-second")
 	_, err = a.alpha.Payments().Refund(t.Context(), "s64-refund", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
-	require.EqualValues(t, 10_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the refund withdrew what its cash bought")
+	require.EqualValues(t, 6_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the refund withdrew what its cash bought")
 	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", second)
 	require.NoError(t, err)
 	require.EqualValues(t, 4_000_000, read.RefundedAmount)
@@ -156,7 +165,7 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 		_, err := w.pool.Exec(t.Context(), statement, mid)
 		require.Error(t, err, statement)
 	}
-	require.EqualValues(t, 10_000_000, balanceAgrees(t, w, s.customer, walletUnit))
+	require.EqualValues(t, 6_000_000, balanceAgrees(t, w, s.customer, walletUnit))
 }
 
 // Two spends, an expiry and a refund race on one customer while another
@@ -166,7 +175,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	mid := w.alpha.MerchantID().UUID()
-	payment, _ := s.buy(t, s.pack(t, "s65-pack", 10_000_000, 10_000_000, 30), 10_000_000, "s65-pack")
+	payment, _ := s.buy(t, s.pack(t, "s65-pack", 10_000_000, amount("10 USD"), 30), 10_000_000, "s65-pack")
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "s65-gift",
 		ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
@@ -246,7 +255,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	// The transactions are in commit order: a running sum never goes below
 	// zero.
 	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "wallet_transactions")+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' ORDER BY created_at, id", mid, s.customer.UUID())
+		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 ORDER BY created_at, id", mid, s.customer.UUID(), walletUnit)
 	require.NoError(t, err)
 	amounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)

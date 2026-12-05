@@ -179,7 +179,7 @@ type Subscription struct {
 	// CancelPortalURL is where the customer cancels when CancelMode is
 	// external_portal (rails that keep cancellation on their own site).
 	CancelPortalURL *string `json:"cancel_portal_url,omitempty"`
-	// Access summarizes the premium access this subscription grants; the self
+	// Access summarizes the paid access this subscription grants; the self
 	// routes fill it.
 	Access *SubscriptionAccess `json:"access,omitempty"`
 	// NextAction is set only on the answer to an action that asks for the
@@ -320,7 +320,7 @@ type SubscriptionDunning struct {
 	Resumed bool `json:"resumed"`
 }
 
-// SubscriptionAccess is how a customer currently holds premium access: Kind
+// SubscriptionAccess is how a customer currently holds paid access: Kind
 // is subscription (the subscription itself) or entitlement (a standing
 // entitlement window, e.g. a one-off purchase or an admin grant). SourceID is
 // the source's own wire id: a SubscriptionID for a subscription or grace

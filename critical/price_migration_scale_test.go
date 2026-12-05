@@ -100,7 +100,7 @@ func weeklyTarget(t *testing.T, c *claimWorld, source billing.PriceID, key strin
 	price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", source)
 	require.NoError(t, err)
 	target, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: price.ProductID, Key: key, Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	return target.ID
 }
@@ -192,7 +192,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", price)
 		require.NoError(t, err)
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-v2", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		params := billing.CreatePriceMigrationParams{FromPriceID: price, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 		preview, err := a.alpha.Catalog().PreviewMigration(t.Context(), params)
@@ -268,8 +268,8 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S23/the-same-create-answers-the-live-migration-and-an-overlapping-one-is-refused", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "repeated-bob")
-		target := migrationPrice(t, a, alice, "repeated-target", 30_000_000)
-		other := migrationPrice(t, a, alice, "other-target", 40_000_000)
+		target := migrationPrice(t, a, alice, "repeated-target", amount("30 USD"))
+		other := migrationPrice(t, a, alice, "other-target", amount("40 USD"))
 		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, EffectiveAt: *alice.CurrentPeriodEndsAt, AcknowledgeShortNotice: true}
 		first, err := a.alpha.Catalog().Migrate(t.Context(), params)
 		require.NoError(t, err)
@@ -333,7 +333,7 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "told-bob")
-		target := migrationPrice(t, a, alice, "told-target", 30_000_000)
+		target := migrationPrice(t, a, alice, "told-target", amount("30 USD"))
 		// The request's context ends the moment it answers: nothing after
 		// the commit tells anyone.
 		ctx, cancel := context.WithCancel(t.Context())
@@ -373,7 +373,7 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S11/a-solana-subscription-is-blocked-and-nothing-is-sent", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "chain-weekly-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000,
+		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "chain-weekly-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"),
 			SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		sent := s.wire.sends()
@@ -391,10 +391,10 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S12/by-key-and-cross-product-moves-send-their-notices-and-apply-at-renewal", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		// The key's next version: bob subscribes to it.
-		second, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 11_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		second, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("11 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *alice.PriceID, second.ID)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(int64(11_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(amount("11 USD")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-second-version"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -408,7 +408,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, counted.Matched)
 		require.Nil(t, counted.ToPriceID)
-		third, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		third, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		byKey.ToPriceID, byKey.AcknowledgeShortNotice, byKey.EffectiveAt = third.ID, true, *bob.CurrentPeriodEndsAt
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), byKey)

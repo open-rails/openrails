@@ -283,7 +283,7 @@ func TestEventLog(t *testing.T) {
 	})
 	t.Run("OR-J39-S37/every-host-fact-decodes-into-its-exported-type", func(t *testing.T) {
 		a, p := newPaymentWorld(t, lowAt600)
-		product, price := publicSale(t, a, "typed-facts", 10_000_000, nil)
+		product, price := publicSale(t, a, "typed-facts", amount("10 USD"), nil)
 		publicPurchase(t, a, p, price.ID, 1, 10_000_000, "typed-paid")
 		declined := billFor(t, a, "typed-declined", price.ID)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+declined.ID.String()+"/pay", a.aliceToken,
@@ -386,13 +386,413 @@ func eventLog(t *testing.T, client *openrails.Client) []billing.Event {
 }
 
 func TestCustomerMessages(t *testing.T) {
+	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
+		mail := &alertMailbox{}
+		on := true
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
+			w.deps.Email = mail
+			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewed": {Enabled: &on}}})
+		})
+		executeEngineRenewal(t, a, sub)
+		renewalSettled(t, a, p, sub, *sub.CurrentPeriodEndsAt)
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		receipt := sentAbout(t, a, mail, "subscription_renewed", "Your subscription to Alpha has renewed")
+		same(t, []string{"amount=Amount"}, shownFields(receipt))
+		for key, want := range map[string]string{"amount": "10.00 USD", "currency": "USD", "product_name": "Membership", "subscription_id": sub.ID.String()} {
+			same(t, want, receipt.Value(key), key)
+		}
+	})
+	t.Run("OR-J39-S68/a-provider-read-renewal-notice-carries-the-amount-charged", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
+		due := *sub.CurrentPeriodEndsAt
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		nmiRenewalReadback(t, a, p, sub)
+		renewed := scheduledNotices(t, a.alpha, "subscription_renewed", sub.CustomerID)
+		require.Len(t, renewed, 1)
+		require.NotNil(t, renewed[0].Amount, "the renewal NMI's read found names what it charged")
+		require.EqualValues(t, 10_000_000, *renewed[0].Amount)
+		same(t, catalog.Currency("USD"), renewed[0].Currency)
+	})
+	t.Run("OR-J39-S69/a-provider-read-renewal-that-applies-a-scheduled-downgrade-names-the-new-tier", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := nmiMembershipOn(t, a, p, catalog.Value(168), func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
+		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(2)})
+		require.NoError(t, err)
+		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lite", DisplayName: "NMI lite", TierGroup: ptr("nmi-level"), TierRank: 1, Entitlements: []string{"nmi:lite"}})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "nmi-lite-downgrade"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		due := *sub.CurrentPeriodEndsAt
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
+		}, 20*time.Second, 20*time.Millisecond)
+		renewed := scheduledNotices(t, a.alpha, "subscription_renewed", sub.CustomerID)
+		require.Len(t, renewed, 1)
+		require.True(t, renewed[0].DowngradeApplied, "the renewal NMI's read found applied the scheduled downgrade")
+		same(t, "NMI lite", renewed[0].ToProductName)
+	})
+	t.Run("OR-J39-S09/each-cancellation-cause-sends-one-confirmation-in-its-words", func(t *testing.T) {
+		t.Run("the-customer-canceled", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			liveMoney(t, a.world)
+			startFleet(t, a.world)
+			confirmation := sentAbout(t, a, mail, "subscription_canceled", "You canceled your subscription to Alpha")
+			text := mailText(confirmation)
+			require.Contains(t, text, "This confirms that you canceled your subscription to Membership.")
+			require.Contains(t, text, "You keep your access until ")
+			require.Contains(t, text, "You won't be charged again.")
+			require.Contains(t, text, "Changed your mind? You can resume it before it ends.")
+			require.Equal(t, &message.Link{Label: "Resume your subscription", URL: "https://alpha.example/billing"}, confirmation.Link)
+		})
+		t.Run("staff-canceled", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+			_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends future service"})
+			require.NoError(t, err)
+			liveMoney(t, a.world)
+			startFleet(t, a.world)
+			confirmation := sentAbout(t, a, mail, "subscription_canceled", "Your subscription to Alpha was canceled")
+			text := mailText(confirmation)
+			require.Contains(t, text, "Your subscription to Membership was canceled by Alpha.")
+			require.Contains(t, text, "You won't be charged again.")
+			require.Contains(t, text, "If you didn't expect this, please contact us.")
+			require.Equal(t, &message.Link{Label: "Contact us", URL: "https://alpha.example/help"}, confirmation.Link)
+			require.NotContains(t, text, "resume")
+		})
+		t.Run("a-usage-invoices-collection-stopped-after-failed-payments", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a, p, customer := usageBillingWorld(t, false, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+			p.core.SetDecline("4242", "252")
+			oneUsage(t, a.alpha, usageInput(customer, "stolen-card-usage", 3))
+			a.clock.Advance(time.Hour)
+			// The collection's message is held until the PSP is live.
+			fleet, held := heldFleet(t, a.world)
+			runUsageDue(t, fleet)
+			eventually(t, func() bool { return factEmitted(t, a.alpha, "invoice_collection_stopped", customer) },
+				30*time.Second, 20*time.Millisecond, "the stopped collection records its fact")
+			liveMoney(t, a.world)
+			held.send(t, fleet)
+			confirmation := sentAbout(t, a, mail, "invoice_collection_stopped", "We stopped charging your card for Alpha")
+			require.Contains(t, mailText(confirmation), "Your bank told us your card can no longer be charged, so we have stopped trying to collect the 30.00 USD you owe.")
+			require.Equal(t, "https://alpha.example/billing", confirmation.Link.URL)
+			// The collection attempt names its outcome's fact, so a replayed
+			// outcome records the same one.
+			stopped := uuid.MustParse(strings.TrimPrefix(confirmation.ID, "ntf_"))
+			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+			require.NoError(t, err)
+			intents, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			require.NoError(t, err)
+			require.True(t, slices.ContainsFunc(intents, func(id uuid.UUID) bool { return uuidutil.ChildV7(id, "collection_outcome") == stopped }),
+				"the fact's id derives from its collection attempt")
+		})
+	})
+	t.Run("OR-J39-S10/a-scheduled-price-change-sends-its-notice", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		require.NoError(t, err)
+		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: *sub.CurrentPeriodEndsAt, AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+		require.Equal(t, 1, migration.Scheduled)
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		notice := sentAbout(t, a, mail, "subscription_reprice_scheduled", "The price of your subscription to Alpha is changing")
+		text := mailText(notice)
+		require.Contains(t, text, "The price of your Membership subscription is changing from 10.00 USD to 12.00 USD, starting "+sub.CurrentPeriodEndsAt.UTC().Format("January 2, 2006")+".")
+		require.Contains(t, text, "If you'd rather not continue, you can cancel before then.")
+		require.Equal(t, &message.Link{Label: "Manage your subscription", URL: "https://alpha.example/billing"}, notice.Link)
+	})
+	t.Run("OR-J39-S11/a-refund-sends-one-refund-receipt", func(t *testing.T) {
+		t.Run("staff-refund", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			invoice := paidCheckoutInvoice(t, a, raw)
+			require.NotNil(t, invoice.Payment.PaymentID)
+			params := billing.RefundPaymentParams{Amount: amount("10 USD"), Reason: "Customer asked"}
+			first, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, first.Status)
+			replay, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
+			require.NoError(t, err)
+			require.Equal(t, first.ID, replay.ID)
+			liveMoney(t, a.world)
+			startFleet(t, a.world)
+			receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
+			require.Contains(t, mailText(receipt), "We refunded 10.00 USD for Sale.")
+			require.True(t, factEmitted(t, a.alpha, "refund_completed", customerOf(a.alice)))
+		})
+		t.Run("provider-reported-refund", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
+			price := ccbillMemberPrice(t, a.alpha)
+			now := a.clock.Now().UTC().Truncate(time.Second)
+			const ref, sale = "556677889900112244", "0812233445566778822"
+			importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+			for range 2 {
+				status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
+					"amount": "3.00", "currencyCode": "840", "reason": "customer request", "timestamp": now.Add(-time.Hour).Format(time.DateTime)})
+				require.Equal(t, http.StatusOK, status, body)
+			}
+			liveMoney(t, a.world)
+			startFleet(t, a.world)
+			receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
+			require.Contains(t, mailText(receipt), "We refunded 3.00 USD")
+		})
+	})
+	t.Run("OR-J39-S13/a-subscription-ended-by-failed-payments-sends-one-confirmation", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		enableLifecycleMaintenance(t, a)
+		// The purchase's messages end on the test PSP; the decline's are held
+		// until the PSP is live.
+		fleet, held := heldFleet(t, a.world)
+		held.send(t, fleet)
+		p.core.SetDecline("4242", "stolen_card")
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, a, sub.ID, "canceled")
+		liveMoney(t, a.world)
+		held.send(t, fleet)
+		confirmation := sentAbout(t, a, mail, "subscription_ended", "Your subscription to Alpha has ended")
+		text := mailText(confirmation)
+		require.Contains(t, text, "Your bank told us your card can no longer be charged, so your subscription to Membership has ended.")
+		require.Contains(t, text, "You won't be charged again.")
+		require.Contains(t, text, "We'd love to have you back. Subscribe again any time.")
+		require.Equal(t, &message.Link{Label: "Subscribe again", URL: "https://alpha.example/billing"}, confirmation.Link)
+		require.Len(t, mail.to(a.alice.Email), 1, "the ending is the one message")
+		require.True(t, factEmitted(t, a.alpha, "payment_method_failed", customerOf(a.alice)), "the failure that ended it is confirmed by the ending")
+	})
+	t.Run("OR-J39-S14/a-staff-cancel-that-ends-access-now-sends-one-confirmation", func(t *testing.T) {
+		mail := &alertMailbox{}
+		// The cancel lands 200ns into the microsecond its period starts,
+		// which the stored start loses: the period it saves still ends after
+		// it starts.
+		inMicrosecond := func(w *world) { w.clock.Advance(time.Duration((1200 - w.clock.Now().Nanosecond()%1000) % 1000)) }
+		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) }, inMicrosecond)
+		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Terms violation", RevokeAccess: true})
+		require.NoError(t, err)
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		confirmation := sentAbout(t, a, mail, "subscription_ended", "Your subscription to Alpha was canceled")
+		text := mailText(confirmation)
+		require.Contains(t, text, "Your subscription to Membership was canceled by Alpha.")
+		require.Contains(t, text, "Your access ended on ")
+		require.Contains(t, text, "You won't be charged again.")
+		require.Equal(t, &message.Link{Label: "Contact us", URL: "https://alpha.example/help"}, confirmation.Link)
+		require.False(t, factEmitted(t, a.alpha, "subscription_canceled", customerOf(a.alice)), "access ended with the cancel: one fact, one confirmation")
+	})
+	t.Run("OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a.clock.Advance(time.Hour)
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		_, err = a.alpha.Payments().Refund(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
+		require.NoError(t, err)
+		current := subscriptionState(t, a, sub.ID, "active")
+		require.Nil(t, current.CanceledAt, "a refund never cancels")
+		// The convergence notify pass records the revoked period's end.
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		alice := customerOf(a.alice)
+		id := alice.UUID()
+		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
+		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
+		eventually(t, func() bool { return factEmitted(t, a.alpha, "subscription_ended", alice) },
+			20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
+		messageJobsSettled(t, a.world, -1)
+		require.Empty(t, ofCategory(mail.to(a.alice.Email), "subscription_ended"), "a refund's access end confirms nothing by default")
+		require.False(t, factEmitted(t, a.alpha, "subscription_canceled", alice))
+	})
+	t.Run("OR-J39-S21/a-declined-checkout-sends-nothing-by-default-and-names-its-psp", func(t *testing.T) {
+		decline := func(t *testing.T, a *authorityWorld, transaction string) {
+			t.Helper()
+			status, body := ccbillNotice(t, a, "NewSaleFailure", map[string]any{"transactionId": transaction, "email": a.alice.Email, "username": a.alice.Username,
+				"flexId": "critical-flex", "billedCurrencyCode": "840", "failureCode": "15", "failureReason": "Insufficient funds"})
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		t.Run("off-by-default", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
+			decline(t, a, "0912233445566778801")
+			liveMoney(t, a.world)
+			startFleet(t, a.world)
+			messageJobsSettled(t, a.world, -1)
+			require.True(t, factEmitted(t, a.alpha, "payment_method_failed", customerOf(a.alice)))
+			require.Empty(t, mail.all(), "the checkout page told the customer")
+		})
+		t.Run("turned-on-on-a-sandbox-psp", func(t *testing.T) {
+			mail := &alertMailbox{}
+			on := true
+			a := ccbillWebhookWorld(t, func(w *world) {
+				w.deps.Email = mail
+				w.posture = "limited"
+				declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"payment_method_failed": {Enabled: &on}}})
+			})
+			decline(t, a, "0912233445566778802")
+			startFleet(t, a.world)
+			require.True(t, factEmitted(t, a.alpha, "payment_method_failed", customerOf(a.alice)))
+			messageJobsSettled(t, a.world, -1)
+			require.Empty(t, mail.all(), "the decline names its sandbox PSP")
+		})
+	})
+	t.Run("OR-J39-S22/a-refund-found-more-than-a-week-late-sends-no-receipt", func(t *testing.T) {
+		// refundFound is alice's sale refunded at the provider and found late
+		// after it by the refresh, which reads on from where its last pass,
+		// at the sale, stopped; with its messages sent.
+		refundFound := func(t *testing.T, late time.Duration) (*authorityWorld, *alertMailbox) {
+			t.Helper()
+			mail := &alertMailbox{}
+			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-at-the-provider"})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			invoice := paidCheckoutInvoice(t, a, raw)
+			var charge string
+			for _, effect := range p.effects(t) {
+				if effect.Kind == "charge" {
+					charge = effect.ID
+				}
+			}
+			require.NotEmpty(t, charge)
+			merchant := a.alpha.MerchantID().UUID()
+			fleet, held := heldFleet(t, a.world)
+			refreshMerchant(t, fleet, merchant)
+			var read int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_refresh_watermarks"}.Sanitize()+" w JOIN "+
+				pgx.Identifier{a.schema, "psps"}.Sanitize()+" p ON p.merchant_id = w.merchant_id AND p.id = w.psp_id"+
+				" WHERE w.merchant_id = $1 AND w.event_domain = 'applied_events' AND p.rail = 'stripe'", merchant).Scan(&read))
+			require.Equal(t, 1, read, "the refresh has read the Stripe account up to the sale")
+			_, err := p.core.Refund(charge, 1000)
+			require.NoError(t, err)
+			// No pass runs until late after the refund; the next reads on
+			// from the last one's watermark, the refund's window included.
+			a.clock.Advance(late)
+			refreshMerchant(t, fleet, merchant)
+			paid, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
+			require.NoError(t, err)
+			require.Len(t, paid.Refunds, 1, "the refresh records the refund")
+			liveMoney(t, a.world)
+			held.send(t, fleet)
+			return a, mail
+		}
+		t.Run("minutes-late", func(t *testing.T) {
+			a, mail := refundFound(t, 10*time.Minute)
+			receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
+			require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
+		})
+		t.Run("eight-days-late", func(t *testing.T) {
+			a, mail := refundFound(t, 8*24*time.Hour)
+			require.False(t, factEmitted(t, a.alpha, "refund_completed", customerOf(a.alice)), "old news records no receipt")
+			require.Empty(t, ofCategory(mail.to(a.alice.Email), "refund_completed"))
+		})
+	})
+	t.Run("OR-J39-S23/a-void-is-confirmed-as-a-canceled-charge", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
+		price := ccbillMemberPrice(t, a.alpha)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		const ref, sale = "556677889900112255", "0812233445566778833"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		for range 2 {
+			status, body := ccbillNotice(t, a, "Void", map[string]any{"subscriptionId": ref, "transactionId": sale, "amount": "10.00", "currencyCode": "840", "reason": "voided"})
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		receipt := sentAbout(t, a, mail, "refund_completed", "Your payment to Alpha was canceled")
+		text := mailText(receipt)
+		require.Contains(t, text, "Your payment of 10.00 USD")
+		require.Contains(t, text, "was canceled; you weren't charged.")
+		require.NotContains(t, text, "refund")
+	})
+	t.Run("OR-J39-S24/a-subscriptions-first-payment-sends-its-receipt", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		receipt := sentAbout(t, a, mail, "subscription_started", "Your subscription to Alpha has started")
+		day := func(at *time.Time) string { return at.UTC().Format("January 2, 2006") }
+		require.Contains(t, mailText(receipt), "Thank you for subscribing to Membership.")
+		same(t, []string{"amount=Amount paid", "billing_period=Billing period", "occurred_at=Date"}, shownFields(receipt))
+		for key, want := range map[string]string{"amount": "10.00 USD", "billing_period": day(sub.CurrentPeriodStartsAt) + " to " + day(sub.CurrentPeriodEndsAt),
+			"period_starts_at": day(sub.CurrentPeriodStartsAt), "period_ends_at": day(sub.CurrentPeriodEndsAt), "product_name": "Membership",
+			"subscription_id": sub.ID.String(), "card_last4": "4242"} {
+			same(t, want, receipt.Value(key), key)
+		}
+	})
+	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		invoice := paidCheckoutInvoice(t, a, raw)
+		payment := *invoice.Payment.PaymentID
+		// The provider refunds, but its answer is lost: the refund completes
+		// only when recovery finds it, eight days later.
+		p.mu.Lock()
+		p.lostRefundResponse = true
+		p.mu.Unlock()
+		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: amount("10 USD"), Reason: "Customer asked"})
+		p.mu.Lock()
+		p.lostRefundResponse = false
+		p.mu.Unlock()
+		a.clock.Advance(8 * 24 * time.Hour)
+		fleet, held := heldFleet(t, a.world)
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+		require.NoError(t, err)
+		for _, job := range jobs.Jobs {
+			if job.State != rivertype.JobStateCompleted && job.State != rivertype.JobStateRunning {
+				_, err = fleet.JobRetry(t.Context(), job.ID)
+				require.NoError(t, err)
+			}
+		}
+		eventually(t, func() bool {
+			read, err := a.alpha.Payments().Get(t.Context(), payment)
+			return err == nil && read.AmountRefunded == 10_000_000
+		}, 30*time.Second, 20*time.Millisecond, "recovery completes the staff refund")
+		liveMoney(t, a.world)
+		held.send(t, fleet)
+		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
+		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
+	})
+}
+
+// How a customer message is delivered: once, held, capped, retried or
+// dropped, and the fact it is sent for.
+func TestCustomerMessageDelivery(t *testing.T) {
 	t.Run("OR-J39-S01/a-paid-invoice-sends-one-receipt-message-across-retries", func(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
 		alice := customerOf(a.alice)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "receipt-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: messageSale(t, a)})
 		require.NoError(t, err)
-		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "receipt-bank-transfer"}
+		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: amount("10 USD"), TransactionID: "receipt-bank-transfer"}
 		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)
 		require.NoError(t, err)
 		replay, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)
@@ -526,67 +926,6 @@ func TestCustomerMessages(t *testing.T) {
 			require.NoError(t, service.Deliver(t.Context(), args), "nothing to send through: the job completes")
 		})
 	})
-	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
-		mail := &alertMailbox{}
-		on := true
-		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
-			w.deps.Email = mail
-			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_renewed": {Enabled: &on}}})
-		})
-		executeEngineRenewal(t, a, sub)
-		renewalSettled(t, a, p, sub, *sub.CurrentPeriodEndsAt)
-		liveMoney(t, a.world)
-		startFleet(t, a.world)
-		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
-		same(t, []string{"amount=Amount"}, shownFields(receipt))
-		for key, want := range map[string]string{"amount": "10.00 USD", "currency": "USD", "product_name": "Membership", "subscription_id": sub.ID.String()} {
-			same(t, want, receipt.Value(key), key)
-		}
-	})
-	t.Run("OR-J39-S68/a-provider-read-renewal-notice-carries-the-amount-charged", func(t *testing.T) {
-		a, p := newNMIWorld(t)
-		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
-		due := *sub.CurrentPeriodEndsAt
-		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		require.NoError(t, p.persist(t.Context()))
-		a.clock.advanceTo(due.Add(25 * time.Hour))
-		fleet := startFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		nmiRenewalReadback(t, a, p, sub)
-		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
-		require.Len(t, renewed, 1)
-		require.NotNil(t, renewed[0].Amount, "the renewal NMI's read found names what it charged")
-		require.EqualValues(t, 10_000_000, *renewed[0].Amount)
-		same(t, catalog.Currency("USD"), renewed[0].Currency)
-	})
-	t.Run("OR-J39-S69/a-provider-read-renewal-that-applies-a-scheduled-downgrade-names-the-new-tier", func(t *testing.T) {
-		a, p := newNMIWorld(t)
-		sub := nmiMembershipOn(t, a, p, catalog.Value(168), func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(2)})
-		require.NoError(t, err)
-		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lite", DisplayName: "NMI lite", TierGroup: ptr("nmi-level"), TierRank: 1, Entitlements: []string{"nmi:lite"}})
-		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
-		require.NoError(t, err)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "nmi-lite-downgrade"})
-		require.Equal(t, http.StatusOK, status, string(raw))
-		due := *sub.CurrentPeriodEndsAt
-		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		require.NoError(t, p.persist(t.Context()))
-		a.clock.advanceTo(due.Add(25 * time.Hour))
-		fleet := startFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		eventually(t, func() bool {
-			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
-		}, 20*time.Second, 20*time.Millisecond)
-		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
-		require.Len(t, renewed, 1)
-		require.True(t, renewed[0].DowngradeApplied, "the renewal NMI's read found applied the scheduled downgrade")
-		same(t, "NMI lite", renewed[0].ToProductName)
-	})
 	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
@@ -681,189 +1020,6 @@ func TestCustomerMessages(t *testing.T) {
 		startFleet(t, a.world)
 		sentAbout(t, a, mail, receiptEvent, "Your receipt from Alpha")
 	})
-	t.Run("OR-J39-S09/each-cancellation-cause-sends-one-confirmation-in-its-words", func(t *testing.T) {
-		t.Run("the-customer-canceled", func(t *testing.T) {
-			mail := &alertMailbox{}
-			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
-			require.Equal(t, http.StatusOK, status, string(raw))
-			liveMoney(t, a.world)
-			startFleet(t, a.world)
-			confirmation := sentAbout(t, a, mail, "subscription_canceled", "You canceled your subscription to Alpha")
-			text := mailText(confirmation)
-			require.Contains(t, text, "This confirms that you canceled your subscription to Membership.")
-			require.Contains(t, text, "You keep your access until ")
-			require.Contains(t, text, "You won't be charged again.")
-			require.Contains(t, text, "Changed your mind? You can resume it before it ends.")
-			require.Equal(t, &message.Link{Label: "Resume your subscription", URL: "https://alpha.example/billing"}, confirmation.Link)
-		})
-		t.Run("staff-canceled", func(t *testing.T) {
-			mail := &alertMailbox{}
-			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-			_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends future service"})
-			require.NoError(t, err)
-			liveMoney(t, a.world)
-			startFleet(t, a.world)
-			confirmation := sentAbout(t, a, mail, "subscription_canceled", "Your subscription to Alpha was canceled")
-			text := mailText(confirmation)
-			require.Contains(t, text, "Your subscription to Membership was canceled by Alpha.")
-			require.Contains(t, text, "You won't be charged again.")
-			require.Contains(t, text, "If you didn't expect this, please contact us.")
-			require.Equal(t, &message.Link{Label: "Contact us", URL: "https://alpha.example/help"}, confirmation.Link)
-			require.NotContains(t, text, "resume")
-		})
-		t.Run("a-usage-invoices-collection-stopped-after-failed-payments", func(t *testing.T) {
-			mail := &alertMailbox{}
-			a, p, customer := usageBillingWorld(t, false, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-			p.core.SetDecline("4242", "252")
-			oneUsage(t, a.alpha, usageInput(customer, "stolen-card-usage", 3))
-			a.clock.Advance(time.Hour)
-			// The collection's message is held until the PSP is live.
-			fleet, held := heldFleet(t, a.world)
-			runUsageDue(t, fleet)
-			eventually(t, func() bool { return factEmitted(t, a.alpha, "invoice_collection_stopped", customer) },
-				30*time.Second, 20*time.Millisecond, "the stopped collection records its fact")
-			liveMoney(t, a.world)
-			held.send(t, fleet)
-			confirmation := sentAbout(t, a, mail, "invoice_collection_stopped", "We stopped charging your card for Alpha")
-			require.Contains(t, mailText(confirmation), "Your bank told us your card can no longer be charged, so we have stopped trying to collect the 30.00 USD you owe.")
-			require.Equal(t, "https://alpha.example/billing", confirmation.Link.URL)
-			// The collection attempt names its outcome's fact, so a replayed
-			// outcome records the same one.
-			stopped := uuid.MustParse(strings.TrimPrefix(confirmation.ID, "ntf_"))
-			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
-			require.NoError(t, err)
-			intents, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-			require.NoError(t, err)
-			require.True(t, slices.ContainsFunc(intents, func(id uuid.UUID) bool { return uuidutil.ChildV7(id, "collection_outcome") == stopped }),
-				"the fact's id derives from its collection attempt")
-		})
-	})
-	t.Run("OR-J39-S10/a-scheduled-price-change-sends-its-notice", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
-		require.NoError(t, err)
-		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: *sub.CurrentPeriodEndsAt, AcknowledgeShortNotice: true})
-		require.NoError(t, err)
-		require.Equal(t, 1, migration.Scheduled)
-		liveMoney(t, a.world)
-		startFleet(t, a.world)
-		notice := sentAbout(t, a, mail, "subscription_reprice_scheduled", "The price of your subscription to Alpha is changing")
-		text := mailText(notice)
-		require.Contains(t, text, "The price of your Membership subscription is changing from 10.00 USD to 12.00 USD, starting "+sub.CurrentPeriodEndsAt.UTC().Format("January 2, 2006")+".")
-		require.Contains(t, text, "If you'd rather not continue, you can cancel before then.")
-		require.Equal(t, &message.Link{Label: "Manage your subscription", URL: "https://alpha.example/billing"}, notice.Link)
-	})
-	t.Run("OR-J39-S11/a-refund-sends-one-refund-receipt", func(t *testing.T) {
-		t.Run("staff-refund", func(t *testing.T) {
-			mail := &alertMailbox{}
-			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
-			require.Equal(t, http.StatusCreated, status, string(raw))
-			invoice := paidCheckoutInvoice(t, a, raw)
-			require.NotNil(t, invoice.Payment.PaymentID)
-			params := billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"}
-			first, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
-			require.NoError(t, err)
-			require.Equal(t, billing.PaymentSucceeded, first.Status)
-			replay, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
-			require.NoError(t, err)
-			require.Equal(t, first.ID, replay.ID)
-			liveMoney(t, a.world)
-			startFleet(t, a.world)
-			receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
-			require.Contains(t, mailText(receipt), "We refunded 10.00 USD for Sale.")
-			require.True(t, factEmitted(t, a.alpha, "refund_completed", customerOf(a.alice)))
-		})
-		t.Run("provider-reported-refund", func(t *testing.T) {
-			mail := &alertMailbox{}
-			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
-			price := ccbillMemberPrice(t, a.alpha)
-			now := a.clock.Now().UTC().Truncate(time.Second)
-			const ref, sale = "556677889900112244", "0812233445566778822"
-			importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
-			for range 2 {
-				status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
-					"amount": "3.00", "currencyCode": "840", "reason": "customer request", "timestamp": now.Add(-time.Hour).Format(time.DateTime)})
-				require.Equal(t, http.StatusOK, status, body)
-			}
-			liveMoney(t, a.world)
-			startFleet(t, a.world)
-			receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
-			require.Contains(t, mailText(receipt), "We refunded 3.00 USD")
-		})
-	})
-	t.Run("OR-J39-S13/a-subscription-ended-by-failed-payments-sends-one-confirmation", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		enableLifecycleMaintenance(t, a)
-		// The purchase's messages end on the test PSP; the decline's are held
-		// until the PSP is live.
-		fleet, held := heldFleet(t, a.world)
-		held.send(t, fleet)
-		p.core.SetDecline("4242", "stolen_card")
-		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, a, sub.ID, "canceled")
-		liveMoney(t, a.world)
-		held.send(t, fleet)
-		confirmation := sentAbout(t, a, mail, "premium_ended", "Your subscription to Alpha has ended")
-		text := mailText(confirmation)
-		require.Contains(t, text, "Your bank told us your card can no longer be charged, so your subscription to Membership has ended.")
-		require.Contains(t, text, "You won't be charged again.")
-		require.Contains(t, text, "We'd love to have you back. Subscribe again any time.")
-		require.Equal(t, &message.Link{Label: "Subscribe again", URL: "https://alpha.example/billing"}, confirmation.Link)
-		require.Len(t, mail.to(a.alice.Email), 1, "the ending is the one message")
-		require.True(t, factEmitted(t, a.alpha, "payment_method_failed", customerOf(a.alice)), "the failure that ended it is confirmed by the ending")
-	})
-	t.Run("OR-J39-S14/a-staff-cancel-that-ends-access-now-sends-one-confirmation", func(t *testing.T) {
-		mail := &alertMailbox{}
-		// The cancel lands 200ns into the microsecond its period starts,
-		// which the stored start loses: the period it saves still ends after
-		// it starts.
-		inMicrosecond := func(w *world) { w.clock.Advance(time.Duration((1200 - w.clock.Now().Nanosecond()%1000) % 1000)) }
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) }, inMicrosecond)
-		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Terms violation", RevokeAccess: true})
-		require.NoError(t, err)
-		liveMoney(t, a.world)
-		startFleet(t, a.world)
-		confirmation := sentAbout(t, a, mail, "premium_ended", "Your subscription to Alpha was canceled")
-		text := mailText(confirmation)
-		require.Contains(t, text, "Your subscription to Membership was canceled by Alpha.")
-		require.Contains(t, text, "Your access ended on ")
-		require.Contains(t, text, "You won't be charged again.")
-		require.Equal(t, &message.Link{Label: "Contact us", URL: "https://alpha.example/help"}, confirmation.Link)
-		require.False(t, factEmitted(t, a.alpha, "subscription_canceled", customerOf(a.alice)), "access ended with the cancel: one fact, one confirmation")
-	})
-	t.Run("OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		a.clock.Advance(time.Hour)
-		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
-		require.NoError(t, err)
-		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.Payments().Refund(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
-		require.NoError(t, err)
-		current := subscriptionState(t, a, sub.ID, "active")
-		require.Nil(t, current.CanceledAt, "a refund never cancels")
-		// The convergence notify pass records the revoked period's end.
-		database, err := producerDB(a.pool, a.schema)
-		require.NoError(t, err)
-		alice := customerOf(a.alice)
-		id := alice.UUID()
-		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
-		require.NoError(t, err)
-		liveMoney(t, a.world)
-		startFleet(t, a.world)
-		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
-		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
-		eventually(t, func() bool { return factEmitted(t, a.alpha, "premium_ended", alice) },
-			20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
-		messageJobsSettled(t, a.world, -1)
-		require.Empty(t, ofCategory(mail.to(a.alice.Email), "premium_ended"), "a refund's access end confirms nothing by default")
-		require.False(t, factEmitted(t, a.alpha, "subscription_canceled", alice))
-	})
 	t.Run("OR-J39-S19/a-refused-recipient-is-not-retried", func(t *testing.T) {
 		server := smtptest.Start(t, smtptest.Options{RefuseRecipient: func(string) string { return "550 5.1.1 no such user" }})
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
@@ -873,157 +1029,6 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, rivertype.JobStateCompleted, jobs[0].State)
 		require.Equal(t, 1, jobs[0].Attempt, "a destination refused for good is not retried")
 		require.Empty(t, server.Messages())
-	})
-	t.Run("OR-J39-S21/a-declined-checkout-sends-nothing-by-default-and-names-its-psp", func(t *testing.T) {
-		decline := func(t *testing.T, a *authorityWorld, transaction string) {
-			t.Helper()
-			status, body := ccbillNotice(t, a, "NewSaleFailure", map[string]any{"transactionId": transaction, "email": a.alice.Email, "username": a.alice.Username,
-				"flexId": "critical-flex", "billedCurrencyCode": "840", "failureCode": "15", "failureReason": "Insufficient funds"})
-			require.Equal(t, http.StatusOK, status, body)
-		}
-		t.Run("off-by-default", func(t *testing.T) {
-			mail := &alertMailbox{}
-			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
-			decline(t, a, "0912233445566778801")
-			liveMoney(t, a.world)
-			startFleet(t, a.world)
-			messageJobsSettled(t, a.world, -1)
-			require.True(t, factEmitted(t, a.alpha, "payment_method_failed", customerOf(a.alice)))
-			require.Empty(t, mail.all(), "the checkout page told the customer")
-		})
-		t.Run("turned-on-on-a-sandbox-psp", func(t *testing.T) {
-			mail := &alertMailbox{}
-			on := true
-			a := ccbillWebhookWorld(t, func(w *world) {
-				w.deps.Email = mail
-				w.posture = "limited"
-				declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"payment_method_failed": {Enabled: &on}}})
-			})
-			decline(t, a, "0912233445566778802")
-			startFleet(t, a.world)
-			require.True(t, factEmitted(t, a.alpha, "payment_method_failed", customerOf(a.alice)))
-			messageJobsSettled(t, a.world, -1)
-			require.Empty(t, mail.all(), "the decline names its sandbox PSP")
-		})
-	})
-	t.Run("OR-J39-S22/a-refund-found-more-than-a-week-late-sends-no-receipt", func(t *testing.T) {
-		// refundFound is alice's sale refunded at the provider and found late
-		// after it by the refresh, which reads on from where its last pass,
-		// at the sale, stopped; with its messages sent.
-		refundFound := func(t *testing.T, late time.Duration) (*authorityWorld, *alertMailbox) {
-			t.Helper()
-			mail := &alertMailbox{}
-			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-at-the-provider"})
-			require.Equal(t, http.StatusCreated, status, string(raw))
-			invoice := paidCheckoutInvoice(t, a, raw)
-			var charge string
-			for _, effect := range p.effects(t) {
-				if effect.Kind == "charge" {
-					charge = effect.ID
-				}
-			}
-			require.NotEmpty(t, charge)
-			merchant := a.alpha.MerchantID().UUID()
-			fleet, held := heldFleet(t, a.world)
-			refreshMerchant(t, fleet, merchant)
-			var read int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_refresh_watermarks"}.Sanitize()+" w JOIN "+
-				pgx.Identifier{a.schema, "psps"}.Sanitize()+" p ON p.merchant_id = w.merchant_id AND p.id = w.psp_id"+
-				" WHERE w.merchant_id = $1 AND w.event_domain = 'applied_events' AND p.rail = 'stripe'", merchant).Scan(&read))
-			require.Equal(t, 1, read, "the refresh has read the Stripe account up to the sale")
-			_, err := p.core.Refund(charge, 1000)
-			require.NoError(t, err)
-			// No pass runs until late after the refund; the next reads on
-			// from the last one's watermark, the refund's window included.
-			a.clock.Advance(late)
-			refreshMerchant(t, fleet, merchant)
-			paid, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
-			require.NoError(t, err)
-			require.Len(t, paid.Refunds, 1, "the refresh records the refund")
-			liveMoney(t, a.world)
-			held.send(t, fleet)
-			return a, mail
-		}
-		t.Run("minutes-late", func(t *testing.T) {
-			a, mail := refundFound(t, 10*time.Minute)
-			receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
-			require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
-		})
-		t.Run("eight-days-late", func(t *testing.T) {
-			a, mail := refundFound(t, 8*24*time.Hour)
-			require.False(t, factEmitted(t, a.alpha, "refund_completed", customerOf(a.alice)), "old news records no receipt")
-			require.Empty(t, ofCategory(mail.to(a.alice.Email), "refund_completed"))
-		})
-	})
-	t.Run("OR-J39-S23/a-void-is-confirmed-as-a-canceled-charge", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
-		price := ccbillMemberPrice(t, a.alpha)
-		now := a.clock.Now().UTC().Truncate(time.Second)
-		const ref, sale = "556677889900112255", "0812233445566778833"
-		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
-		for range 2 {
-			status, body := ccbillNotice(t, a, "Void", map[string]any{"subscriptionId": ref, "transactionId": sale, "amount": "10.00", "currencyCode": "840", "reason": "voided"})
-			require.Equal(t, http.StatusOK, status, body)
-		}
-		liveMoney(t, a.world)
-		startFleet(t, a.world)
-		receipt := sentAbout(t, a, mail, "refund_completed", "Your payment to Alpha was canceled")
-		text := mailText(receipt)
-		require.Contains(t, text, "Your payment of 10.00 USD")
-		require.Contains(t, text, "was canceled; you weren't charged.")
-		require.NotContains(t, text, "refund")
-	})
-	t.Run("OR-J39-S24/a-subscriptions-first-payment-sends-its-receipt", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		liveMoney(t, a.world)
-		startFleet(t, a.world)
-		receipt := sentAbout(t, a, mail, "premium_started", "Your subscription to Alpha has started")
-		day := func(at *time.Time) string { return at.UTC().Format("January 2, 2006") }
-		require.Contains(t, mailText(receipt), "Thank you for subscribing to Membership.")
-		same(t, []string{"amount=Amount paid", "billing_period=Billing period", "occurred_at=Date"}, shownFields(receipt))
-		for key, want := range map[string]string{"amount": "10.00 USD", "billing_period": day(sub.CurrentPeriodStartsAt) + " to " + day(sub.CurrentPeriodEndsAt),
-			"period_starts_at": day(sub.CurrentPeriodStartsAt), "period_ends_at": day(sub.CurrentPeriodEndsAt), "product_name": "Membership",
-			"subscription_id": sub.ID.String(), "card_last4": "4242"} {
-			same(t, want, receipt.Value(key), key)
-		}
-	})
-	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		invoice := paidCheckoutInvoice(t, a, raw)
-		payment := *invoice.Payment.PaymentID
-		// The provider refunds, but its answer is lost: the refund completes
-		// only when recovery finds it, eight days later.
-		p.mu.Lock()
-		p.lostRefundResponse = true
-		p.mu.Unlock()
-		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"})
-		p.mu.Lock()
-		p.lostRefundResponse = false
-		p.mu.Unlock()
-		a.clock.Advance(8 * 24 * time.Hour)
-		fleet, held := heldFleet(t, a.world)
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
-		require.NoError(t, err)
-		for _, job := range jobs.Jobs {
-			if job.State != rivertype.JobStateCompleted && job.State != rivertype.JobStateRunning {
-				_, err = fleet.JobRetry(t.Context(), job.ID)
-				require.NoError(t, err)
-			}
-		}
-		eventually(t, func() bool {
-			read, err := a.alpha.Payments().Get(t.Context(), payment)
-			return err == nil && read.AmountRefunded == 10_000_000
-		}, 30*time.Second, 20*time.Millisecond, "recovery completes the staff refund")
-		liveMoney(t, a.world)
-		held.send(t, fleet)
-		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
-		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
 	})
 	t.Run("OR-J39-S26/a-facts-message-is-sent-with-no-dispatcher-running", func(t *testing.T) {
 		mail := &alertMailbox{}

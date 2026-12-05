@@ -252,11 +252,11 @@ type Notify struct{ Kind NoticeKind }
 type NoticeKind string
 
 const (
-	NoticeStarted       NoticeKind = "premium_started"
-	NoticeRenewed       NoticeKind = "premium_renewed"
+	NoticeStarted       NoticeKind = "subscription_started"
+	NoticeRenewed       NoticeKind = "subscription_renewed"
 	NoticePaymentFailed NoticeKind = "payment_method_failed"
 	NoticeUpdateMethod  NoticeKind = "payment_method_update_required"
-	NoticeEnded         NoticeKind = "premium_ended"
+	NoticeEnded         NoticeKind = "subscription_ended"
 )
 
 func (GrantPeriod) effect() string         { return "grant_period" }

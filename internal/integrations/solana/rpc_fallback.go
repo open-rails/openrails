@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/gagliardetto/solana-go/rpc/jsonrpc"
 
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 // RPCEndpoint is one RPC endpoint of a chain.
@@ -109,15 +111,29 @@ func RPCClientFor(logger *slog.Logger, cfg RPCClientConfig) *RPCClient {
 	return &RPCClient{rpcChain: chain, readOnly: cfg.ReadOnly, Log: logger}
 }
 
+// rpcEndpointPolicy enforces public-address SSRF protection on Solana RPC
+// endpoints. Non-live networks (devnet, testnet) and deployment-injected
+// custom public endpoints (e.g. local fake nodes in tests) allow loopback,
+// while still blocking private, link-local, and metadata addresses.
+func rpcEndpointPolicy(network string, customPublic bool) httpx.Policy {
+	if customPublic || network == "devnet" || network == "testnet" {
+		return httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
+	}
+	return httpx.Policy{}
+}
+
 func newRPCChain(key chainKey) *rpcChain {
 	var endpoints []RPCEndpoint
+	var policies []httpx.Policy
 	if key.url != "" {
 		endpoints = append(endpoints, newSecretEndpoint("rpc_url", key.url, len(endpoints)))
+		policies = append(policies, rpcEndpointPolicy(key.network, false))
 	}
 	endpoints = append(endpoints, newSecretEndpoint("Solana "+key.network+" public", key.public, len(endpoints)))
+	policies = append(policies, rpcEndpointPolicy(key.network, key.public != PublicEndpoint(key.network)))
 	clients := make([]*rpc.Client, len(endpoints))
 	for i, ep := range endpoints {
-		clients[i] = newEndpointClient(ep)
+		clients[i] = newEndpointClient(ep, policies[i])
 	}
 	return &rpcChain{endpoints: endpoints, clients: clients, network: key.network, failures: make(map[int]time.Time)}
 }

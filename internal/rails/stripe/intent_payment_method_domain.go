@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -100,7 +99,7 @@ func (h *StripePaymentMethodDomainHandler) Execute(ctx context.Context, intent g
 	if found, err := h.find(ctx, key, domain); err == nil && found != nil {
 		return intents.Succeeded(found.evidence())
 	}
-	return intents.Terminal(fmt.Sprintf("stripe refused the domain %s (%d): %s", domain, status, subscriptions.ParseStripeAPIError(raw)))
+	return intents.Terminal(fmt.Sprintf("stripe refused the domain %s (%d): %s", domain, status, ParseStripeAPIError(raw)))
 }
 
 // Verify reads: a registered domain is success; none means the create did
@@ -139,7 +138,7 @@ func (h *StripePaymentMethodDomainHandler) held(ctx context.Context, intent gen.
 			ev = validated.evidence()
 		}
 	} else {
-		ev["validate_error"] = subscriptions.ParseStripeAPIError(raw)
+		ev["validate_error"] = ParseStripeAPIError(raw)
 	}
 	return intents.Succeeded(ev)
 }
@@ -147,7 +146,7 @@ func (h *StripePaymentMethodDomainHandler) held(ctx context.Context, intent gen.
 // classify answers the outcomes every write shares; done=false leaves a
 // 2xx or another 4xx to the caller.
 func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingProviderIntent, status int, raw []byte, err error) (intents.Outcome, bool) {
-	msg := subscriptions.ParseStripeAPIError(raw)
+	msg := ParseStripeAPIError(raw)
 	switch {
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return intents.Parked("stripe provider writes blocked (readonly write posture)"), true
@@ -180,7 +179,7 @@ func (h *StripePaymentMethodDomainHandler) target(ctx context.Context, intent ge
 	if intent.PspID == nil {
 		return "", "", fmt.Errorf("intent names no PSP")
 	}
-	_, key, err := subscriptions.RequireStripeSecretKey(db.WithPSPID(ctx, *intent.PspID), h.Rails)
+	_, key, err := RequireStripeSecretKey(db.WithPSPID(ctx, *intent.PspID), h.Rails)
 	return p.DomainName, key, err
 }
 
@@ -197,7 +196,7 @@ func (h *StripePaymentMethodDomainHandler) find(ctx context.Context, key, domain
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("stripe answered %d: %s", resp.StatusCode, subscriptions.ParseStripeAPIError(raw))
+		return nil, fmt.Errorf("stripe answered %d: %s", resp.StatusCode, ParseStripeAPIError(raw))
 	}
 	var page struct {
 		Data []stripeDomain `json:"data"`

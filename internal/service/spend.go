@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -21,7 +20,8 @@ import (
 )
 
 // GetWallet returns a customer's wallet in one currency, with what it owes
-// there.
+// there. A staff or host read issues nothing: in a unit its balance counts
+// what credit allowances owe the customer and have not issued, as views do.
 func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Wallet, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {
@@ -29,6 +29,12 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	}
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
+	}
+	var owed int64
+	if ledger.IsMerchantUnit(currency) {
+		if owed, err = s.ledgerService().OwedCredit(ctx, customer, currency, s.now()); err != nil {
+			return nil, err
+		}
 	}
 	var out *billing.Wallet
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -48,8 +54,11 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 			}
 			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: due}
 		}
-		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable)
-		return err
+		if out, err = s.ledgerService().PublicWallet(ctx, bal, receivable); err != nil {
+			return err
+		}
+		out.Balance, out.AvailableAmount = out.Balance+owed, out.AvailableAmount+owed
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -356,7 +365,7 @@ type usageGroup struct {
 // usageGroups groups usage rows: by event type or invoker, counting the
 // events once, on their rows with no meter; by meter, what each meter and
 // matrix cell (joined by U+001F) charged. An amount is the charges at
-// intake's price and what failed usage charged, before any volume discount.
+// intake's price, before any volume discount.
 // Ordered by amount, largest first, then key in byte order.
 func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usageGroup {
 	sums := map[string]*usageGroup{}
@@ -377,7 +386,7 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 			g = &usageGroup{key: key}
 			sums[key] = g
 		}
-		g.amount += r.Amount + r.FailedAmount
+		g.amount += r.Amount
 		switch {
 		case by == billing.UsageByMeter:
 			g.events += r.Requests
@@ -397,38 +406,4 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 		return strings.Compare(a.key, b.key)
 	})
 	return out
-}
-
-// SetCreditAccountSettings upserts a customer's spend policy in one currency.
-func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in ledger.AccountSettingsInput) error {
-	if customer.IsZero() {
-		return fmt.Errorf("customer required")
-	}
-	currency, err := s.registryCurrency(ctx, "currency", currency)
-	if err != nil {
-		return err
-	}
-	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		_, err := s.ledgerService().UpsertAccountSettings(ctx, customer, currency, in)
-		return err
-	})
-}
-
-// GetCreditAccountSettings returns a customer's stored account settings in one
-// currency (billing mode, default card, credit limit).
-func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
-	ctx, release, pinErr := s.pin(ctx)
-	if pinErr != nil {
-		return nil, pinErr
-	}
-	defer release()
-
-	if customer.IsZero() {
-		return nil, fmt.Errorf("customer required")
-	}
-	currency, err := s.registryCurrency(ctx, "currency", currency)
-	if err != nil {
-		return nil, err
-	}
-	return s.ledgerService().GetAccountSettingsForCustomer(ctx, customer, currency)
 }

@@ -111,12 +111,6 @@ const (
 	// DenyDelinquentUnpaidInvoice: a debt has outlived the merchant's grace
 	// window.
 	DenyDelinquentUnpaidInvoice DenyCode = "delinquent_unpaid_invoice"
-	// DenyDelegatedSpendNotAllowed: only the customer's own credential spends
-	// its balance, not a delegated invoker.
-	DenyDelegatedSpendNotAllowed DenyCode = "delegated_spend_not_allowed"
-	// DenyFailureRateLimited: a delegated invoker's wasted spend passed its
-	// cutoff.
-	DenyFailureRateLimited DenyCode = "failure_rate_limited"
 	// DenyAllowanceNotGranted: an allowance counts the meter and gives the
 	// customer none (its amount is 0 for it).
 	DenyAllowanceNotGranted DenyCode = "allowance_not_granted"

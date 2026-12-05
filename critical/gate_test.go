@@ -216,7 +216,7 @@ func newGate(t *testing.T, client *openrails.Client, cfg openrails.GateDeps) *op
 }
 
 func gateWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(int64(0))}}
 }
 
@@ -288,7 +288,7 @@ func (o *memOutbox) len() int {
 
 // computeWork is one compute request of units (usageMeter).
 func computeWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 }
 
@@ -306,7 +306,7 @@ func TestGate(t *testing.T) {
 				require.NoError(t, err)
 			}
 			gateFlush(t, g)
-			require.EqualValues(t, 5*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used, "%s: each consumed unit settles once", name)
+			require.EqualValues(t, qty("5"), customerAllowance(t, a.alpha, customer, "daily").Used, "%s: each consumed unit settles once", name)
 		}
 
 		customer := gateCustomer(t, a)
@@ -384,7 +384,7 @@ func TestGate(t *testing.T) {
 		require.False(t, refused.Allowed())
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		gateFlush(t, g)
-		require.EqualValues(t, 30*catalog.Unit, customerAllowance(t, a.alpha, other, "daily").Used)
+		require.EqualValues(t, qty("30"), customerAllowance(t, a.alpha, other, "daily").Used)
 	})
 
 	t.Run("OR-J23-S21/restarts-and-lost-replies-converge-once", func(t *testing.T) {
@@ -420,7 +420,7 @@ func TestGate(t *testing.T) {
 		require.ErrorIs(t, <-flushed, openrails.ErrUnavailable)
 		require.Zero(t, wire.dropReply.Load(), "the flush's sync lost its reply")
 		gateFlush(t, g)
-		require.EqualValues(t, 8*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used)
+		require.EqualValues(t, qty("8"), customerAllowance(t, a.alpha, customer, "daily").Used)
 
 		// A process stops with unsent usage: with an outbox a new process
 		// resends it against the old stream; without one it is never billed.
@@ -448,14 +448,14 @@ func TestGate(t *testing.T) {
 		restartedClient, _ := gateRemote(t, a)
 		restarted := newGate(t, restartedClient, openrails.GateDeps{Outbox: outbox})
 		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
-		require.EqualValues(t, 11*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
+		require.EqualValues(t, qty("11"), customerAllowance(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
 
 		// The stopped processes' streams lapse: nothing they had counts.
 		a.clock.Advance(allowances.StreamLifetime + time.Second)
 		_, err = admitCaptured(t.Context(), restarted, gateWork(customer, "after", 1))
 		require.NoError(t, err)
 		gateFlush(t, restarted)
-		require.EqualValues(t, 12*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Used)
+		require.EqualValues(t, qty("12"), customerAllowance(t, a.alpha, customer, "daily").Used)
 		require.NoError(t, restarted.Close(t.Context()))
 		require.Zero(t, customerAllowance(t, a.alpha, customer, "daily").Held, "no stopped stream holds anything")
 	})
@@ -480,7 +480,7 @@ func TestGate(t *testing.T) {
 		time.Sleep(2500 * time.Millisecond)
 		require.NoError(t, long.Capture(t.Context(), new(capture(200))), "a ticket outlives many syncs with no deadline")
 		gateFlush(t, g)
-		require.EqualValues(t, 200*catalog.Unit, customerAllowance(t, a.alpha, customer, "session").Used)
+		require.EqualValues(t, qty("200"), customerAllowance(t, a.alpha, customer, "session").Used)
 
 		// The first-use minute ends before the capture settles.
 		late := gateAdmit(t, g, chat("late", 100))
@@ -488,7 +488,7 @@ func TestGate(t *testing.T) {
 		require.NoError(t, late.Capture(t.Context(), new(capture(100))))
 		gateFlush(t, g)
 		require.Nil(t, customerAllowance(t, a.alpha, customer, "session").WindowStartsAt, "the capture settles in its ended session and opens none")
-		require.EqualValues(t, 300*catalog.Unit, customerAllowance(t, a.alpha, customer, "weekly").Used)
+		require.EqualValues(t, qty("300"), customerAllowance(t, a.alpha, customer, "weekly").Used)
 	})
 
 	t.Run("OR-J23-S24/refusals-are-verdicts-and-openrails-down-is-unavailable", func(t *testing.T) {
@@ -529,10 +529,10 @@ func TestGate(t *testing.T) {
 		gateAdmit(t, g, gateWork(customer, "near", 50))
 		// The open ticket is a usage hold once a sync has passed it.
 		time.Sleep(2500 * time.Millisecond)
-		require.EqualValues(t, 53*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily").Held, "the gate's open tickets are usage holds")
+		require.EqualValues(t, qty("53"), customerAllowance(t, a.alpha, customer, "daily").Held, "the gate's open tickets are usage holds")
 		require.NoError(t, g.Close(t.Context()))
 		daily := customerAllowance(t, a.alpha, customer, "daily")
-		require.EqualValues(t, 2*catalog.Unit, daily.Used)
+		require.EqualValues(t, qty("2"), daily.Used)
 		require.Zero(t, daily.Held, "a closed stream holds nothing, before it would have lapsed")
 	})
 
@@ -716,7 +716,7 @@ func TestGate(t *testing.T) {
 		require.NoError(t, next.Capture(t.Context(), new(workUsage(1))))
 		a.clock.Advance(time.Since(a.clock.Now()))
 		gateFlush(t, g)
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")
+		require.EqualValues(t, qty("1"), customerAllowance(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")
 	})
 }
 

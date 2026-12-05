@@ -241,7 +241,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 
 	t.Run("OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
-		_, price := publicSale(t, a, "one-call-checkout", 9_990_000, nil)
+		_, price := publicSale(t, a, "one-call-checkout", amount("9.99 USD"), nil)
 		const path = "/v1/me/checkout-sessions"
 		params := billing.CreateMyCheckoutSessionParams{
 			Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)),
@@ -269,7 +269,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 
 	t.Run("OR-J08-S82/shoppers-use-checkout-and-can-still-pay-an-issued-bill", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
-		_, price := publicSale(t, a, "issued-invoice", 9_990_000, nil)
+		_, price := publicSale(t, a, "issued-invoice", amount("9.99 USD"), nil)
 		lines := []billing.LineParams{{PriceID: price.ID}}
 		for _, path := range []string{"/v1/me/invoices", "/v1/me/invoices/preview"} {
 			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})
