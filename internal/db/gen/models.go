@@ -551,7 +551,7 @@ type BillingInvoice struct {
 	Status   string
 	Currency string
 	Total    int64
-	// The invoice number, taken from invoice_number_seq when the invoice completes; unique per merchant, not consecutive.
+	// The invoice number, taken from invoice_number_seq when the invoice is finalized (issued open or paid) and preserved across subsequent transitions; NULL on draft invoices; unique per merchant, not consecutive.
 	Number         *int64
 	IdempotencyKey *string
 	RequestDigest  []byte

@@ -72,7 +72,16 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 	}
 	id := uuidutil.NewV7()
 	start := r.PeriodStart.UTC()
-	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency, Total: r.Amount,
+	if existing, err := q.GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{MerchantID: merchantID, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start}); err == nil {
+		return existing, nil
+	} else if !db.IsNotFound(err) {
+		return gen.BillingInvoice{}, err
+	}
+	number, err := q.NextInvoiceNumber(ctx)
+	if err != nil {
+		return gen.BillingInvoice{}, err
+	}
+	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency, Total: r.Amount, Number: number,
 		SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(), DueAt: start, Now: now, CollectionMethod: r.method()})
 	if err != nil {
 		return gen.BillingInvoice{}, err
@@ -160,11 +169,12 @@ func StartRenewalCollection(ctx context.Context, q *gen.Queries, invoice gen.Bil
 }
 
 // RenewalPaid completes the renewal invoice its collection paid, in the
-// collection's completion transaction: numbered, linked to the payment the
-// renewal recorded, with invoice.paid. A renewal whose subscription ended
-// without receiving this paid period is void instead, with the refunded payment.
-// keepCanceled means the lifecycle granted the period without resuming renewal.
-// payment is nil when a reversal recorded none.
+// collection's completion transaction: preserving the number assigned when it
+// opened, linked to the payment the renewal recorded, with invoice.paid. A
+// renewal whose subscription ended without receiving this paid period is void
+// instead, with the refunded payment. keepCanceled means the lifecycle granted
+// the period without resuming renewal. payment is nil when a reversal recorded
+// none.
 func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID uuid.UUID, payment *uuid.UUID, transactionID string, now time.Time, clock clockwork.Clock, keepCanceled bool) error {
 	q := d.Gen(ctx)
 	invoice, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: invoiceID})
@@ -198,11 +208,10 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if payment == nil {
 		return fmt.Errorf("renewal invoice %s was paid without a payment", invoiceID)
 	}
-	number, err := q.NextInvoiceNumber(ctx)
-	if err != nil {
-		return err
+	if invoice.Number == nil {
+		return fmt.Errorf("renewal invoice %s has no number", invoiceID)
 	}
-	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, Number: number, PaymentID: payment, Now: now}); err != nil || n != 1 {
+	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
 	}
 	before := invoice
@@ -219,7 +228,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoiceID, nil); err != nil {
 		return err
 	}
-	if err := invoiceEvent(ctx, q, &invoice, "invoice.paid", now, hostevents.Invoice{Number: &number, PaymentID: (*billing.PaymentID)(payment)}); err != nil {
+	if err := invoiceEvent(ctx, q, &invoice, "invoice.paid", now, hostevents.Invoice{Number: invoice.Number, PaymentID: (*billing.PaymentID)(payment)}); err != nil {
 		return err
 	}
 	return notificationinbox.ResolveInvoice(ctx, d, before)

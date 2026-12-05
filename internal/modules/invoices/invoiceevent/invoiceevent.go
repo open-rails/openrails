@@ -22,6 +22,9 @@ func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, k
 	data.PaymentStatus = billing.PaymentIntentStatus(invoice.PaymentStatus)
 	data.Amount = invoice.Total
 	data.Currency = catalog.Currency(invoice.Currency)
+	if data.Number == nil && invoice.Number != nil {
+		data.Number = invoice.Number
+	}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err

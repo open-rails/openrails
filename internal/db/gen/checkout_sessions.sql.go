@@ -81,19 +81,20 @@ func (q *Queries) CopyCheckoutInvoiceLines(ctx context.Context, arg CopyCheckout
 
 const createCheckoutInvoice = `-- name: CreateCheckoutInvoice :execrows
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, number,
     checkout_session_id, created_at, updated_at, collection_method
 )
 SELECT merchant_id, $1::uuid, customer_id, 'checkout',
-    'open', 'requires_payment_method', currency, total, id,
-    $2::timestamptz, $2::timestamptz, 'charge_automatically'
+    'open', 'requires_payment_method', currency, total, $2::bigint, id,
+    $3::timestamptz, $3::timestamptz, 'charge_automatically'
 FROM billing.checkout_sessions
-WHERE merchant_id = $3::uuid AND id = $4::uuid
+WHERE merchant_id = $4::uuid AND id = $5::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL
 `
 
 type CreateCheckoutInvoiceParams struct {
 	InvoiceID         uuid.UUID
+	Number            int64
 	Now               time.Time
 	MerchantID        uuid.UUID
 	CheckoutSessionID uuid.UUID
@@ -103,6 +104,7 @@ type CreateCheckoutInvoiceParams struct {
 func (q *Queries) CreateCheckoutInvoice(ctx context.Context, arg CreateCheckoutInvoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createCheckoutInvoice,
 		arg.InvoiceID,
+		arg.Number,
 		arg.Now,
 		arg.MerchantID,
 		arg.CheckoutSessionID,

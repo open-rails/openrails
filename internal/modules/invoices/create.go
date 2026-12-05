@@ -127,8 +127,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		if err != nil {
 			return err
 		}
+		number, err := q.NextInvoiceNumber(ctx)
+		if err != nil {
+			return err
+		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
-			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
+			Currency: quote.Currency, Total: quote.Total, Number: number, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
 		if err := q.CreateInvoice(ctx, params); err != nil {
 			return err
 		}
@@ -184,6 +188,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 			PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
 			Total:         quote.Total,
 			Currency:      quote.Currency,
+			Number:        &number,
 		}
 		if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
 			return err

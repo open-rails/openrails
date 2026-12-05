@@ -93,6 +93,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		quietFleet(t, a.world)
 		_, price := publicSale(t, a, "late-void-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "late-void-bill", price.ID)
+		require.NotNil(t, bill.Number)
 		pay := billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken, pay,
 			map[string]string{"Idempotency-Key": "late-void-payment"})
@@ -106,6 +107,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
+		require.Equal(t, bill.Number, voided.Number)
 		object := p.core.CheckoutSessions()[0]
 		body := stripeNotice(t, "evt_void_bill_paid_late", "checkout.session.completed", object)
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
@@ -121,7 +123,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		retained, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, retained.Status)
-		require.Nil(t, retained.Number)
+		require.Equal(t, bill.Number, retained.Number)
 		require.NotNil(t, retained.Payment.PaymentID)
 		require.False(t, entitledTo(t, a.alpha, bill.CustomerID, "library:read"))
 	})

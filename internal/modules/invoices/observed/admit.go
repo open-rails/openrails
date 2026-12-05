@@ -91,7 +91,11 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err := db.EnsureCustomerRowQ(ctx, q, merchantID, b.CustomerID); err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
-	params := gen.CreateObservedInvoiceParams{MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency, Total: b.Total, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind, SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd, SourceKind: b.SourceKind, SourceKey: b.SourceKey, Now: now}
+	number, err := q.NextInvoiceNumber(ctx)
+	if err != nil {
+		return gen.BillingInvoice{}, false, err
+	}
+	params := gen.CreateObservedInvoiceParams{MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency, Total: b.Total, Number: number, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind, SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd, SourceKind: b.SourceKind, SourceKey: b.SourceKey, Now: now}
 	due := b.DueAt
 	if due.IsZero() {
 		due = b.PeriodStart

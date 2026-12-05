@@ -102,12 +102,13 @@ const (
 )
 
 // Paid settles an invoice a charge paid, in d's transaction (the caller's
-// provider-intent completion), under its customer's lock: the payment, the
-// number, fulfilment and the invoice.paid event. A sale's lines the customer
-// already owns are not delivered and their amounts are refunded; when it owns
-// them all the bill closes void instead. A charge on a void invoice, or on
-// one another payment holds, is recorded and refunded with a finding; a void
-// invoice is never revived.
+// provider-intent completion), under its customer's lock: the payment,
+// fulfilment and the invoice.paid event, preserving the number assigned when
+// the invoice opened. A sale's lines the customer already owns are not
+// delivered and their amounts are refunded; when it owns them all the bill
+// closes void instead. A charge on a void invoice, or on one another payment
+// holds, is recorded and refunded with a finding; a void invoice is never
+// revived.
 func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (Outcome, error) {
 	if d == nil || d.Pool() != nil {
 		return "", errors.New("an invoice is settled in its charge's transaction")
@@ -241,15 +242,15 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			owned = append(owned, intents.OwnedLine{Position: line.Position, ProductID: models.DerefUUID(line.ProductID), Description: line.Description, Amount: line.Amount})
 		}
 	}
-	number, err := q.NextInvoiceNumber(ctx)
-	if err != nil {
-		return "", err
+	if invoice.Number == nil {
+		return "", fmt.Errorf("invoice %s has no number", invoice.ID)
 	}
+	number := *invoice.Number
 	var paymentID *uuid.UUID
 	if payment != nil {
 		paymentID = &payment.ID
 	}
-	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
+	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
 		if err == nil {
 			err = fmt.Errorf("invoice %s did not complete", invoice.ID)
 		}

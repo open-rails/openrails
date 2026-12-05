@@ -175,11 +175,10 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if paymentID == nil {
 		paymentID = result.Invoice.PaymentID
 	}
-	number, err := q.NextInvoiceNumber(ctx)
-	if err != nil {
-		return result, err
+	if result.Invoice.Number == nil {
+		return result, fmt.Errorf("observed invoice %s has no number", result.Invoice.ID)
 	}
-	n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: mid.UUID(), ID: result.Invoice.ID, Number: number, PaymentID: paymentID, Now: now})
+	n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: mid.UUID(), ID: result.Invoice.ID, PaymentID: paymentID, Now: now})
 	if err != nil {
 		return result, err
 	}
@@ -188,7 +187,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		before := result.Invoice
 		result.Invoice.Status, result.Invoice.PaymentStatus = "paid", "succeeded"
 		result.Invoice.PaymentID = paymentID
-		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, hostevents.Invoice{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
+		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, hostevents.Invoice{Number: result.Invoice.Number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
 		if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
