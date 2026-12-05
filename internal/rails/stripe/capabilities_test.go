@@ -236,6 +236,55 @@ func TestReleaseSubscriptionScheduleAndIdempotentRetry(t *testing.T) {
 	require.Empty(t, retried.SubscriptionID)
 }
 
+// A push whose untagged phases reached Stripe under key:phases, its answer
+// lost, is retried with the tag: Stripe must not refuse the retry for reusing
+// that key with other parameters, and the subscription keeps one schedule.
+func TestPushPriceMigrationRetriesAPushWhoseUntaggedPhasesLanded(t *testing.T) {
+	r, mock, target := newTestStripeRail(t)
+	ctx := merchant.WithID(t.Context(), target.MerchantID)
+
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	mock.AddPrice(stripemock.Price{ID: "price_old", Product: "prod_1", Amount: 1000, Interval: "month"})
+	mock.AddPrice(stripemock.Price{ID: "price_new", Product: "prod_1", Amount: 1500, Interval: "month"})
+	cus := mock.AddCustomer("alice@example.com", "Alice", nil)
+	pm := mock.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	subID := mock.AddSubscription(cus, pm, "price_old", 1000, start, end)
+	key := "mig_1:sub_1"
+	months := 1
+
+	scoped := r.scopedContext(ctx, target)
+	svc := r.requestService()
+	created, err := svc.CreateScheduleFromSubscription(scoped, subID, key)
+	require.NoError(t, err)
+	require.Len(t, created.Phases, 1)
+	_, err = svc.stripePostForm(scoped, "/v1/subscription_schedules/"+created.ID, schedulePhasesForm(created.Phases[0], "price_new", nil, &months), key+":phases")
+	require.NoError(t, err)
+
+	err = r.PushPriceMigration(ctx, target, rails.PriceMigrationPushRequest{
+		Subscription: &models.Subscription{
+			MerchantID:            target.MerchantID.UUID(),
+			PspID:                 target.ID,
+			Rail:                  models.RailStripe,
+			RailSubscriptionID:    subID,
+			CurrentPeriodStartsAt: &start,
+			CurrentPeriodEndsAt:   &end,
+		},
+		SourceProviderRef:     "price_old",
+		TargetProviderRef:     "price_new",
+		BillingIntervalMonths: &months,
+		IdempotencyKey:        key,
+	})
+	require.NoError(t, err)
+	require.Len(t, mock.Mutations("/v1/subscription_schedules"), 3, "one create and two phase writes; the create's retry replayed")
+	require.Equal(t, created.ID, mock.Subscription(subID)["schedule"])
+	state, err := r.GetScheduleState(ctx, target, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, key, state.PriceMigrationKey)
+	require.Len(t, state.Phases, 2)
+	require.Equal(t, "price_new", state.Phases[1].PriceID)
+}
+
 func TestReleaseSubscriptionScheduleEscapesPathID(t *testing.T) {
 	r, mock, target := newTestStripeRail(t)
 	ctx := merchant.WithID(t.Context(), target.MerchantID)

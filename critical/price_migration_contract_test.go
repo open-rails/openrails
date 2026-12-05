@@ -423,7 +423,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		}
 		writes := s.stripe.Submitted("/v1/subscription_schedules/" + schedule)
 		require.Len(t, writes, 1)
-		require.Equal(t, key+":phases", writes[0].IdempotencyKey)
+		require.Equal(t, key+":tagged-phases", writes[0].IdempotencyKey)
 		// The schedule carries its move's key, so a cancel releases only it.
 		move := url.Values{"metadata[openrails_price_migration]": {migration.ID.String() + ":" + s.sub.ID.String()}}
 		require.Equal(t, s.phasesForm("price_gold_v2", move), writes[0].Form, "the new price bills the same three seats from the switch")

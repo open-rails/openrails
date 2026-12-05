@@ -93,7 +93,7 @@ Tables: `price_migrations`; applied and blocked moves in `subscription_changes`,
 
 Catalog edits and documents write nothing to NMI, Stripe or CCBill. Their one provider write, a Solana plan, is published before the price row commits: in a document's preparation, or in `createPriceLinks` for one price, before any transaction or the catalog lock, `ProductData` too (`inlinePriceLinks`, OR-J37-S71); a price written under the lock without prepared links is refused. The address derives from price, mint and treasury, so a publish whose commit failed is reattached, not repeated.
 
-A price migration writes to Stripe and NMI only through its `price_migration_push` and `price_migration_release` operations, one `provider_intents` row per migration and subscriber. Stripe push and release writes carry deterministic idempotency keys, so a retry after a lost answer replays them and `Verify` reads back `GetScheduleState`; the NMI amount push is idempotent and read back.
+A price migration writes to Stripe and NMI only through its `price_migration_push` and `price_migration_release` operations, one `provider_intents` row per migration and subscriber. Stripe push and release writes carry deterministic idempotency keys, so a retry after a lost answer replays them and `Verify` reads back `GetScheduleState`; the tagged phases write has its own key (`:tagged-phases`), since Stripe may hold `:phases` for an untagged one. The NMI amount push is idempotent and read back.
 
 Checks:
 - `internal/service/catalog_*.go` and `providercatalog` only read NMI and Stripe (`providercatalog.Reader`: a read-only NMI client, a write-blocked Stripe client).
