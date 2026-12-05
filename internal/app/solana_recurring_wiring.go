@@ -54,11 +54,11 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	r.SolanaPrepareCancelService = recurring.NewPrepareCancelService(solanasubs.NewSolanaSubscriptionRepo(r.DB), chainReader)
 	r.SolanaPrepareTierChangeService = recurring.NewPrepareTierChangeService(submitter, chainReader, tokens)
 
-	if r.CollectionService == nil {
+	if r.Collector == nil {
 		return
 	}
 	prepare := recurring.NewPrepareSubscribeService(r.Log, submitter, chainReader, tokens)
-	r.CollectionService.SetSolanaRecurring(prepare, enroll)
+	r.Collector.SetSolanaRecurring(prepare, enroll)
 }
 
 // SolanaPlanChanges records Solana plan changes from the chain: the

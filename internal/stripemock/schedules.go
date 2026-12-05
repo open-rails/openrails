@@ -130,12 +130,38 @@ func (m *Mock) scheduleLocked(method, id string, form url.Values) (int, any) {
 	return 200, schedule
 }
 
+// releaseScheduleLocked detaches an active or not-yet-started schedule from
+// its subscription so Stripe keeps billing the subscription's current price.
+func (m *Mock) releaseScheduleLocked(id string) (int, any) {
+	schedule, ok := m.schedules[id]
+	if !ok {
+		return 404, stripeErr("resource_missing")
+	}
+	status, _ := schedule["status"].(string)
+	if status != "active" && status != "not_started" {
+		return 400, Object{"error": Object{
+			"type":    "invalid_request_error",
+			"message": fmt.Sprintf("You can only release a subscription schedule if its status is 'not_started' or 'active', but this schedule has status '%s'.", status),
+		}}
+	}
+	schedule["status"] = "released"
+	schedule["released_at"] = m.now().Unix()
+	if subID, ok := schedule["subscription"].(string); ok && subID != "" {
+		schedule["released_subscription"] = subID
+		schedule["subscription"] = nil
+		if sub, ok := m.subs[subID]; ok && sub["schedule"] == id {
+			sub["schedule"] = nil
+		}
+	}
+	return 200, schedule
+}
+
 // schedulePriceLocked is the price a subscription's schedule bills from
 // start, if a phase starts there.
 func (m *Mock) schedulePriceLocked(s Object, start int64) (string, bool) {
 	id, _ := s["schedule"].(string)
 	schedule, ok := m.schedules[id]
-	if !ok {
+	if !ok || schedule["status"] != "active" {
 		return "", false
 	}
 	for _, phase := range schedule["phases"].([]Object) {

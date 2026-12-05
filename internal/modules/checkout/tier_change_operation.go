@@ -117,14 +117,14 @@ func tierChangeOwnedBy(row gen.BillingProviderIntent, want tierChangeSubject) er
 // key is new. A tier change without a key is refused here, before any
 // admission or mutation: the key is the client's only handle on a lost
 // response.
-func (s *PurchaseService) ReplayTierChange(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, bool, error) {
+func (s *Collector) ReplayTierChange(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, bool, error) {
 	if strings.TrimSpace(req.IdempotencyKey) == "" {
 		return nil, false, tierChangeKeyRequired()
 	}
-	if s.SubscriptionRepo == nil {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return nil, false, nil
 	}
-	store := intents.NewStore(s.SubscriptionRepo.Database())
+	store := intents.NewStore(s.deps.db)
 	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
 	in, err := store.GetByIdempotencyKey(ctx, key)
 	if db.IsNotFound(err) {
@@ -144,12 +144,12 @@ func (s *PurchaseService) ReplayTierChange(ctx context.Context, req *Subscriptio
 // replayTierChangeOperation answers a request that names an existing
 // operation: its stored result, or its live state after claiming committed
 // work that is still runnable. The frozen payload is never refreshed.
-func (s *PurchaseService) replayTierChangeOperation(ctx context.Context, in gen.BillingProviderIntent, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, error) {
+func (s *Collector) replayTierChangeOperation(ctx context.Context, in gen.BillingProviderIntent, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, error) {
 	subject, err := decodeTierChangeSubject(in)
 	if err != nil {
 		return nil, err
 	}
-	publicPrice, err := s.PriceService.GetByID(ctx, subject.PriceID)
+	publicPrice, err := s.deps.prices.GetByID(ctx, subject.PriceID)
 	if err != nil {
 		return nil, err
 	}
@@ -162,10 +162,10 @@ func (s *PurchaseService) replayTierChangeOperation(ctx context.Context, in gen.
 	}
 	// Staff may inspect a previously accepted operation, but only the customer
 	// or automatic worker may resume a charge that is still runnable.
-	if !req.Staff && s.Intents != nil && (in.Status == intents.StatusPending || in.Status == intents.StatusFailedRetryable) {
+	if !req.Staff && s.deps.intents != nil && (in.Status == intents.StatusPending || in.Status == intents.StatusFailedRetryable) {
 		psp := derefUUID(in.PspID)
 		ctx = db.WithPSPID(ctx, psp)
-		if in, err = s.Intents.EnqueueAndExecute(ctx, intents.EnqueueParams{MerchantID: in.MerchantID, Provider: in.Rail, PspID: psp, SubscriptionID: in.SubscriptionID, PriceID: in.PriceID, IntentType: in.IntentType, Payload: json.RawMessage(in.Payload), IdempotencyKey: in.IdempotencyKey, NextAttemptAt: s.now(), Origin: intents.Origin(in.Origin), OriginReason: "resume tier change"}); err != nil {
+		if in, err = s.deps.intents.EnqueueAndExecute(ctx, intents.EnqueueParams{MerchantID: in.MerchantID, Provider: in.Rail, PspID: psp, SubscriptionID: in.SubscriptionID, PriceID: in.PriceID, IntentType: in.IntentType, Payload: json.RawMessage(in.Payload), IdempotencyKey: in.IdempotencyKey, NextAttemptAt: s.now(), Origin: intents.Origin(in.Origin), OriginReason: "resume tier change"}); err != nil {
 			return nil, err
 		}
 	}
@@ -175,12 +175,12 @@ func (s *PurchaseService) replayTierChangeOperation(ctx context.Context, in gen.
 // tierChangeResponse renders an operation's durable state: the stored
 // result, its coded refusal, or "processing" naming it while the provider
 // outcome is unresolved.
-func (s *PurchaseService) tierChangeResponse(ctx context.Context, in gen.BillingProviderIntent) (*TierChangeResponse, error) {
+func (s *Collector) tierChangeResponse(ctx context.Context, in gen.BillingProviderIntent) (*TierChangeResponse, error) {
 	subject, err := decodeTierChangeSubject(in)
 	if err != nil {
 		return nil, err
 	}
-	price, err := s.PriceService.GetByID(ctx, subject.PriceID)
+	price, err := s.deps.prices.GetByID(ctx, subject.PriceID)
 	if err != nil {
 		return nil, err
 	}
@@ -238,8 +238,8 @@ func tierChangeRefused(in gen.BillingProviderIntent, rail string, providerStatus
 // that owns the subscription, before anything reads provider state it may be
 // moving. An engine upgrade owns it through its tier group's unresolved
 // enrollment.
-func (s *PurchaseService) refuseTierChangeInFlight(ctx context.Context, sub *models.Subscription) error {
-	database := s.SubscriptionRepo.Database()
+func (s *Collector) refuseTierChangeInFlight(ctx context.Context, sub *models.Subscription) error {
+	database := s.deps.db
 	_, err := intents.NewStore(database).LiveTierChange(ctx, sub.ID)
 	switch {
 	case err == nil:
@@ -278,8 +278,8 @@ func sameCustomer(a, b string) bool {
 // tierChangeInFlight answers an enqueue that lost the subject index race: the
 // conflict proves an operation owned the subscription, so the answer is a
 // conflict even if it settled since.
-func (s *PurchaseService) tierChangeInFlight(ctx context.Context, subscriptionID uuid.UUID) error {
-	if _, err := intents.NewStore(s.SubscriptionRepo.Database()).LiveTierChange(ctx, subscriptionID); err != nil {
+func (s *Collector) tierChangeInFlight(ctx context.Context, subscriptionID uuid.UUID) error {
+	if _, err := intents.NewStore(s.deps.db).LiveTierChange(ctx, subscriptionID); err != nil {
 		return ErrTierChangePending
 	}
 	return &TierChangeInFlightError{}

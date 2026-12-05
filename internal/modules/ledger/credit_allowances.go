@@ -27,7 +27,8 @@ import (
 // owe (unissuedCredit). A posting falls due when a stamped window that
 // issues a grant ends (heldCredit), so a gate-only customer's window posts
 // against its own grant within minutes; one holding no level in it posts
-// with its pricing period.
+// with its pricing period, unless its usage synced after it ended: then at
+// once, at its end, so a later window's grant never pays it.
 
 // creditDefs are defs' credit allowances in unit.
 func creditDefs(defs []allowances.Definition, unit string) []allowances.Definition {
@@ -191,27 +192,41 @@ func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Wi
 // end (settles), after every window that began before that end issued
 // (another allowance in the unit pays it too), so usage that reached it late
 // draws only what was live in it, never a later window's grant; every
-// posting issues first, so none takes that usage at a later instant. It
-// takes the units lock when a unit's first grant may follow, then the
-// customer's and its usage account's (Service.lockUsage), and reads the
-// event store's stamps under them.
-func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) error {
+// posting issues first, so none takes that usage at a later instant.
+//
+// It looks at the usage account unlocked first: one not queued has nothing
+// stamped to issue, so without current it takes no lock. Otherwise it takes
+// the units lock when a unit's first grant may follow, then the customer's
+// and its usage account's (Service.lockUsage), and reads the event store's
+// stamps under them. idle reports an account found not queued: nothing was
+// pending, so the transaction posts none of its usage, and what a sync
+// stores meanwhile (it holds no lock on an account not queued) waits for the
+// next posting, which issues first.
+func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) (idle bool, err error) {
 	if _, bound := merchant.FromContext(ctx); !bound {
 		ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	}
 	now = now.UTC().Truncate(time.Microsecond)
 	defs, err := allowances.Definitions(ctx, q, merchantID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defs = creditDefs(defs, unit)
 	if len(defs) == 0 {
-		return nil
+		return false, nil
+	}
+	if !current {
+		switch _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: unit}); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return true, nil
+		case err != nil:
+			return false, err
+		}
 	}
 	svc := s.WithDatabase(s.db.InTx(q)).at(now)
 	book := NewBook(q, merchantID, func() time.Time { return now })
 	if _, err := book.UnitScale(ctx, unit); err != nil {
-		return err
+		return false, err
 	}
 	// The account's stamps are read under its lock, as a posting reads its
 	// usage: every sync that stored usage of it has committed, and later ones
@@ -220,20 +235,20 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	// issue. A customer with no row holds nothing yet.
 	a, err := svc.lockUsage(ctx, q, merchantID, customer, unit)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return true, nil
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	queued, due := a.queued, a.due
 	if !queued && !current {
-		return nil
+		return true, nil
 	}
 	kept := now.Add(-creditLookback)
 	stamps := map[string][]time.Time{}
 	if store := svc.eventStore(q); store != nil && queued {
 		rows, err := store.CreditUsage(ctx, []billing.CustomerID{billing.CustomerID(customer)}, kept)
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, r := range rows {
 			if r.Units > 0 {
@@ -242,11 +257,11 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		}
 	}
 	if !current && len(stamps) == 0 {
-		return nil
+		return false, nil
 	}
 	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps}, false)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// What each allowance owes: its stamped windows, and the current one;
 	// and the stamped windows that have ended.
@@ -258,7 +273,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	for _, d := range b.defs {
 		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], stamps[d.Key])
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, w := range used {
 			// A window before the stamps kept was settled when they were.
@@ -273,7 +288,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		if current {
 			w, err := b.current(customer, d)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if !slices.ContainsFunc(used, func(u allowances.Window) bool { return u.StartsAt.Equal(w.StartsAt) }) {
 				dues = append(dues, owed{d, w})
@@ -284,10 +299,10 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	slices.SortStableFunc(ended, func(a, b owed) int { return a.window.EndsAt.Compare(*b.window.EndsAt) })
 	// The usage before an instant posts once per issue: before a window's
 	// first grant (its grants pay for none of it), and at a stamped window's
-	// end.
+	// end. An idle account posts nothing.
 	settled := map[time.Time]bool{}
 	settleBefore := func(at time.Time) error {
-		if settled[at] {
+		if settled[at] || !queued {
 			return nil
 		}
 		settled[at] = true
@@ -334,7 +349,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	for _, d := range dues {
 		key, w := d.def.Key, d.window
 		if err := settleThrough(w.StartsAt); err != nil {
-			return err
+			return false, err
 		}
 		level := b.level(customer, d.def, w)
 		issued := inWindow(b.grants[customer][key], w.StartsAt)
@@ -343,7 +358,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		}
 		if len(issued) == 0 && !allowances.Never(d.def.UsagePeriod) {
 			if err := settleBefore(w.StartsAt); err != nil {
-				return err
+				return false, err
 			}
 			issued = inWindow(b.grants[customer][key], w.StartsAt)
 		}
@@ -353,11 +368,11 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 				sourceID = allowances.CreditSourceID(key, w.StartsAt, level.Amount)
 			}
 			if err := s.issueCreditGrant(ctx, q, book, b, merchantID, customer, unit, d.def, w, sourceID, level.Amount-have); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return settleThrough(now)
+	return !queued, settleThrough(now)
 }
 
 // issueCreditGrant writes one grant of a credit allowance's window, once at

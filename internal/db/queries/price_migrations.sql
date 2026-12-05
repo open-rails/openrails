@@ -181,7 +181,8 @@ ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListPushedStripeMigrationMoves :many
--- A rule's Stripe subscribers still on a source whose schedule was planted.
+-- A rule's Stripe subscribers still on a source whose push succeeded, is in
+-- flight, or recorded push_sent_at before a crash or lost response.
 SELECT s.id FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
@@ -189,7 +190,8 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
 JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
-  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text AND i.status = 'succeeded'
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+  AND (i.status IN ('succeeded', 'in_flight') OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
 ORDER BY s.id;
 

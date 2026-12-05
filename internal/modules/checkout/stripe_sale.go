@@ -22,13 +22,13 @@ import (
 const stripeSaleIntentKey = "stripe_payment_intent_id"
 
 func (h *NMISaleIntentHandler) stripeEngine(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
-	if h.Sale == nil || h.Sale.RailsRegistry == nil {
+	if h.Collector == nil || h.Collector.deps == nil || h.Collector.deps.railsRegistry == nil {
 		return nil, rails.PSPTarget{}, errors.New("Stripe sale account resolver unavailable")
 	}
 	if in.PspID == nil || *in.PspID == uuid.Nil {
 		return nil, rails.PSPTarget{}, errors.New("Stripe sale account unavailable")
 	}
-	engine, ok := rails.As[rails.CardEngineAdapter](h.Sale.RailsRegistry, models.RailStripe)
+	engine, ok := rails.As[rails.CardEngineAdapter](h.Collector.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return nil, rails.PSPTarget{}, errors.New("Stripe sale account resolver unavailable")
 	}
@@ -73,10 +73,10 @@ func (h *NMISaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if h.Sale.Config == nil {
+	if h.Collector.deps.config == nil {
 		return intents.Parked("Stripe execution mode unavailable")
 	}
-	if blocked, reason := intents.GateExecution(ctx, h.Sale.Posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
+	if blocked, reason := intents.GateExecution(ctx, h.Collector.deps.posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
 		return intents.Parked(reason)
 	}
 	engine, target, err := h.stripeEngine(current)
@@ -159,7 +159,7 @@ func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bill
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("sale declined", evidence))
 	case rails.EnginePaymentSucceeded:
-		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Sale.RailsRegistry, result.PaymentIntentID)
+		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Collector.deps.railsRegistry, result.PaymentIntentID)
 		if err != nil || !found {
 			return intents.Ambiguous("Stripe sale has no qualified captured receipt")
 		}
@@ -177,7 +177,7 @@ func (h *NMISaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.Bil
 	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Outcome{}, err
 	}
-	receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Sale.RailsRegistry, reference)
+	receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Collector.deps.railsRegistry, reference)
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("exact sale receipt is unavailable or contradicts accepted terms")
 	}
@@ -191,7 +191,7 @@ func (h *NMISaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.Bil
 // authenticationAbandoned: a buyer who started an issuer challenge and never
 // finished it releases the purchase after the engine's authentication window.
 func (h *NMISaleIntentHandler) authenticationAbandoned(in gen.BillingProviderIntent) bool {
-	if h.Sale == nil {
+	if h.Collector == nil {
 		return false
 	}
 	p, err := payments.DecodeNMISalePayload(in)
@@ -202,5 +202,5 @@ func (h *NMISaleIntentHandler) authenticationAbandoned(in gen.BillingProviderInt
 	if intents.EvidenceString(in, invoiceClosedKey) == "true" {
 		return true
 	}
-	return h.Sale.now().After(p.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))
+	return h.Collector.now().After(p.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))
 }

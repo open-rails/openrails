@@ -152,7 +152,7 @@ function NativeCardSetup({
   )
   const card = useCardEntry()
   const fields = useBillingFields()
-  const schema = React.useMemo(() => billingSchema(fields), [fields])
+  const schema = React.useMemo(() => billingSchema(fields, m), [fields, m])
   const [billing, setBilling] = React.useState(() => ({
     ...emptyNMIBilling,
     country: initialCountry(defaultCountry),
@@ -165,7 +165,9 @@ function NativeCardSetup({
     if (busy) return
     const parsed = schema.safeParse(billing)
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Check the billing details")
+      setError(
+        parsed.error.issues[0]?.message ?? m.t("cardForm.checkBillingDetails")
+      )
       return
     }
     const entered = card.take()
@@ -189,7 +191,7 @@ function NativeCardSetup({
 
   return (
     <form
-      aria-label="Secure card setup"
+      aria-label={m.t("cardForm.setupAriaLabel")}
       autoComplete="on"
       className="grid gap-4"
       noValidate

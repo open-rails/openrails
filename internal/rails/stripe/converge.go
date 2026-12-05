@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
-	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -55,8 +54,6 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 		SubscriptionRepo:             env.SubscriptionRepo,
 		SubscriptionLifecycleService: env.SubscriptionLifecycleService,
 		PaymentService:               env.PaymentService,
-		MoneyService:                 env.MoneyService,
-		CollectionService:            env.CollectionService,
 		Log:                          env.Log,
 	}
 	return svc.Converge(ctx, req.SubscriptionReference)
@@ -81,8 +78,6 @@ type StripeConvergeService struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
-	CollectionService            *checkout.CollectionService
 	Log                          *slog.Logger
 }
 

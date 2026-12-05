@@ -28,7 +28,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -52,7 +51,6 @@ type NMIWebhookService struct {
 	Rail                         string
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
 	DeduplicationService         *webhooks.DeduplicationService
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	// NMIResolver arms the account's NMI client for the reads a notice needs

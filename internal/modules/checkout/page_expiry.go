@@ -20,12 +20,12 @@ import (
 // bank debit) Stripe is still processing holds the invoice processing, so
 // nothing else collects it, and is asked again a day later. A page Stripe
 // does not answer for waits for the next pass.
-func (s *CollectionService) ExpireLapsedPages(ctx context.Context, now time.Time, limit int32) error {
+func (s *Collector) ExpireLapsedPages(ctx context.Context, now time.Time, limit int32) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	pages, err := s.db.Gen(ctx).ListLapsedStripePages(ctx, gen.ListLapsedStripePagesParams{MerchantID: mid.UUID(), Now: now, RowLimit: limit})
+	pages, err := s.deps.db.Gen(ctx).ListLapsedStripePages(ctx, gen.ListLapsedStripePagesParams{MerchantID: mid.UUID(), Now: now, RowLimit: limit})
 	if err != nil {
 		return err
 	}
@@ -38,7 +38,7 @@ func (s *CollectionService) ExpireLapsedPages(ctx context.Context, now time.Time
 	return errors.Join(errs...)
 }
 
-func (s *CollectionService) expireLapsedPage(ctx context.Context, attempt gen.BillingProviderIntent, now time.Time) error {
+func (s *Collector) expireLapsedPage(ctx context.Context, attempt gen.BillingProviderIntent, now time.Time) error {
 	id := railStateText(attempt.RailState, "checkout_session_id")
 	if id == "" {
 		// No page reached the customer: nothing at Stripe can be paid.
@@ -52,8 +52,8 @@ func (s *CollectionService) expireLapsedPage(ctx context.Context, attempt gen.Bi
 	case session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required"):
 		return s.SettleInvoiceHosted(ctx, attempt.ID, session.ID, session.PaymentIntent, session.Currency, session.AmountTotal)
 	case session.Status == "complete":
-		return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 			if _, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: attempt.MerchantID, ID: *attempt.InvoiceID, OperationID: attempt.ID,
 				PaymentStatus: string(billing.PaymentIntentProcessing), Now: now}); err != nil {
 				return err

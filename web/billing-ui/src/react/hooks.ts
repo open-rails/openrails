@@ -90,11 +90,12 @@ const walletRequired = () =>
 export function useSubscriptions(
   options: SubscriptionsOptions = {}
 ): SubscriptionsState {
-  const { client, version, notify } = useBillingContext()
+  const { client, versions, notify } = useBillingContext()
   const status = options.status ?? "all"
   const limit = options.limit ?? 100
-  const remote = useRemote(`${status}|${limit}|${version}`, (signal) =>
-    client.listSubscriptions({ status, limit, signal })
+  const remote = useRemote(
+    `${status}|${limit}|${versions.subscriptions}`,
+    (signal) => client.listSubscriptions({ status, limit, signal })
   )
   const [pending, mark] = usePending<SubscriptionAction>()
   const { replace } = remote
@@ -256,11 +257,13 @@ export interface ChangeOptionsState {
 export function useChangeOptions(
   subscriptionId: string | null
 ): ChangeOptionsState {
-  const { client, version } = useBillingContext()
-  const remote = useRemote(`${subscriptionId}|${version}`, (signal) =>
-    subscriptionId
-      ? client.listSubscriptionChangeOptions(subscriptionId, signal)
-      : Promise.resolve(null)
+  const { client, versions } = useBillingContext()
+  const remote = useRemote(
+    `${subscriptionId}|${versions.subscriptions}`,
+    (signal) =>
+      subscriptionId
+        ? client.listSubscriptionChangeOptions(subscriptionId, signal)
+        : Promise.resolve(null)
   )
   return {
     options: remote.data?.data ?? null,
@@ -286,8 +289,8 @@ export interface PaymentMethodsState {
 }
 
 export function usePaymentMethods(): PaymentMethodsState {
-  const { client, version, notify } = useBillingContext()
-  const remote = useRemote(`${version}`, (signal) =>
+  const { client, versions, notify } = useBillingContext()
+  const remote = useRemote(`${versions.paymentMethods}`, (signal) =>
     client.listPaymentMethods({ signal })
   )
   const [pending, mark] = usePending<PaymentMethodAction>()
@@ -393,7 +396,7 @@ export interface PaymentsState {
 const noInvoices: Record<string, Invoice> = {}
 
 export function usePayments(options: PaymentsOptions = {}): PaymentsState {
-  const { client, version } = useBillingContext()
+  const { client, versions } = useBillingContext()
   const pageSize = options.pageSize ?? 20
   // cursors[i] reads page i of this filter; page 0 is the newest payments.
   const filter = `${pageSize}|${options.rail ?? ""}`
@@ -408,7 +411,7 @@ export function usePayments(options: PaymentsOptions = {}): PaymentsState {
   const page = cursors.length - 1
   const cursor = cursors[page]
   const remote = useRemote(
-    `${filter}|${cursor ?? ""}|${version}`,
+    `${filter}|${cursor ?? ""}|${versions.payments}|${versions.invoices}`,
     async (signal) => {
       const page = await client.listPayments({
         limit: pageSize,
@@ -463,10 +466,18 @@ export interface UsageSeriesState {
 export function useUsageSeries(
   options: Omit<UsageSeriesOptions, "signal">
 ): UsageSeriesState {
-  const { client, version } = useBillingContext()
+  const { client, versions } = useBillingContext()
   const { currency, interval, timezone, groupBy, from, to } = options
   const remote = useRemote(
-    [currency, interval, timezone ?? "", groupBy ?? "", from ?? "", to ?? "", version].join("|"),
+    [
+      currency,
+      interval,
+      timezone ?? "",
+      groupBy ?? "",
+      from ?? "",
+      to ?? "",
+      versions.usage,
+    ].join("|"),
     (signal) =>
       client.getUsageSeries({ currency, interval, timezone, groupBy, from, to, signal })
   )

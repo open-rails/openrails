@@ -3,6 +3,7 @@ import type { BillingAppearance } from "./appearance"
 import { CardBillingFields } from "./components/billing-fields"
 import { CardFields } from "./components/card-fields"
 import { PayButton, TrustLine } from "./components/pay-button"
+import { useMessages } from "./i18n/context"
 import {
   billingSchema,
   emptyNMIBilling,
@@ -67,7 +68,7 @@ export function TokenizedCardForm({
   tokenizationKey,
   tokenizationURL,
   onTokenized,
-  submitLabel = "Save card",
+  submitLabel,
   disabled = false,
   defaultCountry,
   billingFields,
@@ -77,8 +78,10 @@ export function TokenizedCardForm({
   appearance,
   className,
 }: TokenizedCardFormProps) {
+  const m = useMessages()
+  const resolvedSubmitLabel = submitLabel ?? m.t("paymentMethods.save")
   const fields = useBillingFields(billingFields)
-  const schema = React.useMemo(() => billingSchema(fields), [fields])
+  const schema = React.useMemo(() => billingSchema(fields, m), [fields, m])
   // Without its own appearance the form takes the provider's: the card
   // fields' colors are read from this scope.
   const scope = useScopeProps(appearance)
@@ -135,7 +138,9 @@ export function TokenizedCardForm({
     if (disabled || busy || submitted) return
     const parsed = schema.safeParse(billing)
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Check the billing details")
+      setError(
+        parsed.error.issues[0]?.message ?? m.t("cardForm.checkBillingDetails")
+      )
       return
     }
     setBusy(true)
@@ -163,10 +168,10 @@ export function TokenizedCardForm({
       if (mounted.current)
         setError(
           sent
-            ? "The card-save result is not confirmed. Check your saved cards before starting another attempt."
+            ? m.t("cardForm.saveUnconfirmed")
             : cause instanceof Error
               ? cause.message
-              : "Card entry could not be completed."
+              : m.t("cardForm.entryIncomplete")
         )
     } finally {
       if (mounted.current) setBusy(false)
@@ -179,7 +184,7 @@ export function TokenizedCardForm({
       style={scope.style}
     >
       <form
-        aria-label="Secure card setup"
+        aria-label={m.t("cardForm.setupAriaLabel")}
         autoComplete="on"
         className="grid gap-4"
         onSubmit={(event) => void submit(event)}
@@ -208,7 +213,7 @@ export function TokenizedCardForm({
               onChange={(event) => setKeepCard(event.target.checked)}
               disabled={disabled || busy || submitted}
             />
-            Save payment details to {saveOptInMerchant} for future purchases
+            {m.t("cardForm.saveOptIn", { merchant: saveOptInMerchant })}
           </label>
         ) : null}
         {terms ? (
@@ -220,7 +225,7 @@ export function TokenizedCardForm({
           </p>
         ) : null}
         <PayButton
-          label={submitLabel}
+          label={resolvedSubmitLabel}
           processing={busy}
           disabled={
             disabled ||
@@ -233,8 +238,9 @@ export function TokenizedCardForm({
         />
         {statementDescriptor ? (
           <p className="-mt-1 text-center text-xs text-muted-foreground">
-            The charge will appear as &ldquo;{statementDescriptor}&rdquo; on
-            your card statement.
+            {m.t("cardForm.statementDescriptor", {
+              descriptor: statementDescriptor,
+            })}
           </p>
         ) : (
           <TrustLine />

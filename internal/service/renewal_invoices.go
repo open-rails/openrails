@@ -58,7 +58,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return checkout.InvoiceCharge{}, false, err
 	}
 	user := &checkout.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
-	if err := rt.CollectionService.GuardCardAttempt(ctx, user, true); err != nil {
+	if err := rt.Collector.GuardCardAttempt(ctx, user, true); err != nil {
 		return checkout.InvoiceCharge{}, false, err
 	}
 	customer := actor.Customer.UUID()
@@ -79,7 +79,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 			return checkout.InvoiceCharge{}, false, err
 		}
 	}
-	accepted, replayed, err := s.moneyService().AdmitCustomerSubscriptionCollection(ctx, sub.ID, customer, admitKey, &pay.method, actor.Principal)
+	accepted, replayed, err := s.collector().AdmitCustomerSubscriptionCollection(ctx, sub.ID, customer, admitKey, &pay.method, actor.Principal)
 	if err != nil {
 		return checkout.InvoiceCharge{}, false, renewalRefusal(err)
 	}
@@ -100,7 +100,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 	}
 	_ = json.Unmarshal(result.ResultEvidence, &evidence)
 	if evidence.Declined && !replayed {
-		rt.CollectionService.NoteCardAttempt(ctx, user)
+		rt.Collector.NoteCardAttempt(ctx, user)
 	}
 	return checkout.InvoiceCharge{Failed: true, Declined: evidence.Declined}, replayed, nil
 }

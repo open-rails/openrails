@@ -243,8 +243,7 @@ func newWebhookService(ctx context.Context, d *webhooks.WebhookDispatcher, accou
 		ProfileRepo:                  d.ProfileRepo,
 		PaymentService:               d.PaymentService,
 		DeduplicationService:         d.DeduplicationService,
-		CollectionService:            d.CollectionService,
-		MoneyService:                 d.MoneyService,
+		Collector:                    d.Collector,
 		Disputes:                     d.Disputes,
 		Log:                          log,
 	}, nil

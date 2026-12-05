@@ -374,7 +374,8 @@ func (s *Service) PendingUsage(ctx context.Context, q *gen.Queries, merchantID, 
 // once it has committed.
 func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
-	held, err := s.heldCreditOf(ctx, q, merchantID, events)
+	now := s.now()
+	held, err := s.heldCreditOf(ctx, q, merchantID, events, now)
 	if err != nil {
 		return err
 	}
@@ -385,7 +386,7 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 			continue
 		}
 		a := account{e.CustomerID.UUID(), e.Currency}
-		d := postingDue(e, held[a.customer])
+		d := postingDue(e, held[a.customer], now)
 		if have, ok := due[a]; !ok {
 			accounts = append(accounts, a)
 			due[a] = d
@@ -396,7 +397,7 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 	slices.SortFunc(accounts, func(x, y account) int {
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
 	})
-	if err := queueUsage(ctx, q, merchantID, s.now(), accounts, func(a account) time.Time { return due[a] }); err != nil {
+	if err := queueUsage(ctx, q, merchantID, now, accounts, func(a account) time.Time { return due[a] }); err != nil {
 		return err
 	}
 	changed := make([]UsageAccount, len(accounts))
@@ -412,12 +413,16 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 // postingDue is when an event's posting falls due: an hour's grace after its
 // pricing period ends, or AllowanceFoldDelay after the window of a credit
 // allowance it used ends if that is sooner and the window issues a grant
-// (held), so the grant is issued and the window's usage posts against it.
-func postingDue(e eventstore.UsageEvent, held []creditWindow) time.Time {
+// (held), so the grant is issued and the window's usage posts against it. A
+// window that ended by now (usage synced late) falls due at its end whatever
+// the customer's level in it, so its usage posts at that end before a later
+// window's grant can pay it.
+func postingDue(e eventstore.UsageEvent, held []creditWindow, now time.Time) time.Time {
 	due := e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
 	for _, l := range e.Limits {
 		key, ok := strings.CutPrefix(l.Key, eventstore.CreditPrefix)
-		if !ok || l.WindowEndsAt == nil || !slices.ContainsFunc(held, func(w creditWindow) bool { return w.key == key && w.window.StartsAt.Equal(l.WindowStartsAt) }) {
+		if !ok || l.WindowEndsAt == nil || now.Before(*l.WindowEndsAt) &&
+			!slices.ContainsFunc(held, func(w creditWindow) bool { return w.key == key && w.window.StartsAt.Equal(l.WindowStartsAt) }) {
 			continue
 		}
 		if end := l.WindowEndsAt.UTC().Add(AllowanceFoldDelay); end.Before(due) {
@@ -427,16 +432,18 @@ func postingDue(e eventstore.UsageEvent, held []creditWindow) time.Time {
 	return due
 }
 
-// heldCreditOf are the credit windows events' usage was stamped in that
-// issue their customers a grant (heldCredit), by customer.
-func (s *Service) heldCreditOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent) (map[uuid.UUID][]creditWindow, error) {
+// heldCreditOf are the credit windows open at now events' usage was stamped
+// in that issue their customers a grant (heldCredit), by customer: read once
+// for every customer, in a constant number of statements, and not at all for
+// an ended window (postingDue).
+func (s *Service) heldCreditOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent, now time.Time) (map[uuid.UUID][]creditWindow, error) {
 	stamped := map[uuid.UUID][]creditWindow{}
 	for _, e := range events {
 		if !postsUsage(e) {
 			continue
 		}
 		for _, l := range e.Limits {
-			if key, ok := strings.CutPrefix(l.Key, eventstore.CreditPrefix); ok && l.WindowEndsAt != nil {
+			if key, ok := strings.CutPrefix(l.Key, eventstore.CreditPrefix); ok && l.WindowEndsAt != nil && now.Before(*l.WindowEndsAt) {
 				c := e.CustomerID.UUID()
 				stamped[c] = append(stamped[c], creditWindow{key, allowances.Window{StartsAt: l.WindowStartsAt.UTC(), EndsAt: ptr(l.WindowEndsAt.UTC())}})
 			}
@@ -449,7 +456,7 @@ func (s *Service) heldCreditOf(ctx context.Context, q *gen.Queries, merchantID u
 	if err != nil {
 		return nil, err
 	}
-	return s.heldCredit(ctx, q, merchantID, defs, stamped, s.now())
+	return s.heldCredit(ctx, q, merchantID, defs, stamped, now)
 }
 
 // postsUsage reports an event a posting takes: priced usage.

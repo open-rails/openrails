@@ -69,8 +69,8 @@ func captureCustomerReference(owner billing.MerchantID, customer uuid.UUID) stri
 	return uuid.NewHash(sha256.New(), uuid.NameSpaceURL, captureScopedName("openrails/custody-customer/v1", owner, customer, ""), 8).String()
 }
 
-func (s *CollectionService) sessionCaptureAdapter(kind string) (custodians.SessionCaptureAdapter, custodians.Descriptor, bool) {
-	reg := custodiansRegistryOrDefault(s.custodians)
+func (s *Collector) sessionCaptureAdapter(kind string) (custodians.SessionCaptureAdapter, custodians.Descriptor, bool) {
+	reg := custodiansRegistryOrDefault(s.custodiansRegistry())
 	a, ok := reg.Lookup(kind)
 	if !ok {
 		return nil, custodians.Descriptor{}, false
@@ -83,7 +83,7 @@ func (s *CollectionService) sessionCaptureAdapter(kind string) (custodians.Sessi
 	return adapter, desc, ok
 }
 
-func (s *CollectionService) captureBinding(owner billing.MerchantID, psp merchants.PSPScope, custodian merchants.CustodianScope) (models.CardCapture, custodians.SessionCaptureAdapter, error) {
+func (s *Collector) captureBinding(owner billing.MerchantID, psp merchants.PSPScope, custodian merchants.CustodianScope) (models.CardCapture, custodians.SessionCaptureAdapter, error) {
 	var empty models.CardCapture
 	adapter, desc, ok := s.sessionCaptureAdapter(custodian.Kind)
 	if !ok || psp.Archived || !desc.SupportsRail(models.Rail(psp.Rail)) || psp.CustodianID == nil || *psp.CustodianID != custodian.ID || custodian.Archived || custodian.Environment != config.EnvironmentClass(psp.Rail, psp.Environment) {
@@ -107,8 +107,8 @@ func (s *CollectionService) captureBinding(owner billing.MerchantID, psp merchan
 
 // captureAccounts is the PSP and the custodian holding its cards, as the
 // merchant's configuration has them.
-func (s *CollectionService) captureAccounts(ctx context.Context, owner billing.MerchantID, pspID uuid.UUID) (merchants.PSPScope, merchants.CustodianScope, error) {
-	svc := merchants.Of(s.db)
+func (s *Collector) captureAccounts(ctx context.Context, owner billing.MerchantID, pspID uuid.UUID) (merchants.PSPScope, merchants.CustodianScope, error) {
+	svc := merchants.Of(s.deps.db)
 	if svc == nil {
 		return merchants.PSPScope{}, merchants.CustodianScope{}, ErrCardCaptureUnavailable
 	}
@@ -131,7 +131,7 @@ type resolvedSessionCapture struct {
 	sealer  *secretSealer
 }
 
-func (s *CollectionService) resolveCapture(ctx context.Context, pspID uuid.UUID) (resolvedSessionCapture, error) {
+func (s *Collector) resolveCapture(ctx context.Context, pspID uuid.UUID) (resolvedSessionCapture, error) {
 	owner, err := merchant.Require(ctx)
 	if err != nil {
 		return resolvedSessionCapture{}, err
@@ -155,7 +155,7 @@ func (s *CollectionService) resolveCapture(ctx context.Context, pspID uuid.UUID)
 		Settings:      custodian.Settings,
 		Secrets:       map[string]string{custodians.SecretAPIKey: custodian.Secret(custodians.SecretAPIKey)},
 		DeploymentURL: state.APIBaseURL,
-		ReadOnly:      (controls.View{DB: s.db}).Posture(ctx, owner.UUID()).ReadOnly(),
+		ReadOnly:      (controls.View{DB: s.deps.db}).Posture(ctx, owner.UUID()).ReadOnly(),
 	}
 	return resolvedSessionCapture{
 		state:   state,
@@ -218,7 +218,7 @@ func captureFromMethod(owner billing.MerchantID, method *models.PaymentMethod) (
 // SaveCustodianCard opens hosted card fields for this customer's pending
 // payment method. Only the first accepted vendor session is exposed. Competing
 // vendor preparations may expire unused; none can charge a card.
-func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.CreatePaymentMethodParams, key string, user *CustomerIdentity, billingDetails *billing.BillingDetails) (SavedCard, error) {
+func (s *Collector) SaveCustodianCard(ctx context.Context, req billing.CreatePaymentMethodParams, key string, user *CustomerIdentity, billingDetails *billing.BillingDetails) (SavedCard, error) {
 	if strings.TrimSpace(key) == "" || cardguard.ContainsPAN(key) || req.Token != "" || req.Card != nil || req.PSPID.IsZero() {
 		return SavedCard{}, fmt.Errorf("%w: custodian capture requires PSP id and Idempotency-Key, without a token or card", ErrCollectionValidation)
 	}
@@ -237,7 +237,7 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 	request, _ := json.Marshal([]any{req.PSPID, name, email, req.BillingDetails})
 	fingerprint := captureTokenHash(string(request))
 	id := captureMethodID(owner, customer, key)
-	repo := payments.NewPaymentMethodRepo(s.db)
+	repo := payments.NewPaymentMethodRepo(s.deps.db)
 	if method, err := repo.GetByID(ctx, id); err == nil {
 		state, err := captureFromMethod(owner, method)
 		if err != nil {
@@ -278,10 +278,10 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 	if err != nil {
 		return SavedCard{}, err
 	}
-	if err = db.EnsureCustomerRow(ctx, s.db.Qx(ctx), owner.UUID(), customer); err != nil {
+	if err = db.EnsureCustomerRow(ctx, s.deps.db.Qx(ctx), owner.UUID(), customer); err != nil {
 		return SavedCard{}, err
 	}
-	_, err = s.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{
+	_, err = s.deps.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{
 		ID: id, MerchantID: owner.UUID(), CustomerID: customer, Custodian: resolved.kind,
 		CustodianID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw,
 		BillingDetails: details, Now: now,
@@ -303,7 +303,7 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 	return s.renderCapturedCard(ctx, method)
 }
 
-func (s *CollectionService) renderCapturedCard(ctx context.Context, method *models.PaymentMethod) (SavedCard, error) {
+func (s *Collector) renderCapturedCard(ctx context.Context, method *models.PaymentMethod) (SavedCard, error) {
 	owner, err := merchant.Require(ctx)
 	if err != nil {
 		return SavedCard{}, err
@@ -314,7 +314,7 @@ func (s *CollectionService) renderCapturedCard(ctx context.Context, method *mode
 	}
 	if state.PaymentMethodID != uuid.Nil {
 		if state.PaymentMethodID != method.ID {
-			method, err = payments.NewPaymentMethodRepo(s.db).GetByID(ctx, state.PaymentMethodID)
+			method, err = payments.NewPaymentMethodRepo(s.deps.db).GetByID(ctx, state.PaymentMethodID)
 			if err != nil {
 				return SavedCard{}, err
 			}
@@ -322,7 +322,7 @@ func (s *CollectionService) renderCapturedCard(ctx context.Context, method *mode
 		return SavedCard{Method: method}, nil
 	}
 	if method.Status != "requires_action" || !s.now().Before(state.ExpiresAt) {
-		_, err = s.db.Gen(ctx).ExpireCapturedPaymentMethod(ctx, gen.ExpireCapturedPaymentMethodParams{MerchantID: owner.UUID(), ID: method.ID, Now: s.now()})
+		_, err = s.deps.db.Gen(ctx).ExpireCapturedPaymentMethod(ctx, gen.ExpireCapturedPaymentMethodParams{MerchantID: owner.UUID(), ID: method.ID, Now: s.now()})
 		if err != nil {
 			return SavedCard{}, err
 		}
@@ -357,7 +357,7 @@ func (s *CollectionService) renderCapturedCard(ctx context.Context, method *mode
 // ConfirmCustodianCard reads the token back from its exact vendor session,
 // then attaches the instrument under the customer and custodian handle locks.
 // It never charges or creates a card-on-file mandate.
-func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user *CustomerIdentity, reference *billing.CustodianCaptureReference) (SavedCard, error) {
+func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user *CustomerIdentity, reference *billing.CustodianCaptureReference) (SavedCard, error) {
 	if reference == nil {
 		return SavedCard{}, fmt.Errorf("%w: capture reference required", ErrCollectionValidation)
 	}
@@ -365,7 +365,7 @@ func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UU
 	if err != nil {
 		return SavedCard{}, err
 	}
-	repo := payments.NewPaymentMethodRepo(s.db)
+	repo := payments.NewPaymentMethodRepo(s.deps.db)
 	method, err := repo.GetByID(ctx, id)
 	if err != nil {
 		return SavedCard{}, err
@@ -404,8 +404,8 @@ func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UU
 		}
 		return SavedCard{}, ErrCollectionConflict
 	}
-	err = s.db.MerchantTx(ctx, func(c context.Context, tx pgx.Tx) error {
-		q := s.db.NewWithPgxTx(tx).Gen(c)
+	err = s.deps.db.MerchantTx(ctx, func(c context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(c)
 		if _, err := q.LockCustomerForSpend(c, gen.LockCustomerForSpendParams{MerchantID: owner.UUID(), ID: method.CustomerID}); err != nil {
 			return err
 		}

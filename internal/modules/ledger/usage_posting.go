@@ -159,6 +159,24 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 	return a, nil
 }
 
+// lockIssued issues what the customer's credit allowances owe its stamped
+// windows and expires the grants that lapsed by now, each once what came
+// before its lapse posted, then locks the account (lockUsage). One the issuer
+// found idle stays unqueued for the transaction: usage a sync stored since
+// waits for the next posting, which issues first.
+func (s *Service) lockIssued(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
+	_, idle, err := s.walletGrants(q, merchantID).issueAndExpire(ctx, customer, currency, s.now())
+	if err != nil {
+		return nil, err
+	}
+	a, err := s.lockUsage(ctx, q, merchantID, customer, currency)
+	if err != nil {
+		return nil, err
+	}
+	a.queued = a.queued && !idle
+	return a, nil
+}
+
 // lockUsageDraft takes the customer's lock and its draft usage invoice in
 // currency, but not the account's posting queue: what bills the draft
 // outside a posting (a reopened chargeback) never waits on the syncs that
@@ -1177,10 +1195,7 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 	var posted bool
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		svc, q := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now), gen.New(tx)
-		if _, err := svc.walletGrants(q, mid.UUID()).ExpireLapsedBy(ctx, customer, currency, now); err != nil {
-			return err
-		}
-		a, err := svc.lockUsage(ctx, q, mid.UUID(), customer, currency)
+		a, err := svc.lockIssued(ctx, q, mid.UUID(), customer, currency)
 		if err != nil || !a.queued {
 			return err
 		}
@@ -1227,10 +1242,7 @@ func (s *Service) BillUsageNow(ctx context.Context, customer uuid.UUID, currency
 // or mode left it a draft.
 func (s *Service) billUsageTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, end time.Time, mode billMode,
 	also func(a *usageAccount) error) (*gen.BillingInvoice, error) {
-	if _, err := s.walletGrants(q, merchantID).ExpireLapsedBy(ctx, customer, currency, s.now()); err != nil {
-		return nil, err
-	}
-	a, err := s.lockUsage(ctx, q, merchantID, customer, currency)
+	a, err := s.lockIssued(ctx, q, merchantID, customer, currency)
 	if err != nil {
 		return nil, err
 	}

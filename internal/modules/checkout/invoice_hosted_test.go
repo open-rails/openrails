@@ -81,12 +81,12 @@ func TestAbandonInvoiceHostedSettlesNoPaymentRequiredSession(t *testing.T) {
 		},
 	}
 	reg := rails.NewRegistry(adapter)
-	svc := &CollectionService{
-		purchaseService: &PurchaseService{RailsRegistry: reg},
-		// invoices is nil so SettleInvoiceHosted returns "invoice settlement is unavailable",
+	svc := NewCollector(Deps{
+		RailsRegistry: reg,
+		// Invoices is nil so SettleInvoiceHosted returns "invoice settlement is unavailable",
 		// proving abandonInvoiceHosted routed no_payment_required into settlement rather than
 		// silently returning nil.
-	}
+	})
 	state, err := json.Marshal(map[string]any{"checkout_session_id": "cs_zero_total"})
 	require.NoError(t, err)
 	pspID := uuid.New()
@@ -104,7 +104,7 @@ func TestAbandonInvoiceHostedSettlesNoPaymentRequiredSession(t *testing.T) {
 func TestCreateStripeHostedSessionUsesAttemptIdempotencyKey(t *testing.T) {
 	adapter := &stubHostedAdapter{StaticRail: rails.StaticRailFor(models.RailStripe)}
 	reg := rails.NewRegistry(adapter)
-	svc := &CollectionService{purchaseService: &PurchaseService{RailsRegistry: reg}}
+	svc := NewCollector(Deps{RailsRegistry: reg})
 
 	mid := billing.MerchantID(uuid.New())
 	attemptID := uuid.New()

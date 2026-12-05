@@ -70,8 +70,9 @@ type UsageLedger interface {
 	PendingUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string) (int64, error)
 	// IssueAllowanceCredit issues, at now, the grants a customer's credit
 	// allowances in a unit owe it: the windows its usage was stamped in, and
-	// with current the window now falls in.
-	IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, unit string, now time.Time, current bool) error
+	// with current the window now falls in. idle reports an account it found
+	// with nothing queued: the transaction posts none of its usage.
+	IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, unit string, now time.Time, current bool) (idle bool, err error)
 }
 
 // SetUsageLedger binds the usage ledger every handle derived from d reaches.

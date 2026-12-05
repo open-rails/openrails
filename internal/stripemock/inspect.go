@@ -104,6 +104,16 @@ func (m *Mock) Subscription(id string) Object {
 	return nil
 }
 
+// Schedule is a copy of one subscription schedule, or nil.
+func (m *Mock) Schedule(id string) Object {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.schedules[id]; ok {
+		return clone(s)
+	}
+	return nil
+}
+
 // Subscriptions is how many subscriptions Stripe holds.
 func (m *Mock) Subscriptions() int {
 	m.mu.Lock()

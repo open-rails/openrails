@@ -321,4 +321,60 @@ export const es: BillingUiMessageBundle = {
     subscription_not_active:
       "Solo una suscripción activa puede cambiar de plan.",
   },
+  cart: {
+    empty: "Tu carrito está vacío.",
+    quantity: "Cantidad {quantity}",
+    remove: "Eliminar",
+    total: "Total",
+    checkout: "Finalizar compra",
+    emptyCart: "Vaciar carrito",
+  },
+  embeddedPayment: {
+    title: "Pago",
+    loading: "Cargando página de pago segura…",
+    loadErrorTitle: "No se pudo cargar la página de pago segura.",
+    loadErrorDescription: "Inténtalo de nuevo en un momento.",
+  },
+  cardForm: {
+    setupAriaLabel: "Configuración segura de tarjeta",
+    platformSetupAriaLabel: "Configuración segura de tarjeta de la plataforma",
+    platformPaymentAriaLabel: "Pago seguro con tarjeta de la plataforma",
+    fullNameLabel: "Nombre completo",
+    countryLabel: "País o región",
+    countryLabelOptional: "País o región (opcional)",
+    selectCountry: "Seleccionar país",
+    zipCode: "Código postal",
+    postcode: "Código postal",
+    postalCode: "Código postal",
+    optionalField: "{label} (opcional)",
+    cardNumber: "Número de tarjeta",
+    expiry: "Caducidad",
+    cvc: "CVC",
+    processing: "Procesando…",
+    securedBy: "Protegido por",
+    saveOptIn:
+      "Guardar los datos de pago en {merchant} para futuras compras",
+    statementDescriptor:
+      "El cargo aparecerá como «{descriptor}» en el extracto de tu tarjeta.",
+    checkBillingDetails: "Revisa los datos de facturación",
+    saveUnconfirmed:
+      "No se confirmó el guardado de la tarjeta. Revisa tus tarjetas guardadas antes de intentarlo de nuevo.",
+    entryIncomplete: "No se pudo completar el ingreso de la tarjeta.",
+    platformLoadError: "No se pudo cargar la entrada segura de tarjeta.",
+    retrySavingCard: "Reintentar guardar tarjeta",
+    retryPayment: "Reintentar pago",
+    platformSaveUnconfirmed:
+      "No se confirmó el guardado de la tarjeta. Reintenta para comprobar la misma tarjeta.",
+    platformPaymentUnconfirmed:
+      "No se confirmó el resultado del pago. Reintenta para comprobar el mismo pago.",
+    checkCardDetails: "Revisa los datos de tu tarjeta e inténtalo de nuevo.",
+    validation: {
+      fullNameRequired: "El nombre completo es obligatorio",
+      fullNameTooLong: "El nombre completo es demasiado largo",
+      selectCountry: "Selecciona un país",
+      postalCodeTooLong: "El código postal es demasiado largo",
+      fieldRequired: "{label} es obligatorio",
+      invalidZipCode: "Introduce un código postal válido",
+    },
+  },
 }

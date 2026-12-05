@@ -81,7 +81,7 @@ type DunningWorker struct {
 	Rails *rails.Registry
 	// EngineCollections admits stored engine obligations; the existing
 	// provider-intent fleet performs the accepted charge and receipt recovery.
-	EngineCollections *checkout.MoneyService
+	EngineCollections *checkout.Collector
 	Lifecycle         *subscriptions.SubscriptionLifecycleService
 	// Readers arms a PSP's reader: an overdue renewal is asked about only
 	// where its PSP can be read. Zero arms nothing and asks anyway.

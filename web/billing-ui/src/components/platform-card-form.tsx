@@ -1,5 +1,6 @@
 import * as React from "react"
 import BasisTheory from "@basis-theory/web-elements"
+import { useMessages } from "../i18n/context"
 import { CardBillingFields } from "./billing-fields"
 import { CardFields } from "./card-fields"
 import { PayButton, TrustLine } from "./pay-button"
@@ -31,8 +32,9 @@ export function PlatformCardForm({
   disabled: boolean
   onTokenized: (card: TokenizedCardData) => Promise<boolean>
 }) {
+  const m = useMessages()
   const fields = useBillingFields(billingFields)
-  const schema = React.useMemo(() => billingSchema(fields), [fields])
+  const schema = React.useMemo(() => billingSchema(fields, m), [fields, m])
   const uid = React.useId().replace(/[^a-zA-Z0-9-]/g, "")
   const ids = React.useMemo(
     () => ({
@@ -55,6 +57,10 @@ export function PlatformCardForm({
   const tokenize = React.useRef<() => Promise<string>>(undefined)
   const submitting = React.useRef(false)
   const authorization = React.useRef({ generation: 0, disabled })
+  const mRef = React.useRef(m)
+  React.useEffect(() => {
+    mRef.current = m
+  })
   React.useLayoutEffect(() => {
     authorization.current = {
       generation: authorization.current.generation + 1,
@@ -89,7 +95,7 @@ export function PlatformCardForm({
         setReady(true)
       },
       () => {
-        if (active) setError("Secure card entry could not be loaded.")
+        if (active) setError(mRef.current.t("cardForm.platformLoadError"))
       }
     )
     return () => {
@@ -99,17 +105,22 @@ export function PlatformCardForm({
       void bt.destroy()
     }
   }, [publicKey, ids])
-  const retryLabel = purpose === "setup" ? "Retry saving card" : "Retry payment"
+  const retryLabel =
+    purpose === "setup"
+      ? m.t("cardForm.retrySavingCard")
+      : m.t("cardForm.retryPayment")
   const unconfirmedMessage =
     purpose === "setup"
-      ? "The card save is not confirmed. Retry to check the same card."
-      : "The payment result is not confirmed. Retry to check the same payment."
+      ? m.t("cardForm.platformSaveUnconfirmed")
+      : m.t("cardForm.platformPaymentUnconfirmed")
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     if (disabled || submitting.current || submitted || !tokenize.current) return
     const parsed = schema.safeParse(billing)
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Check the billing details")
+      setError(
+        parsed.error.issues[0]?.message ?? m.t("cardForm.checkBillingDetails")
+      )
       return
     }
     submitting.current = true
@@ -134,9 +145,7 @@ export function PlatformCardForm({
     } catch {
       const sent = !!pending.current
       setRetry(sent)
-      setError(
-        sent ? unconfirmedMessage : "Check your card details and try again."
-      )
+      setError(sent ? unconfirmedMessage : m.t("cardForm.checkCardDetails"))
     } finally {
       submitting.current = false
       setBusy(false)
@@ -146,8 +155,8 @@ export function PlatformCardForm({
     <form
       aria-label={
         purpose === "setup"
-          ? "Secure platform card setup"
-          : "Secure platform card payment"
+          ? m.t("cardForm.platformSetupAriaLabel")
+          : m.t("cardForm.platformPaymentAriaLabel")
       }
       className="grid gap-4"
       onSubmit={(event) => void submit(event)}

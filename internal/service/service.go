@@ -58,8 +58,8 @@ func New(logger *slog.Logger, rt *app.Runtime) (*Service, error) {
 	if rt == nil {
 		return nil, fmt.Errorf("billing service: runtime is nil")
 	}
-	if rt.MoneyService == nil {
-		return nil, fmt.Errorf("billing service: money service unavailable")
+	if rt.Collector == nil {
+		return nil, fmt.Errorf("billing service: collector unavailable")
 	}
 	if rt.EntitlementService == nil {
 		return nil, fmt.Errorf("billing service: entitlement service unavailable")

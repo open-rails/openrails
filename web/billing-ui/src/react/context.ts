@@ -29,13 +29,87 @@ export type BillingChange =
       paymentMethodId: string
     }
 
+export const BILLING_RESOURCES = [
+  "subscriptions",
+  "paymentMethods",
+  "payments",
+  "invoices",
+  "usage",
+  "entitlements",
+  "allowances",
+  "wallet",
+  "agreements",
+] as const
+
+export type BillingResource = (typeof BILLING_RESOURCES)[number]
+export type BillingVersions = Readonly<Record<BillingResource, number>>
+export type BillingRefresh = (resources?: readonly BillingResource[]) => void
+
+export function initialBillingVersions(): BillingVersions {
+  return {
+    subscriptions: 0,
+    paymentMethods: 0,
+    payments: 0,
+    invoices: 0,
+    usage: 0,
+    entitlements: 0,
+    allowances: 0,
+    wallet: 0,
+    agreements: 0,
+  }
+}
+
+export function bumpBillingVersions(
+  current: BillingVersions,
+  resources: readonly BillingResource[] = BILLING_RESOURCES
+): BillingVersions {
+  if (resources.length === 0) return current
+  const next: Record<BillingResource, number> = { ...current }
+  for (const resource of new Set(resources)) next[resource] += 1
+  return next
+}
+
+export function resourcesForChange(
+  change: BillingChange
+): readonly BillingResource[] {
+  switch (change.type) {
+    case "subscription.canceled":
+    case "subscription.resumed":
+    case "subscription.payment_method_changed":
+      return ["subscriptions", "paymentMethods", "agreements"]
+    case "subscription.changed":
+      return [
+        "subscriptions",
+        "paymentMethods",
+        "payments",
+        "invoices",
+        "entitlements",
+        "allowances",
+        "agreements",
+      ]
+    case "payment_method.added":
+    case "payment_method.removed":
+      return ["paymentMethods", "agreements"]
+    case "payment_method.default_changed":
+      return ["paymentMethods", "subscriptions", "agreements"]
+  }
+}
+
 export interface BillingContextValue {
   client: BillingClient
-  /** Bumped after every mutation; hooks refetch on change. */
+  /**
+   * Monotonic counter bumped on every mutation or `refresh()` call.
+   * Prefer `versions[resource]` to avoid refetching unrelated resources.
+   */
   version: number
+  /** Per-resource invalidation counters; hooks subscribe only to the resources they read. */
+  versions: BillingVersions
   notify(change: BillingChange): void
-  /** Refetch every hook after a host-side change such as a plan switch. */
-  refresh(): void
+  /**
+   * Refetch hooks after a host-side change. With no arguments, invalidates
+   * every resource; with a resource list, invalidates only those resources.
+   */
+  refresh: BillingRefresh
   /** The shared `GET /config`; read it with `useConfig()`. */
   config: ConfigStore
   /** The shared `GET /me/config`; read it with `useCustomerConfig()`. */
@@ -52,7 +126,8 @@ export function useBillingContext(): BillingContextValue {
 
 export const useBillingClient = (): BillingClient => useBillingContext().client
 
-export const useBillingRefresh = (): (() => void) => useBillingContext().refresh
+export const useBillingRefresh = (): BillingRefresh =>
+  useBillingContext().refresh
 
 /** The billing context when a BillingProvider is present, else null. */
 export const useOptionalBillingContext = (): BillingContextValue | null =>

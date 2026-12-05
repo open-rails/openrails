@@ -19,6 +19,7 @@ export {
 } from "./client/token-source"
 export { BillingProvider, type BillingProviderProps } from "./react/provider"
 export { BillingUiRoot } from "./scope"
+export { installBillingStyles } from "./styles"
 export type { Navigate } from "./scope-context"
 export {
   AccountBilling,
@@ -107,10 +108,12 @@ export { CardBrandPlate } from "./components/card-brands"
 export { resolveCardBrand, type CardBrand } from "./lib/card-brands"
 export {
   browserCountry,
+  countryOptions,
   DEFAULT_BILLING_FIELDS,
   initialCountry,
   type BillingFieldMode,
   type BillingFields,
+  type CountryOption,
 } from "./lib/billing"
 export {
   addAmounts,

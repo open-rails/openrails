@@ -163,3 +163,130 @@ func TestPushPriceMigrationGuardsNilOrZeroPeriodEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseSubscriptionScheduleAndIdempotentRetry(t *testing.T) {
+	r, mock, target := newTestStripeRail(t)
+	ctx := merchant.WithID(t.Context(), target.MerchantID)
+
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	mock.AddPrice(stripemock.Price{ID: "price_old", Product: "prod_1", Amount: 1000, Interval: "month"})
+	mock.AddPrice(stripemock.Price{ID: "price_new", Product: "prod_1", Amount: 1500, Interval: "month"})
+	cus := mock.AddCustomer("alice@example.com", "Alice", nil)
+	pm := mock.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	subID := mock.AddSubscription(cus, pm, "price_old", 1000, start, end)
+
+	months := 1
+	pushKey := "mig_1:sub_1"
+	err := r.PushPriceMigration(ctx, target, rails.PriceMigrationPushRequest{
+		Subscription: &models.Subscription{
+			MerchantID:            target.MerchantID.UUID(),
+			PspID:                 target.ID,
+			Rail:                  models.RailStripe,
+			RailSubscriptionID:    subID,
+			CurrentPeriodStartsAt: &start,
+			CurrentPeriodEndsAt:   &end,
+		},
+		SourceProviderRef:     "price_old",
+		TargetProviderRef:     "price_new",
+		BillingIntervalMonths: &months,
+		IdempotencyKey:        pushKey,
+	})
+	require.NoError(t, err)
+
+	scheduleID, _ := mock.Subscription(subID)["schedule"].(string)
+	require.NotEmpty(t, scheduleID)
+
+	before, err := r.GetScheduleState(ctx, target, scheduleID)
+	require.NoError(t, err)
+	require.Equal(t, "active", before.Status)
+	require.Equal(t, subID, before.SubscriptionID)
+	require.Equal(t, pushKey, before.PriceMigrationKey)
+
+	releaseKey := "price_migration_release:mig_1:sub_1"
+	released, err := r.ReleaseSubscriptionSchedule(ctx, target, scheduleID, releaseKey)
+	require.NoError(t, err)
+	require.Equal(t, scheduleID, released.ID)
+	require.Equal(t, "released", released.Status)
+	require.Empty(t, released.SubscriptionID)
+	require.Nil(t, mock.Subscription(subID)["schedule"])
+
+	// GetScheduleState reflects the released and detached state cleanly.
+	after, err := r.GetScheduleState(ctx, target, scheduleID)
+	require.NoError(t, err)
+	require.Equal(t, "released", after.Status)
+	require.Empty(t, after.SubscriptionID)
+
+	// Verify idempotency header was sent on the release request.
+	sent := mock.Submitted("/v1/subscription_schedules/" + scheduleID + "/release")
+	require.Len(t, sent, 1)
+	require.Equal(t, releaseKey, sent[0].IdempotencyKey)
+
+	// Idempotent retry with the same idempotency key replays the released state.
+	replayed, err := r.ReleaseSubscriptionSchedule(ctx, target, scheduleID, releaseKey)
+	require.NoError(t, err)
+	require.Equal(t, "released", replayed.Status)
+	require.Empty(t, replayed.SubscriptionID)
+
+	// Idempotent retry on an already-released schedule with a new key recovers
+	// via GetScheduleState and succeeds without error.
+	retried, err := r.ReleaseSubscriptionSchedule(ctx, target, scheduleID, releaseKey+":retry")
+	require.NoError(t, err)
+	require.Equal(t, "released", retried.Status)
+	require.Empty(t, retried.SubscriptionID)
+}
+
+func TestReleaseSubscriptionScheduleEscapesPathID(t *testing.T) {
+	r, mock, target := newTestStripeRail(t)
+	ctx := merchant.WithID(t.Context(), target.MerchantID)
+
+	var seenEscapedPath string
+	var seenKey string
+	mock.Intercept(func(req *http.Request) bool {
+		if req.Method != http.MethodPost {
+			return false
+		}
+		seenEscapedPath = req.URL.EscapedPath()
+		seenKey = req.Header.Get(stripeapi.IdempotencyKeyHeader)
+		return true
+	}, func(req *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Request:    req,
+			Body:       http.NoBody,
+		}, nil
+	})
+
+	_, _ = r.ReleaseSubscriptionSchedule(ctx, target, "sub_sched/../../subscriptions", "idem_release_1")
+	require.Equal(t, "/v1/subscription_schedules/sub_sched%2F..%2F..%2Fsubscriptions/release", seenEscapedPath)
+	require.Equal(t, "idem_release_1", seenKey)
+}
+
+func TestReleaseSubscriptionScheduleBlockedByReadOnlyPosture(t *testing.T) {
+	mock := stripemock.NewUnstarted(stripemock.Options{})
+	mid, pspID := uuid.New(), uuid.New()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	acct := "acct_" + suffix
+	key := "sk_test_acct_" + suffix
+	clients := stripeapi.NewWiredFactory(mock, controls.Fixed(controls.ReadOnly))
+	clients.RegisterPosture("hosted/"+suffix, mid, pspID, acct, key)
+	r := New(Deps{
+		RailConfigsFn: func() railresolve.Source {
+			return stubRailConfigSource{psp: &config.ResolvedPSP{
+				ID:        pspID,
+				Rail:      models.RailStripe,
+				AccountID: acct,
+				Stripe:    &config.StripeRailConfig{SecretKey: key},
+			}}
+		},
+		StripeClients: clients,
+	})
+	target := rails.PSPTarget{MerchantID: billing.MerchantID(mid), ID: pspID, Rail: models.RailStripe}
+	ctx := merchant.WithID(t.Context(), target.MerchantID)
+
+	_, err := r.ReleaseSubscriptionSchedule(ctx, target, "sub_sched_readonly", "idem_readonly")
+	require.ErrorIs(t, err, stripeapi.ErrProviderReadOnly)
+	require.ErrorIs(t, err, rails.ErrProviderReadOnly)
+	require.Empty(t, mock.Submitted("/v1/subscription_schedules/sub_sched_readonly/release"))
+}

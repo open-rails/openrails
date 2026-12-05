@@ -161,7 +161,6 @@ func (r *Rail) newWebhookService(d *webhooks.WebhookDispatcher) *NMIWebhookServi
 		Rail:                         string(models.RailNMI),
 		SubscriptionRepo:             d.SubscriptionRepo,
 		PaymentService:               d.PaymentService,
-		MoneyService:                 d.MoneyService,
 		DeduplicationService:         d.DeduplicationService,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 		ConvergeEnqueuer:             d.ConvergeEnqueuer,

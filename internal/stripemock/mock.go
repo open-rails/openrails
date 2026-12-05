@@ -532,6 +532,8 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		return m.createScheduleLocked(form)
 	case seg[0] == "subscription_schedules" && len(seg) == 2:
 		return m.scheduleLocked(r.Method, seg[1], form)
+	case r.Method == http.MethodPost && seg[0] == "subscription_schedules" && len(seg) == 3 && seg[2] == "release":
+		return m.releaseScheduleLocked(seg[1])
 	case r.Method == http.MethodPost && p == "/v1/billing_portal/sessions":
 		if _, ok := m.customers[form.Get("customer")]; !ok {
 			return 400, stripeErr("resource_missing")

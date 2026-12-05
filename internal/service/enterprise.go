@@ -27,7 +27,7 @@ func (s *Service) ensureUsageMeter(ctx context.Context, spec catalogrules.Meter,
 	if s == nil || s.rt == nil {
 		return fmt.Errorf("service not initialized")
 	}
-	return ledger.NewService(s.catalogDatabase(), s.moneyService().CanCollectUsage).EnsureUsageMeter(ctx, spec, checkPrice, catalogrev.Write)
+	return ledger.NewService(s.catalogDatabase(), s.collector().CanCollectUsage).EnsureUsageMeter(ctx, spec, checkPrice, catalogrev.Write)
 }
 
 // SetUsageMeter declares a meter at its expected definition revision.

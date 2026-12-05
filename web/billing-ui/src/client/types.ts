@@ -14,29 +14,6 @@ import type * as wire from "./generated/wire"
 const amount = z.string().refine(isAmount, "amount must be an int64 string")
 const time = z.string()
 
-export const pageSchema = <T extends z.ZodType>(item: T) =>
-  z.object({
-    data: z
-      .array(item)
-      .nullish()
-      .transform((v) => v ?? []),
-    total: z.number().nullish(),
-    limit: z.number().nullish(),
-    offset: z.number().nullish(),
-    has_more: z.boolean().nullish(),
-    next_cursor: z.string().nullish(),
-  })
-
-export interface Page<T> {
-  data: T[]
-  total?: number | null
-  limit?: number | null
-  offset?: number | null
-  has_more?: boolean | null
-  /** The next page's cursor; null on the last page of a cursor list. */
-  next_cursor?: string | null
-}
-
 /** One page of a cursor list; `next_cursor` is null on the last page. */
 export const listPageSchema = <T extends z.ZodType>(item: T) =>
   z.object({
@@ -1061,3 +1038,83 @@ export interface CardCaptureReference {
   session_id: string
   token: string
 }
+
+/** A subscription summary embedded on a recurring charge agreement. */
+export const agreementSubscriptionSchema: z.ZodType<wire.AgreementSubscription> =
+  z.object({
+    id: z.string(),
+    product: z.string(),
+    amount,
+    billing_interval_hours: z.number().int().nullable(),
+    billing_interval_months: z.number().int().nullable(),
+    next_charge_at: time.nullable(),
+  })
+export type AgreementSubscription = wire.AgreementSubscription
+
+/** A live customer charge agreement (`GET /me/agreements`). */
+export const agreementSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["card_on_file", "recurring", "unscheduled"]),
+  status: z.enum(["active", "ended", "requires_reconsent", "revoked"]),
+  currency: z.string().nullable(),
+  payment_method_id: z.string().nullable(),
+  card: cardSummarySchema.nullable(),
+  subscription: agreementSubscriptionSchema.nullable(),
+  accepted_at: time.nullable(),
+  ended_at: time.nullable(),
+})
+export type Agreement = z.infer<typeof agreementSchema>
+
+/** Result of revoking a customer charge agreement (`POST /me/agreements/{id}/revoke`). */
+export const agreementRevocationSchema = z.object({
+  agreement: agreementSchema,
+  subscription: subscriptionSchema.nullable(),
+  usage_invoices: z
+    .array(invoiceSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type AgreementRevocation = z.infer<typeof agreementRevocationSchema>
+
+/** Result of retrying a past-due subscription now (`POST /me/subscriptions/{id}/retry-now`). */
+export const subscriptionRetryNowResultSchema = z.object({
+  subscription: subscriptionSchema,
+  status: z.string(),
+  replayed: z.boolean(),
+})
+export type SubscriptionRetryNowResult = z.infer<
+  typeof subscriptionRetryNowResultSchema
+>
+
+/** One ledger entry on a customer wallet (`GET /me/wallet/transactions`). */
+export const walletTransactionSchema: z.ZodType<wire.WalletTransaction> =
+  z.object({
+    id: z.string(),
+    customer_id: z.string(),
+    currency: z.string(),
+    type: z.enum(["deposit", "expire", "refund", "spend"]),
+    amount,
+    ending_balance: amount,
+    wallet_grant_id: z.string(),
+    invoker: z.string().nullable(),
+    resource: z.string().nullable(),
+    source: z.string(),
+    source_id: z.string(),
+    invoice_id: z.string().nullable(),
+    created_at: time,
+  })
+export type WalletTransaction = wire.WalletTransaction
+
+/** Elapsed access in whole seconds per requested entitlement (`GET /me/access-tenure`). */
+export const accessTenureSchema: z.ZodType<wire.AccessTenure> = z.object({
+  as_of: time,
+  seconds: z.record(z.string(), z.number().int()).nullable(),
+})
+export type AccessTenure = wire.AccessTenure
+
+/** Stripe Customer Portal redirect target (`POST /me/stripe/billing-portal-sessions`). */
+export const stripePortalSessionSchema: z.ZodType<wire.StripePortalSession> =
+  z.object({
+    url: z.string(),
+  })
+export type StripePortalSession = wire.StripePortalSession
