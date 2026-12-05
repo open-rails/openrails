@@ -1021,8 +1021,8 @@ interface NewCardFields {
 
 /**
  * A card to save: the single-use token of the PSP's own fields (a Collect.js
- * token, a Stripe `pm_`), or, for a PSP whose card_entry is server
- * (`cardSetupDriver` "card"), the card itself, posted to OpenRails and never
+ * token, a Stripe `pm_`), or, for a PSP whose `card_entry` is `server`
+ * (`flow: "card"`), the card itself, posted to OpenRails and never
  * kept by this package. A HyperSwitch capture starts without either; reuse an
  * Idempotency-Key and confirm the pending method with its vendor session token.
  */
