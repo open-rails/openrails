@@ -1,0 +1,793 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/productaccess"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
+)
+
+// refundCharge re-reads the charge at its PSP, and that a duplicate
+// purchase's kept one stands, then refunds it through the admin refund
+// producer, admitted and keyed by the incident.
+func (s *Service) refundCharge(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	payID, err := paramTypedID(params, "refund_payment_id", billing.ParsePaymentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.keptPurchaseStands(ctx, params); err != nil {
+		return nil, err
+	}
+	if err := s.rereadCharge(ctx, payID.UUID()); err != nil {
+		return nil, err
+	}
+	attempt := approvalAttempt(item)
+	return func(workCtx context.Context) (actionDone, error) {
+		result := map[string]any{}
+		workCtx, err := s.admitRefunds(workCtx, row, []uuid.UUID{payID.UUID()}, attempt, params, reason)
+		if err != nil {
+			return actionDone{}, err
+		}
+		if err := s.refundPaymentForIncident(workCtx, row, payID.UUID(), attempt, params, reason, result); err != nil {
+			return actionDone{execution: result}, err
+		}
+		return actionDone{execution: result, intents: s.queuedRefund(workCtx, row, payID.UUID(), attempt, result)}, nil
+	}, nil
+}
+
+// keptPurchaseStands refuses the action on a duplicate purchase once the
+// purchase it keeps (kept_access_id) ended, or was revoked or refunded: the
+// duplicate is gone, and acting would leave the customer none.
+func (s *Service) keptPurchaseStands(ctx context.Context, params map[string]any) error {
+	if paramString(params, "kept_access_id") == "" {
+		return nil
+	}
+	id, err := paramUUID(params, "kept_access_id")
+	if err != nil {
+		return err
+	}
+	access, err := s.rt.EntitlementService.GetAccessByID(ctx, id)
+	switch {
+	case db.IsNotFound(err):
+		return factsMovedf("the purchase kept, access %s, is gone", id)
+	case err != nil:
+		return fmt.Errorf("re-read the purchase kept, access %s: %w", id, err)
+	case !access.IsActiveAt(s.now()):
+		return factsMovedf("the purchase kept, access %s, has ended", id)
+	case access.PaymentID == nil:
+		return nil
+	}
+	refunded, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, *access.PaymentID)
+	if err != nil {
+		return fmt.Errorf("re-read the refunds of the purchase kept, payment %s: %w", billing.PaymentID(*access.PaymentID), err)
+	}
+	if refunded > 0 {
+		return factsMovedf("the purchase kept, payment %s, was refunded", billing.PaymentID(*access.PaymentID))
+	}
+	return nil
+}
+
+// rereadCharge refuses a charge its PSP no longer holds settled, or that was
+// refunded, voided or charged back there.
+func (s *Service) rereadCharge(ctx context.Context, paymentID uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	payment, err := s.rt.PaymentService.GetByID(ctx, paymentID)
+	if err != nil {
+		return paramErrorf("payment %s not found", billing.PaymentID(paymentID))
+	}
+	if payment.PspID == nil {
+		return paramErrorf("payment %s names no PSP to refund it at", billing.PaymentID(paymentID))
+	}
+	standing, err := s.rt.PullClients().ReadCharge(ctx, mid, *payment.PspID, payment.TransactionID, payment.OccurredAt)
+	switch {
+	case errors.Is(err, reconcile.ErrUnreadable):
+		return paramErrorf("payment %s's PSP cannot be read back: refund it at the provider, then dismiss the item", billing.PaymentID(paymentID))
+	case err != nil:
+		return fmt.Errorf("re-read charge %s at its PSP: %w", payment.TransactionID, err)
+	case !standing.Settled:
+		return factsMovedf("the PSP no longer holds charge %s settled", payment.TransactionID)
+	case standing.Reversed:
+		return factsMovedf("charge %s is already refunded, voided or charged back at the PSP", payment.TransactionID)
+	}
+	return nil
+}
+
+// admitRefunds admits the destructive refunds of payments a call has not
+// asked for yet, binding them to the context.
+func (s *Service) admitRefunds(ctx context.Context, row gen.BillingIncident, payments []uuid.UUID, attempt string, params map[string]any, reason string) (context.Context, error) {
+	if s.rt.DestructiveAdmissions == nil {
+		return ctx, errors.New("destructive incident admission is not wired")
+	}
+	request, err := incidentRefundRequest(params, reason)
+	if err != nil {
+		return ctx, err
+	}
+	var commands []destructive.Command
+	for _, id := range payments {
+		key := incidentRefundKey(row.ID, id, attempt)
+		if found, err := s.RefundReplayed(ctx, id, key); err != nil {
+			return ctx, err
+		} else if found {
+			continue
+		}
+		command, err := s.RefundCommand(ctx, id, request, key)
+		if err != nil {
+			return ctx, err
+		}
+		commands = append(commands, command)
+	}
+	if len(commands) == 0 {
+		return ctx, nil
+	}
+	actions, err := s.rt.DestructiveAdmissions.AdmitBatch(ctx, commands)
+	if err != nil {
+		return ctx, err
+	}
+	return destructive.BindPreparedActions(ctx, actions), nil
+}
+
+// queuedRefund is the refund operation of payment an action queued, none
+// when its refund completed or none was asked.
+func (s *Service) queuedRefund(ctx context.Context, row gen.BillingIncident, payment uuid.UUID, attempt string, result map[string]any) []uuid.UUID {
+	if result["refund"] != "queued" {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil
+	}
+	in, err := s.rt.DB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(),
+		IdempotencyKey: intents.RefundIdempotencyKey(payment, incidentRefundKey(row.ID, payment, attempt))})
+	if err != nil {
+		return nil
+	}
+	return []uuid.UUID{in.ID}
+}
+
+// queuedCancel is the provider cancel of subscription an action's cancel
+// queued, none when it queued none.
+func (s *Service) queuedCancel(ctx context.Context, subscription string, result map[string]any) []uuid.UUID {
+	id, err := billing.ParseSubscriptionID(subscription)
+	if result["provider_cancel"] != "queued" || err != nil {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil
+	}
+	sub, err := s.rt.SubscriptionRepo.GetByID(ctx, id.UUID())
+	if err != nil {
+		return nil
+	}
+	typ, ok := intents.ProviderCancelType(sub)
+	if !ok {
+		return nil
+	}
+	in, err := s.rt.DB.Gen(ctx).LatestSubscriptionIntent(ctx, gen.LatestSubscriptionIntentParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, IntentType: typ})
+	if err != nil {
+		return nil
+	}
+	return []uuid.UUID{in}
+}
+
+// duplicatePlan is a duplicate subscription's cancel and refunds as its
+// re-check found them.
+type duplicatePlan struct {
+	dupID, keptID billing.SubscriptionID
+	dup           *models.Subscription
+	// refunds are the charges re-read settled at their PSPs, or a CCBill
+	// subscription's one charge, which DataLink refunds; atCCBill are the
+	// other CCBill charges, each reported refused with why.
+	refunds  []uuid.UUID
+	atCCBill map[uuid.UUID]string
+	// attempt is the approval's (approvalAttempt); stop, a retry's admitted
+	// stop of a duplicate canceled already whose provider still bills it.
+	attempt string
+	stop    *destructive.Command
+}
+
+// cancelAndRefund cancels a duplicate of the kept subscription its params
+// name and refunds its charges since that began, each re-read at its PSP
+// first and what the duplicate keeps re-checked (checkDuplicate). A retry
+// keys its refunds and its provider stop to the attempt.
+func (s *Service) cancelAndRefund(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	plan, err := s.checkDuplicate(ctx, row, item, params)
+	if err != nil {
+		return nil, err
+	}
+	return func(workCtx context.Context) (actionDone, error) {
+		result := map[string]any{}
+		err := s.executeCancelDuplicate(workCtx, row, plan, reason, result)
+		return actionDone{execution: result, intents: s.queuedDuplicate(workCtx, row, plan.attempt, result)}, err
+	}, nil
+}
+
+// checkDuplicate re-checks a duplicate subscription's facts, sending
+// nothing: the subscription it duplicates is live, each charge it refunds
+// since that began is held settled and unrefunded at its PSP, and, on a
+// retry of a duplicate canceled already, its provider still bills it.
+func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any) (duplicatePlan, error) {
+	plan := duplicatePlan{attempt: approvalAttempt(item)}
+	var err error
+	if plan.dupID, err = paramTypedID(params, "subscription_id", billing.ParseSubscriptionID); err != nil {
+		return plan, err
+	}
+	if plan.keptID, err = paramTypedID(params, "kept_subscription_id", billing.ParseSubscriptionID); err != nil {
+		return plan, err
+	}
+	if s.rt.DB == nil || s.rt.AdminSubscriptionService == nil || s.rt.SubscriptionRepo == nil || s.rt.PaymentService == nil {
+		return plan, errors.New("subscription and payment services unavailable")
+	}
+	if s.rt.DestructiveAdmissions == nil {
+		return plan, errors.New("destructive incident admission is not wired")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return plan, err
+	}
+	if plan.dup, err = s.rt.SubscriptionRepo.GetByID(ctx, plan.dupID.UUID()); err != nil {
+		return plan, paramErrorf("duplicate subscription %s not found", plan.dupID)
+	}
+	kept, err := s.rt.SubscriptionRepo.GetByID(ctx, plan.keptID.UUID())
+	if err != nil {
+		return plan, paramErrorf("kept subscription %s not found", plan.keptID)
+	}
+	if !kept.Status.Live() {
+		return plan, factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
+	}
+	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.attempt != "" && plan.dup.Status == models.StatusCanceled {
+		if plan.stop, err = s.retryStop(ctx, row, item, mid, plan.dup, plan.attempt); err != nil {
+			return plan, err
+		}
+	}
+	since := kept.CreatedAt
+	if kept.StartedAt != nil {
+		since = *kept.StartedAt
+	}
+	charges, err := s.rt.DB.Gen(ctx).DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{MerchantID: mid.UUID(), SubscriptionID: plan.dup.ID, Since: since})
+	if err != nil {
+		return plan, fmt.Errorf("read the charges of %s: %w", plan.dupID, err)
+	}
+	for _, c := range charges {
+		switch {
+		case c.Amount <= c.Returned:
+		case models.DerefStr(c.Rail) == string(models.RailCCBill):
+			if why := s.CCBillRefundable(ctx, c.ID); why != nil {
+				if plan.atCCBill == nil {
+					plan.atCCBill = map[uuid.UUID]string{}
+				}
+				plan.atCCBill[c.ID] = why.Error()
+				continue
+			}
+			plan.refunds = append(plan.refunds, c.ID)
+		default:
+			if err := s.rereadCharge(ctx, c.ID); err != nil {
+				return plan, err
+			}
+			plan.refunds = append(plan.refunds, c.ID)
+		}
+	}
+	return plan, nil
+}
+
+// retryStop is a retry's stop of dup, canceled already: none while another
+// stop of it may still run (a customer's deferred delete), or once its
+// provider no longer bills it.
+func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, dup *models.Subscription, attempt string) (*destructive.Command, error) {
+	var moved *factsMoved
+	if err := stopPending(ctx, s.rt.DB.Gen(ctx), dup); errors.As(err, &moved) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	live, err := s.scheduleBills(ctx, mid, dup)
+	if err != nil || !live {
+		return nil, err
+	}
+	stop, err := providerStop(ctx, row, item, incidents.ActionCancelAndRefund, mid, dup, attempt)
+	if err != nil {
+		return nil, err
+	}
+	return &stop, nil
+}
+
+// executeCancelDuplicate cancels a subscription that bills one account a
+// second time beside the one kept (one customer, or customers sharing an
+// email: each keeps its own), now and as the merchant's, or on a retry stops
+// its provider schedule, and refunds the charges its check re-read, keyed to
+// the approval's attempt. The cancel and refunds are admitted together.
+// While destructive provider actions are disarmed the cancel lands and its
+// provider stop waits for arming; while writes are read-only the stop and
+// the refunds wait on the intent ledger: the approval stands and the writes
+// are held. Each refund's outcome is reported; one the provider refuses
+// leaves the others standing.
+func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.BillingIncident, plan duplicatePlan, notes string, result map[string]any) error {
+	dup, dupID, keptID, refunds, atCCBill := plan.dup, plan.dupID, plan.keptID, plan.refunds, plan.atCCBill
+	reason := "duplicate of " + keptID.String() + " (incident " + billing.IncidentID(incident.ID).String() + ")"
+	if notes != "" {
+		reason += ": " + notes
+	}
+	request := billing.RefundPaymentParams{Full: true, Reason: reason, RefundReason: billing.RefundDuplicate}
+
+	var commands []destructive.Command
+	switch {
+	case dup.Status != models.StatusCanceled:
+		command, err := subscriptions.CancellationCommand(ctx, dup, reason, true, false, false)
+		if err != nil {
+			return err
+		}
+		commands = append(commands, command)
+	case plan.stop != nil:
+		commands = append(commands, *plan.stop)
+	}
+	for _, id := range refunds {
+		key := incidentRefundKey(incident.ID, id, plan.attempt)
+		if found, err := s.RefundReplayed(ctx, id, key); err != nil {
+			return err
+		} else if found {
+			continue
+		}
+		command, err := s.RefundCommand(ctx, id, request, key)
+		if err != nil {
+			return err
+		}
+		commands = append(commands, command)
+	}
+	if len(commands) > 0 {
+		actions, err := s.rt.DestructiveAdmissions.AdmitBatch(ctx, commands)
+		if err != nil {
+			return err
+		}
+		ctx = destructive.BindPreparedActions(ctx, actions)
+	}
+
+	result["subscription_id"], result["kept_subscription_id"] = dupID.String(), keptID.String()
+	if dup.Status == models.StatusCanceled {
+		result["cancel"] = "noop_already_canceled"
+		if plan.stop != nil {
+			if _, err := s.stopProviderSchedule(ctx, incident, *plan.stop, dup, notes); err != nil {
+				return fmt.Errorf("stop %s at its provider: %w", dupID, err)
+			}
+			result["provider_cancel"] = "queued"
+		}
+	} else {
+		if err := s.rt.AdminSubscriptionService.CancelDuplicate(ctx, dup, reason); err != nil {
+			return fmt.Errorf("cancel %s: %w", dupID, err)
+		}
+		result["cancel"] = "canceled"
+		if dup.RailSubscriptionID != "" {
+			result["provider_cancel"] = "queued"
+		}
+	}
+	outcomes := make([]map[string]any, 0, len(refunds)+len(atCCBill))
+	defer func() { result["refunds"] = outcomes }()
+	for id, why := range atCCBill {
+		outcomes = append(outcomes, map[string]any{"payment_id": billing.PaymentID(id).String(), "refund": "refused", "error": why})
+	}
+	for _, id := range refunds {
+		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
+		refund, settled, err := s.ExecuteRefund(ctx, id, request, incidentRefundKey(incident.ID, id, plan.attempt))
+		var refused *api.APIError
+		switch {
+		case err != nil && (RefusalOf(err) != nil || errors.As(err, &refused)):
+			outcome["refund"], outcome["error"] = "refused", err.Error()
+		case err != nil:
+			outcomes = append(outcomes, outcome)
+			return fmt.Errorf("refund payment %s: %w", billing.PaymentID(id), err)
+		case !settled:
+			outcome["refund"] = "queued"
+		default:
+			outcome["refund"] = "completed"
+		}
+		if refund != nil {
+			outcome["amount"] = strconv.FormatInt(-refund.Amount, 10)
+		}
+		outcomes = append(outcomes, outcome)
+	}
+	return nil
+}
+
+// queuedDuplicate is every operation a duplicate's cancel queued: its
+// refunds, keyed to attempt, and its provider cancel.
+func (s *Service) queuedDuplicate(ctx context.Context, row gen.BillingIncident, attempt string, result map[string]any) []uuid.UUID {
+	subscription, _ := result["subscription_id"].(string)
+	out := s.queuedCancel(ctx, subscription, result)
+	refunds, _ := result["refunds"].([]map[string]any)
+	for _, o := range refunds {
+		id, _ := o["payment_id"].(string)
+		if pay, err := billing.ParsePaymentID(id); err == nil {
+			out = append(out, s.queuedRefund(ctx, row, pay.UUID(), attempt, o)...)
+		}
+	}
+	return out
+}
+
+// cancelProviderSchedule re-reads the ended subscription's schedule at its
+// provider, then queues its stop there, admitted as the person's cancel.
+func (s *Service) cancelProviderSchedule(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	subID, err := itemSubscription(item, params)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := s.rt.SubscriptionRepo.GetByID(ctx, subID)
+	if err != nil {
+		return nil, paramErrorf("subscription %s not found", billing.SubscriptionID(subID))
+	}
+	if sub.Status.Live() {
+		return nil, factsMovedf("subscription %s is live again", billing.SubscriptionID(subID))
+	}
+	if _, ok := intents.ProviderCancelType(sub); !ok {
+		return nil, paramErrorf("no provider schedule bills subscription %s", billing.SubscriptionID(subID))
+	}
+	if err := stopPending(ctx, s.rt.DB.Gen(ctx), sub); err != nil {
+		return nil, err
+	}
+	live, err := s.scheduleBills(ctx, mid, sub)
+	if err != nil {
+		return nil, err
+	}
+	if !live {
+		return nil, factsMovedf("the provider no longer bills schedule %s", sub.RailSubscriptionID)
+	}
+	if s.rt.DestructiveAdmissions == nil {
+		return nil, errors.New("destructive incident admission is not wired")
+	}
+	command, err := providerStop(ctx, row, item, incidents.ActionCancelProviderSchedule, mid, sub, approvalAttempt(item))
+	if err != nil {
+		return nil, err
+	}
+	return func(workCtx context.Context) (actionDone, error) {
+		intent, err := s.stopProviderSchedule(workCtx, row, command, sub, reason)
+		if err != nil {
+			return actionDone{}, err
+		}
+		return actionDone{execution: map[string]any{"subscription_id": command.Target, "provider_cancel": "queued"}, intents: []uuid.UUID{intent}}, nil
+	}, nil
+}
+
+// scheduleBills re-reads at its provider whether sub's schedule still bills;
+// a PSP that cannot be read back, or a schedule it states no status for,
+// refuses.
+func (s *Service) scheduleBills(ctx context.Context, mid billing.MerchantID, sub *models.Subscription) (bool, error) {
+	live, err := s.rt.PullClients().ScheduleLive(ctx, mid, sub)
+	switch {
+	case errors.Is(err, reconcile.ErrUnreadable):
+		return false, paramErrorf("its PSP cannot be read back: stop schedule %s at the provider, then dismiss the item", sub.RailSubscriptionID)
+	case errors.Is(err, reconcile.ErrNoStatus):
+		return false, paramErrorf("its provider states no status for schedule %s: stop it there if it bills, then dismiss the item", sub.RailSubscriptionID)
+	case err != nil:
+		return false, fmt.Errorf("re-read schedule %s at its provider: %w", sub.RailSubscriptionID, err)
+	}
+	return live, nil
+}
+
+// stopPending refuses a stop of sub's provider schedule while another may
+// still run (a customer's deferred delete, a cancel's): it would be a second.
+func stopPending(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
+	id, err := q.PendingProviderStop(ctx, gen.PendingProviderStopParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the pending stops of %s: %w", billing.SubscriptionID(sub.ID), err)
+	}
+	return factsMovedf("a stop of schedule %s is queued already (operation %s)", sub.RailSubscriptionID, billing.ProviderIntentID(id))
+}
+
+// providerStop is the person's admitted stop of sub's provider schedule for
+// an item of the incident, by action: keyed on the item and its target, and
+// on attempt for a retry. A replay finds the stop it queued; a retry is a
+// new admission, whose id keys a stop of its own (intents.ProviderCancelKey).
+func providerStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, action incidents.Action, mid billing.MerchantID, sub *models.Subscription, attempt string) (destructive.Command, error) {
+	actor, err := destructive.ActorFromContext(ctx)
+	if err != nil {
+		return destructive.Command{}, err
+	}
+	target := billing.SubscriptionID(sub.ID).String()
+	digest := destructive.Digest([]any{row.ID, item.Key, target})
+	key := "incident:" + string(action) + ":" + digest
+	if attempt != "" {
+		key += ":after:" + attempt
+	}
+	return destructive.Command{MerchantID: mid.UUID(), Kind: destructive.CancelSubscription, Target: target, Units: 1, Actor: actor, Digest: digest, Key: key}, nil
+}
+
+// stopProviderSchedule queues the stop of sub's provider schedule under
+// command, unless its subscription is live again, and answers the operation:
+// the one command queued before, on a replay. Another person's approval of
+// the same stop answers resource_conflict.
+func (s *Service) stopProviderSchedule(ctx context.Context, row gen.BillingIncident, command destructive.Command, sub *models.Subscription, reason string) (uuid.UUID, error) {
+	var intent uuid.UUID
+	err := destructive.RunLocal(ctx, s.rt.DB, s.rt.DestructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txdb *db.DB) (bool, error) {
+		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return false, err
+		}
+		if locked.Status.Live() {
+			return false, factsMovedf("subscription %s is live again", billing.SubscriptionID(sub.ID))
+		}
+		// The stop this admission queued before: a replay.
+		if key, ok := intents.ProviderCancelKey(ctx, locked); ok {
+			in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
+			if err == nil {
+				intent = in.ID
+				return false, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
+		}
+		if err := stopPending(ctx, txdb.Gen(ctx), locked); err != nil {
+			return false, err
+		}
+		why := "incident " + billing.IncidentID(row.ID).String() + ": " + reason
+		if err := intents.NewProviderCancelScheduler(txdb, intents.OriginAdmin, why).ScheduleProviderCancel(ctx, locked, s.now()); err != nil {
+			return false, err
+		}
+		key, _ := intents.ProviderCancelKey(ctx, locked)
+		in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
+		if err != nil {
+			return false, fmt.Errorf("read the queued provider cancel: %w", err)
+		}
+		intent = in.ID
+		return true, nil
+	})
+	if errors.Is(err, destructive.ErrConflict) {
+		return uuid.Nil, api.Coded(billing.CodeResourceConflict, "another person approved this item's stop: read the incident again")
+	}
+	return intent, err
+}
+
+// itemSubscription is the subscription an item names: its params', else its
+// key ("<uuid>" or "subscription:<uuid>").
+func itemSubscription(item gen.BillingIncidentItem, params map[string]any) (uuid.UUID, error) {
+	if id, ok, err := paramOptionalTypedID(params, "subscription_id", billing.ParseSubscriptionID); err != nil || ok {
+		return id.UUID(), err
+	}
+	id, err := uuid.Parse(strings.TrimPrefix(item.Key, "subscription:"))
+	if err != nil {
+		return uuid.Nil, paramErrorf("item %s names no subscription", item.Key)
+	}
+	return id, nil
+}
+
+// revokeAccess ends one product-access window (as of a time), or what a
+// live subscription grants.
+func (s *Service) revokeAccess(ctx context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, _ string) (itemWork, error) {
+	if _, ok := params["access_id"]; ok {
+		if _, err := paramUUID(params, "access_id"); err != nil {
+			return nil, err
+		}
+		return func(workCtx context.Context) (actionDone, error) {
+			result := map[string]any{}
+			return actionDone{execution: result}, s.executeRevokeProductAccess(workCtx, params, result)
+		}, nil
+	}
+	subID, err := itemSubscription(item, params)
+	if err != nil {
+		return nil, err
+	}
+	customer, err := paramUUID(params, "customer_id")
+	if err != nil {
+		return nil, err
+	}
+	sub, err := s.rt.SubscriptionRepo.GetByID(ctx, subID)
+	if err != nil {
+		return nil, paramErrorf("subscription %s not found", billing.SubscriptionID(subID))
+	}
+	if !sub.Status.Live() {
+		return nil, factsMovedf("subscription %s has ended", billing.SubscriptionID(subID))
+	}
+	return func(workCtx context.Context) (actionDone, error) {
+		if err := s.rt.EntitlementService.RevokeSourcesForSubscriptionAsOf(workCtx, customer.String(), subID, s.now(), models.AccessRevokeChargeback,
+			models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+			return actionDone{}, err
+		}
+		return actionDone{execution: map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "access": "revoked"}}, nil
+	}, nil
+}
+
+// grantAccess grants the product the item names free.
+func (s *Service) grantAccess(_ context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, _ string) (itemWork, error) {
+	if _, err := paramUUID(params, "customer_id"); err != nil {
+		return nil, err
+	}
+	if _, err := paramTypedID(params, "product_id", billing.ParseProductID); err != nil {
+		return nil, err
+	}
+	return func(workCtx context.Context) (actionDone, error) {
+		result := map[string]any{}
+		return actionDone{execution: result}, s.executeGrantProduct(workCtx, row, item.Key, params, result)
+	}, nil
+}
+
+// cancelOperation cancels the provider operation an item names, unless it
+// may have reached its provider.
+func (s *Service) cancelOperation(_ context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
+	id, err := uuid.Parse(item.Key)
+	if err != nil {
+		return nil, paramErrorf("item %s names no provider operation", item.Key)
+	}
+	return func(workCtx context.Context) (actionDone, error) {
+		workCtx = destructive.BindAdmissions(workCtx, s.rt.DestructiveAdmissions)
+		out, err := intents.NewStore(s.rt.DB).Cancel(workCtx, intents.CancelRequest{Filter: intents.CancelFilter{IDs: []uuid.UUID{id}}, Reason: reason})
+		if err != nil {
+			return actionDone{}, err
+		}
+		op := billing.ProviderIntentID(id).String()
+		if len(out.Canceled) == 0 {
+			return actionDone{skipped: "operation " + op + " may be running or have reached its provider: it is read back there"}, nil
+		}
+		return actionDone{execution: map[string]any{"operation_id": op, "canceled": true}}, nil
+	}, nil
+}
+
+// executeRevokeProductAccess revokes one product-access window as of a time.
+func (s *Service) executeRevokeProductAccess(ctx context.Context, params map[string]any, result map[string]any) error {
+	svc, err := s.productAccess()
+	if err != nil {
+		return err
+	}
+	accessID, err := paramUUID(params, "access_id")
+	if err != nil {
+		return err
+	}
+	var asOf *time.Time
+	if raw := paramString(params, "as_of"); raw != "" {
+		parsed, perr := time.Parse(time.RFC3339, raw)
+		if perr != nil {
+			return paramErrorf("recommendation param \"as_of\" must be RFC3339: %s", raw)
+		}
+		t := parsed.UTC()
+		asOf = &t
+	}
+	access, err := s.rt.EntitlementService.GetAccessByID(ctx, accessID)
+	if err != nil {
+		return paramErrorf("product access %s not found", accessID)
+	}
+	if access.RevokedAt != nil {
+		result["revoke"] = "noop_already_revoked"
+		return nil
+	}
+	if _, err := svc.RevokeProductAccessAsOf(ctx, accessID, models.AccessRevokeAdmin, asOf); err != nil {
+		return fmt.Errorf("revoke product access %s: %w", accessID, err)
+	}
+	result["revoke"] = "revoked"
+	result["access_id"] = accessID.String()
+	return nil
+}
+
+// executeGrantProduct grants the product free (makes freeloader access
+// legitimate), once per incident.
+func (s *Service) executeGrantProduct(ctx context.Context, incident gen.BillingIncident, item string, params map[string]any, result map[string]any) error {
+	svc, err := s.productAccess()
+	if err != nil {
+		return err
+	}
+	customerID, err := paramUUID(params, "customer_id")
+	if err != nil {
+		return err
+	}
+	productID, err := paramTypedID(params, "product_id", billing.ParseProductID)
+	if err != nil {
+		return err
+	}
+	admin, ok := billingauth.StaffFromContext(ctx)
+	if !ok {
+		return errors.New("missing admin identity")
+	}
+	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: fmt.Sprintf("incident:%s:%d:%s", incident.ID, incident.Episode, item)}
+	if reason := paramString(params, "reason"); reason != "" {
+		grant.Note = &reason
+		result["reason"] = reason
+	}
+	window, created, err := svc.GrantProduct(ctx, grant)
+	if err != nil {
+		return fmt.Errorf("grant product: %w", err)
+	}
+	result["access_id"] = window.ID.String()
+	result["grant_created"] = created
+	return nil
+}
+
+// refundPaymentForIncident refunds through the admin refund producer, as POST
+// /v1/admin/payments/{id}/refunds does, keyed by the incident and attempt
+// (incidentRefundKey).
+func (s *Service) refundPaymentForIncident(ctx context.Context, incident gen.BillingIncident, paymentID uuid.UUID, attempt string, params map[string]any, reason string, result map[string]any) error {
+	if s.rt.PaymentService == nil {
+		return errors.New("payment service unavailable")
+	}
+	if _, err := s.rt.PaymentService.GetByID(ctx, paymentID); err != nil {
+		return paramErrorf("refund payment %s not found", paymentID)
+	}
+	request, err := incidentRefundRequest(params, reason)
+	if err != nil {
+		return err
+	}
+	idempotencyKey := incidentRefundKey(incident.ID, paymentID, attempt)
+	refund, settled, err := s.ExecuteRefund(ctx, paymentID, request, idempotencyKey)
+	if err != nil {
+		return fmt.Errorf("refund payment %s: %w", paymentID, err)
+	}
+	result["refund_payment_id"] = billing.PaymentID(paymentID).String()
+	if refund != nil {
+		result["refund_amount"] = strconv.FormatInt(-refund.Amount, 10)
+	}
+	if refund != nil {
+		result["refund_id"] = refund.ID.String()
+	}
+	// 201 = executed inline; 202 = queued on the durable intent ledger (the
+	// scheduled executor/verifier owns completion — effectively-once).
+	if !settled {
+		result["refund"] = "queued"
+	} else {
+		result["refund"] = "completed"
+	}
+	return nil
+}
+
+// incidentRefundKey keys an incident's refund of payment: its first
+// approval's, or a retry's after the failed approval whose last operation
+// attempt names, so the retry reserves and sends a refund of its own while
+// concurrent retries of one failure share one.
+func incidentRefundKey(incident, payment uuid.UUID, attempt string) string {
+	key := "incident:" + incident.String() + ":refund:" + payment.String()
+	if attempt != "" {
+		key += ":after:" + attempt
+	}
+	return key
+}
+
+// approvalAttempt is the attempt an approval of item is: none for its first,
+// else its failed approval's last operation (a retry runs only once every
+// one failed: recorded).
+func approvalAttempt(item gen.BillingIncidentItem) string {
+	if item.Action == nil || len(item.IntentIds) == 0 {
+		return ""
+	}
+	return item.IntentIds[len(item.IntentIds)-1].String()
+}
+
+func incidentRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {
+	request := billing.RefundPaymentParams{Full: true, Reason: reason}
+	if raw, ok := params["amount"]; ok && raw != nil {
+		amount, err := paramAmount(raw)
+		if err != nil {
+			return request, err
+		}
+		request = billing.RefundPaymentParams{Amount: amount, Reason: reason}
+	}
+	if keep, ok := params["keep_access"].(bool); ok {
+		request.KeepAccess = keep
+	}
+	if why := billing.RefundReason(paramString(params, "refund_reason")); why != "" {
+		request.RefundReason = why
+	}
+	return request, nil
+}

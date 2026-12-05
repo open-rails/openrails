@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	billingservice "github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -249,15 +250,15 @@ func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 			return
 		}
 		page := pagination.Cut(rows, limit, func(i gen.BillingIncidentItem) any { return i.Key })
-		ends, err := approvalEnds(ctx, r.State.DB.Gen(ctx), mid, page.Items)
+		ends, err := billingservice.ApprovalEnds(ctx, r.State.DB.Gen(ctx), mid, page.Items)
 		if err != nil {
 			r.InternalError("list incident items failed", err)
 			return
 		}
 		r.SuccessJSON(pagination.Map(page, func(i gen.BillingIncidentItem) billing.IncidentItem {
 			v, end := incidents.ItemView(i), ends[i.Key]
-			v.ActionFailed, v.FailedOperations = len(end.failed) > 0, incidents.Operations(end.failed)
-			v.Actions = itemOffers(row, i, end.retry)
+			v.ActionFailed, v.FailedOperations = len(end.Failed) > 0, incidents.Operations(end.Failed)
+			v.Actions = billingservice.ItemOffers(row, i, end.Retry)
 			return v
 		}))
 	}
