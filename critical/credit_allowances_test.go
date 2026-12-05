@@ -138,6 +138,19 @@ func requireWeek(t *testing.T, g issuedCredit, start time.Time, amount, carried 
 	require.Equal(t, "grant", g.funding)
 }
 
+// requireCarry checks a grant is the carry of the week from start: a grant
+// of its own, all of it carried over, lapsing with the week.
+func requireCarry(t *testing.T, g issuedCredit, start time.Time, amount int64) {
+	t.Helper()
+	require.Equal(t, "allowance:api-credits:"+start.UTC().Format(time.RFC3339)+":carry", g.sourceID)
+	require.True(t, g.startsAt.Equal(start), "effective at the window's start: %s", g.startsAt)
+	require.NotNil(t, g.endsAt)
+	require.EqualValues(t, amount, g.amount)
+	require.EqualValues(t, amount, g.carried, "all of it carried over")
+	require.Equal(t, "1", g.priority, "a free grant's priority")
+	require.Equal(t, "grant", g.funding)
+}
+
 // Each parent's scenarios build their own worlds: three parents keep each
 // under the runner's few minutes.
 func TestCreditAllowanceWindows(t *testing.T) {
@@ -212,19 +225,59 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		w.clock.advanceTo(week.AddDate(0, 0, 7).Add(time.Hour))
 		walletBalance(t, w.alpha, customer, 150*credit, 0, 150*credit)
 		issued := issuedCredits(t, w, customer)
-		require.Len(t, issued, 2)
+		require.Len(t, issued, 3)
 		require.EqualValues(t, 70*credit, issued[0].expired)
-		requireWeek(t, issued[1], week.AddDate(0, 0, 7), 150*credit, 50*credit)
+		requireWeek(t, issued[1], week.AddDate(0, 0, 7), 100*credit, 0)
+		requireCarry(t, issued[2], week.AddDate(0, 0, 7), 50*credit)
 
 		// 5 left: 10 carries, the least.
 		settleUsage(t, w.alpha, newStream(), callUse(customer, "s131-week-2", 145))
 		w.clock.advanceTo(week.AddDate(0, 0, 14).Add(time.Hour))
 		walletBalance(t, w.alpha, customer, 110*credit, 0, 110*credit)
 		issued = issuedCredits(t, w, customer)
+		require.Len(t, issued, 5)
+		require.EqualValues(t, 145*credit, issued[1].spent+issued[2].spent)
+		require.EqualValues(t, 5*credit, issued[1].expired+issued[2].expired)
+		requireWeek(t, issued[3], week.AddDate(0, 0, 14), 100*credit, 0)
+		requireCarry(t, issued[4], week.AddDate(0, 0, 14), 10*credit)
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S152/a-spend-in-the-first-minute-of-a-week-draws-its-free-credit-and-the-carry-follows-the-lapse", func(t *testing.T) {
+		w, week := creditsWorld(t, rolloverCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s152-pack")
+		walletBalance(t, w.alpha, customer, 150*credit, 0, 150*credit)
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s152-week-1", 30))
+
+		// A minute into the second week the first's grant has not lapsed
+		// (its late usage may still draw it), so what it carries is not
+		// known yet. A spend then draws the second week's free 100, not the
+		// pack.
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(time.Minute))
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s152-week-2", 20))
+		billNow(t, w, customer, walletUnit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 2, "the week's own amount at once, its carry not yet")
+		require.EqualValues(t, 30*credit, issued[0].spent)
+		requireWeek(t, issued[1], second, 100*credit, 0)
+		require.EqualValues(t, 20*credit, issued[1].spent)
+		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack))
+
+		// Once the first week lapses with 70 left, the second carries 50,
+		// the most, as a grant of its own.
+		w.clock.advanceTo(second.Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		issued = issuedCredits(t, w, customer)
 		require.Len(t, issued, 3)
-		require.EqualValues(t, 145*credit, issued[1].spent)
-		require.EqualValues(t, 5*credit, issued[1].expired)
-		requireWeek(t, issued[2], week.AddDate(0, 0, 14), 110*credit, 10*credit)
+		require.EqualValues(t, 70*credit, issued[0].expired)
+		requireCarry(t, issued[2], second, 50*credit)
+		require.EqualValues(t, 180*credit, creditsLineOf(t, w, customer).Remaining)
+		walletBalance(t, w.alpha, customer, 180*credit, 0, 180*credit)
+		require.Len(t, issuedCredits(t, w, customer), 3, "the carry is written once")
 		booksAudited(t, w)
 	})
 
@@ -252,16 +305,17 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		require.EqualValues(t, 250*credit, creditsLineOf(t, w, held).Remaining)
 		walletBalance(t, w.alpha, held, 250*credit, 0, 250*credit)
 		issued := issuedCredits(t, w, held)
-		require.Len(t, issued, 2, "the idle week issued nothing")
+		require.Len(t, issued, 3, "the idle week issued nothing")
 		require.EqualValues(t, 80*credit, issued[0].expired)
-		requireWeek(t, issued[1], week.AddDate(0, 0, 14), 250*credit, 150*credit)
+		requireWeek(t, issued[1], week.AddDate(0, 0, 14), 100*credit, 0)
+		requireCarry(t, issued[2], week.AddDate(0, 0, 14), 150*credit)
 
 		// Without Pro the idle week ended with nothing: the third starts at its
 		// amount.
 		require.EqualValues(t, 100*credit, creditsLineOf(t, w, lapsed).Remaining)
 		walletBalance(t, w.alpha, lapsed, 100*credit, 0, 100*credit)
 		issued = issuedCredits(t, w, lapsed)
-		require.Len(t, issued, 2)
+		require.Len(t, issued, 2, "nothing carried, no carry grant")
 		requireWeek(t, issued[1], week.AddDate(0, 0, 14), 100*credit, 0)
 		booksAudited(t, w)
 	})
@@ -424,10 +478,11 @@ func TestCreditAllowanceLongWindows(t *testing.T) {
 		require.EqualValues(t, 380*credit, creditsLineOf(t, w, customer).Remaining)
 		walletBalance(t, w.alpha, customer, 380*credit, 0, 380*credit)
 		issued = issuedCredits(t, w, customer)
-		require.Len(t, issued, 2)
+		require.Len(t, issued, 3)
 		require.Equal(t, "allowance:api-credits:"+fourth.Format(time.RFC3339), issued[1].sourceID)
-		require.EqualValues(t, 380*credit, issued[1].amount)
-		require.EqualValues(t, 280*credit, issued[1].carried)
+		require.EqualValues(t, 100*credit, issued[1].amount)
+		require.Zero(t, issued[1].carried)
+		requireCarry(t, issued[2], fourth, 280*credit)
 		booksAudited(t, w)
 	})
 
