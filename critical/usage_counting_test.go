@@ -460,7 +460,8 @@ func TestUsageCounting(t *testing.T) {
 			CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
 		require.NoError(t, err)
 		priceMeter(t, w.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
-		customers := make([]billing.CustomerID, billing.MaxSyncViews)
+		// A thousand customers, and one more whose view comes first.
+		customers := make([]billing.CustomerID, billing.MaxSyncViews+1)
 		used := make([]billing.UsageEvent, len(customers))
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
@@ -472,9 +473,12 @@ func TestUsageCounting(t *testing.T) {
 		for i, c := range customers {
 			views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "CREDITS", EventType: ptr("compute")}
 		}
+		// A replica reads a price version once and keeps it: the first view
+		// reads compute's, so neither count below is the one that does.
+		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
 		// The settings, trust tiers, receivables, collection agreements and
 		// unposted usage the lines read are read once for every customer.
-		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views)),
+		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
 			"views of ten customers and of a thousand run the same statements")
 	})
 
