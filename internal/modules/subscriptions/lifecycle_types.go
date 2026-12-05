@@ -63,20 +63,13 @@ type CreateMembershipParams struct {
 	// subscription_started receipt only: the invoice records the payment.
 	Paid *Paid
 	// Succeeds is the membership this one replaces (a Solana tier change),
-	// whose checkout it keeps; an engine upgrade names it in
-	// Prepared.Replaces.
+	// whose checkout it keeps.
 	Succeeds *uuid.UUID
 }
 
 // succeeds is the membership the new one replaces, nil when none.
 func (p *CreateMembershipParams) succeeds() *uuid.UUID {
-	if p.Succeeds != nil {
-		return p.Succeeds
-	}
-	if p.Prepared != nil && p.Prepared.Replaces != nil {
-		return &p.Prepared.Replaces.SubscriptionID
-	}
-	return nil
+	return p.Succeeds
 }
 
 // Paid is an amount a charge took, in micros of Currency.

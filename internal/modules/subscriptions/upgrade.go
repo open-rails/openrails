@@ -4,16 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
 // ErrUpgradeRenewalDue refuses an engine upgrade while the membership it would
-// replace has an ended period or an unresolved renewal: the renewal settles
+// upgrade has an ended period or an unresolved renewal: the renewal settles
 // first, so one paid period is never billed by two operations.
 var ErrUpgradeRenewalDue = errors.New("engine upgrade waits for the current renewal to settle")
 
@@ -22,14 +28,14 @@ var ErrUpgradeRenewalDue = errors.New("engine upgrade waits for the current rene
 // refused.
 var ErrRenewalHeldByUpgrade = errors.New("renewal waits for an unresolved tier upgrade")
 
-// ErrUpgradeReplacedChanged refuses an engine upgrade whose replaced
-// membership no longer matches the terms the customer accepted.
+// ErrUpgradeReplacedChanged refuses an engine upgrade whose target membership
+// no longer matches the terms the customer accepted.
 var ErrUpgradeReplacedChanged = errors.New("membership changed since the upgrade was quoted")
 
 // LockReplacedMembership locks and qualifies the engine membership an upgrade
-// replaces, under the caller's customer lock. Admission requires it open and
+// mutates, under the caller's customer lock. Admission requires it open and
 // unowned by any renewal; completion (admission false) only that it is the
-// same obligation the customer accepted to replace.
+// same obligation the customer accepted to upgrade.
 func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembershipTerms, rail models.Rail, admission bool) (*models.Subscription, error) {
 	r := terms.Replaces
 	if d == nil || d.Pool() != nil || r == nil {
@@ -39,61 +45,210 @@ func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembersh
 	if err != nil {
 		return nil, err
 	}
-	// Completed, it may have moved to another PSP since: the charge stands where it ran.
-	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
-		return nil, ErrUpgradeReplacedChanged
-	}
-	if !admission {
-		if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && (sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser) {
-			return nil, ErrUpgradeReplacedChanged
-		}
-		return sub, nil
-	}
-	if sub.Status != models.StatusActive || !r.PeriodEnd.After(terms.AcceptedAt) || sub.DeletionScheduledAt != nil {
-		return nil, ErrUpgradeRenewalDue
-	}
-	if charged, err := PaymentMethodOf(ctx, d.Gen(ctx), sub); err != nil {
-		return nil, err
-	} else if charged == nil || *charged != terms.PaymentMethodID {
-		return nil, ErrUpgradeReplacedChanged
-	}
-	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
-		if errors.Is(err, ErrRebillTermsCommitted) {
-			return nil, ErrUpgradeRenewalDue
-		}
+	if err := qualifyReplacedMembership(ctx, d, sub, terms, rail, admission); err != nil {
 		return nil, err
 	}
 	return sub, nil
 }
 
-// SupersedeForUpgradeTx ends the replaced engine membership at the instant
-// the paid upgrade's period starts, before the successor is created in the
-// same transaction (one live membership per tier group). Its unused value was
-// credited in the upgrade price; its access ends as superseded.
-func (s *SubscriptionLifecycleService) SupersedeForUpgradeTx(ctx context.Context, txDB *db.DB, terms InitialMembershipTerms, rail models.Rail) error {
-	old, err := LockReplacedMembership(ctx, txDB, terms, rail, false)
+func qualifyReplacedMembership(ctx context.Context, d *db.DB, sub *models.Subscription, terms InitialMembershipTerms, rail models.Rail, admission bool) error {
+	r := terms.Replaces
+	// Completed, it may have moved to another PSP since: the charge stands where it ran.
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
+		return ErrUpgradeReplacedChanged
+	}
+	if !admission {
+		if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && (sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser) {
+			return ErrUpgradeReplacedChanged
+		}
+		return nil
+	}
+	if sub.Status != models.StatusActive || !r.PeriodEnd.After(terms.AcceptedAt) || sub.DeletionScheduledAt != nil {
+		return ErrUpgradeRenewalDue
+	}
+	if charged, err := PaymentMethodOf(ctx, d.Gen(ctx), sub); err != nil {
+		return err
+	} else if charged == nil || *charged != terms.PaymentMethodID {
+		return ErrUpgradeReplacedChanged
+	}
+	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
+		if errors.Is(err, ErrRebillTermsCommitted) {
+			return ErrUpgradeRenewalDue
+		}
+		return err
+	}
+	return nil
+}
+
+func upgradeInvoiceSourceKey(terms InitialMembershipTerms) string {
+	if terms.PaymentID != uuid.Nil {
+		return terms.PaymentID.String()
+	}
+	return terms.SubscriptionID.String() + ":" + terms.PriceID.String() + ":" + terms.PeriodStart.UTC().Format(time.RFC3339Nano)
+}
+
+func upgradeAlreadyApplied(ctx context.Context, txDB *db.DB, sub *models.Subscription, terms InitialMembershipTerms, rail models.Rail, transaction, sourceKey string) (bool, error) {
+	if sub.CustomerID != terms.CustomerID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine {
+		return false, nil
+	}
+	inv, err := txDB.Gen(ctx).GetInvoiceBySource(ctx, gen.GetInvoiceBySourceParams{
+		MerchantID: sub.MerchantID, PspID: terms.PSPID, SourceKind: "accepted_upgrade", SourceKey: sourceKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	at := terms.PeriodStart
-	reason := models.CancelTypeUpgrade
-	old.Status, old.CancelType, old.CanceledAt, old.EndedAt = models.StatusCanceled, &reason, &at, &at
-	if err := dropPendingChange(ctx, txDB, old, at); err != nil {
-		return err
+	if inv.SubscriptionID == nil || *inv.SubscriptionID != sub.ID || inv.CustomerID != terms.CustomerID ||
+		inv.Total != terms.Amount || inv.Currency != terms.Currency ||
+		inv.PeriodStartsAt == nil || !inv.PeriodStartsAt.Equal(terms.PeriodStart) ||
+		inv.PeriodEndsAt == nil || !inv.PeriodEndsAt.Equal(terms.PeriodEnd) {
+		return false, errors.New("recorded upgrade invoice contradicts accepted upgrade terms")
 	}
-	old.CurrentPeriodEndsAt = &at
-	if old.CurrentPeriodStartsAt != nil && !old.CurrentPeriodStartsAt.Before(at) {
-		start := at.Add(-time.Microsecond)
-		old.CurrentPeriodStartsAt = &start
+	if terms.Amount > 0 {
+		payment, err := payments.NewPaymentService(txDB).GetByID(ctx, terms.PaymentID)
+		if err != nil {
+			return false, err
+		}
+		if err := ValidateInitialMembershipPayment(terms, payment, rail, transaction); err != nil {
+			return false, err
+		}
 	}
-	old.MarkLifecycleDecision("tier_change_superseded")
-	if err := NewSubscriptionRepo(txDB).UpdateAt(ctx, old, s.now()); err != nil {
-		return err
+	return true, nil
+}
+
+// UpgradeEngineInPlaceTx commits an accepted engine immediate tier upgrade in
+// the caller's transaction, mutating the existing subscription in place.
+//
+// It preserves SubscriptionID, checkout_session_id, StartedAt, mandates, and
+// payment method links; clears any pending scheduled change; updates price,
+// product, seats, access snapshot, and the fresh period [PeriodStart, PeriodEnd);
+// revokes prior subscription/grace windows at PeriodStart and grants the fresh
+// period's access via subscriptionAccessForPeriod + EnsureRenewalGrace; and
+// records the prorated adjustment invoice (and payment when Amount > 0) linked
+// to the existing SubscriptionID. Replaying the same upgrade terms is idempotent
+// even after subsequent mutations on the subscription.
+func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Context, txDB *db.DB, terms InitialMembershipTerms, rail models.Rail, transaction, custodian, sourceKey string, staff *StaffChange, paymentMetadata map[string]any) (*models.Subscription, error) {
+	if txDB == nil || txDB.Pool() != nil || terms.Replaces == nil {
+		return nil, errors.New("engine upgrade requires its transaction and accepted terms")
 	}
-	if err := payments.EndMandatesForSubscription(ctx, txDB.Gen(ctx), old.MerchantID, old.ID, payments.MandateEndSubscriptionEnded, s.now()); err != nil {
-		return err
+	if err := terms.Validate(); err != nil {
+		return nil, err
 	}
-	return s.newLifecycleEntitlementService(txDB).RevokeSourcesForSubscriptionAsOf(ctx, old.CustomerID.String(), old.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace)
+	if (terms.Amount > 0) != (strings.TrimSpace(transaction) != "") {
+		return nil, errors.New("engine upgrade payment contradicts its accepted amount")
+	}
+	repo := NewSubscriptionRepo(txDB, s.Clock())
+	sub, err := repo.GetByIDForUpdate(ctx, terms.Replaces.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(sourceKey) == "" {
+		sourceKey = upgradeInvoiceSourceKey(terms)
+	}
+	if applied, err := upgradeAlreadyApplied(ctx, txDB, sub, terms, rail, transaction, sourceKey); err != nil {
+		return nil, err
+	} else if applied {
+		return sub, nil
+	}
+	if err := qualifyReplacedMembership(ctx, txDB, sub, terms, rail, false); err != nil {
+		return nil, err
+	}
+	at := terms.PeriodStart.UTC()
+	end := terms.PeriodEnd.UTC()
+	if err := dropPendingChange(ctx, txDB, sub, at); err != nil {
+		return nil, err
+	}
+	prior := *sub
+	sub.PriceID = terms.PriceID
+	sub.ProductID = terms.ProductID
+	sub.Quantity = CloneQuantity(terms.Quantity)
+	sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
+	sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
+	sub.CurrentPeriodStartsAt = &at
+	sub.CurrentPeriodEndsAt = &end
+	if terms.CalendarAnchor != nil {
+		anchor := terms.CalendarAnchor.UTC()
+		sub.CalendarAnchorAt = &anchor
+	} else {
+		sub.CalendarAnchorAt = nil
+	}
+	sub.Status = models.StatusActive
+	sub.CancelType = nil
+	sub.CanceledAt = nil
+	sub.EndedAt = nil
+	sub.DeletionScheduledAt = nil
+	sub.MarkLifecycleDecision("tier_change_paid")
+	if err := repo.UpdateAt(ctx, sub, at); err != nil {
+		return nil, err
+	}
+	ent := s.newLifecycleEntitlementService(txDB)
+	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+		return nil, err
+	}
+	if _, err := ent.PushAccess(ctx, subscriptionAccessForPeriod(sub, at, sub.CurrentPeriodEndsAt)); err != nil {
+		return nil, err
+	}
+	if err := s.EnsureRenewalGrace(ctx, txDB, sub); err != nil {
+		return nil, err
+	}
+	var payment *models.Payment
+	if terms.Amount > 0 {
+		token := charge.TokenTypePSPToken
+		if custodian != "" {
+			token = payments.DefaultTokenType(string(rail), custodian)
+		}
+		var meta map[string]any
+		if len(paymentMetadata) > 0 {
+			meta = maps.Clone(paymentMetadata)
+		}
+		payment = &models.Payment{
+			ID: terms.PaymentID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
+			Rail: rail, PspID: &terms.PSPID, TransactionID: transaction,
+			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
+			Metadata:   staff.Metadata(meta),
+			OccurredAt: terms.AcceptedAt, CreatedAt: s.now(),
+		}
+		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
+			return nil, err
+		}
+	}
+	var interval *int
+	if terms.RecurringIntervalMonths == nil {
+		h := int(terms.PeriodEnd.Sub(terms.PeriodStart) / time.Hour)
+		if terms.RecurringIntervalHours != nil {
+			h = *terms.RecurringIntervalHours
+		}
+		interval = &h
+	}
+	description := terms.ProductName
+	if description == "" {
+		description = "Subscription upgrade"
+	}
+	if _, err := observed.Record(ctx, txDB, observed.Bill{
+		PSPID: terms.PSPID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
+		Owner: observed.OwnerEngine, Kind: "adjustment", SourceKind: "accepted_upgrade", SourceKey: sourceKey,
+		Currency: terms.Currency, Total: terms.Amount, PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, DueAt: terms.PeriodStart,
+		Payment: payment, Settled: true, SettlementSource: "cash",
+		Lines: []observed.Line{{
+			PriceID: &terms.PriceID, ProductID: &terms.ProductID, Description: description,
+			Quantity: terms.Quantity, UnitAmount: terms.Amount / int64(SeatCount(terms.Quantity)), Amount: terms.Amount,
+			BillingIntervalHours: interval, BillingIntervalMonths: terms.RecurringIntervalMonths,
+			AccessDurationHours: terms.AccessDurationHours, ProviderAccessDefault: terms.ProviderAccessDefault,
+		}},
+	}, s.now()); err != nil {
+		return nil, fmt.Errorf("record upgrade invoice: %w", err)
+	}
+	if staff != nil {
+		if _, err := QueueStaffChangeNotice(ctx, txDB, &prior, StaffChangeNotice{
+			Key: sourceKey, PriceID: terms.PriceID, ProductName: terms.ProductName, Quantity: terms.Quantity,
+			Charged: terms.Amount, Currency: terms.Currency, TransactionID: transaction, NextAmount: terms.RecurringAmount, EffectiveAt: terms.AcceptedAt,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return sub, nil
 }
 
 // InPlaceTierChange is an accepted tier change of a provider-billed

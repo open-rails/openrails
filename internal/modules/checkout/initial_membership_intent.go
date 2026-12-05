@@ -526,12 +526,31 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 					return err
 				}
 			}
-		} else if success {
-			if p.Upgrade() {
-				if err := h.Collector.deps.lifecycle.SupersedeForUpgradeTx(ctx, d, p.Terms, models.Rail(in.Rail)); err != nil {
+		} else if success && p.Upgrade() {
+			transaction := ""
+			if paid {
+				transaction = receipt.TransactionID()
+			}
+			order := intents.NMIEnrollmentOrder(in)
+			metadata := map[string]any{"order_id": order, "provider_transaction_id": transaction}
+			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), "", transaction, "success"
+			evidence["message"] = "Upgraded to " + p.Terms.ProductName
+			var attemptPaymentID *uuid.UUID
+			if receipt.ReversalKind() != "" {
+				// The provider already reversed the charge: the subscription stays unchanged.
+				evidence["message"] = "Payment reversed by the provider; plan unchanged"
+			} else {
+				if _, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata); err != nil {
+					return err
+				}
+				attemptPaymentID = &p.Terms.PaymentID
+			}
+			if paid {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: attemptPaymentID}, h.Collector.now()); err != nil {
 					return err
 				}
 			}
+		} else if success {
 			providerSub := schedule.SubscriptionID()
 			transaction := ""
 			if paid {
@@ -574,9 +593,6 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				return err
 			}
 			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"], evidence["message"] = p.Terms.SubscriptionID.String(), providerSub, transaction, "success", "Subscription created successfully"
-			if p.Upgrade() {
-				evidence["message"] = "Upgraded to " + p.Terms.ProductName
-			}
 			if receipt.ReversalKind() != "" {
 				evidence["message"] = "Payment recorded; enrollment canceled after provider reversal"
 			}

@@ -188,6 +188,9 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 		if err := terms.Validate(); err != nil {
 			return nil, nil, err
 		}
+		if terms.Replaces != nil || terms.Adds != nil {
+			return nil, nil, errors.New("in-place engine changes cannot create a new membership")
+		}
 		if terms.Rail != "" && terms.Rail != params.Rail {
 			return nil, nil, errors.New("membership rail contradicts accepted terms")
 		}

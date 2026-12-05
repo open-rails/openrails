@@ -148,6 +148,8 @@ func TestEngineUpgradeQuoteCalendarMonthLengths(t *testing.T) {
 
 			terms, err := engineUpgradeQuote(sub, &charged, current, target, targetProduct, nil, PeriodPaid{}, tc.now)
 			require.NoError(t, err)
+			require.Equal(t, sub.ID, terms.SubscriptionID, "in-place upgrade must preserve SubscriptionID")
+			require.Equal(t, sub.ID, terms.Replaces.SubscriptionID)
 			require.Equal(t, tc.wantCredit, terms.Replaces.Credit)
 			require.Equal(t, tc.wantChargeNow, terms.Amount)
 			require.Equal(t, tc.targetAmount, terms.RecurringAmount)
@@ -249,6 +251,7 @@ func TestEngineUpgradeQuoteCrossInterval(t *testing.T) {
 
 		terms, err := engineUpgradeQuote(sub, &charged, current, target, targetProduct, nil, PeriodPaid{}, now)
 		require.NoError(t, err)
+		require.Equal(t, sub.ID, terms.SubscriptionID)
 		require.Equal(t, int64(5_000_000), terms.Replaces.Credit)
 		require.Equal(t, int64(15_000_000), terms.Amount)
 		require.Nil(t, terms.RecurringIntervalMonths)
@@ -257,6 +260,39 @@ func TestEngineUpgradeQuoteCrossInterval(t *testing.T) {
 		require.Equal(t, 720, *terms.RecurringIntervalHours)
 		require.True(t, terms.PeriodEnd.Equal(now.Add(720*time.Hour)))
 		require.NoError(t, terms.Validate())
+	})
+
+	t.Run("zero-charge exact-price upgrade succeeds in place without payment", func(t *testing.T) {
+		start := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+		end := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 4, 16, 0, 0, 0, 0, time.UTC) // 15 of 30 days left -> $15 credit
+		current := &models.Price{ID: uuid.New(), ProductID: uuid.New(), Amount: 30_000_000, Currency: "USD", BillingIntervalMonths: intPtr(1)}
+		target := &models.Price{ID: uuid.New(), ProductID: targetProduct.ID, Amount: 15_000_000, Currency: "USD", BillingIntervalMonths: intPtr(1)}
+		sub := calendarEngineSub(start, end, current.ID, current.ProductID, nil)
+
+		terms, err := engineUpgradeQuote(sub, &charged, current, target, targetProduct, nil, PeriodPaid{}, now)
+		require.NoError(t, err)
+		require.Equal(t, sub.ID, terms.SubscriptionID)
+		require.Equal(t, sub.ID, terms.Replaces.SubscriptionID)
+		require.Equal(t, int64(15_000_000), terms.Replaces.Credit)
+		require.Equal(t, int64(0), terms.Amount)
+		require.Equal(t, uuid.Nil, terms.PaymentID)
+		require.Equal(t, int64(15_000_000), terms.RecurringAmount)
+		require.True(t, terms.PeriodEnd.Equal(time.Date(2026, 5, 16, 0, 0, 0, 0, time.UTC)))
+		require.NoError(t, terms.Validate())
+
+		// Fixed-day exact-price upgrade at start of period ($20 credit == $20 target)
+		fixedEnd := start.Add(720 * time.Hour)
+		fixedCurrent := &models.Price{ID: uuid.New(), ProductID: uuid.New(), Amount: 20_000_000, Currency: "USD", BillingIntervalHours: intPtr(720), AccessDurationHours: intPtr(720)}
+		fixedTarget := &models.Price{ID: uuid.New(), ProductID: targetProduct.ID, Amount: 20_000_000, Currency: "USD", BillingIntervalHours: intPtr(720), AccessDurationHours: intPtr(720)}
+		fixedSub := calendarEngineSub(start, fixedEnd, fixedCurrent.ID, fixedCurrent.ProductID, nil)
+		fixedTerms, err := engineUpgradeQuote(fixedSub, &charged, fixedCurrent, fixedTarget, targetProduct, nil, PeriodPaid{}, start)
+		require.NoError(t, err)
+		require.Equal(t, fixedSub.ID, fixedTerms.SubscriptionID)
+		require.Equal(t, int64(0), fixedTerms.Amount)
+		require.Equal(t, uuid.Nil, fixedTerms.PaymentID)
+		require.Equal(t, int64(20_000_000), fixedTerms.Replaces.Credit)
+		require.NoError(t, fixedTerms.Validate())
 	})
 }
 

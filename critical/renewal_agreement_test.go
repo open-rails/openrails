@@ -74,7 +74,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status, string(raw))
 		require.NotNil(t, changed.SubscriptionID)
-		require.NotEqual(t, sub.ID, *changed.SubscriptionID)
+		require.Equal(t, sub.ID, *changed.SubscriptionID, "the engine mutates the subscription in place")
 		lastCharge(t, p, 4)
 		upgraded, err := a.alpha.Subscriptions().Get(t.Context(), *changed.SubscriptionID)
 		require.NoError(t, err)
@@ -83,7 +83,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.EqualValues(t, 2000, lastCharge(t, p, 5))
 		cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: upgraded.ID})
 		require.NoError(t, err)
-		require.Len(t, cycles.Items, 1)
+		require.Len(t, cycles.Items, 3, "two renewals before upgrade plus one after on the same subscription")
 		require.Equal(t, "collected", cycles.Items[0].Outcome)
 		require.Equal(t, decUSD(20_000_000), cycles.Items[0].Amount)
 
@@ -234,7 +234,8 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		rows, err := a.pool.Query(ctx, "SELECT granted_ends_at, revoked_at, deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND source_id=$3", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String())
+			" WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND source_id=$3 AND product_id=$4",
+			a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), sub.ProductID.UUID())
 		require.NoError(t, err)
 		ended, revoked := 0, 0
 		for rows.Next() {

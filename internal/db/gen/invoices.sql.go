@@ -173,6 +173,83 @@ func (q *Queries) CreateRenewalInvoice(ctx context.Context, arg CreateRenewalInv
 	return result.RowsAffected(), nil
 }
 
+const getAcceptedUpgradeInvoiceBySourceKey = `-- name: GetAcceptedUpgradeInvoiceBySourceKey :one
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
+WHERE merchant_id = $1::uuid
+  AND origin = 'subscription'
+  AND subscription_bill_kind = 'adjustment'
+  AND source_kind = 'accepted_upgrade'
+  AND source_key = $2::text
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetAcceptedUpgradeInvoiceBySourceKeyParams struct {
+	MerchantID uuid.UUID
+	SourceKey  string
+}
+
+// The paid accepted_upgrade adjustment invoice recorded for a customer-scoped
+// idempotency key, used to replay zero-charge immediate upgrades idempotently.
+func (q *Queries) GetAcceptedUpgradeInvoiceBySourceKey(ctx context.Context, arg GetAcceptedUpgradeInvoiceBySourceKeyParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, getAcceptedUpgradeInvoiceBySourceKey, arg.MerchantID, arg.SourceKey)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.OperationID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+	)
+	return i, err
+}
+
 const getCheckoutCustomer = `-- name: GetCheckoutCustomer :one
 SELECT
     (SELECT count(*) FROM billing.invoices

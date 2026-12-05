@@ -79,16 +79,69 @@ func ValidateInitialMembershipHistory(merchant uuid.UUID, t InitialMembershipTer
 		acceptedEnd = &t.PeriodEnd
 	}
 	access := 0
+	var revokedAt *time.Time
+	var replacements []gen.BillingProductAccess
 	for _, g := range rows {
-		if g.MerchantID != merchant || g.CustomerID != t.CustomerID || g.SourceType != string(models.AccessSourceSubscription) || g.SourceID != t.SubscriptionID.String() || g.ProductID != t.ProductID || g.PaymentID != nil && *g.PaymentID != t.PaymentID || !g.StartsAt.Equal(t.PeriodStart) || !sameAccessEnd(g.GrantedEndsAt, acceptedEnd) {
+		if g.MerchantID != merchant || g.CustomerID != t.CustomerID || g.SourceType != string(models.AccessSourceSubscription) || g.SourceID != t.SubscriptionID.String() {
 			return errors.New("initial membership grant has another owner or interval")
 		}
-		access++
+		if g.StartsAt.Before(t.PeriodStart) {
+			return errors.New("initial membership grant has another owner or interval")
+		}
+		if g.StartsAt.After(t.PeriodStart) {
+			replacements = append(replacements, g)
+			continue
+		}
+		if g.ProductID == t.ProductID && (g.PaymentID == nil || *g.PaymentID == t.PaymentID) && sameAccessEnd(g.GrantedEndsAt, acceptedEnd) {
+			if g.RevokedAt != nil {
+				at := g.RevokedAt.UTC()
+				revokedAt = &at
+			}
+			access++
+			continue
+		}
+		// A non-matching grant at the exact same timestamp is only valid as a
+		// replacement grant if this grant was revoked at <= StartsAt.
+		replacements = append(replacements, g)
 	}
 	if access > 1 {
 		return errors.New("initial membership granted its product twice")
 	}
+	// A later (or same-timestamp) in-place upgrade or seat resize on the same
+	// subscription supersedes this grant at revokedAt and opens a replacement
+	// grant at or after revokedAt.
+	if len(replacements) > 0 {
+		if access != 1 || revokedAt == nil {
+			return errors.New("initial membership grant has another owner or interval")
+		}
+		for _, g := range replacements {
+			if g.StartsAt.Before(*revokedAt) {
+				return errors.New("initial membership grant has another owner or interval")
+			}
+		}
+	}
 	return nil
+}
+
+// ValidateUpgradeAccessHistory validates an in-place engine upgrade's access
+// grant history at t.PeriodStart. When a same-timestamp upgrade supersedes a
+// prior grant at t.PeriodStart (revoked at PeriodStart with reason superseded),
+// that prior grant is filtered out before applying ValidateInitialMembershipHistory.
+func ValidateUpgradeAccessHistory(merchant uuid.UUID, t InitialMembershipTerms, rows []gen.BillingProductAccess) error {
+	acceptedEnd := accessEnd(t.PeriodStart, t.AccessDurationHours)
+	if t.ProviderAccessDefault {
+		acceptedEnd = &t.PeriodEnd
+	}
+	filtered := make([]gen.BillingProductAccess, 0, len(rows))
+	for _, g := range rows {
+		matchesUpgrade := g.ProductID == t.ProductID && (g.PaymentID == nil || *g.PaymentID == t.PaymentID) && sameAccessEnd(g.GrantedEndsAt, acceptedEnd)
+		if !matchesUpgrade && g.RevokedAt != nil && g.RevokedAt.Equal(t.PeriodStart) &&
+			models.DerefStr(g.RevokeReason) == string(models.AccessRevokeSuperseded) {
+			continue
+		}
+		filtered = append(filtered, g)
+	}
+	return ValidateInitialMembershipHistory(merchant, t, filtered)
 }
 
 func sameAccessEnd(a, b *time.Time) bool {
