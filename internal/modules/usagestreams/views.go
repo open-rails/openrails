@@ -302,7 +302,9 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	b.lines[catalog.BalanceAllowance] = true
 	var eligible []allowances.Definition
 	for _, def := range v.defs {
-		if def.Restriction() && moneyutil.ValidateCurrency(k.currency) != nil {
+		// A credit allowance makes no line: its credit is in the balance
+		// line, read for every customer at once.
+		if def.Credit() || def.Restriction() && moneyutil.ValidateCurrency(k.currency) != nil {
 			continue
 		}
 		eligible = append(eligible, def)
