@@ -115,9 +115,8 @@ func vaultMerchantAmounts(t *testing.T) {
 func rewriteNativeAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	ctx := t.Context()
-	// OpenRails writes alpha's document; the edit makes it an earlier build's.
-	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Alpha"})
-	require.Equal(t, http.StatusOK, status, string(raw))
+	// The edit makes OpenRails' document an earlier build's.
+	servedMerchantDoc(t, a)
 	window := map[string]any{"key": "day", "window_seconds": 86400, "limit": "5000000"}
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
 		doc["trust_tiers"] = []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}}
