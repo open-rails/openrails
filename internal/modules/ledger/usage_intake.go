@@ -152,9 +152,6 @@ type UsageIntake struct {
 	now       time.Time
 	// anchors are the batch's accounts' period anchors, read once.
 	anchors map[account]periodAnchor
-	// subscriptions are the batch's customers' subscriptions anchoring
-	// allowance windows, read once.
-	subscriptions map[uuid.UUID][]allowances.Subscription
 	// throttled are what the batch's items count of rate allowances, by
 	// customer, counted once the store took them (CountThrottles).
 	throttled map[uuid.UUID][]admissionstate.Count
@@ -259,11 +256,6 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 				return nil, err
 			}
 		}
-		if allowances.SubscriptionAnchored(defs) {
-			if b.subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
-				return nil, err
-			}
-		}
 		for _, c := range customers {
 			if granted[c], err = b.reader(s, q, c, now).Held(ctx, defs); err != nil {
 				return nil, err
@@ -303,7 +295,7 @@ func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at 
 		entitled = &e
 	}
 	return allowances.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Entitled: entitled, OwnLimits: b.ownLimits[customer], Subscriptions: b.subscriptions[customer],
+		Entitled: entitled, OwnLimits: b.ownLimits[customer],
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			if a, ok := b.anchors[account{customer, unit}]; ok {
 				return a.period(at)
@@ -476,7 +468,7 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 				if !credited || def.Currency != it.Currency {
 					continue
 				}
-				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)
+				w, err := b.reader(s, q, customer, at).Stamp(ctx, def)
 				if err != nil {
 					return err
 				}
@@ -487,9 +479,9 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 				// took the item, whatever its amount for the customer, so a
 				// level gained mid-window starts from a true count; the event
 				// store keeps no rows of it.
-				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod), Capacity: amounts[customer][def.Key], At: at, Units: units})
+				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod, customer), Capacity: amounts[customer][def.Key], At: at, Units: units})
 			case def.Balanced() && held[def.Key]:
-				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)
+				w, err := b.reader(s, q, customer, at).Stamp(ctx, def)
 				if err != nil {
 					return err
 				}

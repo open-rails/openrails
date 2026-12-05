@@ -69,7 +69,7 @@ func readCreditGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		if !ok || !found {
 			continue
 		}
-		g := creditGrant{window: allowances.Window{StartsAt: r.EffectiveAt.UTC(), Open: true}, issued: r.Amount, remaining: r.Remaining, expired: r.Expired}
+		g := creditGrant{window: allowances.Window{StartsAt: r.EffectiveAt.UTC()}, issued: r.Amount, remaining: r.Remaining, expired: r.Expired}
 		if r.ExpiresAt != nil {
 			end := r.ExpiresAt.UTC()
 			g.window.EndsAt = &end
@@ -137,10 +137,7 @@ func (s *Service) readCredit(ctx context.Context, q *gen.Queries, merchantID uui
 	for _, c := range customers {
 		b.anchors[c] = map[string]allowances.Anchors{}
 		for _, d := range defs {
-			a, err := b.readers[c].Anchors(ctx, d)
-			if err != nil {
-				return nil, err
-			}
+			a := b.readers[c].Anchors(ctx, d)
 			b.anchors[c][d.Key] = a
 			w, err := allowances.CreditWindow(d, a, now)
 			if err != nil {
@@ -513,7 +510,7 @@ func (s *Service) creditDue(ctx context.Context, q *gen.Queries, a *usageAccount
 	stamped := map[uuid.UUID][]creditWindow{}
 	for _, r := range rows {
 		if r.EndsAt != nil && r.Units > 0 {
-			stamped[a.customer] = append(stamped[a.customer], creditWindow{r.Key, allowances.Window{StartsAt: r.StartsAt, EndsAt: r.EndsAt, Open: true}})
+			stamped[a.customer] = append(stamped[a.customer], creditWindow{r.Key, allowances.Window{StartsAt: r.StartsAt, EndsAt: r.EndsAt}})
 		}
 	}
 	held, err := s.heldCredit(ctx, q, a.merchant, defs, stamped, a.now)

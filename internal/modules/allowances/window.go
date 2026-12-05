@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ccoveille/go-safecast/v2"
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -18,44 +19,37 @@ var Epoch = time.Unix(0, 0).UTC()
 // RollingBuckets is how many buckets a rolling window is counted in.
 const RollingBuckets = 60
 
-// Window is an allowance's window as the server clock places it. A
-// first-use window not yet opened is not Open; the one window of a rate
-// allowance, or of one that never resets, starts at Epoch and has no end.
+// Window is an allowance's window as the server clock places it. The one
+// window of a rate allowance, or of one that never resets, starts at Epoch
+// and has no end.
 type Window struct {
 	StartsAt time.Time
 	EndsAt   *time.Time
-	Open     bool
 }
 
-// FirstUse reports an allowance whose window a use opens: at the first use
-// after the previous one closed.
-func FirstUse(p catalog.UsagePeriod) bool { return p.FirstUse() }
-
-// Anchors place a customer's windows: the start of its subscription (nil:
-// none), and its pricing period at an instant.
+// Anchors place a customer's windows: the customer, whose phase shifts every
+// fixed window, and its pricing period at an instant.
 type Anchors struct {
-	Subscription *time.Time
-	Period       func(at time.Time) (start, end time.Time, err error)
+	Customer uuid.UUID
+	Period   func(at time.Time) (start, end time.Time, err error)
 }
 
-// weekOrigin is a Monday: calendar weeks tile from it.
+// weekOrigin is a Monday: whole weeks tile from it.
 var weekOrigin = time.Date(1970, 1, 5, 0, 0, 0, 0, time.UTC)
 
-// Locate is the window the clock and anchors place now in; a first-use
-// window, which its first use opens, is not Open. A rolling allowance's
-// window is the bucket now falls in. Calendar windows tile from the Unix
-// epoch (minutes, hours, days), a Monday (weeks) or January (months);
-// subscription windows from the subscription's start, else the calendar's.
+// Locate is the window the clock and anchors place now in. A rolling
+// allowance's window is the bucket now falls in. A fixed window is the
+// customer's: the UTC calendar's grid (lengths from the Unix epoch, whole
+// weeks from a Monday, months from January 1970) shifted by its Phase. A
+// billing_period window is the pricing period.
 func Locate(p catalog.UsagePeriod, anchors Anchors, now time.Time) (Window, error) {
 	now = now.UTC()
 	switch {
 	case Never(p), p.Rate():
-		return Window{StartsAt: Epoch, Open: true}, nil
+		return Window{StartsAt: Epoch}, nil
 	case p.Rolling():
 		bucket := BucketWidth(p.Seconds())
 		return span(tile(Epoch, now, bucket), bucket), nil
-	case p.FirstUse():
-		return Window{}, nil
 	case p.BillingPeriod():
 		if anchors.Period == nil {
 			return Window{}, fmt.Errorf("allowance window: no pricing period")
@@ -64,47 +58,39 @@ func Locate(p catalog.UsagePeriod, anchors Anchors, now time.Time) (Window, erro
 		if err != nil {
 			return Window{}, err
 		}
-		return Window{StartsAt: start.UTC(), EndsAt: ptr(end.UTC()), Open: true}, nil
-	case p.Months() > 0:
-		if p.Anchor == catalog.AnchorSubscription && anchors.Subscription != nil {
-			return monthTile(anchors.Subscription.UTC(), p.Months(), now), nil
-		}
-		return monthTile(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), p.Months(), now), nil
-	case p.Seconds() > 0:
-		width := time.Duration(p.Seconds()) * time.Second
-		origin := Epoch
-		switch {
-		case p.Anchor == catalog.AnchorSubscription && anchors.Subscription != nil:
-			origin = *anchors.Subscription
-		case p.Seconds()%(7*24*3600) == 0:
-			origin = weekOrigin
-		}
-		return span(tile(origin, now, width), width), nil
+		return Window{StartsAt: start.UTC(), EndsAt: ptr(end.UTC())}, nil
+	case p.Months() == 0 && p.Seconds() == 0:
+		return Window{}, fmt.Errorf("allowance window: unknown usage period %q", p.Interval)
+	case anchors.Customer == uuid.Nil:
+		return Window{}, fmt.Errorf("allowance window: no customer to phase %q by", p.Interval)
 	}
-	return Window{}, fmt.Errorf("allowance window: unknown usage period %q", p.Interval)
+	phase := PhaseOf(anchors.Customer)
+	if months := p.Months(); months > 0 {
+		return monthTile(phase.monthOrigin(months), months, now), nil
+	}
+	seconds := int64(p.Seconds())
+	origin := Epoch
+	if seconds%(7*24*3600) == 0 {
+		origin = weekOrigin
+	}
+	width := time.Duration(seconds) * time.Second
+	return span(tile(origin.Add(phase.Offset(seconds)), now, width), width), nil
 }
 
-// monthTile is the window of every months calendar months from anchor that
-// now falls in; a day the month lacks is its last.
-func monthTile(anchor time.Time, months int, now time.Time) Window {
-	elapsed := (now.Year()-anchor.Year())*12 + int(now.Month()-anchor.Month())
+// monthTile is the window of every months calendar months from origin, on
+// its day (at most the 28th) and hour, that now falls in.
+func monthTile(origin time.Time, months int, now time.Time) Window {
+	elapsed := (now.Year()-origin.Year())*12 + int(now.Month()-origin.Month())
 	n := elapsed / months
 	if elapsed < 0 && elapsed%months != 0 {
 		n--
 	}
-	start := addMonths(anchor, n*months)
+	start := origin.AddDate(0, n*months, 0)
 	if start.After(now) {
 		n--
-		start = addMonths(anchor, n*months)
+		start = origin.AddDate(0, n*months, 0)
 	}
-	return Window{StartsAt: start, EndsAt: ptr(addMonths(anchor, (n+1)*months)), Open: true}
-}
-
-// addMonths is t months later, on t's day or the month's last.
-func addMonths(t time.Time, months int) time.Time {
-	first := time.Date(t.Year(), t.Month()+time.Month(months), 1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
-	last := first.AddDate(0, 1, -1).Day()
-	return first.AddDate(0, 0, min(t.Day(), last)-1)
+	return Window{StartsAt: start, EndsAt: ptr(origin.AddDate(0, (n+1)*months, 0))}
 }
 
 // BucketWidth is a rolling window's bucket: a RollingBuckets-th of it, at
@@ -202,17 +188,13 @@ func tile(anchor, now time.Time, width time.Duration) time.Time {
 	return anchor.Add(n * width).UTC()
 }
 
-// moves reports a usage period whose windows follow the customer's anchors,
-// which change after its usage is stamped: a subscription's start, or its
-// pricing periods.
-func moves(p catalog.UsagePeriod) bool {
-	return !Never(p) && !p.FirstUse() && !p.Rolling() && !p.Rate() && (p.BillingPeriod() || p.Anchor == catalog.AnchorSubscription)
-}
+// moves reports a usage period whose windows follow the customer's pricing
+// periods, which change after its usage is stamped.
+func moves(p catalog.UsagePeriod) bool { return p.BillingPeriod() }
 
 // grid is the bucket a moving window's usage is stamped in: the largest
-// that divides its windows and the day, at most a sixtieth of the shortest.
-// Its windows start and end on this grid whatever the anchors, calendar
-// ones included, so no bucket straddles one.
+// that divides the day, at most a sixtieth of the shortest pricing period.
+// Its windows start and end on this grid, so no bucket straddles one.
 func grid(p catalog.UsagePeriod) time.Duration {
 	const day = int64(24 * 3600)
 	shortest, divides := 28*day*int64(max(p.Months(), 1)), day
@@ -227,7 +209,7 @@ func grid(p catalog.UsagePeriod) time.Duration {
 }
 
 // longest bounds a moving window's length: where a use's stamp ends, so
-// the window it falls in ends by then whatever the anchors.
+// the window it falls in ends by then whatever the pricing periods.
 func longest(p catalog.UsagePeriod) time.Duration {
 	if s := p.Seconds(); s > 0 {
 		return time.Duration(s) * time.Second
@@ -235,28 +217,23 @@ func longest(p catalog.UsagePeriod) time.Duration {
 	return time.Duration(max(p.Months(), 1)) * 31 * 24 * time.Hour
 }
 
-// onGrid are anchors whose windows of p lie on p's grid: a subscription's
-// start, and each pricing period's start and end, floored to it. A use
-// stamped by bucket then counts in the window its instant falls in under the
-// anchors in force when it is read.
+// onGrid are anchors whose windows of p lie on p's grid: each pricing
+// period's start and end floored to it. A use stamped by bucket then counts
+// in the window its instant falls in under the periods in force when it is
+// read.
 func onGrid(p catalog.UsagePeriod, a Anchors) Anchors {
-	if !moves(p) {
+	if !moves(p) || a.Period == nil {
 		return a
 	}
-	b := grid(p)
-	if a.Subscription != nil {
-		a.Subscription = ptr(tile(Epoch, *a.Subscription, b))
-	}
-	if period := a.Period; period != nil {
-		a.Period = func(at time.Time) (time.Time, time.Time, error) {
-			// The floored period at falls in is the one holding the end of
-			// at's bucket.
-			start, end, err := period(tile(Epoch, at, b).Add(b - time.Microsecond))
-			if err != nil {
-				return start, end, err
-			}
-			return tile(Epoch, start, b), tile(Epoch, end, b), nil
+	b, period := grid(p), a.Period
+	a.Period = func(at time.Time) (time.Time, time.Time, error) {
+		// The floored period at falls in is the one holding the end of at's
+		// bucket.
+		start, end, err := period(tile(Epoch, at, b).Add(b - time.Microsecond))
+		if err != nil {
+			return start, end, err
 		}
+		return tile(Epoch, start, b), tile(Epoch, end, b), nil
 	}
 	return a
 }
@@ -269,7 +246,7 @@ func gcd(a, b int64) int64 {
 }
 
 func span(start time.Time, width time.Duration) Window {
-	return Window{StartsAt: start, EndsAt: ptr(start.Add(width)), Open: true}
+	return Window{StartsAt: start, EndsAt: ptr(start.Add(width))}
 }
 
 // mulDiv is a×b÷c in 128 bits, saturating at the largest uint64.

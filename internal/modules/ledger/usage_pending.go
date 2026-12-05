@@ -438,7 +438,7 @@ func (s *Service) heldCreditOf(ctx context.Context, q *gen.Queries, merchantID u
 		for _, l := range e.Limits {
 			if key, ok := strings.CutPrefix(l.Key, eventstore.CreditPrefix); ok && l.WindowEndsAt != nil {
 				c := e.CustomerID.UUID()
-				stamped[c] = append(stamped[c], creditWindow{key, allowances.Window{StartsAt: l.WindowStartsAt.UTC(), EndsAt: ptr(l.WindowEndsAt.UTC()), Open: true}})
+				stamped[c] = append(stamped[c], creditWindow{key, allowances.Window{StartsAt: l.WindowStartsAt.UTC(), EndsAt: ptr(l.WindowEndsAt.UTC())}})
 			}
 		}
 	}

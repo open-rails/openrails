@@ -188,7 +188,7 @@ allowances:
     meter: gpu
     amount: "0"
     levels: [{entitlement: plan, amount: "2.5"}]
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 day"}
 products:
   plan: {display_name: Plan, entitlements: [plan]}
   metered:
@@ -197,9 +197,13 @@ products:
       gpu: {kind: metered, currency: CREDITS, metered: {meter: gpu, pricing: {model: per_unit, per_unit: {unit_amount: 0.40 CREDITS}}}}
 `)
 		// A cost or a count refuses on its own customer: a request past both
-		// would name either.
+		// would name either. Each customer's day runs on an hour or more past
+		// the clock, so a gate deciding on the wall clock stays in it.
 		customer := func(funds int64) billing.CustomerID {
 			c := billing.CustomerID(uuid.New())
+			for nextReset(t, a.world, c, "1 day").Sub(a.clock.Now()) < time.Hour {
+				c = billing.CustomerID(uuid.New())
+			}
 			grantAllowanceProduct(t, a.alpha, c, "plan", 48)
 			fund(t, a.alpha, c, "funds", funds)
 			return c

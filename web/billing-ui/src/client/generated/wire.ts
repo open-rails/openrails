@@ -2967,7 +2967,6 @@ export type UsageHold = {
 
 export type UsagePeriod = {
   interval: string
-  anchor?: "calendar" | "first_use" | "subscription"
   kind?: "fixed" | "rate" | "rolling"
 }
 

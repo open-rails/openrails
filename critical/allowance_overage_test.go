@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"net/http"
-	"strconv"
 	"testing"
 	"time"
 
@@ -27,14 +26,14 @@ import (
 // ran never changes a bill. Views, sync answers, history, pending money and
 // postings compute it alike.
 
-// claudeCode is Pro's included tokens: 100 each five hours from a first use
-// and 250 each calendar week, at Pro's level; past either, a token costs a
-// tenth of a credit. Credits list at a dollar each.
+// claudeCode is Pro's included tokens: 100 each of the customer's five
+// hours and 250 each of its weeks, at Pro's level; past either, a token
+// costs a tenth of a credit. Credits list at a dollar each.
 const claudeCode = `schema_version: 1
 meters:
   tokens: {event_type: completion, value_property: tokens, aggregation: sum}
 allowances:
-  five-hours: {meter: tokens, overage: charge, usage_period: {interval: "5 hours", anchor: first_use}, amount: "0", levels: [{entitlement: pro, amount: "100"}]}
+  five-hours: {meter: tokens, overage: charge, usage_period: {interval: "5 hours"}, amount: "0", levels: [{entitlement: pro, amount: "100"}]}
   weekly: {meter: tokens, overage: charge, usage_period: {interval: "1 week"}, amount: "0", levels: [{entitlement: pro, amount: "250"}]}
 products:
   pro: {display_name: Pro, entitlements: [pro]}
@@ -64,7 +63,8 @@ func tokensAdmission(customer billing.CustomerID, id string, n int64) billing.Ad
 	return p
 }
 
-// overageMonday is a Monday 09:00 UTC whose week ends in its month.
+// overageMonday is a Monday 09:00 UTC whose calendar week ends in its
+// month: a place on the clock, not any customer's window.
 func overageMonday(w *world) time.Time {
 	day := nextWeekday(w, time.Monday).Truncate(24 * time.Hour)
 	for day.AddDate(0, 0, 7).Month() != day.Month() {
@@ -73,14 +73,34 @@ func overageMonday(w *world) time.Time {
 	return day.Add(9 * time.Hour)
 }
 
+// overageStart is the start of one of the customer's five hours, after
+// at, whose next day lies in one of its weeks and in one UTC month: a day of
+// usage no weekly reset or month's posting splits.
+func overageStart(t *testing.T, customer billing.CustomerID, at time.Time) time.Time {
+	t.Helper()
+	for {
+		_, start := customerWindow(t, customer, "5 hours", at)
+		_, weekEnd := customerWindow(t, customer, "1 week", start)
+		if day := start.Add(24 * time.Hour); !day.After(weekEnd) && day.Month() == start.Month() {
+			return start
+		}
+		at = start
+	}
+}
+
 // owingPolicy caps at $5 what alpha's customers may owe in dollars.
 var owingPolicy = usdTerms(func(c *billing.UsageBillingCurrency) { c.CreditLimit = amount("5 USD") })
 
 // proCustomer holds Pro, with credits in its wallet (native hundredths of a
-// credit).
+// credit). Its five hours and week run on an hour or more past the clock,
+// so a scenario that does not move it, or a gate deciding on the wall clock
+// meanwhile, stays in them.
 func proCustomer(t *testing.T, w *world, credits int64) billing.CustomerID {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
+	for nextReset(t, w, customer, "5 hours").Sub(w.clock.Now()) < time.Hour || nextReset(t, w, customer, "1 week").Sub(w.clock.Now()) < time.Hour {
+		customer = billing.CustomerID(uuid.New())
+	}
 	fund(t, w.alpha, customer, "credits", credits)
 	grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 	return customer
@@ -118,45 +138,21 @@ func billNow(t *testing.T, w *world, customer billing.CustomerID, currency strin
 	require.NoError(t, err)
 }
 
-// twoModels is Pro's 100 tokens each five hours from a first use, on a
-// meter whose price has a line per model, each a tenth of a credit a token.
-const twoModels = `schema_version: 1
-meters:
-  tokens: {event_type: completion, value_property: tokens, aggregation: sum, dimensions: {model: model}}
-allowances:
-  five-hours: {meter: tokens, overage: charge, usage_period: {interval: "5 hours", anchor: first_use}, amount: "0", levels: [{entitlement: pro, amount: "100"}]}
-products:
-  pro: {display_name: Pro, entitlements: [pro]}
-  credits:
-    display_name: Credits
-    credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USD}
-  api:
-    display_name: API
-    prices:
-      tokens: {kind: metered, currency: CREDITS, metered: {meter: tokens, pricing: {model: per_unit, per_unit: {matrix: {dimension: model, cells: {small: {unit_amount: '0.1 CREDITS'}, large: {unit_amount: '0.1 CREDITS'}}}}}}}
-`
-
-// modelUse is n tokens of a customer's completions on a model.
-func modelUse(customer billing.CustomerID, id, model string, n int64) billing.UsageEvent {
-	e := tokenUse(customer, id, n)
-	e.Properties["model"] = model
-	return e
-}
-
 func TestAllowanceOverage(t *testing.T) {
 	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-overdrawn", func(t *testing.T) {
 		// Alice can owe dollars, $5 on the merchant's usage terms; what her
 		// credits cannot pay never spills into them.
 		a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, calendarMonths, owingPolicy)
 		w := a.world
-		monday := overageMonday(w)
-		w.clock.advanceTo(monday)
+		start := overageStart(t, customer, w.clock.Now())
+		w.clock.advanceTo(start)
 		applyAllowances(t, w.alpha, claudeCode)
 		fund(t, w.alpha, customer, "credits", 1000)
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
-		at := func(d time.Duration) { w.clock.advanceTo(monday.Add(d)) }
+		at := func(d time.Duration) { w.clock.advanceTo(start.Add(d)) }
 
-		// Sixty of the five hours' hundred and the week's 250: free.
+		// At the start of her five hours, sixty of their hundred and the
+		// week's 250: free.
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "first", 60))
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 		require.EqualValues(t, qty("40"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
@@ -167,7 +163,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.EqualValues(t, -qty("30"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "what is past it continues")
 		require.EqualValues(t, qty("120"), customerAllowance(t, w.alpha, customer, "weekly").Remaining, "the week counts all of it")
 
-		// Six hours on, a fresh five hours: ninety fit both.
+		// Six hours on, her next five hours: ninety fit both.
 		at(6 * time.Hour)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "third", 90))
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
@@ -175,7 +171,8 @@ func TestAllowanceOverage(t *testing.T) {
 		at(6*time.Hour + 15*time.Minute)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "fourth", 50))
 		walletBalance(t, w.alpha, customer, 300, 700, 1000)
-		// Another five hours on, the week is spent: forty are past it.
+		// Twelve hours on, her third five hours; the week is spent: forty
+		// are past it.
 		at(12 * time.Hour)
 		require.EqualValues(t, qty("100"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "fifth", 40))
@@ -277,34 +274,34 @@ func TestAllowanceOverage(t *testing.T) {
 
 	t.Run("OR-J24-S207/late-usage-its-own-window-had-room-for-is-free-and-counts-in-it-after-the-fold-and-a-posting", func(t *testing.T) {
 		w := newWorld(t)
-		monday := overageMonday(w)
-		w.clock.advanceTo(monday)
 		applyAllowances(t, w.alpha, claudeCode)
 		customer := proCustomer(t, w, 1000)
+		start := overageStart(t, customer, w.clock.Now())
+		w.clock.advanceTo(start)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "early", 60))
 
 		// The five hours close: the fold job folds them, and a posting bills
 		// what the customer used, before the late reports arrive.
-		w.clock.advanceTo(monday.Add(5*time.Hour + ledger.AllowanceFoldDelay + time.Minute))
+		w.clock.advanceTo(start.Add(5*time.Hour + ledger.AllowanceFoldDelay + time.Minute))
 		fleet := startFleet(t, w)
 		runRegistered(t, fleet, "openrails.allowance_folds", 1)
 		billNow(t, w, customer, walletUnit)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
-		// A late report of the morning: its five hours had room for it, so
-		// it is free, and the week counts it.
+		// A late report of their first minute: its five hours had room for
+		// it, so it is free, and the week counts it.
 		late := tokenUse(customer, "late", 30)
-		late.Timestamp = monday.Add(time.Minute)
+		late.Timestamp = start.Add(time.Minute)
 		settleUsage(t, w.alpha, newStream(), late)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 		require.EqualValues(t, qty("160"), customerAllowance(t, w.alpha, customer, "weekly").Remaining)
 		// It counts in its five hours: of a second late report, ten fit and
 		// ten are past them.
 		later := tokenUse(customer, "later", 20)
-		later.Timestamp = monday.Add(2 * time.Minute)
+		later.Timestamp = start.Add(2 * time.Minute)
 		settleUsage(t, w.alpha, newStream(), later)
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
-		// A use now opens a new five hours, which includes it.
+		// A use now falls in the next five hours, which include it.
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "now", 50))
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 
@@ -331,8 +328,7 @@ func TestAllowanceOverage(t *testing.T) {
 			_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", key, params)
 			require.ErrorIs(t, err, billing.ErrInvalid, key)
 		}
-		// A short calendar window with overage charge is a balance, never a
-		// counter.
+		// A short window with overage charge is a balance, never a counter.
 		hourly, err := invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "hourly", billing.SetAllowanceParams{Meter: "tokens", Amount: "10",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour"}, Overage: catalog.OverageCharge})
 		require.NoError(t, err)
@@ -383,38 +379,36 @@ func TestAllowanceOverage(t *testing.T) {
 		require.Empty(t, incidentsOf(t, w.alpha, incidentStoreBehind, "", billing.IncidentOpen), "the store holds all that posted")
 	})
 
-	t.Run("OR-J24-S219/five-hours-opened-at-14-20-hold-19-16-and-19-21-opens-the-next-alike-in-the-gate-the-allowance-and-billing", func(t *testing.T) {
+	t.Run("OR-J24-S219/the-customers-five-hours-hold-a-use-four-minutes-before-their-end-and-the-next-holds-one-a-minute-after-alike-in-the-gate-the-allowance-and-billing", func(t *testing.T) {
 		w := newWorld(t)
-		monday := overageMonday(w)
-		w.clock.advanceTo(monday)
 		applyAllowances(t, w.alpha, claudeCode)
 		customer := proCustomer(t, w, 1000)
-		opened := monday.Add(5*time.Hour + 20*time.Minute)
-		w.clock.advanceTo(opened)
-		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "opens", 60))
+		start := overageStart(t, customer, w.clock.Now())
+		w.clock.advanceTo(start.Add(20 * time.Minute))
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "first", 60))
 		fiveHours := func() billing.ViewAllowance {
 			t.Helper()
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{tokensView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), "five-hours")
 		}
 
-		// 19:16 falls in the five hours the 14:20 use opened, which end at
-		// 19:20: twenty of its sixty are past them.
-		w.clock.advanceTo(opened.Add(4*time.Hour + 56*time.Minute))
+		// Four minutes before its five hours end, a use falls in them:
+		// twenty of its sixty are past them.
+		w.clock.advanceTo(start.Add(4*time.Hour + 56*time.Minute))
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "inside", 60))
 		five := fiveHours()
 		require.EqualValues(t, -qty("20"), five.Remaining)
-		sameInstant(t, opened, *five.WindowStartsAt)
-		sameInstant(t, opened.Add(5*time.Hour), *five.WindowEndsAt)
+		sameInstant(t, start, *five.WindowStartsAt)
+		sameInstant(t, start.Add(5*time.Hour), *five.WindowEndsAt)
 		require.EqualValues(t, -qty("20"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
-		// 19:21 opens the next five hours, which include its thirty.
-		w.clock.advanceTo(opened.Add(5*time.Hour + time.Minute))
+		// A minute after they end, the next five hours include its thirty.
+		w.clock.advanceTo(start.Add(5*time.Hour + time.Minute))
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "next", 30))
 		five = fiveHours()
 		require.EqualValues(t, qty("70"), five.Remaining)
-		sameInstant(t, opened.Add(5*time.Hour), *five.WindowStartsAt)
+		sameInstant(t, start.Add(5*time.Hour), *five.WindowStartsAt)
 		require.EqualValues(t, qty("70"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
@@ -424,51 +418,6 @@ func TestAllowanceOverage(t *testing.T) {
 		require.Len(t, lines, 1)
 		require.Equal(t, [2]int64{qty("20"), 200}, [2]int64{lines[0].quantity, lines[0].amount})
 		walletBalance(t, w.alpha, customer, 800, 0, 800)
-	})
-
-	t.Run("OR-J24-S223/a-posted-line-late-usage-leaves-above-what-is-owed-is-reported-overbilled-once-and-the-meters-other-lines-bill-that-much-less", func(t *testing.T) {
-		w := newWorld(t)
-		monday := overageMonday(w)
-		w.clock.advanceTo(monday.Add(-5 * time.Minute))
-		applyAllowances(t, w.alpha, twoModels)
-		customer := proCustomer(t, w, 1000)
-		at := func(d time.Duration) { w.clock.advanceTo(monday.Add(d)) }
-
-		// 10:00 opens five hours with 100 small tokens; 14:30's 50 large are
-		// past them, and a posting bills them.
-		at(time.Hour)
-		settleUsage(t, w.alpha, newStream(), modelUse(customer, "small", "small", 100))
-		at(5*time.Hour + 30*time.Minute)
-		settleUsage(t, w.alpha, newStream(), modelUse(customer, "large", "large", 50))
-		walletBalance(t, w.alpha, customer, 500, 500, 1000)
-		at(5*time.Hour + 31*time.Minute)
-		billNow(t, w, customer, walletUnit)
-		walletBalance(t, w.alpha, customer, 500, 0, 500)
-
-		// A late report of 9:00 opens the five hours there: 10 of the small
-		// tokens are past them, and the large ones open new ones, free. The
-		// small line bills its 10 less, nothing; the large line stays billed,
-		// 40 tokens past what is owed, reported once.
-		late := modelUse(customer, "late", "small", 10)
-		late.Timestamp = monday
-		settleUsage(t, w.alpha, newStream(), late)
-		walletBalance(t, w.alpha, customer, 500, 0, 500)
-		for range 2 {
-			billNow(t, w, customer, walletUnit)
-		}
-		lines := creditUsageLines(t, w.alpha, customer)
-		require.Len(t, lines, 1)
-		require.Equal(t, [2]int64{qty("50"), 500}, [2]int64{lines[0].quantity, lines[0].amount})
-		overbilled := incidentsOf(t, w.alpha, "usage.overbilled", customer.String(), billing.IncidentOpen)
-		require.Len(t, overbilled, 1)
-		require.Equal(t, "medium", overbilled[0].Severity)
-		evidence, ok := overbilled[0].Evidence["lines"].([]any)
-		require.True(t, ok, "%+v", overbilled[0].Evidence)
-		require.Len(t, evidence, 1)
-		line, ok := evidence[0].(map[string]any)
-		require.True(t, ok)
-		require.Equal(t, [4]any{"large", strconv.FormatInt(qty("50"), 10), "0", strconv.FormatInt(qty("40"), 10)},
-			[4]any{line["cell"], line["posted_quantity"], line["owed_quantity"], line["overbilled_quantity"]})
 	})
 
 }

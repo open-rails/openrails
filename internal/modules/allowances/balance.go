@@ -76,44 +76,19 @@ func (d Definition) refilled(balance, n int64) int64 { return d.Terms().Refresh(
 func LimitKey(d Definition) string { return eventstore.AllowancePrefix + d.Key }
 
 // Stamp is where usage admitted at at counts toward d in the event store:
-// its usage period's window; for a window its first use opens, the bucket at
-// falls in (useBucket), ending where a window opened there would; for a
-// window that follows the customer's anchors, the bucket of its grid at falls
-// in, ending where no window holding at ends after. A read places a bucket
-// in the window the anchors in force then give it.
+// the customer's window of d that at falls in; for a window that follows
+// the pricing periods, the bucket of its grid at falls in, ending where no
+// window holding at ends after. A read places a bucket in the window the
+// periods in force then give it.
 func Stamp(d Definition, anchors Anchors, at time.Time) (Window, error) {
-	switch p := d.UsagePeriod; {
-	case FirstUse(p):
-		return span(useBucket(d, at), d.width()), nil
-	case moves(p):
+	if p := d.UsagePeriod; moves(p) {
 		return span(tile(Epoch, at.UTC(), grid(p)), longest(p)), nil
 	}
 	return Locate(d.UsagePeriod, anchors, at)
 }
 
-// width is a first-use or fixed window's length.
-func (d Definition) width() time.Duration {
-	return time.Duration(d.UsagePeriod.Seconds()) * time.Second
-}
-
-// useBucket is the start of the bucket at falls in for a window its first
-// use opens: tiles from the epoch of the largest width that divides the
-// window and is at most a sixtieth of it, so a window opened at one ends at
-// one and a bucket never straddles a window's end.
-func useBucket(d Definition, at time.Time) time.Time { return tile(Epoch, at.UTC(), useWidth(d)) }
-
-// useWidth is the width of useBucket's buckets.
-func useWidth(d Definition) time.Duration {
-	seconds := max(d.UsagePeriod.Seconds(), 1)
-	width := max(seconds/RollingBuckets, 1)
-	for seconds%width != 0 {
-		width--
-	}
-	return time.Duration(width) * time.Second
-}
-
 // Use is the event store's usage of one window of an allowance's line, or of
-// one bucket of a window its first use opens.
+// one grid bucket of a window that follows the pricing periods.
 type Use struct {
 	Start time.Time
 	Units int64
@@ -121,9 +96,7 @@ type Use struct {
 
 // Stored is an allowance grant as stored: Balance held at the start of
 // Window less the exact consumptions since, settled under Terms. The event
-// store's usage of Window and of later windows is not in it. A Window not
-// Open is a first-use window that closed with none opened since: its start
-// bounds where the next use may open one.
+// store's usage of Window and of later windows is not in it.
 type Stored struct {
 	Key     string
 	Balance int64
@@ -133,10 +106,8 @@ type Stored struct {
 
 // Settled is an allowance at an instant: Balance is what it holds now, Start
 // what it held at Window's start less exact consumptions (what a fold
-// stores) and Used the event store's usage of Window. A Window not Open (a
-// first-use window ended or never opened) opens at the next use, holding
-// Balance. Moved reports a grant whose stored form changed: a window closed
-// or opened, or its amount changed since.
+// stores) and Used the event store's usage of Window. Moved reports a grant
+// whose stored form changed: a window closed, or its amount changed since.
 type Settled struct {
 	Key     string
 	Balance int64
@@ -157,9 +128,8 @@ func (s Settled) Fold(d Definition) Stored {
 // the current one reset under the terms it was stored with; only the
 // current one takes d's, its amount moved by the difference (at most to
 // what a reset leaves), so what it used stays used and a level never pays
-// out for periods before the customer had it. An open first-use window runs
-// the length d declares now from its start, so a resize moves its end, past
-// now ending it. A grant never stored starts at its first use's window, a
+// out for periods before the customer had it. A grant never stored starts
+// at its first use's window, a
 // use being stamped only while the customer holds the allowance, else at the
 // current one: nothing is banked from before.
 // Usage the store places before the stored window counts toward none; a
@@ -174,18 +144,8 @@ func Settle(d Definition, prior *Stored, anchors Anchors, now time.Time, uses []
 		if now.Before(w.win.StartsAt) {
 			now = w.win.StartsAt
 		}
-		if FirstUse(d.UsagePeriod) && w.win.Open {
-			if end := w.win.StartsAt.Add(d.width()); w.win.EndsAt == nil || !end.Equal(*w.win.EndsAt) {
-				w.win.EndsAt, w.moved = &end, true
-			}
-		}
 	case Never(d.UsagePeriod):
-		w.win = Window{StartsAt: Epoch, Open: true}
-	case FirstUse(d.UsagePeriod):
-		w.win = Window{StartsAt: now.Add(-d.width())}
-		if used {
-			w.win.StartsAt = first
-		}
+		w.win = Window{StartsAt: Epoch}
 	default:
 		at := now
 		if used {
@@ -255,31 +215,23 @@ func (w *walk) through(uses []Use, at time.Time) ([]Use, error) {
 		if err := w.to(u.Start); err != nil {
 			return nil, err
 		}
-		if !w.win.Open {
-			// The first use after a window closed opens the next.
-			w.win, w.moved = span(u.Start, w.d.width()), true
-		}
 		w.used = addSat(w.used, u.Units)
 	}
 	return uses, w.to(at)
 }
 
 // to closes every window that ends by at, each burning its usage before it
-// refreshes, and opens the one at falls in: none for a first-use window,
-// which the next use opens. A window never reaches back over the one that
-// closed: anchors that moved since (a first subscription, a renewal's) place
-// the next one from its end, so usage stamped under either counts once.
+// refreshes, and opens the one at falls in. A window never reaches back over
+// the one that closed: one placed otherwise (a renewal that moved the
+// pricing period, a grid since replaced) is followed from its end, so usage
+// stamped under either counts once.
 func (w *walk) to(at time.Time) error {
-	if !w.win.Open || w.win.EndsAt == nil || at.Before(*w.win.EndsAt) {
+	if w.win.EndsAt == nil || at.Before(*w.win.EndsAt) {
 		return nil
 	}
 	end := *w.win.EndsAt
 	w.bal = w.t.Refresh(subSat(w.bal, w.used), 1)
 	w.used, w.closed, w.moved = 0, true, true
-	if FirstUse(w.d.UsagePeriod) {
-		w.win = Window{StartsAt: end}
-		return nil
-	}
 	current, err := Locate(w.d.UsagePeriod, w.anchors, at)
 	if err != nil {
 		return err
@@ -332,35 +284,28 @@ func windowsBetween(d Definition, t Terms, anchors Anchors, at time.Time, curren
 }
 
 // clockWindow is the window the clock and the customer's anchors place at
-// now: nil for an allowance its first use opens or one that never resets.
+// now: nil for an allowance that never resets.
 func clockWindow(d Definition, anchors Anchors, now time.Time) (*Window, error) {
-	if FirstUse(d.UsagePeriod) || Never(d.UsagePeriod) {
+	if Never(d.UsagePeriod) {
 		return nil, nil
 	}
 	w, err := Locate(d.UsagePeriod, onGrid(d.UsagePeriod, anchors), now)
 	return &w, err
 }
 
-// Spent is a settled allowance after an exact use of units at now: its
-// window opens at the bucket now falls in when none was open.
-func (s Settled) Spent(d Definition, units int64, now time.Time) Settled {
-	if !s.Window.Open {
-		s.Window = span(useBucket(d, now), d.width())
-	}
+// Spent is a settled allowance after an exact use of units.
+func (s Settled) Spent(units int64) Settled {
 	s.Start = subSat(s.Start, units)
 	s.Balance = subSat(s.Balance, units)
 	s.Moved = true
 	return s
 }
 
-// Next is the allowance's next reset: its start (nil: at the first use
-// after the window ends) and what it leaves; nil when it never resets.
+// Next is the allowance's next reset: its start and what it leaves; not ok
+// when it never resets.
 func (s Settled) Next(d Definition) (start *time.Time, balance int64, ok bool) {
-	if Never(d.UsagePeriod) || !s.Window.Open {
+	if Never(d.UsagePeriod) {
 		return nil, 0, false
-	}
-	if FirstUse(d.UsagePeriod) {
-		return nil, d.refilled(s.Balance, 1), true
 	}
 	return s.Window.EndsAt, d.refilled(s.Balance, 1), s.Window.EndsAt != nil
 }

@@ -226,11 +226,7 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 				if d.Meter != meter {
 					continue
 				}
-				anchors, err := reader.Anchors(ctx, d)
-				if err != nil {
-					return nil, err
-				}
-				charging = append(charging, allowances.Charging{Def: d, Anchors: anchors, Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now),
+				charging = append(charging, allowances.Charging{Def: d, Anchors: reader.Anchors(ctx, d), Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now),
 					Declared: allowances.Declared(d, versions[d.Key])})
 			}
 			grid := allowances.ChargeGrid(defs, meter)
@@ -422,23 +418,15 @@ func (s *Service) chargeCheckpoints(ctx context.Context, q *gen.Queries, merchan
 	return json.Marshal(rows)
 }
 
-// allowanceReaders are customers' allowance readers at at, their
-// subscriptions read once for all of them: what resolves defs' amounts and
-// windows for each.
+// allowanceReaders are customers' allowance readers at at: what resolves
+// defs' amounts and windows for each.
 func (s *Service) allowanceReaders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, defs []allowances.Definition, at time.Time) (map[uuid.UUID]allowances.Customer, error) {
 	svc := s.WithDatabase(s.db.InTx(q))
-	var subscriptions map[uuid.UUID][]allowances.Subscription
-	if allowances.SubscriptionAnchored(defs) {
-		var err error
-		if subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
-			return nil, err
-		}
-	}
 	out := make(map[uuid.UUID]allowances.Customer, len(customers))
 	for _, c := range customers {
 		periods := map[string]pricingPeriod{}
 		out[c] = allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at,
-			Entitled: &allowances.Entitled{Entitlements: map[string]bool{}}, Subscriptions: subscriptions[c],
+			Entitled: &allowances.Entitled{Entitlements: map[string]bool{}},
 			Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 				// A walk locates its windows in time order: the period it
 				// read last holds most.

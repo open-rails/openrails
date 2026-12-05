@@ -26,8 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// crossingQuota counts work units toward a first-use daily quota, plan's
-// level, that admits the request that crosses it.
+// crossingQuota counts work units toward a two-day quota, plan's level, a
+// balance that admits the request that crosses it.
 const crossingQuota = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -36,7 +36,7 @@ allowances:
     amount: "0"
     levels: [{entitlement: plan, amount: "10"}]
     meter: work
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "2 days"}
     overrun: admit_while_positive
 products:
   plan: {display_name: Plan, entitlements: [plan]}
@@ -51,35 +51,10 @@ products:
           pricing: {model: dynamic}
 `
 
-// burstSession counts work units toward a one-minute window its first use
-// opens.
-const burstSession = `schema_version: 1
-meters:
-  work: {event_type: work, value_property: units, aggregation: sum}
-allowances:
-  burst:
-    amount: "0"
-    levels: [{entitlement: plan, amount: "100"}]
-    meter: work
-    usage_period: {interval: "1 minute", anchor: first_use}
-products:
-  plan: {display_name: Plan, entitlements: [plan]}
-  metered:
-    display_name: Metered
-    prices:
-      work:
-        kind: metered
-        currency: USD
-        metered:
-          meter: work
-          pricing: {model: dynamic}
-`
-
-// lapsePlan meters work for allowances of several kinds at plan's level,
-// each balance on a meter of its own (two never share one): a daily
-// first-use quota, a week tiled from the subscription (none: the calendar's),
-// an hour its first use opens and one that never resets; and a rolling
-// hour, a counter.
+// lapsePlan meters work for allowances of several kinds at plan's level:
+// counters of a day (quota), an hour (visit, on a meter of its own) and a
+// rolling hour; and balances of a week and of a lifetime, each on a meter
+// of its own.
 const lapsePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -87,10 +62,10 @@ meters:
   work-visit: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  quota: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 day", anchor: first_use}}
-  weekly: {meter: work-week, amount: "0", levels: [{entitlement: plan, amount: "500"}], usage_period: {interval: "1 week", anchor: subscription}}
+  quota: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 day"}}
+  weekly: {meter: work-week, amount: "0", levels: [{entitlement: plan, amount: "500"}], usage_period: {interval: "1 week"}}
   recent: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
-  visit: {meter: work-visit, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  visit: {meter: work-visit, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour"}}
   ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "1000"}]}
 products:
   plan: {display_name: Plan, entitlements: [plan]}
@@ -106,7 +81,9 @@ products:
 `
 
 // everyKindPlan meters work for an allowance of every usage period at
-// plan's level: each balance on a meter of its own, the counters on work.
+// plan's level: each balance and fixed counter on a meter of its own, the
+// rolling and rate counters on work. quota and visit write one hour two
+// ways; tiles is two weeks.
 const everyKindPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -118,9 +95,9 @@ meters:
   work-week: {event_type: work, value_property: units, aggregation: sum}
   work-month: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  quota: {meter: work-quota, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "60 minutes", anchor: first_use}}
-  tiles: {meter: work-tiles, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 week", anchor: subscription}}
-  visit: {meter: work-visit, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  quota: {meter: work-quota, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "60 minutes"}}
+  tiles: {meter: work-tiles, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "2 weeks"}}
+  visit: {meter: work-visit, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour"}}
   recent: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
   pace: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "600"}], usage_period: {interval: "10 minutes", kind: rate}}
   period: {meter: work-period, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: billing_period}}
@@ -442,39 +419,6 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "monthly").Used,
 			"metered usage earlier in the month still counts after promotion")
 	})
-	t.Run("OR-J24-S26/a-view-never-opens-a-session-and-the-first-use-opens-it-at-its-admission", func(t *testing.T) {
-		w := newWorld(t)
-		applyAllowances(t, w.alpha, burstSession)
-		customer := billing.CustomerID(uuid.New())
-		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
-		stream := newStream()
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{workView(customer)}})
-		line := lineOf(t, viewOf(t, out, customer), "burst")
-		require.Nil(t, line.WindowStartsAt, "a view opens no session")
-		require.EqualValues(t, qty("100"), line.Remaining)
-		require.Nil(t, customerAllowance(t, w.alpha, customer, "burst").WindowStartsAt)
-
-		// The first use settles a few seconds after its admission: the session
-		// opens at the admission.
-		admitted := w.clock.Now().UTC().Truncate(time.Second)
-		w.clock.Advance(3 * time.Second)
-		first := workReport(customer, "first", 2)
-		first.AdmittedAt = &admitted
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{first}, Views: []billing.ViewParams{workView(customer)}})
-		require.Empty(t, out.Refused)
-		line = lineOf(t, viewOf(t, out, customer), "burst")
-		require.NotNil(t, line.WindowStartsAt)
-		require.True(t, admitted.Equal(*line.WindowStartsAt), "opened at %s, admitted at %s", line.WindowStartsAt, admitted)
-		require.EqualValues(t, qty("98"), line.Remaining)
-
-		// Usage admitted in it and settled after it ended counts there, and
-		// opens no other.
-		w.clock.Advance(time.Minute)
-		late := workReport(customer, "late", 1)
-		late.AdmittedAt = ptr(admitted.Add(10 * time.Second))
-		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{late}})
-		require.Nil(t, customerAllowance(t, w.alpha, customer, "burst").WindowStartsAt, "the session ended and none opened")
-	})
 	t.Run("OR-J24-S27/admit-while-positive-admits-the-crossing-request-once", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, crossingQuota)
@@ -610,6 +554,9 @@ func TestUsageStreamVersions(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, lapsePlan)
 		customer := billing.CustomerID(uuid.New())
+		// A second into the customer's day, which is in its week: the two
+		// hours below stay in both.
+		startOfWindow(w, customer, "1 day")
 		every := []string{"quota", "weekly", "recent", "visit", "ever"}
 		// A customer every key gives 0 reports use anyway (a host's report,
 		// never a gate's admission): every key counts it, so buying the plan
@@ -622,7 +569,6 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, qty("500"), line.Used, "%s counts the use from before the plan", key)
 			require.Equal(t, line.Capacity-qty("500"), line.Remaining, key)
 		}
-		require.NotNil(t, customerAllowance(t, w.alpha, customer, "visit").WindowStartsAt, "the use opened its first-use window")
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "granted", 10))
 		for _, key := range every {
 			require.EqualValues(t, qty("510"), customerAllowance(t, w.alpha, customer, key).Used, "granted usage takes from %s", key)
@@ -648,7 +594,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		quota := customerAllowance(t, w.alpha, customer, "quota")
 		require.EqualValues(t, qty("100"), quota.Capacity)
-		require.EqualValues(t, qty("540"), quota.Used, "the day's balance kept every use")
+		require.EqualValues(t, qty("540"), quota.Used, "the day's counter kept every use")
 		require.EqualValues(t, qty("540"), customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.EqualValues(t, qty("540"), customerAllowance(t, w.alpha, customer, "ever").Used, "so did the lifetime balance")
 		require.EqualValues(t, qty("30"), customerAllowance(t, w.alpha, customer, "recent").Used, "the earlier hour left the rolling window; the lapsed use counted")
@@ -656,10 +602,12 @@ func TestUsageStreamVersions(t *testing.T) {
 
 	t.Run("OR-J24-S91/a-read-or-a-synced-use-stores-nothing-and-a-staff-refill-stores-one-grant", func(t *testing.T) {
 		w := newWorld(t)
-		start := nextWeekday(w, time.Wednesday).Add(250 * time.Millisecond)
-		w.clock.advanceTo(start)
-		applyAllowances(t, w.alpha, everyKindPlan)
 		customer := billing.CustomerID(uuid.New())
+		// A second into the customer's week, which every window below shares
+		// until its hour turns.
+		startOfWindow(w, customer, "1 week")
+		start := w.clock.Now().UTC()
+		applyAllowances(t, w.alpha, everyKindPlan)
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24*30)
 		// Reads compute every refill and write nothing: an idle customer has
 		// no balance.
@@ -667,21 +615,22 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Empty(t, storedBalances(t, w, customer), "an idle customer stores no balance")
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "first", 10))
 
-		// Every kind places its window where it did: the clock, the
-		// subscription (none: the calendar's) or the first use.
+		// Every fixed window is the customer's own; a rolling and a rate
+		// window follow the clock.
 		second := start.Truncate(time.Second)
-		week := 7 * 24 * time.Hour
-		monday := start.Truncate(24*time.Hour).AddDate(0, 0, -2)
-		tile := monday
-		firstOfMonth := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+		window := func(interval string) [2]*time.Time {
+			from, to := customerWindow(t, customer, interval, start)
+			return [2]*time.Time{ptr(from), ptr(to)}
+		}
+		hour, week := window("1 hour"), window("1 week")
 		for key, want := range map[string][2]*time.Time{
-			"quota":  {ptr(second), ptr(second.Add(time.Hour))},
-			"visit":  {ptr(second), ptr(second.Add(time.Hour))},
-			"tiles":  {ptr(tile), ptr(tile.Add(week))},
+			"quota":  hour,
+			"visit":  hour,
+			"tiles":  window("2 weeks"),
 			"recent": {ptr(start.Add(-time.Hour).Truncate(time.Minute)), ptr(start.Truncate(time.Minute).Add(time.Minute + time.Hour))},
 			"pace":   {nil, ptr(second.Add(10 * time.Second))},
-			"week":   {ptr(monday), ptr(monday.Add(week))},
-			"month":  {ptr(firstOfMonth), ptr(firstOfMonth.AddDate(0, 1, 0))},
+			"week":   week,
+			"month":  window("1 month"),
 		} {
 			line := customerAllowance(t, w.alpha, customer, key)
 			require.EqualValues(t, qty("10"), line.Used, key)
@@ -696,34 +645,34 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.False(t, period.WindowStartsAt.After(start))
 		require.True(t, period.ResetsAt.After(start))
 		// The use is the event store's: no grant is stored until a fold, and
-		// the rate allowances count theirs in Redis.
+		// the counters count theirs in Redis.
 		require.Empty(t, storedBalances(t, w, customer), "a synced use stores no balance")
 
-		// A staff refill fills the week and keeps its calendar window: the
+		// A staff refill fills the week and keeps the customer's week: the
 		// next use takes from the refilled balance.
 		w.clock.Advance(time.Second)
 		reset, err := invoke[*billing.CustomerAllowance](t.Context(), w.alpha, "RefillCustomerAllowance", customer, billing.RefillCustomerAllowanceParams{Allowance: "week", SourceID: "restart-week", Reason: "support ticket"})
 		require.NoError(t, err)
-		same(t, ptr(monday), reset.WindowStartsAt, "a refill keeps the calendar week")
-		same(t, ptr(monday.Add(week)), reset.ResetsAt)
+		same(t, week[0], reset.WindowStartsAt, "a refill keeps the customer's week")
+		same(t, week[1], reset.ResetsAt)
 		require.Zero(t, reset.Used)
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "after-reset", 5))
 		require.EqualValues(t, qty("5"), customerAllowance(t, w.alpha, customer, "week").Used)
 		require.EqualValues(t, qty("15"), customerAllowance(t, w.alpha, customer, "month").Used)
 
-		// A first-use window, sixty minutes or an hour, opens anew at the next
-		// use after it closed.
-		w.clock.advanceTo(start.Add(time.Hour))
+		// The customer's hour, sixty minutes or an hour, turns and counts
+		// afresh.
+		w.clock.advanceTo(*hour[1])
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "next-hour", 3))
 		for _, key := range []string{"quota", "visit"} {
 			line := customerAllowance(t, w.alpha, customer, key)
 			require.EqualValues(t, qty("3"), line.Used, key)
-			same(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
-			same(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
+			same(t, hour[1], line.WindowStartsAt, key)
+			same(t, ptr(hour[1].Add(time.Hour)), line.ResetsAt, key)
 		}
 		// The refill alone stored a grant: the week's amount, and the usage
 		// it had already counted, which the store still holds.
-		same(t, map[string]storedBalance{"work-week": {Key: "week", Remaining: qty("110"), WindowStartsAt: monday}}, storedBalances(t, w, customer))
+		same(t, map[string]storedBalance{"work-week": {Key: "week", Remaining: qty("110"), WindowStartsAt: *week[0]}}, storedBalances(t, w, customer))
 		require.EqualValues(t, qty("8"), customerAllowance(t, w.alpha, customer, "week").Used)
 	})
 
@@ -769,16 +718,15 @@ func TestUsageStreamVersions(t *testing.T) {
 
 	t.Run("OR-J24-S92/use-after-a-grant-lapsed-unused-counts-at-0-and-the-grant-back-reads-it", func(t *testing.T) {
 		w := newWorld(t)
-		start := nextWeekday(w, time.Monday)
-		w.clock.advanceTo(start)
+		start := w.clock.Now()
 		applyAllowances(t, w.alpha, lapsePlan)
 		customer := billing.CustomerID(uuid.New())
 		// The customer does not use the plan in the hour it holds it.
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 1)
 
 		// A minute after the grant ends every key is at 0, and still counts
-		// the use: the week, the rolling hour and the lifetime take it, and
-		// it opens the first-use windows.
+		// the use: the week, the day, the hour, the rolling hour and the
+		// lifetime take it.
 		w.clock.advanceTo(start.Add(61 * time.Minute))
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "a-minute-after", 30))
 		require.Empty(t, storedBalances(t, w, customer), "synced usage stores nothing")
@@ -786,8 +734,6 @@ func TestUsageStreamVersions(t *testing.T) {
 		for _, key := range []string{"weekly", "recent", "ever", "quota", "visit"} {
 			require.EqualValues(t, qty("30"), customerAllowance(t, w.alpha, customer, key).Used, "the plan back reads %s's whole use", key)
 		}
-		require.NotNil(t, customerAllowance(t, w.alpha, customer, "quota").WindowStartsAt)
-		require.NotNil(t, customerAllowance(t, w.alpha, customer, "visit").WindowStartsAt)
 		require.Empty(t, storedBalances(t, w, customer), "reading the lines stored nothing")
 	})
 
@@ -866,7 +812,9 @@ func TestUsageStreamVersions(t *testing.T) {
 func TestAllowanceArchive(t *testing.T) {
 	t.Run("OR-J31-S14/allowance-balances-and-staff-refills-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
-		source.clock.advanceTo(dayOfMonth(source.clock.Now(), 15).Add(12 * time.Hour))
+		customer := billing.CustomerID(uuid.New())
+		// A second into the customer's month: the refill below is in it.
+		startOfWindow(source, customer, "1 month")
 		applyAllowances(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -878,7 +826,6 @@ products:
   plan: {display_name: Plan, entitlements: [plan]}
   metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
 `)
-		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, source.alpha, customer, "plan", 24*30)
 		use := func(key string, units int64) {
 			item := workReport(customer, key, units)
@@ -894,8 +841,8 @@ products:
 		reset, err := invoke[*billing.CustomerAllowance](t.Context(), source.alpha, "RefillCustomerAllowance", customer, params)
 		require.NoError(t, err)
 		require.EqualValues(t, qty("100"), reset.Remaining)
-		now := source.clock.Now().UTC()
-		same(t, ptr(time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)), reset.WindowStartsAt, "a refill keeps the calendar month")
+		month, _ := customerWindow(t, customer, "1 month", source.clock.Now())
+		same(t, ptr(month), reset.WindowStartsAt, "a refill keeps the customer's month")
 		use("after-reset", 20)
 		ever, monthly := customerAllowance(t, source.alpha, customer, "ever"), customerAllowance(t, source.alpha, customer, "monthly")
 		require.EqualValues(t, qty("120"), ever.Used)

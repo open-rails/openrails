@@ -13,12 +13,15 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
+// The charge walks place the calendar customer's windows: five hours from
+// 02:00, 07:00, 12:00, 17:00 and 22:00 on Monday, its week from Monday.
 var (
 	monday    = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	cal       = Anchors{Customer: calendar}
 	fiveHours = Definition{Key: "five-hours", Meter: "tokens", Amount: 100, Overage: catalog.OverageCharge,
-		UsagePeriod: catalog.UsagePeriod{Interval: "5 hours", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}}
+		UsagePeriod: catalog.UsagePeriod{Interval: "5 hours", Kind: catalog.PeriodFixed}}
 	weekly = Definition{Key: "weekly", Meter: "tokens", Amount: 250, Overage: catalog.OverageCharge,
-		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
+		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodFixed}}
 	priced = eventstore.ChargeLine{Currency: "CREDITS", PeriodStartsAt: monday, PriceID: uuid.MustParse("019a0000-0000-7000-8000-000000000001")}
 )
 
@@ -47,11 +50,11 @@ func TestExcessFitsEveryChargeAllowance(t *testing.T) {
 		return monday.Add(time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute)
 	}
 	uses := []ChargeUse{
-		use(h(9, 0), 60), use(h(9, 30), 70), // opens five hours: 30 past them
-		use(h(15, 0), 90), use(h(15, 15), 50), // a new five hours: 40 past them
+		use(h(9, 0), 60), use(h(9, 30), 70), // five hours from 07:00: 30 past them
+		use(h(15, 0), 90), use(h(15, 15), 50), // five hours from 12:00: 40 past them
 		use(h(21, 0), 40), // the week is spent: all 40 past it
 	}
-	charging := []Charging{{Def: fiveHours}, {Def: weekly}}
+	charging := []Charging{{Anchors: cal, Def: fiveHours}, {Anchors: cal, Def: weekly}}
 	require.EqualValues(t, 110, excessOf(t, charging, slices.Clone(uses), h(22, 0)))
 	slices.Reverse(uses)
 	require.EqualValues(t, 110, excessOf(t, charging, uses, h(22, 0)), "the order usage arrived in changes nothing")
@@ -63,7 +66,7 @@ func TestExcessFitsEveryChargeAllowance(t *testing.T) {
 func TestExcessLevelsFromWhenHeld(t *testing.T) {
 	month := Definition{Key: "included", Meter: "compute", Overage: catalog.OverageCharge, UsagePeriod: catalog.UsagePeriod{Interval: "1 month"}}
 	day := func(d int) time.Time { return monday.AddDate(0, 0, 1+d) }
-	at := func(steps ...Step) []Charging { return []Charging{{Def: month, Amounts: steps}} }
+	at := func(steps ...Step) []Charging { return []Charging{{Anchors: cal, Def: month, Amounts: steps}} }
 	defs := []Definition{month}
 	sum := func(c []Charging, uses ...ChargeUse) int64 {
 		for i := range uses {
@@ -84,19 +87,22 @@ func TestExcessLevelsFromWhenHeld(t *testing.T) {
 	require.EqualValues(t, 300, sum(at(Step{day(0), 0}, Step{day(5), 250}), use(day(1), 300)), "nothing is included before the level")
 }
 
-// A first-use window opened at 14:20 holds 19:16 and ends at 19:20, where
-// the next use opens the next; late usage is judged in the window the usage
-// places it in, whatever a fold stored.
-func TestExcessFirstUseWindows(t *testing.T) {
-	opened := monday.Add(14*time.Hour + 20*time.Minute)
-	only := []Charging{{Def: fiveHours}}
-	require.EqualValues(t, 20, excessOf(t, only, []ChargeUse{use(opened, 60), use(opened.Add(4*time.Hour+56*time.Minute), 60)}, opened.Add(5*time.Hour)))
-	require.EqualValues(t, 0, excessOf(t, only, []ChargeUse{use(opened, 60), use(opened.Add(5*time.Hour+time.Minute), 60)}, opened.Add(6*time.Hour)))
+// Each customer's five hours are its own: the calendar customer's turn at
+// 17:00 splits two uses around it, another customer's window from 14:04
+// holds both.
+func TestExcessCustomerWindows(t *testing.T) {
+	at := monday.Add(17 * time.Hour)
+	uses := func() []ChargeUse {
+		return []ChargeUse{use(at.Add(-2*time.Minute), 60), use(at.Add(2*time.Minute), 60)}
+	}
+	other := Anchors{Customer: uuid.MustParse("0193a5b2-7c4e-7d1a-9f3b-2c5d6e7f8a90")}
+	require.Zero(t, excessOf(t, []Charging{{Anchors: cal, Def: fiveHours}}, uses(), at.Add(time.Hour)))
+	require.EqualValues(t, 20, excessOf(t, []Charging{{Anchors: other, Def: fiveHours}}, uses(), at.Add(time.Hour)))
 
-	late := []ChargeUse{use(opened, 60), use(opened.Add(time.Minute), 30), use(opened.Add(2*time.Minute), 20), use(opened.Add(6*time.Hour), 50)}
-	require.EqualValues(t, 10, excessOf(t, only, late, opened.Add(7*time.Hour)), "the late 30 fit, 10 of the 20 do not, and a use after opens a new window")
-	earlier := append([]ChargeUse{use(opened.Add(-time.Hour), 10)}, late...)
-	require.EqualValues(t, 20, excessOf(t, only, earlier, opened.Add(7*time.Hour)), "a use an hour before opens the window there: 20 of the 14:22 use are past it")
+	// Late usage is judged in the window its instant falls in, whatever
+	// arrived first.
+	late := []ChargeUse{use(at.Add(time.Minute), 90), use(at.Add(-3*time.Minute), 90), use(at.Add(-time.Minute), 20)}
+	require.EqualValues(t, 10, excessOf(t, []Charging{{Anchors: cal, Def: fiveHours}}, late, at.Add(time.Hour)), "110 before 17:00, 90 after")
 }
 
 // What a bucket does not include falls on its latest usage: a later
@@ -105,7 +111,7 @@ func TestExcessFallsOnTheLatestLine(t *testing.T) {
 	at := monday.Add(9 * time.Hour)
 	next := priced
 	next.PeriodStartsAt = monday.Add(9*time.Hour + 2*time.Minute)
-	out, err := NewWalk([]Charging{{Def: fiveHours}}, ChargeGrid([]Definition{fiveHours}, "tokens"), at, nil).
+	out, err := NewWalk([]Charging{{Anchors: cal, Def: fiveHours}}, ChargeGrid([]Definition{fiveHours}, "tokens"), at, nil).
 		Take([]ChargeUse{use(at, 80), {At: at, Line: next, Units: 50}, {At: at, Units: 10}}, time.Time{})
 	require.NoError(t, err)
 	same := func(line eventstore.ChargeLine) int64 {
@@ -148,7 +154,7 @@ func TestWalkResumesFromItsState(t *testing.T) {
 	for i := range 20 {
 		uses = append(uses, use(h(9*i+1), int64(40+7*i)))
 	}
-	charging := []Charging{{Def: fiveHours}, {Def: weekly}}
+	charging := []Charging{{Anchors: cal, Def: fiveHours}, {Anchors: cal, Def: weekly}}
 	grid := ChargeGrid([]Definition{fiveHours, weekly}, "tokens")
 	now := h(200)
 	sum := func(out []ChargeUse) int64 {
@@ -195,10 +201,10 @@ func TestWalkResumesFromItsState(t *testing.T) {
 }
 
 // What a walk stands at for a use now: each window holding it and its
-// usage so far, and none for a first-use allowance with none open.
+// usage so far.
 func TestWalkStandings(t *testing.T) {
 	opened := monday.Add(14*time.Hour + 22*time.Minute)
-	walk := NewWalk([]Charging{{Def: fiveHours}, {Def: weekly}}, ChargeGrid([]Definition{fiveHours, weekly}, "tokens"), opened.Add(time.Hour), nil)
+	walk := NewWalk([]Charging{{Anchors: cal, Def: fiveHours}, {Anchors: cal, Def: weekly}}, ChargeGrid([]Definition{fiveHours, weekly}, "tokens"), opened.Add(time.Hour), nil)
 	_, err := walk.Take([]ChargeUse{use(ChargeBucket(5*time.Minute, opened), 60)}, time.Time{})
 	require.NoError(t, err)
 	now, err := walk.Standings(opened.Add(time.Hour))
@@ -209,15 +215,15 @@ func TestWalkStandings(t *testing.T) {
 		require.NotNil(t, got)
 		require.True(t, want.Equal(got.StartsAt), "%s, want %s", got.StartsAt, want)
 	}
-	sameInstant(monday.Add(14*time.Hour+20*time.Minute), now[0].Window)
+	sameInstant(monday.Add(12*time.Hour), now[0].Window)
 	require.Equal(t, [2]int64{100, 60}, [2]int64{now[0].Amount, now[0].Used})
 	sameInstant(monday, now[1].Window)
 	require.Equal(t, [2]int64{250, 60}, [2]int64{now[1].Amount, now[1].Used})
 
 	later, err := walk.Standings(opened.Add(6 * time.Hour))
 	require.NoError(t, err)
-	require.Nil(t, later[0].Window, "the five hours ended: the next use opens the next")
-	require.Zero(t, later[0].Used)
+	sameInstant(monday.Add(17*time.Hour), later[0].Window)
+	require.Zero(t, later[0].Used, "the five hours ended: the next counts afresh")
 }
 
 // An allowance's amount is the definition and levels in force at each
@@ -227,7 +233,7 @@ func TestStepsFromWhenInForce(t *testing.T) {
 	day := func(d int) time.Time { return monday.AddDate(0, 0, d) }
 	day2 := day(2)
 	def := Definition{Key: "weekly", Meter: "tokens", Amount: 250, Overage: catalog.OverageCharge, Levels: []Level{{Entitlement: "gold", Amount: 1000}, {Entitlement: "pro", Amount: 2000}},
-		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
+		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodFixed}}
 	versions := []Version{{From: day(0), Amount: 250, Levels: def.Levels}, {From: day(3), Amount: 100, Levels: def.Levels}}
 	h := History{
 		Held:   []Held{{Entitlement: "gold", From: day(1), To: &day2}},
@@ -254,18 +260,17 @@ func TestStepsTakeALevelHeldFromNow(t *testing.T) {
 	require.Len(t, steps, 2)
 	require.True(t, steps[1].At.Equal(now), "Pro's level steps in at %s", steps[1].At)
 	require.Equal(t, [2]int64{0, 100}, [2]int64{steps[0].Amount, steps[1].Amount})
-	require.Zero(t, excessOf(t, []Charging{{Def: def, Amounts: steps}}, []ChargeUse{use(now, 60)}, now), "the 60 fit Pro's hundred")
+	require.Zero(t, excessOf(t, []Charging{{Anchors: cal, Def: def, Amounts: steps}}, []ChargeUse{use(now, 60)}, now), "the 60 fit Pro's hundred")
 }
 
 // An allowance declared inside a bucket counts the bucket's usage, as a
-// level that changes inside it does: a use a minute after the declaration
-// fits it.
+// level that changes inside it does: the bucket's use fits it.
 func TestExcessCountsTheBucketAnAllowanceIsDeclaredIn(t *testing.T) {
-	declared := monday.Add(9*time.Hour + time.Minute)
+	declared := monday.Add(9*time.Hour + time.Minute + 30*time.Second)
 	grid := ChargeGrid([]Definition{fiveHours}, "tokens")
-	require.Less(t, time.Minute, grid, "the declaration falls inside a bucket")
-	at := ChargeBucket(grid, declared.Add(time.Minute))
-	require.Zero(t, excessOf(t, []Charging{{Def: fiveHours, Declared: declared}}, []ChargeUse{use(at, 60)}, declared.Add(time.Hour)))
-	require.EqualValues(t, 60, excessOf(t, []Charging{{Def: fiveHours, Declared: declared.Add(grid)}}, []ChargeUse{use(at, 60)}, declared.Add(time.Hour)),
+	at := ChargeBucket(grid, declared)
+	require.True(t, at.Before(declared), "the declaration falls inside a bucket")
+	require.Zero(t, excessOf(t, []Charging{{Anchors: cal, Def: fiveHours, Declared: declared}}, []ChargeUse{use(at, 60)}, declared.Add(time.Hour)))
+	require.EqualValues(t, 60, excessOf(t, []Charging{{Anchors: cal, Def: fiveHours, Declared: declared.Add(grid)}}, []ChargeUse{use(at, 60)}, declared.Add(time.Hour)),
 		"none counts a bucket before the one it was declared in")
 }

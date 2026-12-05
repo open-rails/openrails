@@ -26,22 +26,6 @@ const RatedSpendMeter string = "rated-spend"
 // customer's pricing period.
 const BillingPeriodInterval string = "billing_period"
 
-// UsagePeriodAnchor is what an allowance's windows start from.
-type UsagePeriodAnchor string
-
-const (
-	// AnchorCalendar starts windows on the UTC calendar: weeks from Monday,
-	// months from the 1st, and other intervals tiled from the Unix epoch
-	// (one that divides a day starts at midnight).
-	AnchorCalendar UsagePeriodAnchor = "calendar"
-	// AnchorSubscription tiles windows from the customer's subscription
-	// start.
-	AnchorSubscription UsagePeriodAnchor = "subscription"
-	// AnchorFirstUse opens a window at the first use after the previous one
-	// closed.
-	AnchorFirstUse UsagePeriodAnchor = "first_use"
-)
-
 // UsagePeriodKind is a window's shape.
 type UsagePeriodKind string
 
@@ -99,14 +83,12 @@ const MaxUsagePeriodSeconds = 366 * 24 * 60 * 60
 const MaxUsagePeriodMonths = 12
 
 // UsagePeriod is when an allowance starts over: every Interval ("1 minute",
-// "5 hours", "1 week", "1 month", "30 days", or billing_period), its windows
-// from Anchor (calendar when omitted), in the shape Kind (fixed when
-// omitted). An allowance without one never resets.
+// "5 hours", "1 week", "1 month", "30 days", or billing_period), in the
+// shape Kind (fixed when omitted). An allowance without one never resets.
+// A fixed window resets on the customer's own schedule, derived from its id.
 type UsagePeriod struct {
 	// Interval is how long a window lasts, in words ("1 minute", "1 month"), or billing_period.
 	Interval string `json:"interval"`
-	// Anchor is where windows start: calendar (the default), subscription or first_use.
-	Anchor UsagePeriodAnchor `json:"anchor,omitempty"`
 	// Kind is the window's shape: fixed (the default), rolling or rate.
 	Kind UsagePeriodKind `json:"kind,omitempty"`
 }
@@ -124,30 +106,25 @@ func (p *UsagePeriod) UnmarshalJSON(raw []byte) error {
 
 var retiredUsagePeriodFields = map[string]string{
 	"window_seconds": `usage_period.window_seconds is gone: write interval in words, as in "1 hour"`,
+	"anchor":         `usage_period.anchor is gone: every window resets on the customer's own schedule, derived from its id`,
 }
 
 // retiredKinds name what replaced a kind the usage period no longer takes.
 var retiredKinds = map[UsagePeriodKind]string{
 	"week":           `usage_period kind week is gone: write interval "1 week"`,
 	"month":          `usage_period kind month is gone: write interval "1 month"`,
-	"session":        `usage_period kind session is gone: write anchor first_use`,
+	"session":        `usage_period kind session is gone: write a fixed interval, as in "5 hours"`,
 	"lifetime":       `usage_period kind lifetime is gone: leave out usage_period for an allowance that never resets`,
 	"billing_period": `usage_period kind billing_period is gone: write interval billing_period`,
 }
 
 // Normalized is the period validated, its interval written as a document
-// writes it and its anchor and kind at their defaults when omitted.
+// writes it and its kind at its default when omitted.
 func (p UsagePeriod) Normalized() (UsagePeriod, error) {
 	if hint, ok := retiredKinds[p.Kind]; ok {
 		return p, fmt.Errorf("%s", hint)
 	}
-	p.Anchor = cmp.Or(p.Anchor, AnchorCalendar)
 	p.Kind = cmp.Or(p.Kind, PeriodFixed)
-	switch p.Anchor {
-	case AnchorCalendar, AnchorSubscription, AnchorFirstUse:
-	default:
-		return p, fmt.Errorf("usage_period.anchor must be calendar, subscription or first_use")
-	}
 	switch p.Kind {
 	case PeriodFixed, PeriodRolling, PeriodRate:
 	default:
@@ -155,8 +132,8 @@ func (p UsagePeriod) Normalized() (UsagePeriod, error) {
 	}
 	if strings.TrimSpace(p.Interval) == BillingPeriodInterval {
 		p.Interval = BillingPeriodInterval
-		if p.Anchor != AnchorCalendar || p.Kind != PeriodFixed {
-			return p, fmt.Errorf("usage_period billing_period follows the pricing period: it takes no anchor and no kind")
+		if p.Kind != PeriodFixed {
+			return p, fmt.Errorf("usage_period billing_period follows the pricing period: it takes no kind")
 		}
 		return p, nil
 	}
@@ -173,10 +150,6 @@ func (p UsagePeriod) Normalized() (UsagePeriod, error) {
 		return p, fmt.Errorf("usage_period.interval must be at most 366 days or 12 months")
 	case p.Kind != PeriodFixed && i.Months != 0:
 		return p, fmt.Errorf("usage_period %s takes an interval in minutes, hours, days or weeks", p.Kind)
-	case p.Kind != PeriodFixed && p.Anchor != AnchorCalendar:
-		return p, fmt.Errorf("usage_period %s takes no anchor", p.Kind)
-	case p.Anchor == AnchorFirstUse && i.Months != 0:
-		return p, fmt.Errorf("usage_period anchor first_use takes an interval in minutes, hours, days or weeks")
 	}
 	return p, nil
 }
@@ -196,9 +169,6 @@ func (p UsagePeriod) Seconds() int { return int(p.interval().Seconds) }
 
 // Months is a calendar interval's months; 0 otherwise.
 func (p UsagePeriod) Months() int { return p.interval().Months }
-
-// FirstUse reports windows opened by a use.
-func (p UsagePeriod) FirstUse() bool { return p.Anchor == AnchorFirstUse }
 
 // Rolling reports a window over the last interval.
 func (p UsagePeriod) Rolling() bool { return p.Kind == PeriodRolling }

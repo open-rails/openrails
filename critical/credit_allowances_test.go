@@ -23,13 +23,14 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/service"
 )
 
 // A credit allowance ("100 CREDITS of API usage a week while holding Pro")
-// issues each calendar window a customer uses one free wallet grant in its
-// unit, holding the most the customer's levels gave it in the window and
+// issues each of a customer's own windows it uses one free wallet grant in
+// its unit, holding the most the customer's levels gave it in the window and
 // lapsing a few minutes after the window ends. The customer's own read or a
 // spend of the wallet issues the current window; usage priced in the unit
 // issues the window it fell in when it posts, which falls due as the window
@@ -70,16 +71,48 @@ products:
 // credit is one credit in CREDITS' native units.
 var credit = amount("1 CREDITS")
 
-// creditsWorld is a world on calendar months at a Monday 09:00 whose week
-// ends in its month, declaring doc; week is that Monday's midnight, where
-// the allowance's week starts.
+// creditsWorld is a world on calendar months declaring doc, its clock nine
+// hours into a week of sundayMorning's (from Sunday 04:00) that ends in its
+// month; week is that week's start. Its customers (creditCustomer) have
+// sundayMorning's windows, so the week is each one's own.
 func creditsWorld(t *testing.T, doc string) (*world, time.Time) {
 	t.Helper()
 	w := newWorld(t, calendarMonths)
-	monday := overageMonday(w)
-	w.clock.advanceTo(monday)
+	week := weekInMonth(t, w, sundayMorning)
+	w.clock.advanceTo(week.Add(9 * time.Hour))
 	applyAllowances(t, w.alpha, doc)
-	return w, monday.Truncate(24 * time.Hour)
+	return w, week
+}
+
+// creditCustomer is a new customer with sundayMorning's windows: weeks from
+// Sunday 04:00, days from 04:00.
+func creditCustomer() billing.CustomerID { return phaseTwin(sundayMorning) }
+
+// twinPeriods is what every phase the suite places repeats within: a week's
+// 168 hours, a month's 672, 60 and 90 days' 1,440 and 2,160, and five
+// hours' 300 minutes.
+const twinPeriods = 151200
+
+// phaseTwin is a new customer whose windows are as's: its phase agrees
+// with as's in every period from a minute to 90 days.
+func phaseTwin(as billing.CustomerID) billing.CustomerID {
+	want := allowances.PhaseOf(as.UUID()) % twinPeriods
+	for {
+		if c := uuid.New(); allowances.PhaseOf(c)%twinPeriods == want {
+			return billing.CustomerID(c)
+		}
+	}
+}
+
+// weekInMonth is the start of the customer's first week after the clock
+// that ends in the month it starts in.
+func weekInMonth(t *testing.T, w *world, customer billing.CustomerID) time.Time {
+	t.Helper()
+	week := nextReset(t, w, customer, "1 week")
+	for week.AddDate(0, 0, 7).Month() != week.Month() {
+		week = week.AddDate(0, 0, 7)
+	}
+	return week
 }
 
 // callUse is n API calls of a customer's, priced in credits.
@@ -182,7 +215,7 @@ func requireWeek(t *testing.T, g issuedCredit, start time.Time, amount int64) {
 func TestCreditAllowanceWindows(t *testing.T) {
 	t.Run("OR-J23-S128/a-credit-allowance-issues-its-weeks-grant-at-the-customers-own-first-read", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		require.Zero(t, walletRows(t, w, customer), "holding Pro writes nothing")
 		w.clock.Advance(48 * time.Hour)
@@ -210,7 +243,7 @@ func TestCreditAllowanceWindows(t *testing.T) {
 
 	t.Run("OR-J23-S129/the-next-week-the-customers-own-read-issues-a-fresh-weeks-grant", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		ownRead(t, w, customer)
 		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
@@ -228,7 +261,7 @@ func TestCreditAllowanceWindows(t *testing.T) {
 
 	t.Run("OR-J23-S130/what-a-week-leaves-lapses-at-its-end", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		ownRead(t, w, customer)
 		settleUsage(t, w.alpha, newStream(), callUse(customer, "s130-calls", 30))
@@ -247,7 +280,7 @@ func TestCreditAllowanceWindows(t *testing.T) {
 
 	t.Run("OR-J23-S152/a-spend-in-the-first-minute-of-a-week-draws-its-free-credit-not-a-paid-pack", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s152-pack")
@@ -309,28 +342,28 @@ func TestCreditAllowanceDeclarations(t *testing.T) {
 		requireCode(t, err, billing.CodeAllowanceNotFound)
 	})
 
-	t.Run("OR-J23-S145/a-credit-allowance-whose-windows-are-not-the-calendars-is-refused", func(t *testing.T) {
+	t.Run("OR-J23-S145/a-credit-allowance-whose-windows-roll-or-follow-the-pricing-period-is-refused", func(t *testing.T) {
 		w, _ := creditsWorld(t, apiCredits)
-		// A window a first use opens, or one that follows the customer's
-		// subscription or pricing period (which move, so a window would issue
-		// again), is refused: credit follows the calendar, by a document and
-		// by SetAllowance alike.
-		for _, period := range []string{`{interval: "1 month", anchor: subscription}`, `{interval: billing_period}`, `{interval: "5 hours", anchor: first_use}`} {
+		// A rolling or rate window, or one that follows the customer's
+		// pricing period (which moves, so a window would issue again), is
+		// refused: credit issues once per fixed window, by a document and by
+		// SetAllowance alike.
+		for _, period := range []string{`{interval: "1 week", kind: rolling}`, `{interval: billing_period}`, `{interval: "5 hours", kind: rate}`} {
 			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  moving-credits: {amount: \"10 CREDITS\", usage_period: " + period + "}\n"))
 			require.NoError(t, err)
 			receipt, err := declare(t, w.alpha, document)
 			requireCode(t, err, billing.CodeCatalogApplyFailed)
 			require.Len(t, receipt.Failed, 1, period)
 			require.Equal(t, "moving-credits", receipt.Failed[0].Key)
-			require.Contains(t, receipt.Failed[0].Message, "window of the calendar", period)
+			require.Contains(t, receipt.Failed[0].Message, "once per fixed window", period)
 		}
-		for _, period := range []catalog.UsagePeriod{{Interval: "1 month", Anchor: catalog.AnchorSubscription}, {Interval: catalog.BillingPeriodInterval},
-			{Interval: "5 hours", Anchor: catalog.AnchorFirstUse}} {
+		for _, period := range []catalog.UsagePeriod{{Interval: "1 week", Kind: catalog.PeriodRolling}, {Interval: catalog.BillingPeriodInterval},
+			{Interval: "5 hours", Kind: catalog.PeriodRate}} {
 			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "moving-credits", billing.SetAllowanceParams{Amount: "10 CREDITS", UsagePeriod: &period})
 			failure := requireCode(t, err, billing.CodeInvalidParam)
 			require.NotNil(t, failure.Param)
 			require.Equal(t, "usage_period", *failure.Param)
-			require.Contains(t, failure.Message, "window of the calendar")
+			require.Contains(t, failure.Message, "once per fixed window")
 		}
 		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "moving-credits")
 		requireCode(t, err, billing.CodeAllowanceNotFound)
@@ -347,7 +380,7 @@ func TestCreditAllowanceDeclarations(t *testing.T) {
 func TestCreditAllowanceLevels(t *testing.T) {
 	t.Run("OR-J23-S132/a-weeks-amount-is-the-last-level-the-customer-qualifies-for-else-the-base", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		pro, maxed, both := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		pro, maxed, both := creditCustomer(), creditCustomer(), creditCustomer()
 		grantAllowanceProduct(t, w.alpha, pro, "pro", 24*60)
 		grantAllowanceProduct(t, w.alpha, maxed, "max", 24*60)
 		grantAllowanceProduct(t, w.alpha, both, "pro", 24*60)
@@ -363,7 +396,7 @@ func TestCreditAllowanceLevels(t *testing.T) {
 
 	t.Run("OR-J23-S133/a-customer-without-a-qualifying-entitlement-is-issued-nothing", func(t *testing.T) {
 		w, _ := creditsWorld(t, apiCredits)
-		pro, none := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		pro, none := creditCustomer(), creditCustomer()
 		grantAllowanceProduct(t, w.alpha, pro, "pro", 24*60)
 		fund(t, w.alpha, none, "s133-gift", 5*credit)
 		ownRead(t, w, pro)
@@ -380,14 +413,14 @@ func TestCreditAllowanceLevels(t *testing.T) {
 
 	t.Run("OR-J23-S134/a-higher-level-gained-mid-week-issues-the-difference-and-the-week-keeps-the-most-it-held", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer, gate := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		customer, gate := creditCustomer(), creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		grantAllowanceProduct(t, w.alpha, gate, "pro", 24*60)
 		ownRead(t, w, customer)
 		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
 
-		// Max for a day from Tuesday: the week's 300, the 200 more as a
-		// second grant of the same week.
+		// Max for a day from the week's second day: the week's 300, the 200
+		// more as a second grant of the same week.
 		w.clock.Advance(24 * time.Hour)
 		grantAllowanceProduct(t, w.alpha, customer, "max", 24)
 		grantAllowanceProduct(t, w.alpha, gate, "max", 24)
@@ -401,7 +434,7 @@ func TestCreditAllowanceLevels(t *testing.T) {
 		require.Equal(t, "allowance:api-credits:"+week.Format(time.RFC3339)+":30000", issued[1].sourceID)
 		require.EqualValues(t, 200*credit, issued[1].amount)
 
-		// Max lapsed on Wednesday: the week keeps its 300; the next is Pro's.
+		// Max lapsed a day later: the week keeps its 300; the next is Pro's.
 		w.clock.Advance(48 * time.Hour)
 		ownRead(t, w, customer)
 		walletBalance(t, w.alpha, customer, 300*credit, 0, 300*credit)
@@ -417,9 +450,9 @@ func TestCreditAllowanceLevels(t *testing.T) {
 
 	t.Run("OR-J23-S135/losing-the-entitlement-keeps-the-weeks-credit-and-issues-none-the-next-week", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		fleet := quietFleet(t, w)
-		// Pro until Wednesday 09:00.
+		// Pro for two days.
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 48)
 		ownRead(t, w, customer)
 		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
@@ -440,10 +473,10 @@ func TestCreditAllowanceLevels(t *testing.T) {
 	})
 }
 
-// longWindow is apiCredits in calendar windows of 90 days.
+// longWindow is apiCredits in windows of 90 days.
 var longWindow = strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`, `usage_period: {interval: "90 days"}`, 1)
 
-// sixtyDays is apiCredits in calendar windows of 60 days.
+// sixtyDays is apiCredits in windows of 60 days.
 var sixtyDays = strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`, `usage_period: {interval: "60 days"}`, 1)
 
 // Windows longer than the 40 days a credit stamp is kept: their grants are
@@ -451,7 +484,7 @@ var sixtyDays = strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`
 func TestCreditAllowanceLongWindows(t *testing.T) {
 	t.Run("OR-J23-S144/a-90-day-window-issues-once-across-its-90-days-of-reads", func(t *testing.T) {
 		w, _ := creditsWorld(t, longWindow)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*200)
 		ownRead(t, w, customer)
 		first := issuedCredits(t, w, customer)[0]
@@ -472,7 +505,7 @@ func TestCreditAllowanceLongWindows(t *testing.T) {
 
 	t.Run("OR-J23-S147/a-level-raised-45-days-into-a-60-day-window-issues-the-difference", func(t *testing.T) {
 		w, _ := creditsWorld(t, sixtyDays)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*150)
 		ownRead(t, w, customer)
 		first := issuedCredits(t, w, customer)[0]
@@ -504,7 +537,7 @@ func TestCreditAllowanceLongWindows(t *testing.T) {
 func TestCreditAllowanceUse(t *testing.T) {
 	t.Run("OR-J23-S136/concurrent-own-reads-and-spends-issue-one-grant-for-the-week", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		settleUsage(t, w.alpha, newStream(), callUse(customer, "s136-calls", 10))
 		var wg sync.WaitGroup
@@ -540,7 +573,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S137/an-idle-customer-has-no-rows-and-its-first-own-read-issues-only-the-week-it-falls-in", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		for i := range 2 {
@@ -559,7 +592,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S138/usage-priced-in-the-unit-draws-the-weeks-grant-before-a-pack-at-the-paid-priority", func(t *testing.T) {
 		w, _ := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		// A pack spent after free grants that lapses sooner than the week.
 		soon := w.clock.Now().Add(24 * time.Hour)
@@ -579,7 +612,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S139/a-view-counts-the-weeks-credit-still-owed-and-writes-nothing", func(t *testing.T) {
 		w, _ := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		line := creditsLineOf(t, w, customer)
 		require.EqualValues(t, 100*credit, line.Capacity)
@@ -593,7 +626,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S140/a-gate-only-customers-week-of-calls-is-free-on-its-bill-as-its-view-showed", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s140-pack")
@@ -645,7 +678,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S141/a-gate-only-customers-next-week-view-is-not-reduced-by-last-weeks-calls", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s141-pack")
@@ -665,7 +698,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S153/a-gate-only-customers-view-shows-the-new-weeks-whole-amount-before-last-week-posts", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		settleUsage(t, w.alpha, newStream(), callUse(customer, "s153-calls", 90))
 
@@ -680,14 +713,14 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S154/a-call-admitted-before-the-level-ended-and-synced-after-it-is-paid-by-the-weeks-grant", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
-		// Pro from Monday 09:00 until 12:00.
+		customer := creditCustomer()
+		// Pro for three hours, from nine hours into the week.
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 3)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s154-pack")
 
-		// A call admitted at 11:58 syncs at 12:01, once Pro has ended: it
-		// still uses the week, which issues at the most Pro gave it.
+		// A call admitted two minutes before Pro ended syncs a minute after:
+		// it still uses the week, which issues at the most Pro gave it.
 		w.clock.advanceTo(week.Add(12*time.Hour + time.Minute))
 		late := callUse(customer, "s154-late", 10)
 		late.Timestamp, late.AdmittedAt = week.Add(11*time.Hour+58*time.Minute), ptr(week.Add(11*time.Hour+58*time.Minute))
@@ -705,7 +738,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S155/late-usage-of-a-spent-week-draws-only-what-was-live-in-it-never-the-next-weeks-grant", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s155-pack")
@@ -735,7 +768,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S148/a-call-admitted-before-the-week-ends-and-synced-after-it-draws-that-weeks-grant", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s148-pack")
@@ -743,8 +776,8 @@ func TestCreditAllowanceUse(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 150*credit, 0, 150*credit)
 		settleUsage(t, w.alpha, newStream(), callUse(customer, "s148-week", 30))
 
-		// A call admitted at 23:59:30 on Sunday syncs at 00:00:40, an expiry
-		// pass running between.
+		// A call admitted thirty seconds before the week ends syncs forty
+		// seconds after, an expiry pass running between.
 		end := week.AddDate(0, 0, 7)
 		w.clock.advanceTo(end.Add(5 * time.Second))
 		require.False(t, runPass(t, fleet))
@@ -767,7 +800,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S149/an-own-read-with-nothing-owed-and-staff-reads-write-nothing-and-wait-on-no-spend-lock", func(t *testing.T) {
 		w, _ := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		ownRead(t, w, customer)
 		rows := walletRows(t, w, customer)
@@ -801,7 +834,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S142/a-staff-grant-naming-the-allowance-source-is-refused-and-the-week-still-issues", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		// The source and the key a credit allowance writes are the system's:
 		// a caller's grant naming either is refused, naming the field.
@@ -895,7 +928,7 @@ func givenBackTo(t *testing.T, w *world, customer billing.CustomerID) []givenBac
 func TestCreditAllowanceUsageFalls(t *testing.T) {
 	t.Run("OR-J23-S150/usage-falling-in-its-week-gives-back-the-weeks-credit-lapsing-with-the-week", func(t *testing.T) {
 		w, week := creditsWorld(t, volumeCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		pack := paidPack(t, w, customer, "s150-pack")
 		settleUsage(t, w.alpha, newStream(), computeUse(customer, "s150-eight", 8))
@@ -920,7 +953,7 @@ func TestCreditAllowanceUsageFalls(t *testing.T) {
 	t.Run("OR-J23-S151/usage-falling-after-its-week-gives-back-none-of-the-lapsed-credit-and-a-grant-as-before", func(t *testing.T) {
 		w, week := creditsWorld(t, volumeCredits)
 		fleet := quietFleet(t, w)
-		pro, funded := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		pro, funded := creditCustomer(), creditCustomer()
 		grantAllowanceProduct(t, w.alpha, pro, "pro", 24*60)
 		fund(t, w.alpha, funded, "s151-grant", 100*credit)
 		for _, c := range []billing.CustomerID{pro, funded} {
@@ -955,7 +988,7 @@ func TestCreditAllowanceUsageFalls(t *testing.T) {
 
 	t.Run("OR-J23-S156/promotional-credit-given-back-lapses-with-it-and-none-comes-back-once-it-has", func(t *testing.T) {
 		w, _ := creditsWorld(t, volumeCredits)
-		live, gone := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		live, gone := creditCustomer(), creditCustomer()
 		start := w.clock.Now()
 		promo := func(c billing.CustomerID, days int) time.Time {
 			t.Helper()
@@ -1091,7 +1124,7 @@ func creditSpent(t *testing.T, w *world, customer billing.CustomerID) (spent, ex
 func TestCreditAllowanceSharedUnits(t *testing.T) {
 	t.Run("OR-J23-S165/two-credit-allowances-in-one-unit-both-pay-a-weeks-usage-before-a-paid-pack", func(t *testing.T) {
 		w, week := creditsWorld(t, twoCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s158-pack")
@@ -1110,17 +1143,17 @@ func TestCreditAllowanceSharedUnits(t *testing.T) {
 		booksAudited(t, w)
 	})
 
-	t.Run("OR-J23-S166/a-days-and-a-weeks-credit-in-one-unit-pay-sundays-usage-before-a-paid-pack", func(t *testing.T) {
+	t.Run("OR-J23-S166/a-days-and-a-weeks-credit-in-one-unit-pay-the-weeks-last-days-usage-before-a-paid-pack", func(t *testing.T) {
 		w, week := creditsWorld(t, dayAndWeek)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s159-pack")
-		sunday := week.AddDate(0, 0, 6)
-		w.clock.advanceTo(sunday.Add(10 * time.Hour))
+		lastDay := week.AddDate(0, 0, 6)
+		w.clock.advanceTo(lastDay.Add(10 * time.Hour))
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), callUse(customer, "s159-calls", 30))
 
-		// Sunday and the week end together: Sunday's 10 and the week's 20
-		// pay its 30 calls, both issued before the calls post.
+		// The week's last day and the week end together: the day's 10 and
+		// the week's 20 pay its 30 calls, both issued before the calls post.
 		w.clock.advanceTo(week.AddDate(0, 0, 7).Add(10 * time.Minute))
 		require.False(t, runPass(t, fleet))
 		spent, expired := creditSpent(t, w, customer)
@@ -1130,7 +1163,7 @@ func TestCreditAllowanceSharedUnits(t *testing.T) {
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
 		for _, g := range issuedCredits(t, w, customer) {
 			if strings.HasPrefix(g.sourceID, "allowance:daily-credits:") {
-				require.True(t, g.startsAt.Equal(sunday), "Sunday's grant alone: %s", g.startsAt)
+				require.True(t, g.startsAt.Equal(lastDay), "the last day's grant alone: %s", g.startsAt)
 			}
 		}
 		booksAudited(t, w)
@@ -1143,7 +1176,7 @@ func TestCreditAllowanceSharedUnits(t *testing.T) {
 func TestCreditAllowanceLateUsage(t *testing.T) {
 	t.Run("OR-J23-S167/a-bill-inside-the-fold-delay-settles-the-ended-weeks-late-call-against-that-weeks-credit", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s160-pack")
@@ -1182,7 +1215,7 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 
 	t.Run("OR-J23-S168/calls-synced-while-a-bill-waits-on-the-customers-lock-draw-their-weeks-credit", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		pack := paidPack(t, w, customer, "s161-pack")
@@ -1241,15 +1274,15 @@ func creditsDueAt(t *testing.T, w *world, customer billing.CustomerID) *time.Tim
 func TestCreditAllowanceDue(t *testing.T) {
 	t.Run("OR-J23-S172/a-customer-holding-no-level-in-a-week-falls-due-with-its-pricing-period-not-at-the-weeks-end", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
-		pro, lapsed, none := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		pro, lapsed, none := creditCustomer(), creditCustomer(), creditCustomer()
 		grantAllowanceProduct(t, w.alpha, pro, "pro", 24*60)
-		// Pro from Monday 09:00 until 12:00.
+		// Pro for three hours, from nine hours into the week.
 		grantAllowanceProduct(t, w.alpha, lapsed, "pro", 3)
 		fleet := quietFleet(t, w)
-		// A promotion of none's lapses on Wednesday.
-		wednesday := week.AddDate(0, 0, 2).Add(9 * time.Hour)
+		// A promotion of none's lapses on the week's third day.
+		thirdDay := week.AddDate(0, 0, 2).Add(9 * time.Hour)
 		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: none, Currency: walletUnit, Amount: 10 * credit,
-			Source: "critical", SourceID: "s172-promotion", ExpiresAt: &wednesday}})
+			Source: "critical", SourceID: "s172-promotion", ExpiresAt: &thirdDay}})
 		require.NoError(t, err)
 		for _, c := range []billing.CustomerID{pro, lapsed, none} {
 			paidPack(t, w, c, "s172-pack")
@@ -1260,18 +1293,18 @@ func TestCreditAllowanceDue(t *testing.T) {
 		}
 
 		// The week issues Pro's 100 for pro and for lapsed, which held it on
-		// Monday: their calls post minutes after it ends. none's week issues
+		// its first day: their calls post minutes after it ends. none's week issues
 		// nothing, so its calls wait for the month's posting.
 		weekDue := week.AddDate(0, 0, 7).Add(ledger.AllowanceFoldDelay)
 		_, monthEnd := monthOf(week)
 		periodDue := monthEnd.Add(UsageGrace)
 		sameInstant(t, weekDue, *creditsDueAt(t, w, pro))
-		sameInstant(t, weekDue, *creditsDueAt(t, w, lapsed), "held on Monday")
+		sameInstant(t, weekDue, *creditsDueAt(t, w, lapsed), "held on its first day")
 		sameInstant(t, periodDue, *creditsDueAt(t, w, none), "no level this week")
 
 		// The promotion's lapse posts none's calls first; the posting leaves
 		// the account due with its month, not the week.
-		w.clock.advanceTo(wednesday.Add(time.Minute))
+		w.clock.advanceTo(thirdDay.Add(time.Minute))
 		require.False(t, runPass(t, fleet))
 		for _, g := range grants(t, w.alpha, none, walletUnit) {
 			if g.SourceID != nil && *g.SourceID == "s172-promotion" {
@@ -1292,7 +1325,7 @@ func TestCreditAllowanceGuards(t *testing.T) {
 			m.Currencies = []billing.MerchantCurrency{creditsUnit, goldUnit}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		w.clock.advanceTo(overageMonday(w))
+		w.clock.advanceTo(weekInMonth(t, w, sundayMorning).Add(9 * time.Hour))
 		applyAllowances(t, w.alpha, apiCredits)
 		set := func(key, meter, amount, interval string) error {
 			t.Helper()
@@ -1319,7 +1352,7 @@ func TestCreditAllowanceGuards(t *testing.T) {
 		refused(set("call-quota", "", "10 CREDITS", "1 week"))
 
 		// The customer's own read issues each allowance's week in its unit.
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		ownRead(t, w, customer)
 		weeks := func() map[string]int64 {
@@ -1354,7 +1387,7 @@ func TestCreditAllowanceGuards(t *testing.T) {
 
 	t.Run("OR-J23-S170/a-staff-grant-naming-the-usage-reversal-source-is-refused", func(t *testing.T) {
 		w, _ := creditsWorld(t, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		// Usage given back is the system's: a caller's grant naming its
 		// source would read as usage given back.
 		for _, source := range []string{"usage_reversal", "Usage_Reversal"} {
@@ -1402,9 +1435,9 @@ func TestCreditAllowanceWalletReads(t *testing.T) {
 			t.Cleanup(pool.Close)
 			w.deps.Postgres = pool
 		})
-		w.clock.advanceTo(overageMonday(w))
+		w.clock.advanceTo(weekInMonth(t, w, sundayMorning).Add(9 * time.Hour))
 		applyAllowances(t, w.alpha, apiCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 
 		// The staff read stops while it reads the balance; the customer's own

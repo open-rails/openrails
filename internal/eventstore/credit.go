@@ -14,9 +14,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// Usage priced in a credit allowance's unit is stamped in the window of the
-// allowance it falls in (a first-use window's bucket, a moving window's grid
-// bucket, ending where its window ends): the limit_usage rows keyed
+// Usage priced in a credit allowance's unit is stamped in the customer's
+// window of the allowance it falls in: the limit_usage rows keyed
 // CreditPrefix+<allowance>. A window holding one was used, so the ledger
 // issues its grant before that usage posts.
 

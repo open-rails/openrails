@@ -53,16 +53,20 @@ func (c Claim) Throttle() bool { return !c.Rated && IsThrottle(c.UsagePeriod) }
 const MaxCounterSeconds = 24 * 60 * 60
 
 // IsThrottle reports a usage period a named-meter allowance counts in the
-// admission store: rolling, rate, or a calendar window of a day or less.
+// admission store: rolling, rate, or a fixed window of a day or less.
 func IsThrottle(r catalog.UsagePeriod) bool {
-	return r.Rolling() || r.Rate() ||
-		r.Kind == catalog.PeriodFixed && r.Anchor == catalog.AnchorCalendar && r.Seconds() > 0 && r.Seconds() <= MaxCounterSeconds
+	return r.Rolling() || r.Rate() || r.Kind == catalog.PeriodFixed && r.Seconds() > 0 && r.Seconds() <= MaxCounterSeconds
 }
 
-// Counter is where a counter of meter with usage period r counts: the
-// allowances of one meter and usage period count alike.
-func Counter(meter string, r catalog.UsagePeriod) admissionstate.Throttle {
-	return admissionstate.Throttle{Meter: meter, Rate: r.Rate(), Fixed: r.Kind == catalog.PeriodFixed, WindowSeconds: r.Seconds()}
+// Counter is where customer's counter of meter with usage period r counts:
+// the allowances of one meter and usage period count alike, a fixed window
+// shifted by the customer's phase.
+func Counter(meter string, r catalog.UsagePeriod, customer uuid.UUID) admissionstate.Throttle {
+	t := admissionstate.Throttle{Meter: meter, Rate: r.Rate(), Fixed: r.Kind == catalog.PeriodFixed, WindowSeconds: r.Seconds()}
+	if t.Fixed {
+		t.PhaseSeconds = int64(PhaseOf(customer).Offset(int64(t.WindowSeconds)) / time.Second)
+	}
+	return t
 }
 
 // Standing holds the capacity, settled usage and live holds of an allowance window.
@@ -145,7 +149,7 @@ func (h Holder) level(ctx context.Context, c Claim) (admissionstate.Level, error
 		return admissionstate.Level{}, nil
 	}
 	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID,
-		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.UsagePeriod)}, Capacities: []int64{c.Capacity}}})
+		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.UsagePeriod, h.CustomerID)}, Capacities: []int64{c.Capacity}}})
 	if err != nil {
 		return admissionstate.Level{}, err
 	}

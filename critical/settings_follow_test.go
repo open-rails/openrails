@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -77,26 +76,6 @@ func graduatedMeter(t *testing.T, client *openrails.Client) {
 			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &one, UnitAmount: amount("10 USD")}, {UnitAmount: amount("1 USD")}}}}}}}
 	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 	require.NoError(t, err)
-}
-
-// sessionCatalog is three uses an hour its first use opens, for every
-// customer.
-const sessionCatalog = `schema_version: 1
-meters:
-  session-uses: {event_type: session-use, aggregation: count}
-allowances:
-  sessions: {meter: session-uses, amount: "3", usage_period: {interval: "1 hour", anchor: first_use}}
-`
-
-func sessionLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerAllowance {
-	t.Helper()
-	for _, line := range mustAllowances(t, client, customer) {
-		if line.Allowance == "sessions" {
-			return line
-		}
-	}
-	t.Fatalf("customer %s holds no session", customer)
-	return billing.CustomerAllowance{}
 }
 
 func TestSettingsFollow(t *testing.T) {
@@ -252,53 +231,5 @@ func TestSettingsFollow(t *testing.T) {
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
 		sameInstant(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
-	})
-
-	t.Run("OR-J23-S74/a-sessions-length-is-read-from-its-declaration-while-it-counts-usage", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		applyAllowances(t, a.alpha, sessionCatalog)
-		customer := billing.CustomerID(uuid.New())
-		use := func(key string) {
-			t.Helper()
-			out, err := invoke[*billing.Consumption](t.Context(), a.alpha, "Consume", key, strict(customer, key, "session-use"))
-			require.NoError(t, err)
-			require.Nil(t, out.Refusal)
-		}
-		resize := func(interval string) error {
-			t.Helper()
-			current, err := invoke[*billing.Allowance](t.Context(), a.alpha, "GetAllowance", "sessions")
-			require.NoError(t, err)
-			_, err = invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "sessions", billing.SetAllowanceParams{Meter: *current.Meter, Amount: current.Amount,
-				UsagePeriod: &catalog.UsagePeriod{Interval: interval, Anchor: catalog.AnchorFirstUse}, Overrun: current.Overrun, ExpectedRevision: &current.Revision})
-			return err
-		}
-		use("first")
-		opened := sessionLine(t, a.alpha, customer).WindowStartsAt
-		require.NotNil(t, opened)
-
-		// Lengthened: the open session takes the new length from its start, and
-		// a use inside it counts there.
-		require.NoError(t, resize("2 days"), "a first-use window's length changes while it counts usage")
-		line := sessionLine(t, a.alpha, customer)
-		same(t, opened, line.WindowStartsAt)
-		sameInstant(t, opened.Add(48*time.Hour), *line.ResetsAt, "the open session runs its new length")
-		a.clock.Advance(61 * time.Minute)
-		use("second")
-		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, qty("2"), line.Used, "the same session")
-		same(t, opened, line.WindowStartsAt)
-
-		// Shortened past now: the open session has ended, and the next use
-		// opens one of the new length.
-		a.clock.Advance(40 * time.Minute)
-		require.NoError(t, resize("30 minutes"))
-		require.Nil(t, sessionLine(t, a.alpha, customer).WindowStartsAt, "shortened past now, the open session ended")
-		use("third")
-		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, qty("1"), line.Used)
-		// It opens at the 30-second bucket the use falls in (a sixtieth of the
-		// window), where the store counts a synced use of that instant.
-		sameInstant(t, a.clock.Now().UTC().Truncate(30*time.Second), line.WindowStartsAt.UTC())
-		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})
 }

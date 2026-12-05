@@ -143,7 +143,7 @@ type View struct {
 // streams' usage holds claim; Remaining is Capacity − Used − Held (for
 // balance, what the customer may spend before any credit line). Each counts
 // in Unit: micro-units of a named meter's unit, native units of a currency.
-// A first-use window not yet open has none. A null UsagePeriod never resets.
+// A null UsagePeriod never resets.
 // Overage charge includes its meter's usage while every charge allowance on
 // the meter has room, and refuses nothing: what is beyond costs the meter's
 // metered price, and spends balance.
@@ -161,8 +161,7 @@ type ViewAllowance struct {
 	WindowStartsAt *time.Time           `json:"window_starts_at"`
 	WindowEndsAt   *time.Time           `json:"window_ends_at"`
 	ResetsAt       *time.Time           `json:"resets_at"`
-	// Next is the window after WindowEndsAt; a null StartsAt opens at the
-	// first use after it (anchor first_use).
+	// Next is the window after WindowEndsAt.
 	Next *ViewWindow `json:"next"`
 	// DrainPerHour is what running charges take from balance each hour.
 	DrainPerHour int64 `json:"drain_per_hour,string"`

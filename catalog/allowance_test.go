@@ -44,7 +44,7 @@ allowances:
 	require.Equal(t, Value(AllowanceAmount("1")), app.Allowances["votes"].Amount, "a number reads as written")
 	period, err := minute.UsagePeriod.Value.Normalized()
 	require.NoError(t, err)
-	require.Equal(t, UsagePeriod{Interval: "1 minute", Anchor: AnchorCalendar, Kind: PeriodFixed}, period)
+	require.Equal(t, UsagePeriod{Interval: "1 minute", Kind: PeriodFixed}, period)
 	require.Equal(t, 60, period.Seconds())
 	require.False(t, app.Allowances["lifetime"].UsagePeriod.Set, "no usage_period never resets")
 	for code, want := range map[string]Spends{"USD": SpendsCredit, "CREDITS": SpendsCredit} {
@@ -54,16 +54,17 @@ allowances:
 	}
 
 	for document, refusal := range map[string]string{
-		"allowances:\n  a: {meter: votes, unit: votes, amount: \"1\"}\n":                                     "unit is gone",
-		"allowances:\n  a: {meter: votes, issue_after_reset: {amount: 1}}\n":                                 "issue_after_reset is gone: write amount",
-		"allowances:\n  a: {meter: votes, amount: \"1\", max_balance: 3}\n":                                  "max_balance is gone",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                      "kind week is gone",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n": "window_seconds is gone",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                "ambiguous",
-		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                         "counts its units",
-		"allowances:\n  a: {amount: \"10\"}\n":                                                               "names a meter, or an amount in a currency or a declared unit",
-		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                           "names a real currency",
-		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                "overage must be refuse or charge",
+		"allowances:\n  a: {meter: votes, unit: votes, amount: \"1\"}\n":                                             "unit is gone",
+		"allowances:\n  a: {meter: votes, issue_after_reset: {amount: 1}}\n":                                         "issue_after_reset is gone: write amount",
+		"allowances:\n  a: {meter: votes, amount: \"1\", max_balance: 3}\n":                                          "max_balance is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                              "kind week is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n":         "window_seconds is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 week\", anchor: first_use}}\n": "usage_period.anchor is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                        "ambiguous",
+		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                                 "counts its units",
+		"allowances:\n  a: {amount: \"10\"}\n":                                                                       "names a meter, or an amount in a currency or a declared unit",
+		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                                   "names a real currency",
+		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                        "overage must be refuse or charge",
 		includedDocument: includedRefusal,
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                                      "entitlement is required",
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{entitlement: pro, amount: \"2\"}, {entitlement: pro, amount: \"3\"}]}\n": "repeats",

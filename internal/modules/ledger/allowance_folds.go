@@ -111,12 +111,6 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 		if err != nil {
 			return err
 		}
-		var subscriptions map[uuid.UUID][]allowances.Subscription
-		if allowances.SubscriptionAnchored(defs) {
-			if subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
-				return err
-			}
-		}
 		stored, err := allowances.LoadBalances(ctx, q, merchantID, customers)
 		if err != nil {
 			return err
@@ -129,7 +123,7 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 				held = &e
 			}
 			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at,
-				Entitled: held, Subscriptions: subscriptions[c], Balances: stored[c], Uses: uses[c],
+				Entitled: held, Balances: stored[c], Uses: uses[c],
 				Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, merchantID, c, unit, when)
 				}}

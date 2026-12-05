@@ -32,7 +32,7 @@ allowances:
     amount: "0"
     levels: [{entitlement: basic, amount: "100"}]
     meter: tokens
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 day"}
 products:
   basic:
     entitlements: [basic]

@@ -294,7 +294,7 @@ func TestUsageSeries(t *testing.T) {
 			return len(rows)
 		}
 		// A batch job reports now, on a stream of its own, an item admitted
-		// eight days ago: its calendar week is over, and the current one is
+		// eight days ago: its week is over, and the current one is
 		// whole.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := walletInput(customer, "late", 2)

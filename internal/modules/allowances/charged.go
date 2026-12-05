@@ -32,20 +32,18 @@ import (
 // Charge reports an allowance with overage charge.
 func (d Definition) Charge() bool { return d.Overage == catalog.OverageCharge }
 
-// boundary is the grid d's windows start and end on: a first-use window's
-// buckets, a moving window's grid, a calendar window's within the day.
+// boundary is the grid d's windows start and end on: a moving window's
+// grid, else the step its phase is counted in, within its length.
 func boundary(d Definition) time.Duration {
 	switch p := d.UsagePeriod; {
 	case Never(p), p.Rolling(), p.Rate():
 		return 0
-	case p.FirstUse():
-		return useWidth(d)
 	case moves(p):
 		return grid(p)
 	case p.Months() > 0:
-		return 24 * time.Hour
+		return time.Hour
 	default:
-		return time.Duration(gcd(int64(p.Seconds()), 24*3600)) * time.Second
+		return time.Duration(gcd(int64(p.Seconds()), phaseStep(int64(p.Seconds())))) * time.Second
 	}
 }
 
@@ -70,12 +68,6 @@ func ChargeGrid(defs []Definition, meter string) time.Duration {
 
 // ChargeBucket is the start of the bucket of grid at falls in.
 func ChargeBucket(grid time.Duration, at time.Time) time.Time { return tile(Epoch, at.UTC(), grid) }
-
-// FirstUseStart is where a use at at opens a window of a first-use usage
-// period: the start of its bucket, as billing places it.
-func FirstUseStart(p catalog.UsagePeriod, at time.Time) time.Time {
-	return useBucket(Definition{UsagePeriod: p}, at)
-}
 
 // Step is an amount a charge allowance gives the customer from At on.
 type Step struct {
@@ -206,10 +198,7 @@ func (c Customer) Steps(def Definition, versions []Version, h History, from, to 
 
 // Charging is one charge allowance as a walk reads it: d unresolved, the
 // anchors of its windows, the amounts it gives the customer over the walk
-// (Steps) and when it was declared (Declared: zero counts every use). Its
-// windows are the walk's own: a first-use window opens at the first use
-// after the last one ended, whatever folds stored, so they are a function of
-// the usage alone.
+// (Steps) and when it was declared (Declared: zero counts every use).
 type Charging struct {
 	Def      Definition
 	Anchors  Anchors
@@ -253,9 +242,8 @@ type ChargeWindow struct {
 }
 
 // ChargeStanding is where a charge allowance stands at an instant: the
-// window a use then counts in (nil: a first-use window none is open, which
-// the use opens), the meter's usage of it, and the most the allowance gives
-// the customer in the instant's bucket.
+// window a use then counts in, the meter's usage of it, and the most the
+// allowance gives the customer in the instant's bucket.
 type ChargeStanding struct {
 	Allowance string
 	Window    *Window
@@ -263,9 +251,10 @@ type ChargeStanding struct {
 	Used      int64
 }
 
-// periodKey names a usage period in a ChargeWindow.
+// periodKey names a usage period in a ChargeWindow: a window stored under
+// another is placed again.
 func periodKey(p catalog.UsagePeriod) string {
-	return p.Interval + "/" + string(p.Anchor) + "/" + string(p.Kind)
+	return p.Interval + "/" + string(p.Kind)
 }
 
 // Walk judges a meter's charged usage in time order against its charge
@@ -291,7 +280,7 @@ func NewWalk(charging []Charging, grid time.Duration, now time.Time, from *Charg
 			for _, s := range from.Windows {
 				if s.Allowance == c.Def.Key && s.Period == periodKey(c.Def.UsagePeriod) && s.EndsAt.After(from.Through) {
 					end := s.EndsAt.UTC()
-					ch.win, ch.has, ch.used = Window{StartsAt: s.StartsAt.UTC(), EndsAt: &end, Open: true}, true, s.Used
+					ch.win, ch.has, ch.used = Window{StartsAt: s.StartsAt.UTC(), EndsAt: &end}, true, s.Used
 				}
 			}
 		}
@@ -464,45 +453,29 @@ func newCharger(c Charging) *charger {
 }
 
 // place moves the walk to the window holding a use at at: the window its
-// usage period and anchors place it in; for a first-use allowance, the open
-// one, else one it opens at its bucket. It reports none before the bucket
+// usage period and anchors place it in. It reports none before the bucket
 // the allowance was declared in.
 func (w *charger) place(at time.Time) (bool, error) {
-	d := w.c.Def
 	if at.Before(w.c.Declared) {
 		return false, nil
-	}
-	if !FirstUse(d.UsagePeriod) {
-		if w.holds(at) {
-			return true, nil
-		}
-		win, err := Locate(d.UsagePeriod, w.anchors, at)
-		if err != nil {
-			return false, err
-		}
-		w.move(win)
-		return true, nil
 	}
 	if w.holds(at) {
 		return true, nil
 	}
-	start := useBucket(d, at)
-	if w.has && start.Before(*w.win.EndsAt) {
-		start = *w.win.EndsAt
+	win, err := Locate(w.c.Def.UsagePeriod, w.anchors, at)
+	if err != nil {
+		return false, err
 	}
-	w.move(span(start, d.width()))
+	w.move(win)
 	return true, nil
 }
 
 // standing is the window a use at at counts in and its usage so far,
-// moving nothing: for a first-use allowance with none open, none.
+// moving nothing.
 func (w *charger) standing(at time.Time) (*Window, int64, error) {
 	if w.holds(at) {
 		win := w.win
 		return &win, w.used, nil
-	}
-	if FirstUse(w.c.Def.UsagePeriod) {
-		return nil, 0, nil
 	}
 	win, err := Locate(w.c.Def.UsagePeriod, w.anchors, at)
 	if err != nil {

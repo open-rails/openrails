@@ -2,8 +2,9 @@
 // the amount each gives a customer (its base, or the last level the
 // customer qualifies for), and where it stands on each. An allowance on a
 // named meter is a balance that refills (balance.go), unless it is a
-// counter: a rolling or rate period, or a calendar window of a day or less,
-// counted in the admission store. A rated-spend allowance caps what usage
+// counter: a rolling or rate period, or a fixed window of a day or less,
+// counted in the admission store. Every fixed window is the customer's own
+// (phase.go). A rated-spend allowance caps what usage
 // cost in its window, priced from history when read. A credit allowance (a
 // declared unit's amount, no meter) is declared here and issued by wallets.
 package allowances
@@ -106,7 +107,6 @@ type Row struct {
 	Amount                 int64
 	Levels                 []byte
 	UsagePeriodInterval    *string
-	UsagePeriodAnchor      *string
 	UsagePeriodKind        *string
 	Overage                string
 	Overrun                string
@@ -129,9 +129,6 @@ func (r Row) Decode() (Definition, error) {
 	d.Unit = cmp.Or(d.Currency, MeterUnit(d.Meter))
 	if r.UsagePeriodInterval != nil {
 		d.UsagePeriod.Interval = *r.UsagePeriodInterval
-	}
-	if r.UsagePeriodAnchor != nil {
-		d.UsagePeriod.Anchor = catalog.UsagePeriodAnchor(*r.UsagePeriodAnchor)
 	}
 	if r.UsagePeriodKind != nil {
 		d.UsagePeriod.Kind = catalog.UsagePeriodKind(*r.UsagePeriodKind)
@@ -218,46 +215,10 @@ type Customer struct {
 	// Store has none.
 	Uses  map[string][]Use
 	Store UsageStore
-	// Subscriptions are the customer's live subscriptions, when already
-	// read (LoadSubscriptions).
-	Subscriptions []Subscription
 	// Charges reads where its allowances with overage charge stand now, by
 	// key: billing's walk of their meters (ledger.Service.ChargeStandings).
 	// Their lines are read from it alone.
 	Charges func(ctx context.Context) (map[string]ChargeStanding, error)
-}
-
-// Subscription is a live subscription: what its product grants and the
-// instant its subscription-anchored windows tile from.
-type Subscription struct {
-	Entitlements []string
-	AnchorAt     time.Time
-}
-
-// LoadSubscriptions reads, in one statement, the customers' live
-// subscriptions, each customer listed.
-func LoadSubscriptions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, customers []uuid.UUID) (map[uuid.UUID][]Subscription, error) {
-	out := make(map[uuid.UUID][]Subscription, len(customers))
-	for _, c := range customers {
-		out[c] = []Subscription{}
-	}
-	if len(customers) == 0 {
-		return out, nil
-	}
-	rows, err := q.ListAllowanceSubscriptionAnchors(ctx, gen.ListAllowanceSubscriptionAnchorsParams{MerchantID: merchant, CustomerIds: customers})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		out[r.CustomerID] = append(out[r.CustomerID], Subscription{Entitlements: r.Entitlements, AnchorAt: r.AnchorAt.UTC()})
-	}
-	return out, nil
-}
-
-// SubscriptionAnchored reports whether any of defs tiles from a
-// subscription, so its readers need LoadSubscriptions.
-func SubscriptionAnchored(defs []Definition) bool {
-	return slices.ContainsFunc(defs, func(d Definition) bool { return d.UsagePeriod.Anchor == catalog.AnchorSubscription })
 }
 
 // Entitled is what a customer's levels read: the boolean entitlements the
@@ -562,7 +523,7 @@ func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, e
 		var err error
 		switch {
 		case def.Charge():
-			line, err = c.chargeLine(ctx, defs, def, charges[def.Key])
+			line, err = c.chargeLine(ctx, def, charges[def.Key])
 		case def.Balanced():
 			line, err = c.balanceLine(ctx, defs, def, stored)
 		default:
@@ -612,11 +573,10 @@ func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
 	return line, nil
 }
 
-// anchors place the customer's windows of def: its pricing period, and the
-// start of its earliest live subscription, to a product granting an
-// entitlement def's levels name when they name any.
-func (c Customer) anchors(ctx context.Context, def Definition, _ []Definition) (Anchors, error) {
-	out := Anchors{Period: func(at time.Time) (time.Time, time.Time, error) {
+// Anchors place the customer's windows of def: its phase, and its pricing
+// period (rated spend's in its currency).
+func (c Customer) Anchors(ctx context.Context, def Definition) Anchors {
+	return Anchors{Customer: c.CustomerID, Period: func(at time.Time) (time.Time, time.Time, error) {
 		if c.Period == nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("allowance %q: no pricing period", def.Key)
 		}
@@ -626,46 +586,11 @@ func (c Customer) anchors(ctx context.Context, def Definition, _ []Definition) (
 		}
 		return c.Period(ctx, unit, at)
 	}}
-	if def.UsagePeriod.Anchor != catalog.AnchorSubscription {
-		return out, nil
-	}
-	keys := []string{}
-	for _, lv := range def.Levels {
-		if lv.Entitlement != "" {
-			keys = append(keys, lv.Entitlement)
-		}
-	}
-	if c.Subscriptions != nil {
-		for _, s := range c.Subscriptions {
-			if (len(keys) == 0 || slices.ContainsFunc(s.Entitlements, func(e string) bool { return slices.Contains(keys, e) })) &&
-				(out.Subscription == nil || s.AnchorAt.Before(*out.Subscription)) {
-				out.Subscription = ptr(s.AnchorAt)
-			}
-		}
-		return out, nil
-	}
-	started, err := c.Q.GetAllowanceSubscriptionAnchor(ctx, gen.GetAllowanceSubscriptionAnchorParams{Entitlements: keys, MerchantID: c.MerchantID, CustomerID: c.CustomerID})
-	switch {
-	case err == nil:
-		out.Subscription = ptr(started.UTC())
-	case !errors.Is(err, pgx.ErrNoRows):
-		return out, err
-	}
-	return out, nil
-}
-
-// Anchors place the customer's windows of def.
-func (c Customer) Anchors(ctx context.Context, def Definition) (Anchors, error) {
-	return c.anchors(ctx, def, nil)
 }
 
 // window is the current window of a rate allowance or a rated-spend allowance.
 func (c Customer) window(ctx context.Context, def Definition) (Window, error) {
-	anchors, err := c.anchors(ctx, def, []Definition{def})
-	if err != nil {
-		return Window{}, err
-	}
-	return Locate(def.UsagePeriod, anchors, c.Now)
+	return Locate(def.UsagePeriod, c.Anchors(ctx, def), c.Now)
 }
 
 // next is the window after w of a rated-spend or counter allowance whose

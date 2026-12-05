@@ -62,8 +62,7 @@ type lineState struct {
 	// clock.
 	asOf time.Time
 	// cur is the line's window as answered (no bounds: one that never ends);
-	// next the window after it, once the gate decided in it, or a session the
-	// gate opened.
+	// next the window after it, once the gate decided in it.
 	cur, next *span
 }
 
@@ -77,7 +76,6 @@ type span struct {
 	remaining    int64
 	open, unsent int64
 	base, avail  int64
-	local        bool
 }
 
 // held is what the gate holds in the window: its open tickets' takes and
@@ -110,44 +108,27 @@ func (c *customerViews) view(k viewKey) *custView {
 	return v
 }
 
-// opensAtUse reports an allowance whose window a use opens: anchored to the
-// first use.
-func opensAtUse(r *catalog.UsagePeriod) bool { return r != nil && r.FirstUse() }
-
 func before(now time.Time, end *time.Time) bool { return end == nil || now.Before(*end) }
 
 // spanAt is the line's window a request at now counts in: the answered one
-// while it lasts, else the next (a tile the view named, or a first-use window
-// this use opens, on billing's bucket). ok is false when the gate does not
-// know it.
+// while it lasts, else the next the view named. ok is false when the gate
+// does not know it.
 func (l *lineState) spanAt(now time.Time) (*span, bool) {
-	open := l.cur != nil && (l.cur.end != nil || !opensAtUse(l.line.UsagePeriod))
-	if open && before(now, l.cur.end) {
+	if l.cur != nil && before(now, l.cur.end) {
 		return l.cur, true
 	}
 	if l.next != nil && (l.next.start == nil || !now.Before(*l.next.start)) && before(now, l.next.end) {
 		return l.next, true
 	}
-	switch {
-	case l.line.Next != nil && l.line.Next.StartsAt != nil:
-		s := &span{start: l.line.Next.StartsAt, end: l.line.Next.EndsAt, remaining: l.line.Next.Remaining}
-		if now.Before(*s.start) || !before(now, s.end) {
-			return nil, false
-		}
-		s.avail = s.remaining
-		l.next = s
-	case opensAtUse(l.line.UsagePeriod):
-		remaining := l.line.Remaining
-		if l.line.Next != nil {
-			remaining = l.line.Next.Remaining
-		}
-		// Opened where billing opens it: the bucket now falls in.
-		start := allowances.FirstUseStart(*l.line.UsagePeriod, now)
-		end := start.Add(time.Duration(l.line.UsagePeriod.Seconds()) * time.Second)
-		l.next = &span{start: &start, end: &end, remaining: remaining, local: true, avail: remaining}
-	default:
+	if l.line.Next == nil || l.line.Next.StartsAt == nil {
 		return nil, false
 	}
+	s := &span{start: l.line.Next.StartsAt, end: l.line.Next.EndsAt, remaining: l.line.Next.Remaining}
+	if now.Before(*s.start) || !before(now, s.end) {
+		return nil, false
+	}
+	s.avail = s.remaining
+	l.next = s
 	return l.next, true
 }
 
@@ -398,16 +379,12 @@ func (v *custView) apply(view billing.View, sent time.Time) {
 		switch {
 		case same:
 			cur = l.cur
-		case l.next != nil && nl.WindowStartsAt != nil && (sameTime(l.next.start, nl.WindowStartsAt) || l.next.local):
+		case l.next != nil && nl.WindowStartsAt != nil && sameTime(l.next.start, nl.WindowStartsAt):
 			cur, l.next = l.next, nil
 		default:
 			cur = &span{}
 		}
-		cur.start, cur.end, cur.remaining, cur.local = nl.WindowStartsAt, nl.WindowEndsAt, nl.Remaining, false
-		if nl.WindowStartsAt == nil && opensAtUse(nl.UsagePeriod) && l.next != nil && l.next.local {
-			// A session the gate opened that no settlement has opened yet.
-			l.next.remaining = nl.Remaining
-		}
+		cur.start, cur.end, cur.remaining = nl.WindowStartsAt, nl.WindowEndsAt, nl.Remaining
 		l.cur, l.line, l.asOf = cur, nl, sent
 		for _, s := range []*span{cur, l.next} {
 			if s != nil {

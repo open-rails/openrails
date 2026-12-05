@@ -412,8 +412,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		setTierSpendAllowance(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.UsagePeriod{Interval: "1 week"})
 		customer := billing.CustomerID(uuid.New())
-		today := w.clock.Now().UTC().Truncate(24 * time.Hour)
-		boundary := today.AddDate(0, 0, 7-(int(today.Weekday())+6)%7)
+		boundary := nextReset(t, w, customer, "1 week")
 		w.clock.advanceTo(boundary.Add(2 * time.Second))
 		// Rated spend is what usage that occurred in the window cost: each
 		// item occurred as it was admitted, a millisecond either side of the
