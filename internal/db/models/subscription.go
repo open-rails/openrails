@@ -138,6 +138,9 @@ type Subscription struct {
 	// recorded when the period began: its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
+	// CalendarAnchorAt is what an engine calendar cadence counts its periods
+	// from: the start, or the renewal where the cadence began. nil otherwise.
+	CalendarAnchorAt *time.Time `json:"-"`
 
 	// Payment rail information
 	Rail               Rail   `json:"rail"`                 // Rail: nmi, ccbill, solana

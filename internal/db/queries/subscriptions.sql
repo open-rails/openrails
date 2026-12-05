@@ -11,7 +11,7 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id,
     cancel_type, canceled_at, deletion_scheduled_at, provider_order_ref,
     created_at, updated_at, psp_id, collection_policy, card_subscription, quantity,
-    unverified_reason, tier_group
+    unverified_reason, tier_group, calendar_anchor_at
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
     sqlc.narg(access_duration_hours_snapshot)::int, sqlc.arg(provider_access_default_snapshot)::boolean,
@@ -27,7 +27,8 @@ INSERT INTO billing.subscriptions (
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'), sqlc.arg(card_subscription)::boolean,
     sqlc.narg(quantity)::int,
     CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
-    (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = $3 FOR SHARE)
+    (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = $3 FOR SHARE),
+    sqlc.narg(calendar_anchor_at)::timestamptz
 RETURNING *;
 
 -- name: SetSubscriptionTierChangeReceipt :many
@@ -65,6 +66,7 @@ UPDATE billing.subscriptions SET
     -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
     provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     quantity = sqlc.narg(quantity)::int,
+    calendar_anchor_at = sqlc.narg(calendar_anchor_at)::timestamptz,
     unverified_reason = CASE WHEN sqlc.arg(status)::text = 'unverified'
         THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = sqlc.arg(product_id)::uuid FOR SHARE),

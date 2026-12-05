@@ -229,6 +229,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
+		CalendarAnchorAt:      s.CalendarAnchorAt,
 		Rail:                  Rail(s.Rail),
 		RailSubscriptionID:    DerefStr(s.RailSubscriptionID),
 		CollectionPolicy:      CollectionPolicy(s.CollectionPolicy),

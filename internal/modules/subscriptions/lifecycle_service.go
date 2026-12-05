@@ -445,6 +445,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
 		existingPendingSub.CurrentPeriodStartsAt = &periodStartsAt
 		existingPendingSub.CurrentPeriodEndsAt = &periodEndsAt
+		if params.Prepared != nil {
+			existingPendingSub.CalendarAnchorAt = params.Prepared.CalendarAnchor
+		}
 		// The pending membership already accepted its benefits. An empty
 		// snapshot is not permission to adopt today's product declaration.
 		existingPendingSub.StartedAt = &periodStartsAt
@@ -492,7 +495,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 
 		if terms := params.Prepared; terms != nil {
 			subscription.ID, subscription.PspID, subscription.Quantity = terms.SubscriptionID, terms.PSPID, CloneQuantity(terms.Quantity)
-			subscription.CollectionPolicy = terms.CollectionPolicy
+			subscription.CollectionPolicy, subscription.CalendarAnchorAt = terms.CollectionPolicy, terms.CalendarAnchor
 			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms); err != nil {
 				return nil, nil, err
 			}

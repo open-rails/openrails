@@ -5,14 +5,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/stretchr/testify/require"
 )
 
-func testIntPtr(v int) *int       { return &v }
-func testInt32Ptr(v int32) *int32 { return &v }
-func testStrPtr(v string) *string { return &v }
+func testIntPtr(v int) *int { return &v }
 
 func baseCalendarInitialTerms(start, end time.Time, months int) InitialMembershipTerms {
 	anchor := start.UTC()
@@ -133,196 +130,54 @@ func TestInitialMembershipTermsCalendarValidation(t *testing.T) {
 	})
 }
 
-func TestCalendarRenewalAnchorRecoveryAndTerms(t *testing.T) {
-	t.Run("unchanged monthly preserves Jan 31 anchor across Feb, Mar, Apr", func(t *testing.T) {
-		jan31 := time.Date(2026, 1, 31, 12, 0, 0, 0, time.UTC)
-		feb28 := time.Date(2026, 2, 28, 12, 0, 0, 0, time.UTC)
-		mar31 := time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC)
-		apr30 := time.Date(2026, 4, 30, 12, 0, 0, 0, time.UTC)
-
-		// Renewal 1 (at Feb 28): only checkout line exists (no explicit period_starts_at)
-		checkoutRows := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "checkout", BillingIntervalMonths: testInt32Ptr(1)},
-		}
-		anchor, err := calendarAnchorFromPeriods(jan31, jan31, feb28, 1, checkoutRows)
-		require.NoError(t, err)
-		require.True(t, anchor.Equal(jan31))
-
-		terms1 := RenewalTerms{
+func TestCalendarRenewalFromStoredAnchor(t *testing.T) {
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 12, 0, 0, 0, time.UTC) }
+	sub := func(anchor *time.Time, start, end time.Time) *models.Subscription {
+		return &models.Subscription{CalendarAnchorAt: anchor, CurrentPeriodStartsAt: &start, CurrentPeriodEndsAt: &end}
+	}
+	renew := func(t *testing.T, anchor, start time.Time, months int) RenewalTerms {
+		terms := RenewalTerms{
 			PSPID: uuid.New(), SubscriptionID: uuid.New(), CustomerID: uuid.New(),
 			FromPriceID: uuid.New(), FromProductID: uuid.New(), PriceID: uuid.New(), ProductID: uuid.New(),
-			Amount: 10_000_000, Currency: "USD", PeriodStart: feb28,
+			Amount: 10_000_000, Currency: "USD", PeriodStart: start,
 		}
-		require.NoError(t, calendarRenewalFromAnchor(&terms1, anchor, 1, true))
-		require.True(t, terms1.PeriodEnd.Equal(mar31))
-		require.Equal(t, 31*24, *terms1.AccessDurationHours)
-		require.NoError(t, terms1.Validate())
+		require.NoError(t, calendarRenewal(&terms, anchor, months, true))
+		require.NoError(t, terms.Validate())
+		return terms
+	}
 
-		// Renewal 2 (at Mar 31): renewal 1 [Feb 28, Mar 31) + checkout (1 mo)
-		rows2 := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28, PeriodEndsAt: &mar31, BillingIntervalMonths: testInt32Ptr(1)},
-			{Origin: "checkout", BillingIntervalMonths: testInt32Ptr(1)},
-		}
-		anchor2, err := calendarAnchorFromPeriods(jan31, feb28, mar31, 1, rows2)
+	t.Run("a Jan 31 anchor keeps the 31st after February", func(t *testing.T) {
+		jan31 := day(2026, time.January, 31)
+		anchor, err := calendarAnchor(sub(&jan31, day(2026, time.February, 28), day(2026, time.March, 31)), 1)
 		require.NoError(t, err)
-		require.True(t, anchor2.Equal(jan31))
-
-		terms2 := terms1
-		terms2.PeriodStart = mar31
-		require.NoError(t, calendarRenewalFromAnchor(&terms2, anchor2, 1, true))
-		require.True(t, terms2.PeriodEnd.Equal(apr30))
-		require.Equal(t, 30*24, *terms2.AccessDurationHours)
-		require.NoError(t, terms2.Validate())
+		terms := renew(t, anchor, day(2026, time.March, 31), 1)
+		require.True(t, terms.PeriodEnd.Equal(day(2026, time.April, 30)))
+		require.Equal(t, 30*24, *terms.AccessDurationHours)
 	})
 
-	t.Run("fixed-day to calendar-month re-anchors at migration boundary and clamps Jan 31", func(t *testing.T) {
-		jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
-		feb28 := time.Date(2026, 2, 28, 0, 0, 0, 0, time.UTC)
-		mar31 := time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
-		apr30 := time.Date(2026, 4, 30, 0, 0, 0, 0, time.UTC)
-
-		// Move at Jan 31 from fixed 30d -> 1 mo anchors at Jan 31
-		moveTerms := RenewalTerms{
-			PSPID: uuid.New(), SubscriptionID: uuid.New(), CustomerID: uuid.New(),
-			FromPriceID: uuid.New(), FromProductID: uuid.New(), PriceID: uuid.New(), ProductID: uuid.New(),
-			Amount: 10_000_000, Currency: "USD", PeriodStart: jan31,
-		}
-		require.NoError(t, calendarRenewalFromAnchor(&moveTerms, moveTerms.PeriodStart, 1, true))
-		require.True(t, moveTerms.PeriodEnd.Equal(feb28))
-		require.Equal(t, 28*24, *moveTerms.AccessDurationHours)
-		require.NoError(t, moveTerms.Validate())
-
-		// Next renewal at Feb 28 recovers Jan 31 (NOT Jan 1), advancing to Mar 31
-		rows := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &jan31, PeriodEndsAt: &feb28, BillingIntervalMonths: testInt32Ptr(1)},
-			{Origin: "checkout", BillingIntervalMonths: nil},
-		}
-		anchor, err := calendarAnchorFromPeriods(jan1, jan31, feb28, 1, rows)
-		require.NoError(t, err)
-		require.True(t, anchor.Equal(jan31))
-
-		nextTerms := moveTerms
-		nextTerms.PeriodStart = feb28
-		require.NoError(t, calendarRenewalFromAnchor(&nextTerms, anchor, 1, true))
-		require.True(t, nextTerms.PeriodEnd.Equal(mar31))
-		require.Equal(t, 31*24, *nextTerms.AccessDurationHours)
-		require.NoError(t, nextTerms.Validate())
-
-		// Subsequent renewal at Mar 31 still recovers Jan 31, advancing to Apr 30
-		rows2 := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28, PeriodEndsAt: &mar31, BillingIntervalMonths: testInt32Ptr(1)},
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &jan31, PeriodEndsAt: &feb28, BillingIntervalMonths: testInt32Ptr(1)},
-			{Origin: "checkout", BillingIntervalMonths: nil},
-		}
-		anchor2, err := calendarAnchorFromPeriods(jan1, feb28, mar31, 1, rows2)
-		require.NoError(t, err)
-		require.True(t, anchor2.Equal(jan31))
-
-		terms3 := moveTerms
-		terms3.PeriodStart = mar31
-		require.NoError(t, calendarRenewalFromAnchor(&terms3, anchor2, 1, true))
-		require.True(t, terms3.PeriodEnd.Equal(apr30))
-		require.NoError(t, terms3.Validate())
-	})
-
-	t.Run("fixed 28-day to calendar-month does not falsely inherit Jan 31 checkout start", func(t *testing.T) {
-		jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
-		feb28 := time.Date(2026, 2, 28, 0, 0, 0, 0, time.UTC)
-		mar28 := time.Date(2026, 3, 28, 0, 0, 0, 0, time.UTC)
-		apr28 := time.Date(2026, 4, 28, 0, 0, 0, 0, time.UTC)
-
-		rows := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28, PeriodEndsAt: &mar28, BillingIntervalMonths: testInt32Ptr(1)},
-			{Origin: "checkout", BillingIntervalMonths: nil},
-		}
-		anchor, err := calendarAnchorFromPeriods(jan31, feb28, mar28, 1, rows)
+	t.Run("a new cadence counts from the renewal where it began", func(t *testing.T) {
+		// Monthly from Jan 31, quarterly from Feb 28: May 28, not Apr 30.
+		feb28 := day(2026, time.February, 28)
+		terms := renew(t, feb28, feb28, 3)
+		require.True(t, terms.PeriodEnd.Equal(day(2026, time.May, 28)))
+		anchor, err := calendarAnchor(sub(terms.CalendarAnchor, terms.PeriodStart, terms.PeriodEnd), 3)
 		require.NoError(t, err)
 		require.True(t, anchor.Equal(feb28))
-
-		terms := RenewalTerms{
-			PSPID: uuid.New(), SubscriptionID: uuid.New(), CustomerID: uuid.New(),
-			FromPriceID: uuid.New(), FromProductID: uuid.New(), PriceID: uuid.New(), ProductID: uuid.New(),
-			Amount: 10_000_000, Currency: "USD", PeriodStart: mar28,
-		}
-		require.NoError(t, calendarRenewalFromAnchor(&terms, anchor, 1, true))
-		require.True(t, terms.PeriodEnd.Equal(apr28))
-		require.NoError(t, terms.Validate())
+		require.True(t, renew(t, anchor, day(2026, time.August, 28), 3).PeriodEnd.Equal(day(2026, time.November, 28)))
 	})
 
-	t.Run("monthly to annual re-anchors at switch boundary and preserves across leap year", func(t *testing.T) {
-		jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
-		feb28_2026 := time.Date(2026, 2, 28, 0, 0, 0, 0, time.UTC)
-		feb28_2027 := time.Date(2027, 2, 28, 0, 0, 0, 0, time.UTC)
-		feb28_2028 := time.Date(2028, 2, 28, 0, 0, 0, 0, time.UTC)
-		feb28_2029 := time.Date(2029, 2, 28, 0, 0, 0, 0, time.UTC)
-
-		rows := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28_2026, PeriodEndsAt: &feb28_2027, BillingIntervalMonths: testInt32Ptr(12)},
-			{Origin: "checkout", BillingIntervalMonths: testInt32Ptr(1)},
-		}
-		anchor, err := calendarAnchorFromPeriods(jan31, feb28_2026, feb28_2027, 12, rows)
-		require.NoError(t, err)
-		require.True(t, anchor.Equal(feb28_2026))
-
-		terms := RenewalTerms{
-			PSPID: uuid.New(), SubscriptionID: uuid.New(), CustomerID: uuid.New(),
-			FromPriceID: uuid.New(), FromProductID: uuid.New(), PriceID: uuid.New(), ProductID: uuid.New(),
-			Amount: 100_000_000, Currency: "USD", PeriodStart: feb28_2027,
-		}
-		require.NoError(t, calendarRenewalFromAnchor(&terms, anchor, 12, true))
-		require.True(t, terms.PeriodEnd.Equal(feb28_2028))
-		require.Equal(t, 365*24, *terms.AccessDurationHours)
-		require.NoError(t, terms.Validate())
-
-		// Across leap day (Feb 28 2028 -> Feb 28 2029 is 366 days!)
-		rows2 := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28_2027, PeriodEndsAt: &feb28_2028, BillingIntervalMonths: testInt32Ptr(12)},
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28_2026, PeriodEndsAt: &feb28_2027, BillingIntervalMonths: testInt32Ptr(12)},
-			{Origin: "checkout", BillingIntervalMonths: testInt32Ptr(1)},
-		}
-		anchor2, err := calendarAnchorFromPeriods(jan31, feb28_2027, feb28_2028, 12, rows2)
-		require.NoError(t, err)
-		require.True(t, anchor2.Equal(feb28_2026))
-
-		terms2 := terms
-		terms2.PeriodStart = feb28_2028
-		require.NoError(t, calendarRenewalFromAnchor(&terms2, anchor2, 12, true))
-		require.True(t, terms2.PeriodEnd.Equal(feb28_2029))
-		require.Equal(t, 366*24, *terms2.AccessDurationHours)
-		require.NoError(t, terms2.Validate())
+	t.Run("an annual cadence anchored on Feb 28 spans the leap day", func(t *testing.T) {
+		feb28 := day(2027, time.February, 28)
+		terms := renew(t, feb28, day(2028, time.February, 28), 12)
+		require.True(t, terms.PeriodEnd.Equal(day(2029, time.February, 28)))
+		require.Equal(t, 366*24, *terms.AccessDurationHours)
 	})
 
-	t.Run("calendar -> fixed -> calendar round-trip recovers second calendar run anchor", func(t *testing.T) {
-		jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
-		feb28 := time.Date(2026, 2, 28, 0, 0, 0, 0, time.UTC)
-		mar30 := feb28.Add(720 * time.Hour)
-		apr30 := time.Date(2026, 4, 30, 0, 0, 0, 0, time.UTC)
-		may30 := time.Date(2026, 5, 30, 0, 0, 0, 0, time.UTC)
-
-		rows := []gen.ListSubscriptionPaidPeriodsRow{
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &mar30, PeriodEndsAt: &apr30, BillingIntervalMonths: testInt32Ptr(1)},
-			{Origin: "subscription", SubscriptionBillKind: testStrPtr("renewal"), PeriodStartsAt: &feb28, PeriodEndsAt: &mar30, BillingIntervalMonths: nil},
-			{Origin: "checkout", BillingIntervalMonths: testInt32Ptr(1)},
-		}
-		anchor, err := calendarAnchorFromPeriods(jan31, mar30, apr30, 1, rows)
-		require.NoError(t, err)
-		require.True(t, anchor.Equal(mar30))
-
-		terms := RenewalTerms{
-			PSPID: uuid.New(), SubscriptionID: uuid.New(), CustomerID: uuid.New(),
-			FromPriceID: uuid.New(), FromProductID: uuid.New(), PriceID: uuid.New(), ProductID: uuid.New(),
-			Amount: 10_000_000, Currency: "USD", PeriodStart: apr30,
-		}
-		require.NoError(t, calendarRenewalFromAnchor(&terms, anchor, 1, true))
-		require.True(t, terms.PeriodEnd.Equal(may30))
-		require.NoError(t, terms.Validate())
-	})
-
-	t.Run("off-calendar current period fails closed", func(t *testing.T) {
-		jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
-		feb25 := time.Date(2026, 2, 25, 0, 0, 0, 0, time.UTC)
-		_, err := calendarAnchorFromPeriods(jan31, jan31, feb25, 1, nil)
+	t.Run("no anchor or a current period off its calendar renews nothing", func(t *testing.T) {
+		_, err := calendarAnchor(sub(nil, day(2026, time.January, 31), day(2026, time.February, 28)), 1)
+		require.Error(t, err)
+		jan31 := day(2026, time.January, 31)
+		_, err = calendarAnchor(sub(&jan31, day(2026, time.February, 28), day(2026, time.March, 28)), 1)
 		require.Error(t, err)
 	})
 }

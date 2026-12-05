@@ -8,13 +8,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
+	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
+	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -197,5 +201,97 @@ products:
 		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["calendar:paid"], "refunding January leaves March's paid access intact")
+	})
+
+	t.Run("OR-J14-S202/a-cadence-change-keeps-its-calendar-anchor-past-a-voided-period", func(t *testing.T) {
+		// Monthly from the next 31 January, then quarterly from February's
+		// last day, whose calendar runs to the same day in May, August and
+		// November: never the 31st's (April 30, July 31, October 31).
+		var bought time.Time
+		a, provider := newPaymentWorld(t, func(w *world) {
+			bought = nextDate(w.clock, time.January, 31).Add(9 * time.Hour)
+			w.clock.advanceTo(bought)
+		})
+		changed := time.Date(bought.Year(), time.March, 0, 9, 0, 0, 0, time.UTC)
+		quarter := func(n int) time.Time {
+			return time.Date(changed.Year(), changed.Month()+time.Month(3*n), changed.Day(), 9, 0, 0, 0, time.UTC)
+		}
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "calendar-cadence", DisplayName: "Membership", Entitlements: []string{"calendar:paid"}})
+		require.NoError(t, err)
+		monthly, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)}})
+		require.NoError(t, err)
+		quarterly, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "quarterly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(24_000_000), BillingIntervalMonths: ptr(3)}})
+		require.NoError(t, err)
+		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: monthly.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "calendar-cadence-purchase"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		subID := *paidCheckoutInvoice(t, a, raw).Lines[0].SubscriptionID
+		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: monthly.ID, ToPriceID: quarterly.ID, AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+
+		fleet := quietFleet(t, a.world)
+		renews := func(n int) {
+			t.Helper()
+			a.clock.advanceTo(quarter(n))
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			eventually(t, func() bool {
+				s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
+				return err == nil && s.CurrentPeriodStartsAt.Equal(quarter(n)) && s.CurrentPeriodEndsAt.Equal(quarter(n+1)) && *s.PriceID == quarterly.ID
+			}, 20*time.Second, 20*time.Millisecond, "the renewal at %s bills the quarter to %s", quarter(n), quarter(n+1))
+		}
+		renews(0)
+		renews(1)
+
+		// The quarter just paid is voided: no paid period leads back to
+		// where the quarterly calendar began.
+		mid := a.alpha.MerchantID().UUID()
+		voided, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
+			" SET status = 'void', voided_at = $3, number = NULL WHERE merchant_id = $1 AND subscription_id = $2 AND period_starts_at = $4 AND status = 'paid'",
+			mid, subID.UUID(), a.clock.Now(), quarter(1))
+		require.NoError(t, err)
+		require.EqualValues(t, 1, voided.RowsAffected())
+		renews(2)
+		effects := provider.effects(t)
+		require.Len(t, effects, 4, "the purchase and three quarters")
+		for i, want := range []int64{1000, 2400, 2400, 2400} {
+			require.EqualValues(t, want, effects[i].Amount)
+		}
+
+		// The migration's fill-in derives, from this history, the anchor the
+		// renewals stored, in a transaction no other write of the row enters.
+		subscriptions := pgx.Identifier{a.schema, "subscriptions"}.Sanitize()
+		anchor := func(q interface {
+			QueryRow(context.Context, string, ...any) pgx.Row
+		}) *time.Time {
+			var at *time.Time
+			require.NoError(t, q.QueryRow(t.Context(), "SELECT calendar_anchor_at FROM "+subscriptions+" WHERE merchant_id = $1 AND id = $2", mid, subID.UUID()).Scan(&at))
+			return at
+		}
+		stored := anchor(a.pool)
+		require.NotNil(t, stored)
+		sameInstant(t, changed, *stored)
+		body, err := postgresmigrations.FS.ReadFile("0008_subscription_calendar_anchor.up.sql")
+		require.NoError(t, err)
+		var fill string
+		for _, statement := range strings.Split(string(body), ";\n") {
+			if strings.Contains(statement, "UPDATE billing.subscriptions") {
+				fill = statement
+			}
+		}
+		require.NotEmpty(t, fill)
+		fill, err = sqlschema.Rewrite(fill, a.schema)
+		require.NoError(t, err)
+		tx, err := a.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		_, err = tx.Exec(t.Context(), "UPDATE "+subscriptions+" SET calendar_anchor_at = NULL WHERE merchant_id = $1 AND id = $2", mid, subID.UUID())
+		require.NoError(t, err)
+		require.Nil(t, anchor(tx))
+		_, err = tx.Exec(t.Context(), fill)
+		require.NoError(t, err)
+		filled := anchor(tx)
+		require.NotNil(t, filled, "the fill-in dates the current quarter")
+		sameInstant(t, changed, *filled)
 	})
 }
