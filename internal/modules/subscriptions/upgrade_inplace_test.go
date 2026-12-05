@@ -58,6 +58,20 @@ func TestInPlaceUpgradeTermsValidation(t *testing.T) {
 		require.Error(t, bad.Validate())
 	})
 
+	t.Run("a successor upgrade recorded earlier still validates and completes on its membership", func(t *testing.T) {
+		recorded := base
+		recorded.SubscriptionID = uuid.New()
+		require.True(t, recorded.Successor())
+		require.NoError(t, recorded.ValidateRecorded())
+		require.Equal(t, subID, recorded.Membership())
+		free := recorded
+		free.Amount, free.PaymentID = 0, uuid.Nil
+		free.Replaces = &ReplacedMembership{SubscriptionID: subID, PriceID: oldPriceID, PeriodEnd: oldEnd, Credit: 20_000_000}
+		require.Error(t, free.ValidateRecorded(), "a successor upgrade was always charged")
+		require.False(t, base.Successor())
+		require.Equal(t, subID, base.Membership())
+	})
+
 	t.Run("accepts zero-charge exact-price upgrade without payment", func(t *testing.T) {
 		free := base
 		free.Amount = 0

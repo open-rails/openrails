@@ -276,6 +276,8 @@ func TestEventLog(t *testing.T) {
 		}{
 			{billing.EventListParams{Limit: 501}, "limit", "limit must be between 1 and 500"},
 			{billing.EventListParams{Types: types}, "type", fmt.Sprintf("at most %d types", eventloghelpers.MaxTypes)},
+			{billing.EventListParams{Types: []string{"invoice.paid", "balance_low"}}, "type", "type balance_low is a customer notification; the event stream carries balance.low"},
+			{billing.EventListParams{Types: []string{"usage_charged"}}, "type", "the event stream carries no type usage_charged"},
 		} {
 			for _, client := range []*openrails.Client{a.alphaRemote, a.alpha} {
 				_, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", tc.query)
@@ -397,6 +399,32 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 			require.Equal(t, value, encoded[key], "%s %s", event.Type, key)
 		}
 	}
+}
+
+// notInEventStream: the event stream carries no fact of a customer
+// notification's type, and refuses a filter on it.
+func notInEventStream(t *testing.T, client *openrails.Client, notification string) {
+	t.Helper()
+	_, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{notification}})
+	var refusal *billing.StatusError
+	require.ErrorAs(t, err, &refusal, "a filter on %s is refused", notification)
+	require.Equal(t, billing.CodeInvalidQuery, refusal.Code)
+	require.Equal(t, "type", deref(refusal.Param))
+	for _, e := range eventLog(t, client) {
+		require.NotEqual(t, notification, e.Type, "notification facts stay off the event stream")
+	}
+}
+
+// eventsAbout are client's host events of kind about subject, in log order.
+func eventsAbout(t *testing.T, client *openrails.Client, kind billing.HostEventType, subject string) []billing.Event {
+	t.Helper()
+	var out []billing.Event
+	for _, e := range eventsOf(t, client, string(kind)) {
+		if e.Subject.ID == subject {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func eventLog(t *testing.T, client *openrails.Client) []billing.Event {
@@ -838,9 +866,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		events := loggedFacts(t, a.world, receiptEvent)
 		require.Len(t, events, 1)
 		require.Equal(t, events[0].ID, receipt.ID, "the message names its fact")
-		external, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{receiptEvent}, Limit: 100})
-		require.NoError(t, err)
-		require.Empty(t, external.Events, "internal notification facts are excluded from external ListEvents")
+		notInEventStream(t, a.alpha, receiptEvent)
 		require.Equal(t, "openrails."+receiptEvent, receipt.Category)
 		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
 		require.Equal(t, &message.Address{Name: "Alpha", Email: "billing@alpha.example"}, receipt.From)

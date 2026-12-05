@@ -33,7 +33,8 @@ WITH bump AS (
     UPDATE billing.eventlog_streams
        SET position = position + 1, head_id = $2::text, recorded_at = greatest(recorded_at + interval '1 microsecond', clock_timestamp())
      WHERE merchant_id = $1::uuid
-       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = $1::uuid AND e.id = $2::text)
+       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = $1::uuid
+           AND e.id IN ($2::text, regexp_replace($2::text, '^evt_', 'hev_')))
     RETURNING position, recorded_at
 )
 INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
@@ -60,7 +61,8 @@ type AppendEventLogEventParams struct {
 // the stream's last fact, so recorded_at is strictly increasing in commit
 // order (a customer notice's sequence) and a restored stream resumes past it
 // by the clock. An id already retained, erased or not, appends nothing: the
-// first fact recorded under an id stands.
+// first fact recorded under an id stands. A host fact's evt_ id is retained
+// under its former hev_ prefix too.
 func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) error {
 	_, err := q.db.Exec(ctx, appendEventLogEvent,
 		arg.MerchantID,

@@ -450,6 +450,77 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "now", preview.Effective)
 		require.Equal(t, decUSD(8_000_000), preview.AmountDueNow)
 	})
+	t.Run("OR-J18-S202/an-upgrade-recorded-for-a-successor-completes-late-on-its-membership-as-an-update", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		price := upgradePrice(t, a, sub)
+		mid := a.alpha.MerchantID().UUID()
+		mandates := pgx.Identifier{a.schema, "mandates"}.Sanitize()
+		// Its card was reissued under another brand: renewals wait for consent.
+		tag, err := a.pool.Exec(t.Context(), "UPDATE "+mandates+" SET status = 'requires_reconsent' WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'active'", mid, sub.ID.UUID())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		a.clock.Advance(12 * time.Hour)
+		path := "/v1/me/subscriptions/" + sub.ID.String()
+		body := map[string]any{"price_id": price.ID}
+		p.core.SetDecline("4242", "auth")
+		status, raw := a.request(t, http.MethodPost, path+"/change", a.aliceToken, body, map[string]string{"Idempotency-Key": "recorded-successor"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var waiting billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &waiting))
+		require.Equal(t, "requires_action", waiting.Status)
+		// Accepted before upgrades kept their membership, the operation names
+		// the successor it would have created.
+		successor := uuid.New()
+		tag, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" SET payload = jsonb_set(payload, '{terms,subscription_id}', to_jsonb($3::text)) WHERE merchant_id = $1 AND subscription_id = $2 AND payload->'terms'->'replaces' IS NOT NULL",
+			mid, sub.ID.UUID(), successor.String())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+
+		// The customer authenticates half an hour later.
+		a.clock.Advance(30 * time.Minute)
+		completed := a.clock.Now().UTC().Truncate(time.Microsecond)
+		intent, _, ok := strings.Cut(waiting.NextAction.Payload["client_secret"], "_secret_")
+		require.True(t, ok)
+		require.True(t, p.core.Authenticate(intent))
+		status, raw = a.request(t, http.MethodPost, path+"/confirm", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var changed billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed.Status, string(raw))
+		require.Equal(t, sub.ID, *changed.SubscriptionID, "the upgrade completes on its membership")
+		status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, body, map[string]string{"Idempotency-Key": "recorded-successor"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var replay billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &replay))
+		require.Equal(t, sub.ID, *replay.SubscriptionID)
+		require.Len(t, p.effects(t), 2, "the purchase and the upgrade; the replay charges nothing")
+		_, err = a.alpha.Subscriptions().Get(t.Context(), billing.SubscriptionID(successor))
+		require.ErrorIs(t, err, billing.ErrNotFound, "no successor is created")
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, price.ID, *current.PriceID)
+
+		// Written when it completed: an update, not a renewal.
+		var updatedAt time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT updated_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", mid, sub.ID.UUID()).Scan(&updatedAt))
+		sameInstant(t, completed, updatedAt)
+		updated := eventsAbout(t, a.alpha, billing.HostEventSubscriptionUpdated, sub.ID.String())
+		require.NotEmpty(t, updated)
+		sameInstant(t, completed, updated[len(updated)-1].OccurredAt)
+		require.Empty(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionRenewed, sub.ID.String()), "an upgrade is no renewal")
+
+		// The customer's charge refreshed its mandate, so the next period renews.
+		var mandate string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+mandates+" WHERE merchant_id = $1 AND subscription_id = $2 AND status NOT IN ('revoked', 'ended')", mid, sub.ID.UUID()).Scan(&mandate))
+		require.Equal(t, "active", mandate)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, merchantarchive.Export(t.Context(), rt.DB, a.clock, a.alpha.MerchantID(), io.Discard))
+		p.core.SetDecline("4242", "")
+		fleet := startFleet(t, a.world)
+		renewedAt(t, a, fleet, sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionRenewed, sub.ID.String()), 1)
+	})
 }
 
 func TestEngineInPlaceUpgrades(t *testing.T) {

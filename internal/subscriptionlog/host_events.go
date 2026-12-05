@@ -26,39 +26,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		at = time.Now().UTC()
 	}
 	emit := func(kind billing.HostEventType, dedupeKey string) error {
-		ev := billing.SubscriptionHostEvent{
-			SubscriptionID:        billing.SubscriptionID(s.ID),
-			CustomerID:            billing.CustomerID(s.CustomerID),
-			ProductID:             billing.ProductID(s.ProductID),
-			Status:                billing.SubscriptionStatus(s.Status),
-			Quantity:              s.Quantity,
-			CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
-			CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
-			CanceledAt:            s.CanceledAt,
-			EndedAt:               s.EndedAt,
-		}
-		if old != nil && old.Status != s.Status {
-			ev.PreviousStatus = billing.SubscriptionStatus(old.Status)
-		}
-		if s.CancelType != nil {
-			ev.CancelType = billing.CancelType(*s.CancelType)
-		}
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			return err
-		}
-		if err := hostevents.Record(ctx, q, hostevents.Fact{
-			MerchantID:  s.MerchantID,
-			EventType:   string(kind),
-			SubjectType: "subscription",
-			SubjectID:   s.ID,
-			OccurredAt:  at,
-			Data:        raw,
-			DedupeKey:   dedupeKey,
-		}); err != nil {
-			return fmt.Errorf("subscriptionlog: %s %s: %w", kind, s.ID, err)
-		}
-		return nil
+		return record(ctx, q, old, s, kind, dedupeKey, at, s.EndedAt)
 	}
 
 	if old == nil {
@@ -75,7 +43,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		}
 		emittedSpecific = true
 		if subscriptionEndedAt(s, at) {
-			if err := emit(billing.HostEventSubscriptionEnded, "subscription.ended:"+s.ID.String()); err != nil {
+			if err := emit(billing.HostEventSubscriptionEnded, endedKey(s)); err != nil {
 				return err
 			}
 		}
@@ -83,7 +51,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 
 	// Canceled subscription whose remaining paid period was revoked immediately.
 	if old.Status == "canceled" && s.Status == "canceled" && !subscriptionEndedAt(old, at) && subscriptionEndedAt(s, at) {
-		if err := emit(billing.HostEventSubscriptionEnded, "subscription.ended:"+s.ID.String()); err != nil {
+		if err := emit(billing.HostEventSubscriptionEnded, endedKey(s)); err != nil {
 			return err
 		}
 		emittedSpecific = true
@@ -105,22 +73,86 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		emittedSpecific = true
 	}
 
-	// Paid period advanced on a live subscription -> renewed.
-	if s.Status != "canceled" && old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt) {
+	// Structural attribute update (plan/product/price/seats/payment method) or
+	// status/period transition not already covered by a specialized event above.
+	termsChanged := old.ProductID != s.ProductID || !sameID(old.PriceID, s.PriceID) || !sameInt(old.Quantity, s.Quantity) || !sameID(old.PaymentMethodID, s.PaymentMethodID)
+
+	// Paid period advanced on a live subscription: renewed. A plan change
+	// that starts its period inside the paid one (an upgrade) is an update.
+	advanced := old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt)
+	restarted := termsChanged && advanced && s.CurrentPeriodStartsAt != nil && s.CurrentPeriodStartsAt.Before(*old.CurrentPeriodEndsAt)
+	if s.Status != "canceled" && advanced && !restarted {
 		if err := emit(billing.HostEventSubscriptionRenewed, "subscription.renewed:"+s.ID.String()+":"+s.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 		emittedSpecific = true
 	}
 
-	// Structural attribute update (plan/product/price/seats/payment method) or
-	// status/period transition not already covered by a specialized event above.
-	termsChanged := old.ProductID != s.ProductID || !sameID(old.PriceID, s.PriceID) || !sameInt(old.Quantity, s.Quantity) || !sameID(old.PaymentMethodID, s.PaymentMethodID)
 	otherChanged := old.Status != s.Status || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
 	if termsChanged || (!emittedSpecific && otherChanged) {
 		if err := emit(billing.HostEventSubscriptionUpdated, "subscription.updated:"+s.ID.String()+":"+ver); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// RecordEnded records subscription.ended for s, ended at endedAt, in q's
+// transaction: once per ending, and only for a canceled subscription.
+func RecordEnded(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, endedAt time.Time) error {
+	if s.Status != "canceled" || s.DeletedAt != nil {
+		return nil
+	}
+	ended := endedAt.UTC()
+	return record(ctx, q, nil, s, billing.HostEventSubscriptionEnded, endedKey(s), ended, &ended)
+}
+
+// endedKey names one ending of s, so a subscription reactivated and ended
+// again is told again: its cancel decision's instant, else (an import that
+// recorded none) its end's.
+func endedKey(s *gen.BillingSubscription) string {
+	key := "subscription.ended:" + s.ID.String()
+	switch {
+	case s.CanceledAt != nil:
+		return key + ":" + s.CanceledAt.UTC().Format(time.RFC3339Nano)
+	case s.EndedAt != nil:
+		return key + ":" + s.EndedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return key
+}
+
+func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, kind billing.HostEventType, dedupeKey string, at time.Time, endedAt *time.Time) error {
+	ev := billing.SubscriptionHostEvent{
+		SubscriptionID:        billing.SubscriptionID(s.ID),
+		CustomerID:            billing.CustomerID(s.CustomerID),
+		ProductID:             billing.ProductID(s.ProductID),
+		Status:                billing.SubscriptionStatus(s.Status),
+		Quantity:              s.Quantity,
+		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
+		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
+		CanceledAt:            s.CanceledAt,
+		EndedAt:               endedAt,
+	}
+	if old != nil && old.Status != s.Status {
+		ev.PreviousStatus = billing.SubscriptionStatus(old.Status)
+	}
+	if s.CancelType != nil {
+		ev.CancelType = billing.CancelType(*s.CancelType)
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	if err := hostevents.Record(ctx, q, hostevents.Fact{
+		MerchantID:  s.MerchantID,
+		EventType:   string(kind),
+		SubjectType: "subscription",
+		SubjectID:   s.ID,
+		OccurredAt:  at,
+		Data:        raw,
+		DedupeKey:   dedupeKey,
+	}); err != nil {
+		return fmt.Errorf("subscriptionlog: %s %s: %w", kind, s.ID, err)
 	}
 	return nil
 }

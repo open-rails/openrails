@@ -361,9 +361,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		_, err := inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, item.ID)
 		require.ErrorIs(t, err, uinotify.ErrNotFound)
 		require.Len(t, loggedFacts(t, a.world, "payment_method_failed"), 1, "withdrawing the inbox item must preserve the general billing fact")
-		external, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
-		require.NoError(t, err)
-		require.Empty(t, external.Events, "internal notification facts are filtered out of external ListEvents")
+		notInEventStream(t, a.alpha, "payment_method_failed")
 	})
 
 	t.Run("replacement-method-withdraws-the-method-request-before-payment", func(t *testing.T) {
@@ -793,10 +791,12 @@ func TestNoticesFollowState(t *testing.T) {
 		due := now.Add(-25 * time.Hour)
 		const ref = "0556677889900112233"
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(erin), price, ref[1:], "0812233445566778806", due))
+		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventCustomerCreated, customerOf(erin).String()), 1, "an imported customer is created")
 		status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": ref, "reason": "user", "source": "webAdmin", "timestamp": due.Add(-24 * time.Hour).Format(time.DateTime)})
 		require.Equal(t, http.StatusOK, status, body)
 		canceled := onlySubscription(t, a.alpha, customerOf(erin))
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionEnded, canceled.ID.String()), 1)
 		// Notices are delivered by their jobs: the fleet runs them.
 		quietFleet(t, a.world)
 		key := noticeOf(a.alpha, "subscription:"+canceled.ID.UUID().String()+":subscription_ended")
@@ -813,6 +813,13 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, customerOf(erin)).Status)
 		eventually(t, func() bool { return len(noticeIDs(t, inbox, erin.ID)) == 0 }, 20*time.Second, 20*time.Millisecond,
 			"the restored access withdraws the access-ended notice")
+
+		// Charged back, the restored subscription ends again, and the host is told again.
+		status, body = ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778807",
+			"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, customerOf(erin)).Status)
+		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionEnded, canceled.ID.String()), 2)
 	})
 
 	t.Run("OR-J39-S94/a-renewal-paid-after-its-held-access-ended-withdraws-the-access-ended-notice", func(t *testing.T) {
@@ -844,6 +851,7 @@ func TestNoticesFollowState(t *testing.T) {
 		key := noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":subscription_ended")
 		eventually(t, func() bool { return slices.Contains(noticeIDs(t, inbox, a.alice.ID), key) }, 20*time.Second, 20*time.Millisecond,
 			"the member is told its access ended")
+		require.Empty(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionEnded, sub.ID.String()), "its subscription is live: it has not ended")
 
 		// The next pass renews the period late, and its access is back.
 		require.False(t, runPass(t, fleet))

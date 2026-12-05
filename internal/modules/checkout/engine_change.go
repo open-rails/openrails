@@ -595,8 +595,14 @@ func engineChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID)
 		if err := intents.ValidateInitialMembershipTerminal(in); err != nil {
 			return nil, err
 		}
-		successor := billing.SubscriptionID(p.Terms.SubscriptionID)
-		resp.Status, resp.SubscriptionID = "succeeded", &successor
+		// The membership its completion recorded (a Successor upgrade's
+		// successor, when it completed before upgrades kept their membership).
+		landed, err := uuid.Parse(intents.EvidenceString(in, "subscription_id"))
+		if err != nil {
+			return nil, err
+		}
+		id := billing.SubscriptionID(landed)
+		resp.Status, resp.SubscriptionID = "succeeded", &id
 		if tx := intents.EvidenceString(in, "transaction_id"); tx != "" {
 			resp.TransactionID = &tx
 		}

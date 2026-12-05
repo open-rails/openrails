@@ -533,7 +533,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			}
 			order := intents.NMIEnrollmentOrder(in)
 			metadata := map[string]any{"order_id": order, "provider_transaction_id": transaction}
-			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), "", transaction, "success"
+			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.Membership().String(), "", transaction, "success"
 			evidence["message"] = "Upgraded to " + p.Terms.ProductName
 			var attemptPaymentID *uuid.UUID
 			if receipt.ReversalKind() != "" {
@@ -544,6 +544,13 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 					return err
 				}
 				attemptPaymentID = &p.Terms.PaymentID
+				// The customer agreed to the new amount: its charge refreshes
+				// the membership's mandate, as a new enrollment's records one.
+				if paid && p.Initiator() == charge.InitiatorCustomer {
+					if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction), h.Collector.now()); err != nil {
+						return err
+					}
+				}
 			}
 			if paid {
 				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: attemptPaymentID}, h.Collector.now()); err != nil {
@@ -589,7 +596,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 					return err
 				}
 			}
-			if err := recordEnrollmentMandate(ctx, d.Gen(ctx), in, p, receipt, paid, transaction); err != nil {
+			if _, err := payments.CreateMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction)); err != nil {
 				return err
 			}
 			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"], evidence["message"] = p.Terms.SubscriptionID.String(), providerSub, transaction, "success", "Subscription created successfully"
@@ -770,7 +777,8 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 		a.Kind = payments.AttemptKindUpgrade
 	}
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
-	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.Terms.SubscriptionID, &p.Terms.PaymentMethodID, &in.ID
+	membership := p.Terms.Membership()
+	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &membership, &p.Terms.PaymentMethodID, &in.ID
 	a.TokenType = charge.TokenTypePSPToken
 	if p.Instrument.Proxied() {
 		a.TokenType = charge.TokenTypePANViaProxy
@@ -779,11 +787,11 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 
-// recordEnrollmentMandate records the new subscription's recurring mandate.
-// It cites the card's lineage the enrollment charge used, or that charge when
-// it stored the card; without a charge (a later start) it waits for its first
-// storing transaction.
-func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string) error {
+// enrollmentMandate is the recurring mandate an enrollment's charge
+// establishes for its membership. It cites the card's lineage the charge used,
+// or that charge when it stored the card; without a charge (a later start) it
+// waits for its first storing transaction.
+func enrollmentMandate(in gen.BillingProviderIntent, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string) payments.MandateAgreement {
 	lineage := p.Instrument.Mandate
 	if lineage == nil && paid {
 		ref := transaction
@@ -792,7 +800,7 @@ func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.Billing
 		}
 		lineage = &charge.Mandate{InitialTransactionID: ref}
 	}
-	_, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,
-		Rail: in.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &p.Terms.SubscriptionID, Lineage: lineage, AcceptedAt: p.Terms.AcceptedAt})
-	return err
+	membership := p.Terms.Membership()
+	return payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,
+		Rail: in.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &membership, Lineage: lineage, AcceptedAt: p.Terms.AcceptedAt}
 }

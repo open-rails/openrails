@@ -111,9 +111,11 @@ func TestCustomerProofResolution(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		_, err = a.alpha.Customers().Get(t.Context(), other)
 		require.ErrorIs(t, err, billing.ErrNotFound, "proof resolution must not admit an absent customer")
-		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"customer.network_linked"}, Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventCustomerCreated)}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, events.Events, "proof resolution must not announce platform enrollment")
+		for _, e := range events.Events {
+			require.NotEqual(t, other.String(), e.Subject.ID, "proof resolution must not announce an absent customer")
+		}
 		stale := authtest.StaleSession(t, a.auth, a.aliceToken)
 		older, _ := authenticateCustomerProof(t, a.auth, provider, stale, nil)
 		require.ErrorIs(t, older.(auth.RecentSignInChecker).CheckRecentSignIn(t.Context()), auth.ErrStepUpRequired)

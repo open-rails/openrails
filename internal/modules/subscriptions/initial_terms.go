@@ -54,10 +54,11 @@ type InitialMembershipTerms struct {
 	PeriodStart     time.Time `json:"period_start"`
 	PeriodEnd       time.Time `json:"period_end"`
 	// Replaces is set on an engine tier upgrade: SubscriptionID is the existing
-	// membership itself, which mutates in place onto the new price, product,
-	// seats, and fresh period [PeriodStart, PeriodEnd). Amount is the prorated
-	// charge (0 when unused credit equals the new price) and RecurringAmount
-	// the new price every renewal bills.
+	// membership itself (a Successor names the one it would have created),
+	// which mutates in place onto the new price, product, seats, and fresh
+	// period [PeriodStart, PeriodEnd). Amount is the prorated charge (0 when
+	// unused credit equals the new price) and RecurringAmount the new price
+	// every renewal bills.
 	Replaces *ReplacedMembership `json:"replaces,omitempty"`
 	// Adds is set on a seat increase: SubscriptionID is the membership itself,
 	// which keeps its period. Amount is the added seats' prorated charge for
@@ -91,7 +92,32 @@ type ReplacedMembership struct {
 	Credit         int64     `json:"credit,string"`
 }
 
+// Successor reports an engine upgrade recorded before upgrades kept their
+// membership: it names the successor it would have created, and completes on
+// the membership it replaces.
+func (t InitialMembershipTerms) Successor() bool {
+	return t.Replaces != nil && t.SubscriptionID != t.Replaces.SubscriptionID
+}
+
+// Membership is the subscription a completion creates or changes.
+func (t InitialMembershipTerms) Membership() uuid.UUID {
+	if id, ok := t.Changed(); ok {
+		return id
+	}
+	return t.SubscriptionID
+}
+
+// Validate checks terms accepted now: an upgrade keeps its membership.
 func (t InitialMembershipTerms) Validate() error {
+	if t.Successor() {
+		return errors.New("engine upgrade terms must keep the membership they upgrade")
+	}
+	return t.ValidateRecorded()
+}
+
+// ValidateRecorded checks terms as an operation recorded them, a Successor
+// upgrade included.
+func (t InitialMembershipTerms) ValidateRecorded() error {
 	if t.RecurringIntervalMonths != nil {
 		if t.RecurringIntervalHours != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.Rail == models.RailSolana || t.CalendarAnchor == nil || t.Adds != nil {
 			return errors.New("calendar enrollment requires its original engine schedule")
@@ -160,7 +186,7 @@ func (t InitialMembershipTerms) Validate() error {
 		}
 	}
 	if r := t.Replaces; r != nil {
-		if t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || r.SubscriptionID != t.SubscriptionID || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount < 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
+		if t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || t.Successor() && t.Amount <= 0 || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount < 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
 			return errors.New("engine upgrade terms contradict the membership they replace")
 		}
 	}

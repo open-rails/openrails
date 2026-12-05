@@ -65,8 +65,12 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 
 - Engine upgrade, now: new price × seats − unused credit (`QuoteModelBUpgrade`),
   mutating the existing subscription in place via `UpgradeEngineInPlaceTx`
-  (preserving `SubscriptionID`, checkout session, mandates, and payment method
-  link) with a fresh period and an adjustment invoice.
+  (preserving `SubscriptionID`, checkout session, and payment method link) with a
+  fresh period and an adjustment invoice, written when the charge completes. The
+  customer's charge refreshes the recurring mandate (`ReplaceMandate`), one
+  waiting for consent included. An upgrade accepted before upgrades kept their
+  membership names a successor (`InitialMembershipTerms.Successor`); it decodes
+  as recorded and completes in place too.
 - Engine seat increase, now: added seats to period end (`QuoteSeatIncrease`).
 - Engine seat decrease, downgrade or staff change: a pending change the
   renewal applies, charging and refunding nothing.

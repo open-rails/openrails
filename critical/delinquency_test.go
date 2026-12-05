@@ -87,13 +87,13 @@ func TestDelinquency(t *testing.T) {
 		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
 		from, to = transitionOf(t, entered[0])
 		require.Equal(t, []string{"grace", "delinquent"}, []string{from, to})
-		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1, "the customer is told")
+		require.Len(t, loggedFacts(t, a.world, "account_delinquent"), 1, "the customer is told")
 
 		a.clock.Advance(time.Hour)
 		require.False(t, runPass(t, fleet))
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.grace"), 1, "told once")
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.entered"), 1, "told once")
-		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1, "told once")
+		require.Len(t, loggedFacts(t, a.world, "account_delinquent"), 1, "told once")
 	})
 
 	t.Run("OR-J26-S68", func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestDelinquency(t *testing.T) {
 				require.Len(t, cleared, 1, "the change clears the customer")
 				from, to := transitionOf(t, cleared[0])
 				require.Equal(t, []string{"grace", "current"}, []string{from, to})
-				require.Empty(t, eventsOf(t, a.alpha, "account_delinquency_cleared"), "never delinquent, so not told of leaving it")
+				require.Empty(t, loggedFacts(t, a.world, "account_delinquency_cleared"), "never delinquent, so not told of leaving it")
 				require.Nil(t, delinquencyRefusal(t, a, customer))
 
 				require.False(t, runPass(t, fleet))
@@ -207,7 +207,7 @@ func TestDelinquency(t *testing.T) {
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.grace"), 2)
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.entered"), 1)
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.cleared"), 1)
-		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1)
+		require.Len(t, loggedFacts(t, a.world, "account_delinquent"), 1)
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})
 }

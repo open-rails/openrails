@@ -2,7 +2,6 @@ package subscriptions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -13,10 +12,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // AccessEndedLookback bounds access-ended notices: a close older than this is
@@ -65,7 +64,7 @@ func CreateNotificationIfAbsent(ctx context.Context, database *db.DB, notificati
 }
 
 // RecordAccessEnded records the customer's access-ended notice once per product and close,
-// and emits subscription.ended for the ended subscription when named.
+// and emits subscription.ended for the named subscription when it is canceled.
 func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
 	if closedAt.Before(now.Add(-AccessEndedLookback)) {
 		return nil
@@ -103,34 +102,7 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 		if err != nil {
 			return err
 		}
-		ended := closedAt.UTC()
-		ev := billing.SubscriptionHostEvent{
-			SubscriptionID:        subscription,
-			CustomerID:            billing.CustomerID(sub.CustomerID),
-			ProductID:             billing.ProductID(sub.ProductID),
-			Status:                billing.SubscriptionStatus(sub.Status),
-			Quantity:              sub.Quantity,
-			CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt,
-			CurrentPeriodEndsAt:   sub.CurrentPeriodEndsAt,
-			CanceledAt:            sub.CanceledAt,
-			EndedAt:               &ended,
-		}
-		if sub.CancelType != nil {
-			ev.CancelType = billing.CancelType(*sub.CancelType)
-		}
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			return err
-		}
-		return hostevents.Record(ctx, q, hostevents.Fact{
-			MerchantID:  sub.MerchantID,
-			EventType:   string(billing.HostEventSubscriptionEnded),
-			SubjectType: "subscription",
-			SubjectID:   sub.ID,
-			OccurredAt:  ended,
-			Data:        raw,
-			DedupeKey:   "subscription.ended:" + sub.ID.String(),
-		})
+		return subscriptionlog.RecordEnded(ctx, q, &sub, closedAt)
 	})
 }
 

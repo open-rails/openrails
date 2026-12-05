@@ -42,7 +42,7 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped != merchantID {
 		return billing.EventPage{}, apperr.Invalidf("event merchant differs from the authorized scope")
 	}
-	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
+	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, NormalizeQuery: normalizeQuery, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
 		return database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error { return fn(snapshot{q: gen.New(tx), mid: merchantID}) })
 	}}
 	p, err := log.ListEvents(ctx, shared.Query{After: query.After, Types: query.Types, Limit: query.Limit})

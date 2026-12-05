@@ -111,7 +111,9 @@ func upgradeAlreadyApplied(ctx context.Context, txDB *db.DB, sub *models.Subscri
 		if err != nil {
 			return false, err
 		}
-		if err := ValidateInitialMembershipPayment(terms, payment, rail, transaction); err != nil {
+		landed := terms
+		landed.SubscriptionID = sub.ID
+		if err := ValidateInitialMembershipPayment(landed, payment, rail, transaction); err != nil {
 			return false, err
 		}
 	}
@@ -119,7 +121,8 @@ func upgradeAlreadyApplied(ctx context.Context, txDB *db.DB, sub *models.Subscri
 }
 
 // UpgradeEngineInPlaceTx commits an accepted engine immediate tier upgrade in
-// the caller's transaction, mutating the existing subscription in place.
+// the caller's transaction, mutating the existing subscription in place; a
+// Successor upgrade, recorded earlier, completes on it too.
 //
 // It preserves SubscriptionID, checkout_session_id, StartedAt, mandates, and
 // payment method links; clears any pending scheduled change; updates price,
@@ -133,7 +136,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	if txDB == nil || txDB.Pool() != nil || terms.Replaces == nil {
 		return nil, errors.New("engine upgrade requires its transaction and accepted terms")
 	}
-	if err := terms.Validate(); err != nil {
+	if err := terms.ValidateRecorded(); err != nil {
 		return nil, err
 	}
 	if (terms.Amount > 0) != (strings.TrimSpace(transaction) != "") {
@@ -157,7 +160,10 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	}
 	at := terms.PeriodStart.UTC()
 	end := terms.PeriodEnd.UTC()
-	if err := dropPendingChange(ctx, txDB, sub, at); err != nil {
+	// The period starts at its quote; the row changes at completion, which
+	// the customer's authentication may delay.
+	now := s.now()
+	if err := dropPendingChange(ctx, txDB, sub, now); err != nil {
 		return nil, err
 	}
 	prior := *sub
@@ -180,7 +186,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	sub.EndedAt = nil
 	sub.DeletionScheduledAt = nil
 	sub.MarkLifecycleDecision("tier_change_paid")
-	if err := repo.UpdateAt(ctx, sub, at); err != nil {
+	if err := repo.UpdateAt(ctx, sub, now); err != nil {
 		return nil, err
 	}
 	ent := s.newLifecycleEntitlementService(txDB)
@@ -208,7 +214,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 			Rail: rail, PspID: &terms.PSPID, TransactionID: transaction,
 			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
 			Metadata:   staff.Metadata(meta),
-			OccurredAt: terms.AcceptedAt, CreatedAt: s.now(),
+			OccurredAt: terms.AcceptedAt, CreatedAt: now,
 		}
 		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
 			return nil, err
@@ -237,7 +243,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 			BillingIntervalHours: interval, BillingIntervalMonths: terms.RecurringIntervalMonths,
 			AccessDurationHours: terms.AccessDurationHours, ProviderAccessDefault: terms.ProviderAccessDefault,
 		}},
-	}, s.now()); err != nil {
+	}, now); err != nil {
 		return nil, fmt.Errorf("record upgrade invoice: %w", err)
 	}
 	if staff != nil {

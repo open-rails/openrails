@@ -60,12 +60,14 @@ ON CONFLICT DO NOTHING;
 -- the stream's last fact, so recorded_at is strictly increasing in commit
 -- order (a customer notice's sequence) and a restored stream resumes past it
 -- by the clock. An id already retained, erased or not, appends nothing: the
--- first fact recorded under an id stands.
+-- first fact recorded under an id stands. A host fact's evt_ id is retained
+-- under its former hev_ prefix too.
 WITH bump AS (
     UPDATE billing.eventlog_streams
        SET position = position + 1, head_id = sqlc.arg(id)::text, recorded_at = greatest(recorded_at + interval '1 microsecond', clock_timestamp())
      WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = sqlc.arg(id)::text)
+       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+           AND e.id IN (sqlc.arg(id)::text, regexp_replace(sqlc.arg(id)::text, '^evt_', 'hev_')))
     RETURNING position, recorded_at
 )
 INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
