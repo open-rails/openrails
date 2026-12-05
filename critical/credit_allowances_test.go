@@ -1240,3 +1240,54 @@ func TestCreditAllowanceDue(t *testing.T) {
 		require.Empty(t, issuedCredits(t, w, none))
 	})
 }
+
+// What a credit allowance issued and what usage gives back are the system's.
+func TestCreditAllowanceGuards(t *testing.T) {
+	t.Run("OR-J23-S169/a-credit-allowance-that-issued-credit-keeps-its-unit-and-usage-period", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.Currencies = []billing.MerchantCurrency{creditsUnit, goldUnit}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		w.clock.advanceTo(overageMonday(w))
+		applyAllowances(t, w.alpha, apiCredits)
+		set := func(key, amount, interval string) error {
+			t.Helper()
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", key, billing.SetAllowanceParams{Amount: catalog.AllowanceAmount(amount),
+				UsagePeriod: &catalog.UsagePeriod{Interval: interval}})
+			return err
+		}
+		// One that issued nothing changes its unit and period freely.
+		require.NoError(t, set("idle-credits", "10 CREDITS", "1 week"))
+		require.NoError(t, set("idle-credits", "10 GOLD", "1 day"))
+
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		ownRead(t, w, customer)
+		require.Len(t, issuedCredits(t, w, customer), 1)
+
+		// Its grants' keys name the allowance and the window's start: another
+		// unit or window length would find them and issue nothing. Refused,
+		// by SetAllowance and by a document alike.
+		for _, err := range []error{set("api-credits", "100 GOLD", "1 week"), set("api-credits", "100 CREDITS", "1 day")} {
+			failure := requireCode(t, err, billing.CodeResourceConflict)
+			require.NotNil(t, failure.Param)
+			require.Equal(t, "key", *failure.Param)
+			require.Contains(t, failure.Message, "issued credit")
+		}
+		document, err := catalog.ParseApplicationYAML([]byte(strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`, `usage_period: {interval: "1 month"}`, 1)))
+		require.NoError(t, err)
+		receipt, err := declare(t, w.alpha, document)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		require.Len(t, receipt.Failed, 1)
+		require.Equal(t, "api-credits", receipt.Failed[0].Key)
+		require.Contains(t, receipt.Failed[0].Message, "issued credit")
+
+		// Its amounts still change, and a new key takes another unit.
+		applyAllowances(t, w.alpha, strings.Replace(apiCredits, `amount: "300 CREDITS"`, `amount: "400 CREDITS"`, 1))
+		require.NoError(t, set("api-gold", "100 GOLD", "1 week"))
+		ownRead(t, w, customer)
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		require.Len(t, issuedCredits(t, w, customer), 1, "the week stays issued once")
+	})
+}
