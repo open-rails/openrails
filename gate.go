@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,11 +38,10 @@ type Gate struct {
 	c *Client
 	g *gateState
 
-	mu     sync.Mutex
-	closed bool
+	closed atomic.Bool
 	// noStore is the server's event_store_required: every later Admit fails
 	// with it.
-	noStore error
+	noStore atomic.Pointer[error]
 }
 
 // GateDeps is what a Gate keeps beyond its process. Nothing tunes timing,
@@ -104,27 +104,20 @@ func NewGate(c *Client, deps GateDeps) (*Gate, error) {
 // keepNoStore keeps err when it is event_store_required, and returns it.
 func (g *Gate) keepNoStore(err error) error {
 	if errors.Is(err, billing.ErrEventStoreRequired) {
-		g.mu.Lock()
-		if g.noStore == nil {
-			g.noStore = err
-		}
-		g.mu.Unlock()
+		g.noStore.CompareAndSwap(nil, &err)
 	}
 	return err
 }
 
 // keptNoStore is the event_store_required a sync answered, or nil.
 func (g *Gate) keptNoStore() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.noStore
+	if err := g.noStore.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
 
-func (g *Gate) isClosed() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.closed
-}
+func (g *Gate) isClosed() bool { return g.closed.Load() }
 
 // Admit decides one request: on the gate's view with no I/O, or with
 // p.Strict on OpenRails, exactly (billing.AdmitParams.Strict). A refusal is a
@@ -216,13 +209,9 @@ func (g *Gate) Flush(ctx context.Context) error {
 // it is lost when the process exits. Close after the gate's tickets are
 // captured or released: a ticket captured after Close is refused.
 func (g *Gate) Close(ctx context.Context) error {
-	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
+	if !g.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	g.closed = true
-	g.mu.Unlock()
 	ctx, cancel := boundContext(ctx)
 	defer cancel()
 	return g.g.close(ctx)
@@ -263,9 +252,11 @@ type Ticket struct {
 	takes      []take
 	spendRates map[string]float64
 	admittedAt time.Time
-	// build is the gate's sync count when the ticket was admitted: it is
-	// reported as a usage hold once a sync built after it has passed.
+	// build is the gate's sync count when the ticket was held open: it is
+	// reported as a usage hold once a sync built after it has passed. shard
+	// keeps it open.
 	build int64
+	shard *admitShard
 }
 
 type ticketState uint8

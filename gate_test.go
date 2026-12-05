@@ -968,9 +968,8 @@ func TestGateRefusesAnAmountItCannotRead(t *testing.T) {
 	}
 }
 
-// A sync can answer a view between its request asking for it and waiting
-// for it: the answer, a refusal too, is the request's, and the sync puts
-// the views first.
+// A sync can answer a view between its request looking for it and waiting
+// for it: the answer, a refusal too, is the request's, with no further sync.
 func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
 	f.pool(t, 1)
@@ -982,52 +981,95 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 		f.set(func(f *fakeViews) { f.broken = map[billing.CustomerID]bool{broken: true} })
 		warm(t, g, busy)
 		synctest.Wait()
-		before := syncCount(f)
-		ask := func(p billing.AdmitParams) (billing.AdmitParams, *viewWait) {
+		// Each request finds no view, and another request's decision has
+		// asked for it.
+		look := func(p billing.AdmitParams) (billing.AdmitParams, int64) {
 			if err := normalizeGateAdmit(&p); err != nil {
 				t.Fatal(err)
 			}
-			return p, s.serve(attrsKey(p), p)
+			seen := s.answered.Load()
+			s.decided(attrsKey(p), p, nil)
+			return p, seen
 		}
-		pb, wb := ask(work(broken, "broken", 1))
-		pc, wc := ask(work(cold, "cold", 1))
+		pb, sb := look(work(broken, "broken", 1))
+		pc, sc := look(work(cold, "cold", 1))
 		// Queued usage starts the sync that answers both before either waits.
 		if err := mustAdmit(t, g, work(busy, "queued", 1)).Capture(t.Context(), new(capture(1))); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
 		answered := syncCount(f)
-		if err := s.await(t.Context(), attrsKey(pb), pb, wb); !hasCode(err, billing.CodeInternalError) {
+		if err := s.await(t.Context(), attrsKey(pb), pb, sb); !hasCode(err, billing.CodeInternalError) {
 			t.Fatalf("a view refused before its request waited: %v", err)
 		}
-		if err := s.await(t.Context(), attrsKey(pc), pc, wc); err != nil {
+		if err := s.await(t.Context(), attrsKey(pc), pc, sc); err != nil {
 			t.Fatalf("a view answered before its request waited: %v", err)
 		}
+		mustAdmit(t, g, pc)
 		synctest.Wait()
 		if n := syncCount(f) - answered; n != 0 {
 			t.Errorf("waiting for views a sync had answered took %d more syncs", n)
 		}
-		f.mu.Lock()
-		syncs := slices.Clone(f.syncs[before:answered])
-		f.mu.Unlock()
-		first := slices.IndexFunc(syncs, func(p billing.SyncUsageParams) bool {
-			return slices.ContainsFunc(p.Views, func(v billing.ViewParams) bool { return v.CustomerID == broken })
-		})
-		if first < 0 {
-			t.Fatal("no sync asked for the refused view")
-		}
-		if n := len(syncs[first].Events); n > 0 {
-			t.Errorf("the sync answering views requests were about to wait for carried %d usage events", n)
-		}
 		if got := f.settledOf(busy, "quota"); got != 2*catalog.Unit {
 			t.Errorf("settled %d, want 2", got)
 		}
-		// The busy customer's wait was answered with no request on it.
 		s.mu.Lock()
 		left := len(s.waiters)
 		s.mu.Unlock()
 		if left != 0 {
-			t.Errorf("%d answered waits left", left)
+			t.Errorf("%d waits left", left)
+		}
+	})
+}
+
+// A request waiting for its view is answered first: the sync asking for it
+// leaves queued usage to the next.
+func TestGateAnswersAWaitingRequestBeforeQueuedUsage(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+		busy, fresh := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		warm(t, g, busy)
+		synctest.Wait()
+		// A sync carrying usage is held in flight; more usage queues behind
+		// it, and a request for a new customer waits for its view.
+		release := make(chan struct{})
+		held := f.holdNext(release)
+		if err := mustAdmit(t, g, work(busy, "in-flight", 1)).Capture(t.Context(), new(capture(1))); err != nil {
+			t.Fatal(err)
+		}
+		<-held
+		if err := mustAdmit(t, g, work(busy, "queued", 1)).Capture(t.Context(), new(capture(1))); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := g.Admit(t.Context(), work(fresh, "fresh", 1))
+			done <- err
+		}()
+		synctest.Wait()
+		mark := syncCount(f)
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		flush(t, g)
+		f.mu.Lock()
+		syncs := slices.Clone(f.syncs[mark:])
+		f.mu.Unlock()
+		first := slices.IndexFunc(syncs, func(p billing.SyncUsageParams) bool {
+			return slices.ContainsFunc(p.Views, func(v billing.ViewParams) bool { return v.CustomerID == fresh })
+		})
+		if first < 0 {
+			t.Fatal("no sync asked for the waiting request's view")
+		}
+		if n := len(syncs[first].Events); n > 0 {
+			t.Errorf("the sync answering a waiting request carried %d usage events", n)
+		}
+		if got := f.settledOf(busy, "quota"); got != 3*catalog.Unit {
+			t.Errorf("settled %d, want 3", got)
 		}
 	})
 }
@@ -1401,13 +1443,13 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 func TestGateSharesNormalizedSpend(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	customer := billing.CustomerID(uuid.New())
-	shared := newCustomerViews()
+	shared := newCustomerViews(customer)
 	usd, eur := shared.view(viewKey{customer, "USD"}), shared.view(viewKey{customer, "EUR"})
 	dec := func(n int64) catalog.Decimal { return catalog.FormatDecimal(n, 6) }
 	quota := billing.ViewAllowance{Allowance: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: dec(100), Remaining: dec(100)}
 	for _, v := range []*custView{usd, eur} {
-		v.apply(billing.View{CustomerID: customer, Currency: catalog.Currency(v.key.currency),
-			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: dec(1000)}, quota}}, now, nil)
+		v.apply(parseView(billing.View{CustomerID: customer, Currency: catalog.Currency(v.key.currency),
+			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: dec(1000)}, quota}}, nil), now)
 	}
 	var price *pricing
 	admit := func(v *custView, amount int64, rates map[string]float64) decision {
@@ -1416,11 +1458,11 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates, nil)
+		costs, err := price.costs(v.claimedLocked(&set), request{amount: amount}, v.key.currency, rates, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.decide(set, fixedCosts(costs), now, outage{})
+		return v.decideLocked(set, fixedCosts(costs), now, outage{})
 	}
 	dollars := admit(usd, 50, nil)
 	if dollars.verdict != verdictLocal {
@@ -1428,9 +1470,9 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	}
 	// A fresh sibling view excludes this gate's report as well. It must
 	// account for the hold already made by the first currency view.
-	eur.apply(billing.View{CustomerID: customer, Currency: "EUR", Allowances: []billing.ViewAllowance{
+	eur.apply(parseView(billing.View{CustomerID: customer, Currency: "EUR", Allowances: []billing.ViewAllowance{
 		{Allowance: catalog.BalanceAllowance, Unit: "EUR", Remaining: dec(1000)}, quota,
-	}}, now, nil)
+	}}, nil), now)
 	rates := map[string]float64{"USD": 1.25}
 	if d := admit(eur, 41, rates); d.verdict != verdictRefuse || d.refusal == nil || d.refusal.Allowance == nil || *d.refusal.Allowance != quota.Allowance {
 		t.Fatalf("EUR hold exceeds the same USD quota after conversion: %+v", d)
@@ -1440,8 +1482,8 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 		t.Fatalf("EUR hold should take the remaining 50 USD units: %+v", euros)
 	}
 	gate := newGateState(nil, nil)
-	gate.tickets[&Ticket{view: usd, takes: dollars.takes}] = struct{}{}
-	gate.tickets[&Ticket{view: eur, takes: euros.takes}] = struct{}{}
+	gate.shards[0].tickets[&Ticket{view: usd, takes: dollars.takes}] = struct{}{}
+	gate.shards[1].tickets[&Ticket{view: eur, takes: euros.takes}] = struct{}{}
 	// The quota is held once in its unit; each balance in its own currency.
 	held := map[[2]string]int64{}
 	for _, h := range gate.holdsLocked(nil, 1) {
@@ -1463,10 +1505,8 @@ func TestGateOfflineShare(t *testing.T) {
 	customer := billing.CustomerID(uuid.New())
 	dec := func(n int64) catalog.Decimal { return catalog.FormatDecimal(n, 6) }
 	viewOf := func(lines ...billing.ViewAllowance) *custView {
-		v := newCustomerViews().view(viewKey{customer, "USD"})
-		v.mu.Lock()
-		v.apply(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, t0, nil)
-		v.mu.Unlock()
+		v := newCustomerViews(customer).view(viewKey{customer, "USD"})
+		v.apply(parseView(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, nil), t0)
 		return v
 	}
 	balance := func(remaining, drain int64) billing.ViewAllowance {
@@ -1497,10 +1537,10 @@ func TestGateOfflineShare(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d := c.v.decide(parsed, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
+			if d := c.v.decideLocked(parsed, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
-			if d := c.v.decide(parsed, fixedCosts(costs(c.fits)), c.at, down(c.gates)); d.verdict != verdictLocal {
+			if d := c.v.decideLocked(parsed, fixedCosts(costs(c.fits)), c.at, down(c.gates)); d.verdict != verdictLocal {
 				t.Fatalf("%d within the share: verdict %d", c.fits, d.verdict)
 			}
 		})
@@ -1512,7 +1552,7 @@ func TestGateOfflineShare(t *testing.T) {
 			t.Fatal(err)
 		}
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
-		if d := v.decide(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
+		if d := v.decideLocked(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)
 		}
 	})
@@ -1658,34 +1698,22 @@ func TestGateEvictDropsAViewsPricing(t *testing.T) {
 	defer closeGate(t, g)
 	customer := billing.CustomerID(uuid.New())
 	warm(t, g, customer)
-	priced := func() bool {
-		g.g.vmu.RLock()
-		defer g.g.vmu.RUnlock()
-		for k := range g.g.prices {
-			if k.customer == customer {
-				return true
-			}
-		}
-		return false
-	}
-	if !priced() {
-		t.Fatal("the customer's view was priced")
-	}
-	g.g.vmu.RLock()
-	c := g.g.views[customer]
+	c := g.g.customer(customer)
 	c.mu.Lock()
+	priced := len(c.prices) > 0
 	c.currencies["USD"].used = time.Now().Add(-(viewKeep + time.Hour))
 	c.mu.Unlock()
-	g.g.vmu.RUnlock()
+	if !priced {
+		t.Fatal("the customer's view was priced")
+	}
 	g.g.evict()
-	g.g.vmu.RLock()
-	_, kept := g.g.views[customer]
-	g.g.vmu.RUnlock()
-	if kept {
+	if g.g.customer(customer) != nil {
 		t.Fatal("the stale view was not evicted")
 	}
-	if priced() {
-		t.Fatal("an evicted view's pricing is kept")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.dropped || len(c.prices) > 0 || len(c.sets) > 0 {
+		t.Fatal("an evicted view's pricing or allowance sets are kept")
 	}
 }
 
@@ -1709,15 +1737,13 @@ func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
 			case <-stop:
 				return
 			default:
-				g.g.vmu.RLock()
-				if c := g.g.views[customer]; c != nil {
+				if c := g.g.customer(customer); c != nil {
 					c.mu.Lock()
 					if v := c.currencies["USD"]; v != nil {
 						v.used = stale
 					}
 					c.mu.Unlock()
 				}
-				g.g.vmu.RUnlock()
 				g.g.evict()
 				time.Sleep(time.Millisecond)
 			}
@@ -1738,13 +1764,12 @@ func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
 		}
 		// While tk holds open usage, its view must not have been evicted out
 		// from under it.
-		g.g.vmu.RLock()
-		c := g.g.views[customer]
 		var cur *custView
-		if c != nil {
+		if c := g.g.customer(customer); c != nil {
+			c.mu.Lock()
 			cur = c.currencies["USD"]
+			c.mu.Unlock()
 		}
-		g.g.vmu.RUnlock()
 		if cur != tk.view {
 			_ = tk.Release(t.Context())
 			close(stop)
