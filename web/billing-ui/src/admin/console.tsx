@@ -34,7 +34,7 @@ import {
 import type { BillingAdminMerchant, BillingAdminProps } from "./types"
 
 export interface AdminConsoleProps {
-  /** The auth service's JSON API mount, e.g. `/auth/v1`. */
+  /** AuthKit's JSON API mount, e.g. `/auth/v1`. */
   authBaseUrl: string
   /** The engine's API prefix, including /v1. */
   billingBaseUrl: string
@@ -43,10 +43,10 @@ export interface AdminConsoleProps {
   basePath?: string
   /** The host router; the history API without one. */
   navigation?: AdminNavigation
-  /** The host's sign-in page, opened with `?return_to=`; the built-in sign-in panel without one. */
+  /** The host's sign-in page, opened with `?return_to=`; AuthKit's sign-in panel without one. */
   signInPath?: string
   appearance?: BillingAdminProps["appearance"]
-  /** Account admin language; billing administration is English. */
+  /** AuthKit's admin language; billing administration is English. */
   language?: string
   /** The user directory's options: tenant, entitlements, languages, and the host's own panels and warnings after billing's. */
   users?: Exclude<AuthAdminProps["users"], false | undefined>
@@ -56,11 +56,11 @@ export interface AdminConsoleProps {
 }
 
 /**
- * The staff console: account administration at `basePath` (users,
+ * The staff console: AuthKit's account administration at `basePath` (users,
  * members, roles, credentials) and billing administration at
  * `basePath/billing`, each shown only to whoever holds its permissions. Users
  * carry their billing summary and a subscription warning before a ban or
- * delete; sensitive account writes step up through the console's dialog. Render it
+ * delete; AuthKit's writes step up through the console's dialog. Render it
  * inside the host's `AuthProvider`. Every request is authorized by its API.
  */
 export function AdminConsole(props: AdminConsoleProps) {

@@ -28,8 +28,8 @@ import (
 
 // A customer token is minted in two steps (RFC 7523): the merchant's backend
 // signs a short assertion naming its customer with the key registered as the
-// merchant's remote application, and the server's token endpoint redeems it
-// once for an access token bound to that merchant and customer.
+// merchant's remote application, and the server's AuthKit redeems it once for
+// an access token bound to that merchant and customer.
 
 const (
 	assertionLifetime = 2 * time.Minute
@@ -37,7 +37,7 @@ const (
 )
 
 var (
-	errInprocessCustomerToken = errors.New("openrails: an in-process host mints customer tokens with its own authenticator; Customers().CreateToken is a remote handle's")
+	errInprocessCustomerToken = errors.New("openrails: an in-process host mints customer tokens with its own AuthKit; Customers().CreateToken is a remote handle's")
 	errNoAssertionKey         = errors.New("openrails: the handle's credential has no assertion key (RemoteCredential.Assertion)")
 )
 

@@ -622,7 +622,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			data.Amount, data.Currency = &amount, catalogwire.Currency(currency)
 		}
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, string(models.NotificationSubscriptionStarted)),
+			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"), // a derived-id namespace keeps its word
 			CustomerID: subscription.CustomerID,
 			EventType:  models.NotificationSubscriptionStarted,
 			Data:       data,

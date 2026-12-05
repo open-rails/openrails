@@ -64,14 +64,16 @@ type Deps struct {
 	Email message.Sender
 
 	// Contacts is where Email reaches a customer: the host's directory
-	// (a message.Contacts implementation), asked with message.Scope{Tenant: the
+	// (AuthKit's Client.Contacts()), asked with message.Scope{Tenant: the
 	// merchant's id, Issuer: the customer's issuer} each time a message is
 	// sent, and never copied. A customer it does not hold is sent to the
 	// contact OpenRails keeps for customers no publishing destination takes
 	// (what imports declared, and verified token claims where there is no
 	// UserInfo); a customer with neither is held until one appears, or the
 	// message is too old to send. Nil reads only those: a host with a
-	// directory passes it, or New refuses Email (ErrContactsRequired).
+	// directory passes it, or
+	// New refuses Email (ErrContactsRequired). User Intelligence takes the
+	// same value.
 	Contacts message.Contacts
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
@@ -86,18 +88,20 @@ type Deps struct {
 	// instrument names a merchant, PSP or customer. Nil reports nothing.
 	Meter metric.MeterProvider
 
-	// UserInfo is the host's directory (a userinfo.Lookup implementation): who
+	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails shows, searches or matches
 	// one, and never copied (Email reaches them through Contacts). Its
-	// Email is an address the person proved: a PSP import links a provider's
-	// cards and subscriptions to whoever holds it, so an unverified address
-	// is answered empty. Nil reads only the copy OpenRails keeps: what imports
-	// declared and customers' verified token claims.
+	// Email is an address the person proved: a
+	// PSP import links a provider's cards and subscriptions to whoever holds
+	// it, so an unverified address is answered empty, as AuthKit does. Nil
+	// reads only the copy OpenRails keeps: what imports declared and
+	// customers' verified token claims. A host without a directory implements
+	// userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
 	// Notifications are the host's in-process notice destinations: a
 	// merchant's customer notices are published to its channel's Publisher
-	// (your notification service) for each customer it addresses (its own
+	// (the host's User Intelligence) for each customer it addresses (its own
 	// users and listed issuers'), and its incidents told to its Operators, by
 	// a job after the change that made them commits. The merchant document's
 	// notifications endpoints come first, by the customer's issuer; a
@@ -133,7 +137,7 @@ type Deps struct {
 // ErrContactsRequired is New refusing a host that passes Email and
 // UserInfo but no Contacts: its built-in notifier would read only the
 // contacts OpenRails keeps, and send nothing to the host's own users.
-var ErrContactsRequired = errors.New("openrails: Deps.Email reaches customers through Deps.Contacts: pass your directory's message.Contacts beside Deps.UserInfo")
+var ErrContactsRequired = errors.New("openrails: Deps.Email reaches customers through Deps.Contacts: pass your directory's message.Contacts (AuthKit's Client.Contacts()) beside Deps.UserInfo")
 
 // ProviderEndpoints are loopback fakes the provider clients reach instead
 // of the providers (Deps.ProviderEndpoints). Each URL is absolute http(s)

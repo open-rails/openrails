@@ -15,7 +15,7 @@ import (
 )
 
 // CheckAuth fails t when routes.Auth breaks the contract OpenRails' gates
-// rely on: authtest.Check with the root: permissions of the route
+// rely on: AuthKit's auth/authtest.Check with the root: permissions of the route
 // groups routes turns on (billing.Permissions), which it fills into c
 // (Permissions c sets must be the same), held in the Authenticator's
 // RootScope, so c.Scope stays zero; and OpenRails' own rule that a person's

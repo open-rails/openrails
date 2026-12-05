@@ -198,7 +198,7 @@ func (g Customers) Credit(ctx context.Context, grants []billing.CreateWalletGran
 // customer, for the host's frontend to send to the customer routes
 // (billing-ui): it signs an assertion with the credential's Assertion key
 // and redeems it at its TokenURL. A remote handle's only: an in-process host
-// mints with its own authenticator. A refusal carries the token endpoint's status
+// mints with its own AuthKit. A refusal carries the token endpoint's status
 // and OAuth error.
 func (g Customers) CreateToken(ctx context.Context, params billing.CustomerTokenParams) (*billing.CustomerToken, error) {
 	return g.c.customerToken(ctx, params)

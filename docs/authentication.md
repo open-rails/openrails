@@ -12,7 +12,7 @@ Who signs in to OpenRails, with what, in each deployment mode: embedded (your Go
 
 Every request acts at the one merchant its credential is bound to, by who issued it; the request never names one, and a valid credential bound to none is `403 merchant_unresolved`. A staff or programmatic route then checks its permission pair: its `merchant:` name in the bound merchant's scope, or its `root:` name in the root scope ([route reference](api/routes.md)). Staff routes never ask for a recent sign-in: their authority is the permission.
 
-The standards: OAuth 2.0 (RFC 6749) with PKCE (RFC 7636), resource indicators (RFC 8707), JWT access tokens (RFC 9068), JWT bearer assertions (RFC 7523), token exchange (RFC 8693), DPoP (RFC 9449) and SCIM 2.0 (RFC 7644). The configured authenticator verifies tokens, maps roles and checks DPoP proofs.
+The standards: OAuth 2.0 (RFC 6749) with PKCE (RFC 7636), resource indicators (RFC 8707), JWT access tokens (RFC 9068), JWT bearer assertions (RFC 7523), token exchange (RFC 8693), DPoP (RFC 9449) and SCIM 2.0 (RFC 7644). AuthKit verifies tokens, maps roles and checks DPoP proofs.
 
 ## Customers
 
@@ -87,7 +87,7 @@ The hosted platform also offers its own customer sign-in to merchants' sites (**
 | Mode | Credential | Issued by | Carries | Bound to the merchant by |
 |---|---|---|---|---|
 | Embedded | none: `Engine.Merchant(id)` is the in-process `*Client` | nobody | no permission check: authorize your own request first | the handle's merchant id |
-| Standalone | an access token from your issuer (`client_credentials`, scope `openrails:merchant`), or a merchant API key | your issuer; the server's built-in authenticator for a key | the client's permissions at your issuer, within the application's role and the scope; a key, its role's | the issuer's merchant; the key's merchant |
+| Standalone | an access token from your issuer (`client_credentials`, scope `openrails:merchant`), or a merchant API key | your issuer; the server's AuthKit for a key | the client's permissions at your issuer, within the application's role and the scope; a key, its role's | the issuer's merchant; the key's merchant |
 | SaaS | a merchant API key | the console's **API keys** page | its role's permissions | the key's merchant, which `GET /v1/admin/access` reports as `ScopeID` |
 
 Over HTTP, `NewRemote` takes one `RemoteCredential` per merchant and every call sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is `412 merchant_mismatch` before anything runs ([client: handles](client.md#handles)). A person's token is refused on `/v1/app` (`403 application_required`).
@@ -124,7 +124,7 @@ your backend                                           OpenRails
 | Mode | Credential | Issued by | Carries | Bound to the merchant by |
 |---|---|---|---|---|
 | Embedded | your app's own session credential | your app's auth | the roles you build from the `billing.Permission` constants | its `BoundScope`, else the declared `Issuer`; `root:` permissions reach every merchant |
-| Standalone, the server's own accounts | the server's own account, then a token exchanged for the chosen merchant | the server's built-in authenticator | the person's role in that merchant, or their root role | the merchant's id, named in the exchange |
+| Standalone, the server's own accounts | the server's own account, then a token exchanged for the chosen merchant | the server's AuthKit | the person's role in that merchant, or their root role | the merchant's id, named in the exchange |
 | Standalone, in your own site | an `openrails:merchant` access token your app gives its signed-in staff | the merchant's trusted issuer | the person's permissions there, within the application's role | the issuer's merchant |
 | SaaS | the platform's own account, then the same exchange | the platform | the person's role in that merchant | the merchant's id, named in the exchange |
 
@@ -149,7 +149,7 @@ Staff signed in to your app use the admin screens in your own pages: they render
 - `scope` including `openrails:merchant`;
 - `permissions`: the person's `merchant:` permissions by name, or `roles` the application's role map names.
 
-The token is bound to its issuer's merchant, and each permission counts within the application's role there (the merchant's owner, from the manifest's `remote_application`); `root:` permissions never count. Your app registers the server as a resource with `openrails:merchant` and your browser client exchanges the person's session for its token (RFC 8693, resource indicator RFC 8707). Set-up: [standalone](standalone.md#admin-screens-in-your-own-site).
+The token is bound to its issuer's merchant, and each permission counts within the application's role there (the merchant's owner, from the manifest's `remote_application`); `root:` permissions never count. With AuthKit, your app registers the server as a resource with `openrails:merchant` and your browser client exchanges the person's session for its token (RFC 8693, resource indicator RFC 8707). Set-up: [standalone](standalone.md#admin-screens-in-your-own-site).
 
 ```text
 staff browser (your page)            your app (the merchant's issuer)        OpenRails
@@ -163,7 +163,7 @@ staff browser (your page)            your app (the merchant's issuer)        Ope
 
 ### Standalone, the server's own accounts
 
-People sign in at `/admin` with the server's own accounts, the console's only sign-in. Every account needs a second factor, a passkey or an authenticator app: a password alone gets no session until one is enrolled, and every later sign-in asks for it. Accounts join by invitation only:
+People sign in at `/admin` with the server's own AuthKit accounts, the console's only sign-in. Every account needs a second factor, a passkey or an authenticator app: a password alone gets no session until one is enrolled, and every later sign-in asks for it. Accounts join by invitation only:
 
 1. The first operator opens the single-use setup link the server logs while no account holds a root role, `/admin/setup#token=…`, and creates the owner account; `openrails setup-link` issues another from the server's shell, even while operators exist ([the first operator](standalone.md#first-run)). Locally, `task dev` seeds `operator@localhost.test` instead, so no link is logged ([local development](standalone.md#local-development)).
 2. An operator invites someone by email with a root role on the console's **Server → Server operators** page; a person who manages a merchant's people does so in **Team → People**, giving each one preset role. Where email is not configured the invitation is not sent and the page shows its link: the link is the credential, so hand it over privately.
@@ -172,7 +172,7 @@ People sign in at `/admin` with the server's own accounts, the console's only si
 The console then exchanges the session's token for one bound to the merchant the person picks: RFC 8693 at the server's token endpoint, as its `openrails-console` client, naming the merchant's id as `group_id` and binding the result to a DPoP key. The exchange is refused (`invalid_target`) where the person holds no role in that merchant and no root role. Every sign-in proves the browser's DPoP key (RFC 9449), and the session is bound to it: its tokens go with a proof of that key, never as bearer tokens. The session keeps its access token in memory and a rotating HttpOnly refresh cookie (`__Host-authkit_rt` on HTTPS) that ends 30 days after sign-in; a revoked session answers `401 credential_revoked` at once.
 
 ```text
-staff browser (/admin)           server's authenticator                  OpenRails API
+staff browser (/admin)                server's AuthKit                     OpenRails API
   | sign in (DPoP proof), second factor -->|                                     |
   |<------------- DPoP-bound session token, refresh cookie                       |
   | pick merchant M                        |                                     |
@@ -192,9 +192,9 @@ staff browser (/admin)           server's authenticator                  OpenRai
 
 Staff sign in with the hosted platform's own accounts. An owner invites a person to a merchant with a role (`owner` or a preset: `admin`, `billing-manager`, `support`, `analyst`, `developer`) on the console's **Team** page: an account that verified that email joins at once, anyone else registers from the emailed link. The console binds each session to the chosen merchant by the same exchange as the standalone server's own accounts. Sign-in at a trusted issuer isn't offered on the platform.
 
-## The standalone server's built-in authenticator
+## The standalone server's AuthKit
 
-The server always runs its own built-in authenticator, configured from the server's own settings ([standalone](standalone.md#the-servers-authkit)). It:
+The server always runs its own AuthKit, configured from the server's own settings ([standalone](standalone.md#the-servers-authkit)). It:
 
 - verifies every credential: trusted issuers' tokens against their registered keys, its own tokens, and API keys;
 - mints the tokens bound to OpenRails: customer tokens from assertions (RFC 7523) at its token endpoint, and the console's exchanged tokens;

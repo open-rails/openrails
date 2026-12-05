@@ -26,8 +26,8 @@ type MerchantDocument struct {
 	// its customers a message. A document naming an unknown event type is
 	// refused alone. Nil sends the defaults.
 	Messages *MessageSettings `yaml:"messages,omitempty"`
-	// Notifications are the merchant's notice endpoints: signed HTTP webhook
-	// producer routes in the merchant's own notification service, where its
+	// Notifications are the merchant's notice endpoints: User Intelligence's
+	// producer routes in the merchant's own applications, where its
 	// customers' notices are published over HTTP, in every mode, by the
 	// customer's issuer. A customer no endpoint takes is told through the
 	// embedded host's Deps.Notifications when it addresses the customer,
@@ -50,24 +50,24 @@ type MerchantDeclaration struct {
 	// Issuer binds the credentials of one issuer to this merchant: every
 	// request whose Identity names it as issuer (and one of Tenants, when
 	// set), and whose credential is bound to no scope, acts on this merchant,
-	// as its customer or its staff. It is the host's own authenticator's
-	// issuer (an absolute https URL, or http on a loopback host). Its
+	// as its customer or its staff. It is the host's own auth's issuer (AuthKit's
+	// Token.Issuer): an absolute https URL (http on a loopback host). Its
 	// users are the merchant's own customers. A document never carries it,
 	// since several hosts with their own issuers may share one. Empty binds by
 	// scope only: a credential must be bound to the merchant's group
-	// (auth.Bound), whose id is the merchant's.
+	// (authkit/auth Bound), whose id is the merchant's.
 	Issuer string `yaml:"-"`
 	// Tenants narrow Issuer to the users of those tenants: a credential acts
 	// on this merchant only when its Identity's TenantID is one of them, each
-	// a canonical UUID. A single multi-tenant authenticator signs every
-	// tenant's users as one issuer, so merchants sharing an issuer each name
-	// their own tenants. New refuses a tenant two merchants of one issuer name,
-	// and an issuer several merchants declare where one names none. Empty takes
-	// every user of Issuer.
+	// a canonical UUID. One AuthKit signs every tenant's users as one issuer,
+	// so merchants sharing an issuer each name their own tenants. New refuses
+	// a tenant two merchants of one issuer name, and an issuer several
+	// merchants declare where one names none. Empty takes every user of
+	// Issuer.
 	Tenants []string `yaml:"-"`
 }
 
-// NotificationsConfig is a merchant's notice endpoints: signed webhook
+// NotificationsConfig is a merchant's notice endpoints: User Intelligence
 // producer routes (POST {url}/notifications/{producer}), each batch signed
 // per Standard Webhooks with its signing secret. A customer of an issuer
 // Issuers names is published to that entry; any other customer to URL, the

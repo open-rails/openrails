@@ -7,7 +7,7 @@ import (
 )
 
 // merchantSlugRe is the legal merchant slug: lowercase alnum and hyphens, no
-// leading/trailing hyphen, at most 63 characters. The same slug is the
+// leading/trailing hyphen, at most 63 characters. The same slug is the AuthKit
 // merchant permission-group instance slug in standalone.
 var merchantSlugRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 

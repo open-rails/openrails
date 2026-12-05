@@ -51,7 +51,7 @@ const (
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
-// external authenticator group id). Unlike the ids below it is spelled as the UUID even when zero,
+// AuthKit id). Unlike the ids below it is spelled as the UUID even when zero,
 // and "" does not decode: a merchant is never optional on the wire.
 type MerchantID uuid.UUID
 
