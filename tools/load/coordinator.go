@@ -61,24 +61,27 @@ type WorldResult struct {
 	// the base rates after the ramp, within four minutes; SettleSeconds how
 	// long, once traffic stopped, every capture took to be stored before the
 	// gate processes stopped, within settleBound. Either is -1 past its bound.
-	CooldownSeconds float64               `json:"cooldown_seconds"`
-	SettleSeconds   float64               `json:"settle_seconds"`
-	TopUps          *Hist                 `json:"top_ups,omitempty"`
-	BillingPass     *PassResult           `json:"billing_pass,omitempty"`
-	Checks          []Check               `json:"checks"`
-	Overshoot       *Overshoot            `json:"overshoot,omitempty"`
-	Storage         []TableStorage        `json:"clickhouse_storage"`
-	Queries         map[string]QueryStats `json:"clickhouse_queries"`
-	Rows            *RowStats             `json:"rows,omitempty"`
-	Samples         []Sample              `json:"samples"`
-	Outage          *OutageResult         `json:"outage,omitempty"`
-	Crash           []CrashResult         `json:"crash,omitempty"`
-	ProcErrors      []string              `json:"process_errors"`
-	Errors          []string              `json:"errors"`
-	smu             sync.Mutex
-	captured        map[string]map[string]int64 // merged, by merchant slug and customer
-	amounts         map[string]map[string]int64
-	admissions      []admission
+	CooldownSeconds float64 `json:"cooldown_seconds"`
+	SettleSeconds   float64 `json:"settle_seconds"`
+	// RollupSeconds is how long, once the checks began, the rollups took to
+	// roll up the newest raw event; -1 past rollupLimit.
+	RollupSeconds float64               `json:"rollup_seconds"`
+	TopUps        *Hist                 `json:"top_ups,omitempty"`
+	BillingPass   *PassResult           `json:"billing_pass,omitempty"`
+	Checks        []Check               `json:"checks"`
+	Overshoot     *Overshoot            `json:"overshoot,omitempty"`
+	Storage       []TableStorage        `json:"clickhouse_storage"`
+	Queries       map[string]QueryStats `json:"clickhouse_queries"`
+	Rows          *RowStats             `json:"rows,omitempty"`
+	Samples       []Sample              `json:"samples"`
+	Outage        *OutageResult         `json:"outage,omitempty"`
+	Crash         []CrashResult         `json:"crash,omitempty"`
+	ProcErrors    []string              `json:"process_errors"`
+	Errors        []string              `json:"errors"`
+	smu           sync.Mutex
+	captured      map[string]map[string]int64 // merged, by merchant slug and customer
+	amounts       map[string]map[string]int64
+	admissions    []admission
 }
 
 type Span struct {

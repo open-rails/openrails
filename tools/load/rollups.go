@@ -13,13 +13,13 @@ import (
 const (
 	runningTotal = "ingest_window = 0 AND merchant_id != toUUID('00000000-0000-0000-0000-000000000000')"
 	rollupMark   = "ingest_window = 0 AND merchant_id = toUUID('00000000-0000-0000-0000-000000000000')"
-	// rollupLag is how long awaitRollups waits for the rollup job.
-	rollupLag = 4 * time.Minute
+	// rollupLimit is how long awaitRollups waits for the rollup job.
+	rollupLimit = 20 * time.Minute
 )
 
 var rollupTables = []string{"usage_periods", "usage_history", "limit_usage"}
 
-// awaitRollups waits, up to rollupLag, until every rollup has rolled up the
+// awaitRollups waits, up to rollupLimit, until every rollup has rolled up the
 // ingest window of the newest raw event, and returns how long that took.
 func (e *env) awaitRollups(ctx context.Context, database string) (time.Duration, error) {
 	start := time.Now()
@@ -42,7 +42,7 @@ func (e *env) awaitRollups(ctx context.Context, database string) (time.Duration,
 		if behind == "" {
 			return time.Since(start), nil
 		}
-		if time.Since(start) >= rollupLag || ctx.Err() != nil {
+		if time.Since(start) >= rollupLimit || ctx.Err() != nil {
 			return time.Since(start), fmt.Errorf("%s", behind)
 		}
 		sleepCtx(ctx, 5*time.Second)

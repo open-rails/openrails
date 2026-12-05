@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/open-rails/openrails/billing"
 )
 
 // summarize renders summary.md from the raw results.
@@ -120,8 +122,10 @@ func summarize(r *Results) string {
 					s.BacklogStart, s.BacklogEnd, 100*s.MachineBusy, topCores(s.Cores, 4), strings.Join(s.Reasons, "; "))
 			}
 			p("")
-			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes). Once traffic stopped, every capture was stored in %.0f s (-1: not within %s), before the gate processes stopped.",
-				w.Saturation, w.CooldownSeconds, w.SettleSeconds, settleBound)
+			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes). Once traffic stopped, every capture was stored in %.0f s (-1: not within %s), before the gate processes stopped. The rollups then caught up with the newest event in %.0f s (-1: not within %s).",
+				w.Saturation, w.CooldownSeconds, w.SettleSeconds, settleBound, w.RollupSeconds, rollupLimit)
+			p("")
+			p("Warm p99 is a decision's wall time in its gate process, which also drives the load. A suspect not yet profiled: the gate holds its view lock while it applies a sync's views, up to %d, and every decision's lookup waits behind it.", billing.MaxSyncViews)
 			p("")
 			loadTables(p, w.Steps)
 		}
