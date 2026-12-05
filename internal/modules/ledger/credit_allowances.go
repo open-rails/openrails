@@ -559,27 +559,28 @@ func (s *Service) heldCredit(ctx context.Context, q *gen.Queries, merchantID uui
 			byKey[d.Key] = d
 		}
 	}
-	out := map[uuid.UUID][]creditWindow{}
-	var read []uuid.UUID
+	out, unsure := map[uuid.UUID][]creditWindow{}, map[uuid.UUID][]creditWindow{}
+	same := func(w creditWindow) func(creditWindow) bool {
+		return func(h creditWindow) bool { return h.key == w.key && h.window.StartsAt.Equal(w.window.StartsAt) }
+	}
 	from := now
 	for c, windows := range stamped {
 		for _, w := range windows {
 			d, ok := byKey[w.key]
 			switch {
-			case !ok:
+			case !ok || slices.ContainsFunc(out[c], same(w)) || slices.ContainsFunc(unsure[c], same(w)):
 			case d.Amount > 0 && !now.Before(w.window.StartsAt) && (w.window.EndsAt == nil || now.Before(*w.window.EndsAt)):
 				out[c] = append(out[c], w)
 			default:
-				if !slices.Contains(read, c) {
-					read = append(read, c)
-				}
+				unsure[c] = append(unsure[c], w)
 				from = earlier(from, w.window.StartsAt)
 			}
 		}
 	}
-	if len(read) == 0 {
+	if len(unsure) == 0 {
 		return out, nil
 	}
+	read := slices.Collect(maps.Keys(unsure))
 	readers, err := s.allowanceReaders(ctx, q, merchantID, read, defs, now)
 	if err != nil {
 		return nil, err
@@ -592,12 +593,9 @@ func (s *Service) heldCredit(ctx context.Context, q *gen.Queries, merchantID uui
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range read {
-		for _, w := range stamped[c] {
-			d, ok := byKey[w.key]
-			if !ok || slices.ContainsFunc(out[c], func(h creditWindow) bool { return h.key == w.key && h.window.StartsAt.Equal(w.window.StartsAt) }) {
-				continue
-			}
+	for c, windows := range unsure {
+		for _, w := range windows {
+			d := byKey[w.key]
 			if readers[c].CreditLevel(d, versions[d.Key], history[c], w.window, now).Amount > 0 {
 				out[c] = append(out[c], w)
 			}
