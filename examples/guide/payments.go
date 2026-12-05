@@ -7,7 +7,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// RefundInFull returns a payment through its PSP and ends the access it bought.
+// RefundInFull returns a payment through its PSP; returning all of it ends
+// the access it bought.
 func RefundInFull(ctx context.Context, shop *openrails.Client, payment billing.PaymentID, key string) (*billing.Payment, error) {
 	// guide:refund
 	// key: one per refund decision; a retry with it refunds once
@@ -15,7 +16,6 @@ func RefundInFull(ctx context.Context, shop *openrails.Client, payment billing.P
 		Full:         true,
 		RefundReason: billing.RefundRequestedByCustomer,
 		Reason:       "canceled within the first day",
-		RevokeAccess: true,
 	})
 	// guide:end
 }

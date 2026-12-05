@@ -295,19 +295,19 @@ export function createMutations(
         mutationFn: ({
           amount,
           reason,
-          revokeAccess,
+          keepAccess,
           idempotencyKey,
         }: {
           amount: string
           reason: string
-          revokeAccess: boolean
+          keepAccess: boolean
           idempotencyKey: string
         }) =>
           refundPayment(
             paymentId,
             amount,
             reason,
-            revokeAccess,
+            keepAccess,
             idempotencyKey
           ),
         // Reloaded whatever the answer: one that was lost may have refunded.

@@ -609,7 +609,7 @@ func TestCustomerMessages(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.Payments().Refund(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
+		_, err = a.alpha.Payments().Refund(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"})
 		require.NoError(t, err)
 		current := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, current.CanceledAt, "a refund never cancels")

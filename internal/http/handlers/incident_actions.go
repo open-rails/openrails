@@ -1277,8 +1277,8 @@ func incidentRefundRequest(params map[string]any, reason string) (billing.Refund
 		}
 		request = billing.RefundPaymentParams{Amount: amount, Reason: reason}
 	}
-	if revoke, ok := params["revoke_access"].(bool); ok {
-		request.RevokeAccess = revoke
+	if keep, ok := params["keep_access"].(bool); ok {
+		request.KeepAccess = keep
 	}
 	if why := billing.RefundReason(paramString(params, "refund_reason")); why != "" {
 		request.RefundReason = why

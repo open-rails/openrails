@@ -1951,7 +1951,7 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   await refund("3.00")
   await answered(5, "3.00")
   await dialog.getByLabel("Reason (optional)").fill("Asked twice")
-  await dialog.getByText("Also revoke granted access").click()
+  await dialog.getByText("Keep granted access").click()
   await dialog.getByRole("button", { name: "Refund $3.00" }).click()
   await expect(toast("This refund was already sent")).toBeVisible()
   await expect(dialog).toBeHidden()

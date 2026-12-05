@@ -200,7 +200,7 @@ func mrrRefunded(t *testing.T) {
 	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
-	params := billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"}
+	params := billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"}
 	refund, err := a.alpha.Payments().Refund(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the refund finalizes")

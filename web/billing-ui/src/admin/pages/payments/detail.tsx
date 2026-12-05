@@ -349,7 +349,7 @@ function RefundDialog({
     defaultValues: {
       amount: nativeAmountToInput(remaining, payment.currency),
       reason: "",
-      revokeAccess: false,
+      keepAccess: false,
     },
     onSubmit: async ({ value }) => {
       const amount = nativeAmountFromInput(value.amount, payment.currency)
@@ -365,7 +365,7 @@ function RefundDialog({
         const result = await refund.mutateAsync({
           amount,
           reason: value.reason,
-          revokeAccess: value.revokeAccess,
+          keepAccess: value.keepAccess,
           idempotencyKey: key,
         })
         pending.clear()
@@ -420,7 +420,7 @@ function RefundDialog({
       form.reset({
         amount: nativeAmountToInput(remaining, payment.currency),
         reason: "",
-        revokeAccess: false,
+        keepAccess: false,
       })
     } else {
       form.reset()
@@ -521,16 +521,16 @@ function RefundDialog({
                   </div>
                 )}
               </form.Field>
-              <form.Field name="revokeAccess">
+              <form.Field name="keepAccess">
                 {(field) => (
                   <div className="flex items-center gap-2">
                     <Switch
-                      id={adminId("refund-revoke")}
+                      id={adminId("refund-keep")}
                       checked={field.state.value}
                       onCheckedChange={field.handleChange}
                     />
-                    <Label htmlFor={adminId("refund-revoke")}>
-                      <AdminMessage id={"Also revoke granted access"} />
+                    <Label htmlFor={adminId("refund-keep")}>
+                      <AdminMessage id={"Keep granted access"} />
                     </Label>
                   </div>
                 )}

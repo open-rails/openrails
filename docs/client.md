@@ -385,7 +385,7 @@ Customers change plans in billing-ui; staff change, resume and move them in the 
 | Method | Use it to |
 |---|---|
 | `Get` | a payment with its refunds and invoice |
-| `Refund` | refund through the PSP, in full or in part; `RefundReason` says why (default `requested_by_customer`), `Reason` in the merchant's words; `RevokeAccess` ends what the payment bought; takes `idempotencyKey` |
+| `Refund` | refund through the PSP, in full or in part; `RefundReason` says why (default `requested_by_customer`), `Reason` in the merchant's words; a refund returning all the payment took ends the access it bought unless `KeepAccess`, and a partial one keeps it; takes `idempotencyKey` |
 
 ```go guide:refund
 // key: one per refund decision; a retry with it refunds once
@@ -393,11 +393,10 @@ return shop.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{
 	Full:         true,
 	RefundReason: billing.RefundRequestedByCustomer,
 	Reason:       "canceled within the first day",
-	RevokeAccess: true,
 })
 ```
 
-A refund through Solana is `refund_unsupported`, and so is a CCBill refund of anything but a subscription's one charge, whole: CCBill's DataLink refunds a subscription's first charge and cancels it, and its Refund notice books the refund, so the call answers `202` with the refund pending. After an upgrade, refund the new plan's charge, not the old plan's: the upgrade already credited the old plan's unused part, and nothing stops a refund of the old charge from paying that part back a second time. A settled refund or chargeback of a credit pack takes the credit its cash bought from the customer's balance, the pack's own grant first, then other credit, never below zero. A chargeback revokes the access its payment bought; a refund does with `RevokeAccess`, and one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A refund never cancels a subscription, even one that revokes access to its latest period: renewal stays scheduled, and the next successful charge grants its own access. Cancel it as a separate action (`Subscriptions.Cancel`). Staff never start a card charge.
+A refund through Solana is `refund_unsupported`, and so is a CCBill refund of anything but a subscription's one charge, whole: CCBill's DataLink refunds a subscription's first charge and cancels it, and its Refund notice books the refund, so the call answers `202` with the refund pending. After an upgrade, refund the new plan's charge, not the old plan's: the upgrade already credited the old plan's unused part, and nothing stops a refund of the old charge from paying that part back a second time. A settled refund or chargeback of a credit pack withdraws the credit its cash bought from the pack's own grant, as far as that grant still holds it; credit already spent stays spent, and no other credit is touched. A chargeback revokes the access its payment bought; so does a staff refund that returns all the payment took, unless `KeepAccess`, while a partial one keeps it; one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A refund never cancels a subscription, even one that revokes access to its latest period: renewal stays scheduled, and the next successful charge grants its own access. Cancel it as a separate action (`Subscriptions.Cancel`). Staff never start a card charge.
 
 **Disputes.** The processor handles the case and dispute correspondence. OpenRails records confirmed debits and recoveries, and a chargeback triggers the fixed policy for the access and saved card tied to the reversed payment. Each chargeback raises a customer review incident. An unmatched NMI entry waits for an operator to identify the charge with `openrails disputes attach`. Stripe early fraud warnings use the separate `fraud_warning_refund` setting. [Dispute accounting and payment protection](architecture/refunds.md#dispute-cases-and-payment-protection).
 
