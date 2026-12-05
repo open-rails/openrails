@@ -50,17 +50,26 @@ window.calls = []
 window.refreshes = 0
 window.fault = ""
 window.changes = []
-const observe = (client: Client): Client =>
-  new Proxy(client, {
+// One observer per client; a BillingProvider's client, derived by
+// withLanguage, is observed too.
+const observers = new WeakMap<Client, Client>()
+const observe = (client: Client): Client => {
+  let observer = observers.get(client)
+  if (observer) return observer
+  observer = new Proxy(client, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver) as unknown
       if (typeof value !== "function") return value
       return (...args: unknown[]) => {
         window.calls.push(String(key))
-        return Reflect.apply(value, target, args)
+        const result = Reflect.apply(value, target, args) as unknown
+        return key === "withLanguage" ? observe(result as Client) : result
       }
     },
   })
+  observers.set(client, observer)
+  return observer
+}
 window.makeBilling = (token = fixture.token, fault = "", baseUrl = "/v1") =>
   observe(
     createBillingClient({
