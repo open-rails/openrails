@@ -83,6 +83,9 @@ CREATE TABLE billing.merchants (
     deleted_at timestamptz,
     permission_group_deleted_at timestamptz,
     catalog_revision bigint NOT NULL DEFAULT 0 CHECK (catalog_revision >= 0),
+    tier_rules_revision bigint NOT NULL DEFAULT 0,
+    tier_rules_digest text CHECK (tier_rules_digest IS NULL OR length(tier_rules_digest) = 64),
+    tier_rules_generation bigint NOT NULL DEFAULT 0 CHECK (tier_rules_generation >= 0),
     writes text NOT NULL DEFAULT 'readonly' CHECK (writes IN ('full', 'limited', 'readonly')),
     rebills_held boolean NOT NULL DEFAULT true,
     destructive_armed boolean NOT NULL DEFAULT false,
@@ -100,6 +103,9 @@ COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merc
 COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
 COMMENT ON COLUMN billing.merchants.permission_group_deleted_at IS 'When a deleted merchant''s permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.';
 COMMENT ON COLUMN billing.merchants.manifest_bound_at IS 'When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.';
+COMMENT ON COLUMN billing.merchants.tier_rules_revision IS 'The configuration revision whose trust rules are active: an older load cannot publish over them.';
+COMMENT ON COLUMN billing.merchants.tier_rules_digest IS 'The digest of the active trust rules; NULL when there are none.';
+COMMENT ON COLUMN billing.merchants.tier_rules_generation IS 'Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.';
 COMMENT ON COLUMN billing.merchants.writes IS 'Provider writes: limited holds what the system initiates; readonly sends nothing.';
 COMMENT ON COLUMN billing.merchants.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
 COMMENT ON COLUMN billing.merchants.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
@@ -919,7 +925,7 @@ COMMENT ON COLUMN billing.catalog_allowances.overage IS 'What happens once it is
 COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'The declared meter it counts; NULL on rated spend or for credit.';
 COMMENT ON COLUMN billing.catalog_allowances.currency IS 'The currency its amounts name: rated spend''s real currency, or a credit allowance''s declared unit; NULL on a declared meter.';
 COMMENT ON COLUMN billing.catalog_allowances.amount IS 'The base: what every customer gets each usage period: micro-units (millionths) of a meter''s unit, at most 2^53, else native units of its currency.';
-COMMENT ON COLUMN billing.catalog_allowances.levels IS 'In order, each {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount''s units: the last one a customer qualifies for gives its amount, else the base.';
+COMMENT ON COLUMN billing.catalog_allowances.levels IS 'In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount''s units: the last one a customer qualifies for gives its amount, else the base.';
 COMMENT ON COLUMN billing.catalog_allowances.usage_period_interval IS 'How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.';
 COMMENT ON COLUMN billing.catalog_allowances.max_rollover_amount IS 'At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.';
 COMMENT ON COLUMN billing.catalog_allowances.preserve_overage_at_reset IS 'An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.';
@@ -940,24 +946,27 @@ COMMENT ON TABLE billing.catalog_allowance_versions IS 'Each revision of an allo
 
 CREATE TABLE billing.catalog_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    tier text NOT NULL CHECK (tier = '' OR octet_length(tier) BETWEEN 1 AND 64 AND tier = btrim(tier)),
     entitlements text[] COLLATE "C" NOT NULL CHECK (cardinality(entitlements) <= 10000 AND billing.entitlement_keys_valid(entitlements)),
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id)
+    PRIMARY KEY (merchant_id, tier)
 );
-COMMENT ON TABLE billing.catalog_grants IS 'Entitlement keys a merchant grants without a product to every customer, one with no customers row included.';
+COMMENT ON TABLE billing.catalog_grants IS 'Entitlement keys a merchant grants without a product: to every customer, or to one trust tier''s customers.';
+COMMENT ON COLUMN billing.catalog_grants.tier IS 'The trust tier granted; '''' grants every customer, one with no customers row included.';
 COMMENT ON COLUMN billing.catalog_grants.entitlements IS 'The keys granted, in byte order.';
 
 CREATE INDEX catalog_grants_entitlements_idx ON billing.catalog_grants USING gin (entitlements) WITH (fastupdate = off);
 
 CREATE TABLE billing.catalog_grant_versions (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    tier text NOT NULL,
     revision bigint NOT NULL CHECK (revision >= 1),
     entitlements text[] COLLATE "C" NOT NULL,
     effective_from timestamptz NOT NULL,
-    PRIMARY KEY (merchant_id, revision),
-    CONSTRAINT catalog_grant_versions_grant_fkey FOREIGN KEY (merchant_id) REFERENCES billing.catalog_grants (merchant_id) ON DELETE CASCADE
+    PRIMARY KEY (merchant_id, tier, revision),
+    CONSTRAINT catalog_grant_versions_tier_fkey FOREIGN KEY (merchant_id, tier) REFERENCES billing.catalog_grants (merchant_id, tier) ON DELETE CASCADE
 );
 COMMENT ON TABLE billing.catalog_grant_versions IS 'Each revision of a catalog grant: the keys it granted from effective_from until the next. Allowance levels read the grants in force at each use, so a grant applies from when it was made, never before. Retention: permanent, never pruned.';
 
@@ -1181,6 +1190,10 @@ CREATE TABLE billing.receivables (
     amount_due bigint NOT NULL DEFAULT 0 CHECK (amount_due >= 0),
     billing_mode text CHECK (billing_mode IN ('prepaid', 'arrears')),
     credit_limit bigint CHECK (credit_limit >= 0),
+    assigned_tier text CHECK (assigned_tier <> ''),
+    earned_tier text CHECK (earned_tier <> ''),
+    tier_next_at timestamptz,
+    tier_rules_generation bigint CHECK (tier_rules_generation >= 0),
     usage_billing_anchor timestamptz,
     usage_next_bill_at timestamptz,
     usage_period_starts_at timestamptz,
@@ -1195,10 +1208,14 @@ CREATE TABLE billing.receivables (
     CONSTRAINT receivables_currency_registry_check CHECK (
         currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.receivables IS 'What a customer owes in one registry currency (never a merchant''s unit) and the terms it is billed on: its billing mode and credit line, its arrears billing schedule and its amount-due alert. Any writer opens it with the defaults.';
+COMMENT ON TABLE billing.receivables IS 'What a customer owes in one registry currency (never a merchant''s unit) and the terms it is billed on: its billing mode and credit line, its trust tier, its arrears billing schedule and its amount-due alert. Any writer opens it with the defaults.';
 COMMENT ON COLUMN billing.receivables.amount_due IS 'What the customer''s usage invoices leave due: the sum of total - amount_paid over its draft, open and uncollectible usage invoices in the currency, moved in the transaction that changes one.';
 COMMENT ON COLUMN billing.receivables.billing_mode IS 'Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.';
 COMMENT ON COLUMN billing.receivables.credit_limit IS 'The customer''s own arrears credit line, 0 allowing no arrears; NULL follows its billing policy''s cap, else the merchant''s usage terms.';
+COMMENT ON COLUMN billing.receivables.assigned_tier IS 'The trust tier staff assigned; NULL for none.';
+COMMENT ON COLUMN billing.receivables.earned_tier IS 'The last tier earned under the merchant''s rules; it serves while a refresh is due. NULL until first computed.';
+COMMENT ON COLUMN billing.receivables.tier_next_at IS 'When the earned tier is next evaluated: its next age threshold, or when a refresh fell due. Set with no earned tier, its first evaluation is pending.';
+COMMENT ON COLUMN billing.receivables.tier_rules_generation IS 'The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.';
 COMMENT ON COLUMN billing.receivables.usage_billing_anchor IS 'The customer''s own monthly UTC anchor of a usage-billed currency''s pricing and invoicing; NULL follows the merchant''s billing_day as it is when read. Threshold payments never move it.';
 COMMENT ON COLUMN billing.receivables.usage_next_bill_at IS 'The next monthly usage bill, past until its check runs; NULL while nothing is pending.';
 COMMENT ON COLUMN billing.receivables.usage_period_starts_at IS 'Start of the usage pricing period its next bill ends: set when the receivable enrolls and when a scheduled bill runs, so a changed billing day moves periods only from the next bill.';
@@ -1206,6 +1223,10 @@ COMMENT ON COLUMN billing.receivables.usage_due_at IS 'When the receivable is ne
 COMMENT ON COLUMN billing.receivables.due_alert_amount IS 'The customer''s own amount-due alert line; NULL inherits the merchant''s, and 0 turns it off.';
 COMMENT ON COLUMN billing.receivables.due_alerted_at IS 'When its amount-due alert was told, amount_due at or over its line; NULL while armed: back under the line, or its line changed.';
 
+CREATE INDEX receivables_tier_next_at_idx ON billing.receivables (merchant_id, tier_next_at)
+    WHERE tier_next_at IS NOT NULL;
+CREATE INDEX receivables_tier_rules_generation_idx ON billing.receivables (merchant_id, tier_rules_generation)
+    WHERE tier_rules_generation IS NOT NULL;
 CREATE INDEX receivables_usage_due_at_idx ON billing.receivables (usage_due_at, merchant_id, customer_id, currency)
     WHERE usage_due_at IS NOT NULL;
 
@@ -1225,6 +1246,18 @@ CREATE TRIGGER guard_receivable BEFORE DELETE OR UPDATE ON billing.receivables
     FOR EACH ROW EXECUTE FUNCTION billing.guard_receivable();
 CREATE TRIGGER immutable_receivables_truncate BEFORE TRUNCATE ON billing.receivables
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
+CREATE TABLE billing.tier_changes (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL,
+    changed_at timestamptz NOT NULL,
+    assigned_tier text CHECK (assigned_tier <> ''),
+    earned_tier text CHECK (earned_tier <> ''),
+    PRIMARY KEY (merchant_id, customer_id, currency, changed_at),
+    CONSTRAINT tier_changes_receivable_fkey FOREIGN KEY (merchant_id, customer_id, currency) REFERENCES billing.receivables (merchant_id, customer_id, currency) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.tier_changes IS 'A change to a customer''s trust tiers in one currency: the tier staff assigned and the tier it earned, as its receivable held them from changed_at on. Written by the statement that changes them; allowance levels read the tiers in force at each use. Retention: permanent, never pruned.';
 
 -- ---------------------------------------------------------------------------
 -- Subscriptions
