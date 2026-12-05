@@ -4274,9 +4274,6 @@ pkg openrails/catalog, const AggregationMax Aggregation = "max"
 pkg openrails/catalog, const AggregationMin Aggregation = "min"
 pkg openrails/catalog, const AggregationSum Aggregation = "sum"
 pkg openrails/catalog, const AggregationUniqueCount Aggregation = "unique_count"
-pkg openrails/catalog, const AnchorCalendar UsagePeriodAnchor = "calendar"
-pkg openrails/catalog, const AnchorFirstUse UsagePeriodAnchor = "first_use"
-pkg openrails/catalog, const AnchorSubscription UsagePeriodAnchor = "subscription"
 pkg openrails/catalog, const ApplicationSchemaVersion untyped int = 1
 pkg openrails/catalog, const BalanceAllowance untyped string = "balance"
 pkg openrails/catalog, const BillingPeriodInterval string = "billing_period"
@@ -4366,7 +4363,6 @@ pkg openrails/catalog, method (Ownership) Validate() error
 pkg openrails/catalog, method (Quantity) Allows(int) bool
 pkg openrails/catalog, method (Quantity) Validate() error
 pkg openrails/catalog, method (UsagePeriod) BillingPeriod() bool
-pkg openrails/catalog, method (UsagePeriod) FirstUse() bool
 pkg openrails/catalog, method (UsagePeriod) Months() int
 pkg openrails/catalog, method (UsagePeriod) Normalized() (UsagePeriod, error)
 pkg openrails/catalog, method (UsagePeriod) Rate() bool
@@ -4515,10 +4511,8 @@ pkg openrails/catalog, type UnitPrice struct
 pkg openrails/catalog, type UnitPrice struct, Amount int64 `json:"amount,string"`
 pkg openrails/catalog, type UnitPrice struct, Currency Currency `json:"currency"`
 pkg openrails/catalog, type UsagePeriod struct
-pkg openrails/catalog, type UsagePeriod struct, Anchor UsagePeriodAnchor `json:"anchor,omitempty"`
 pkg openrails/catalog, type UsagePeriod struct, Interval string `json:"interval"`
 pkg openrails/catalog, type UsagePeriod struct, Kind UsagePeriodKind `json:"kind,omitempty"`
-pkg openrails/catalog, type UsagePeriodAnchor string
 pkg openrails/catalog, type UsagePeriodKind string
 pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authtest.Cases)
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)

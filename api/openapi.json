@@ -8857,7 +8857,7 @@
           "catalog"
         ],
         "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
+        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
         "parameters": [
           {
             "name": "key",
@@ -9276,7 +9276,7 @@
           "admin"
         ],
         "operationId": "RefillCustomerAllowance",
-        "description": "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use window, or one that never resets, restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
+        "description": "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now, in its current window: to its amount, or with rollover by one refill. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
         "parameters": [
           {
             "name": "customer_id",
@@ -30597,14 +30597,6 @@
         "properties": {
           "interval": {
             "type": "string"
-          },
-          "anchor": {
-            "type": "string",
-            "enum": [
-              "calendar",
-              "first_use",
-              "subscription"
-            ]
           },
           "kind": {
             "type": "string",

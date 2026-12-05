@@ -519,7 +519,7 @@ func (s *Service) creditDue(ctx context.Context, q *gen.Queries, a *usageAccount
 	stamped := map[uuid.UUID][]creditWindow{}
 	for _, r := range rows {
 		if r.EndsAt != nil && r.Units > 0 {
-			stamped[a.customer] = append(stamped[a.customer], creditWindow{r.Key, allowances.Window{StartsAt: r.StartsAt, EndsAt: r.EndsAt, Open: true}})
+			stamped[a.customer] = append(stamped[a.customer], creditWindow{r.Key, allowances.Window{StartsAt: r.StartsAt, EndsAt: r.EndsAt}})
 		}
 	}
 	held, err := s.heldCredit(ctx, q, a.merchant, defs, stamped, a.now)
