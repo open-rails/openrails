@@ -709,6 +709,13 @@ func SellsOnLocalTerms(rail models.Rail) bool {
 	return NewSubscriptionFor(rail) == NewSubscriptionEngine
 }
 
+// SupportsRecurringCreditGrant reports whether recurring prices carrying a
+// credit_grant can sell on the rail. Unknown rails: false.
+func SupportsRecurringCreditGrant(rail models.Rail) bool {
+	d, ok := Lookup(rail)
+	return ok && d.SupportsRecurringCreditGrant
+}
+
 // SupportsServerCardEntry reports whether a PSP of this rail may take cards on
 // the server. Unknown rails: false.
 func SupportsServerCardEntry(rail models.Rail) bool {

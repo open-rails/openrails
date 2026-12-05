@@ -236,6 +236,19 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 					solanaChecks = append(solanaChecks, *check)
 				}
 			}
+			var storedCredit *models.CreditGrant
+			if len(declared.ProviderPrices) > 0 && product.CreditGrant != nil {
+				storedCredit, err = scoped.storedCreditGrant(ctx, product.CreditGrant)
+				if isRefusal(err) {
+					for _, key := range slices.Sorted(maps.Keys(declared.ProviderPrices)) {
+						out.fail(productKey, key, err)
+					}
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
 			for _, priceKey := range slices.Sorted(maps.Keys(declared.ProviderPrices)) {
 				var current *models.Price
 				if versions := byKey[priceKey]; len(versions) > 0 {
@@ -251,7 +264,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 						return nil, err
 					}
 				}
-				providerChecks = append(providerChecks, providerPriceCheck{product: &models.Product{ID: product.ID.UUID(), Key: product.Key, Archived: product.Archived}, key: priceKey, decl: declared.ProviderPrices[priceKey], current: current})
+				providerChecks = append(providerChecks, providerPriceCheck{product: &models.Product{ID: product.ID.UUID(), Key: product.Key, Archived: product.Archived, CreditGrant: storedCredit}, key: priceKey, decl: declared.ProviderPrices[priceKey], current: current})
 			}
 		}
 		return out, nil
@@ -334,10 +347,13 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 		}
 		return nil, nil
 	}
-	if why := sellViaRefusal(request, accounts); why != "" {
+	if why := sellViaRefusal(request, accounts, product.CreditGrant != nil); why != "" {
 		return nil, apperr.Invalidf("it cannot sell: %s", why)
 	}
 	if request.BillingIntervalHours == nil || !sellsVia(methods, catalogwire.SellViaSolana) || solanaPSP(accounts) == nil {
+		return nil, nil
+	}
+	if product.CreditGrant != nil && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
 		return nil, nil
 	}
 	if why := solanaPlanRefusal(request); why != "" {
@@ -400,17 +416,18 @@ func sellsVia(methods []catalogwire.SellVia, method catalogwire.SellVia) bool {
 // sellViaRefusal is why a price of ours restricted to some methods cannot
 // sell through any of them, "" when one can. Unrestricted prices sell through
 // whatever the merchant arms.
-func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope) string {
+func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope, hasCreditGrant bool) string {
 	if len(req.SellVia) == 0 {
 		return ""
 	}
 	recurring := req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil
+	recurringCredit := recurring && hasCreditGrant
 	var why []string
 	if slices.Contains(req.SellVia, catalogwire.SellViaCard) {
 		card := false
 		for _, a := range accounts {
 			rail := models.Rail(a.Rail)
-			if !a.Archived && a.Declared && !a.Superseded && railreg.SellsOnLocalTerms(rail) && railreg.CanSellNew(rail, recurring) && moneyutil.RequireFiatCurrency(string(req.Currency)) == nil {
+			if !a.Archived && a.Declared && !a.Superseded && railreg.SellsOnLocalTerms(rail) && railreg.CanSellNew(rail, recurring) && (!recurringCredit || railreg.SupportsRecurringCreditGrant(rail)) && moneyutil.RequireFiatCurrency(string(req.Currency)) == nil {
 				card = true
 			}
 		}
@@ -420,7 +437,9 @@ func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope
 		why = append(why, "no card PSP of the merchant can sell it")
 	}
 	if slices.Contains(req.SellVia, catalogwire.SellViaSolana) {
-		if solanaPSP(accounts) == nil {
+		if recurringCredit && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
+			why = append(why, "recurring credit_grant prices cannot sell on Solana")
+		} else if solanaPSP(accounts) == nil {
 			why = append(why, "the merchant declares no Solana PSP")
 		} else {
 			return ""

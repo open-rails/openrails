@@ -1629,7 +1629,7 @@ type BillingWalletGrant struct {
 	Remaining int64
 	// Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.
 	Priority int16
-	// purchase was paid by a one-off invoice line; grant and promotion were given; import came from another system and may declare what was paid.
+	// purchase and recurring were paid (a one-off invoice line, or a recurring price's cycle); grant and promotion were given; import came from another system and may declare what was paid.
 	FundingSource string
 	// What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). Usage given back in a currency is worth what the grant its credit first came from was (source_id), at face when no draw explains it.
 	PaidAmount   int64

@@ -18,11 +18,12 @@ import (
 )
 
 // A wallet holds credit in a currency or in one of the merchant's units: a
-// product grants it, bought once at a pack's price or topped up, never by a
-// recurring price. Credit offsets the merchant's own charges only.
+// product grants it via a one-off pack, a one-off top-up (from_payment), or a
+// fixed recurring credit_grant lot per settled cycle. Credit offsets the
+// merchant's own charges only.
 func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J05-S40/a-credit-grant-in-a-real-currency-is-declared-by-a-document-and-a-top-up-grants-what-was-paid", currencyCreditDeclared)
-	t.Run("OR-J22-S305/a-recurring-price-carrying-a-credit-grant-is-refused-at-catalog-apply", recurringCreditRefused)
+	t.Run("OR-J22-S305/a-recurring-price-carrying-a-from-payment-credit-grant-is-refused-at-catalog-apply", recurringFromPaymentRefused)
 	t.Run("OR-J22-S306/a-top-up-grants-what-was-paid-divided-by-its-unit-price", topUpAtUnitPrice)
 	t.Run("OR-J05-S42/a-real-currency-credit-grant-is-created-and-updated-over-http-and-by-the-go-client", currencyCreditProductEverywhere)
 	t.Run("OR-J22-S307/a-staff-grant-in-a-real-currency-is-made-over-http-and-by-the-go-client", currencyStaffGrant)
@@ -67,25 +68,40 @@ func currencyCreditDeclared(t *testing.T) {
 	booksAudited(t, a.world)
 }
 
-// Credits a plan delivers each period are an allowance: a recurring price on
-// a credit product is refused, naming the allowance to declare instead.
-func recurringCreditRefused(t *testing.T) {
+// A recurring price may carry a fixed credit_grant (amount + expires_after_days),
+// but credit_grant.from_payment only applies to one-off deposit prices and is
+// refused at catalog apply and on CreatePrice.
+func recurringFromPaymentRefused(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-credits:\n    display_name: Monthly credits\n    credit_grant: {amount: 100 CREDITS}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n"))
+	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-topup:\n    display_name: Monthly top-up\n    credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USD}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n"))
 	require.NoError(t, err)
 	receipt, err := declare(t, a.alpha, doc)
 	requireCode(t, err, billing.CodeCatalogApplyFailed)
-	failed := applyFailure(t, receipt, "monthly-credits")
-	require.Contains(t, failed, "allowance")
-	require.Contains(t, failed, "entitlement: level")
-	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack",
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", Amount: ptr(decCredits(10_000))}})
+	failed := applyFailure(t, receipt, "monthly-topup")
+	require.Contains(t, failed, "credit_grant.from_payment only applies to one-off deposit prices")
+
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-topup", DisplayName: "USD top-up",
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", FromPayment: true}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed",
 		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalMonths: ptr(1)}})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
-	require.Contains(t, refusal.Message, "allowance")
+	require.Contains(t, refusal.Message, "credit_grant.from_payment only applies to one-off deposit prices")
+
+	// Fixed recurring credit_grant lots (real currency and declared unit) are accepted,
+	// while explicit sell_via: [solana] is refused because recurring credit requires an engine-owned card rail.
+	solanaDoc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-solana:\n    display_name: Monthly Solana credits\n    credit_grant: {amount: 25 USD, expires_after_days: 90}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days, sell_via: [solana]}}}\n"))
+	require.NoError(t, err)
+	solanaReceipt, err := declare(t, a.alpha, solanaDoc)
+	requireCode(t, err, billing.CodeCatalogApplyFailed)
+	require.Contains(t, applyFailure(t, solanaReceipt, "monthly-solana"), "cannot sell via solana")
+
+	okDoc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-credits:\n    display_name: Monthly credits\n    credit_grant: {amount: 100 CREDITS, expires_after_days: 90}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n  monthly-usd:\n    display_name: Monthly USD credits\n    credit_grant: {amount: 25 USD, expires_after_days: 90}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 1 month}}}\n"))
+	require.NoError(t, err)
+	okReceipt, err := declare(t, a.alpha, okDoc)
+	require.NoError(t, err)
+	require.Empty(t, okReceipt.Failed)
 }
 
 // At "1 USD" a credit, Alice's $37.50 top-up grants 37.5 CREDITS (3750 at

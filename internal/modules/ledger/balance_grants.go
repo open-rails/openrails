@@ -26,6 +26,8 @@ type FundingSource string
 const (
 	// Purchase was paid by a one-off invoice line.
 	Purchase FundingSource = "purchase"
+	// Recurring was paid by a cycle of a recurring price.
+	Recurring FundingSource = "recurring"
 	// Grant and Promotion were given by the merchant.
 	Grant     FundingSource = "grant"
 	Promotion FundingSource = "promotion"
@@ -34,12 +36,12 @@ const (
 )
 
 // Paid reports whether grants of the source were paid for.
-func (f FundingSource) Paid() bool { return f == Purchase }
+func (f FundingSource) Paid() bool { return f == Purchase || f == Recurring }
 
 // Valid reports whether f is a funding source.
 func (f FundingSource) Valid() bool {
 	switch f {
-	case Purchase, Grant, Promotion, Import:
+	case Purchase, Recurring, Grant, Promotion, Import:
 		return true
 	}
 	return false

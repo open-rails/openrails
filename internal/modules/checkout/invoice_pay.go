@@ -112,6 +112,9 @@ func (s *Collector) InvoiceOptions(ctx context.Context, prices []*models.Price, 
 		var line []InvoiceOption
 		for _, c := range decision.Candidates {
 			rail := models.Rail(c.Rail)
+			if products[i].CreditGrant != nil && price.IsRecurring() && !rails.SupportsRecurringCreditGrant(rail) {
+				continue // recurring credit is delivered by the engine's renewal invoice
+			}
 			if c.Skip != "" || c.PSPID == uuid.Nil || (rail != models.RailNMI && rail != models.RailStripe && rail != models.RailSolana && rail != models.RailCCBill) {
 				continue
 			}

@@ -404,7 +404,7 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 		return nil, err
 	}
 	request := billing.CreatePriceParams{Currency: view.Currency, Kind: view.Kind, FixedPriceTerms: view.FixedPriceTerms, Metered: view.Metered}
-	if err := validateCreditPrice(storedCreditSale(product.CreditGrant), request); err != nil {
+	if err := validateCreditPriceTerms(storedCreditSale(product.CreditGrant), request, current.ProviderOwned); err != nil {
 		return nil, err
 	}
 	wasArchived := current.Archived

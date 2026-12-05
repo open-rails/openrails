@@ -23,7 +23,7 @@ func purchaseModeForRail(price *models.Price, rail string) models.PurchaseKind {
 // mode, or "" when it can. It is the one readiness verdict behind both the
 // option list and routing's fallback classes, so they never disagree. Which
 // sale kinds a rail supports is the rail registry's capability.
-func (s *Collector) railSkipReason(price *models.Price, target railTarget, providerConfig *config.ResolvedPSP, mode models.PurchaseKind) string {
+func (s *Collector) railSkipReason(price *models.Price, product *models.Product, target railTarget, providerConfig *config.ResolvedPSP, mode models.PurchaseKind) string {
 	price = priceForPurchaseTarget(price, target)
 	if price == nil || providerConfig == nil {
 		return models.PSPRoutingSkipNotArmed
@@ -54,6 +54,9 @@ func (s *Collector) railSkipReason(price *models.Price, target railTarget, provi
 		return models.PSPRoutingSkipModeUnsupported
 	}
 	if !rails.CanSellNew(rail, subscription) {
+		return models.PSPRoutingSkipModeUnsupported
+	}
+	if subscription && product != nil && product.CreditGrant != nil && !rails.SupportsRecurringCreditGrant(rail) {
 		return models.PSPRoutingSkipModeUnsupported
 	}
 	// A provider price sells only through its own provider, and only CCBill

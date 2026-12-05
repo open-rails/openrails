@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/ownership"
@@ -46,6 +47,7 @@ type Renewal struct {
 	BillingIntervalHours  *int
 	BillingIntervalMonths *int
 	AccessDurationHours   *int
+	CreditGrant           *models.CreditGrantSnapshot
 	// CollectionMethod is how the renewal is collected: charge_automatically
 	// (the default) when its card can be charged, send_invoice when the
 	// customer must pay it by its case's end.
@@ -76,6 +78,16 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		return gen.BillingInvoice{}, err
 	}
 	if n == 1 {
+		var credit []byte
+		if r.CreditGrant != nil {
+			if err := r.CreditGrant.Validate(); err != nil {
+				return gen.BillingInvoice{}, err
+			}
+			var err error
+			if credit, err = json.Marshal(r.CreditGrant); err != nil {
+				return gen.BillingInvoice{}, err
+			}
+		}
 		quantity, err := LineInt32(r.Quantity)
 		if err != nil {
 			return gen.BillingInvoice{}, err
@@ -105,7 +117,7 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		line := uuidutil.NewV7()
 		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: line, InvoiceID: id, CustomerID: r.CustomerID, Position: 0,
 			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: r.Amount,
-			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, Now: now}); err != nil {
+			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, CreditGrant: credit, Now: now}); err != nil {
 			return gen.BillingInvoice{}, err
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: merchantID, ID: line, SubscriptionID: &r.SubscriptionID}); err != nil {

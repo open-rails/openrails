@@ -129,7 +129,11 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if held > math.MaxInt64-p.Amount {
 			return fmt.Errorf("credit purchase would overflow balance")
 		}
+		// A recurring price's line delivers its cycle's credit.
 		funding := ledger.Purchase
+		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
+			funding = ledger.Recurring
+		}
 		var description *string
 		if p.Description != "" {
 			description = &p.Description
