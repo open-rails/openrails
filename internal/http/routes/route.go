@@ -376,11 +376,15 @@ func (r Route) validate() error {
 	if r.Person && r.Auth != AuthMerchant {
 		return fmt.Errorf("only a merchant route asks for a person")
 	}
-	if r.Group == App && !strings.HasPrefix(r.Path, "/v1/") {
-		return fmt.Errorf("a programmatic route is under /v1")
-	}
 	if err := r.authority(); err != nil {
 		return err
+	}
+	// Rate limits and logged paths key on these prefixes.
+	if under("/v1/me")(r) != (r.Group == Customer) {
+		return fmt.Errorf("a customer route, and only one, is under /v1/me")
+	}
+	if under("/v1/webhooks")(r) != (r.Group == Webhooks) {
+		return fmt.Errorf("a provider callback, and only one, is under /v1/webhooks")
 	}
 	switch r.Merchant {
 	case "":

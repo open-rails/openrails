@@ -89,14 +89,26 @@ func TestCatalogRefusesMisdeclaredTiers(t *testing.T) {
 	sensitive.Sensitive = true
 	callback := declared(t, "POST /v1/webhooks/{rail}/{account_id}")
 	callback.Group = Payment
+	staffUnderMe := declared(t, "GET /v1/invoices")
+	staffUnderMe.Path = "/v1/me/all-invoices"
+	appUnderWebhooks := declared(t, "POST /v1/invoices")
+	appUnderWebhooks.Path = "/v1/webhooks/invoices"
+	customerOutside := declared(t, "GET /v1/me/invoices")
+	customerOutside.Path = "/v1/my-invoices"
+	callbackOutside := declared(t, "POST /v1/webhooks/{rail}/{account_id}")
+	callbackOutside.Path = "/v1/callbacks/{rail}/{account_id}"
 	for name, c := range map[string]struct {
 		route Route
 		want  string
 	}{
-		"unlisted read":     {unlisted, "queryRoutes"},
-		"write read level":  {readWrite, "queryRoutes"},
-		"sensitive pay URL": {sensitive, "pay URL"},
-		"callback group":    {callback, "signature"},
+		"unlisted read":        {unlisted, "queryRoutes"},
+		"write read level":     {readWrite, "queryRoutes"},
+		"sensitive pay URL":    {sensitive, "pay URL"},
+		"callback group":       {callback, "signature"},
+		"staff under /v1/me":   {staffUnderMe, "under /v1/me"},
+		"app under webhooks":   {appUnderWebhooks, "under /v1/webhooks"},
+		"customer outside me":  {customerOutside, "under /v1/me"},
+		"callback outside one": {callbackOutside, "under /v1/webhooks"},
 	} {
 		if c.route.PayURL == "" && name == "sensitive pay URL" {
 			t.Fatalf("%s is no longer served under a pay URL", c.route.Key())
