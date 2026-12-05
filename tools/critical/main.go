@@ -5,6 +5,7 @@
 //	go -C tools run ./critical [-case OR-JNN-SNN]... [-journey JNN]... | [-shard K/N] [-binary FILE]
 //	go -C tools run ./critical prove [-want N] REPORT...
 //	go -C tools run ./critical durations REPORT... | -run RUN
+//	go -C tools run ./critical shards N
 //	go -C tools run ./critical next JNN
 //	go -C tools run ./critical scenarios [-base REF]
 //
@@ -18,7 +19,7 @@
 // rest. Each run checks its own cases. prove checks that the shards' reports
 // together are one complete run. durations updates the measurements from
 // reports, or with -run takes a complete CI run's critical-durations
-// artifact. next prints a journey's next scenario id, past every origin
+// artifact. shards prints the plan they balance onto N shards. next prints a journey's next scenario id, past every origin
 // branch's; scenarios lists the checkout's scenario ids, or with -base those
 // it adds (+) and removes (-).
 package main
@@ -85,6 +86,23 @@ func run(args []string) error {
 			return errors.New("give the reports or -run RUN")
 		}
 		return durations(flags.Args())
+	case "shards":
+		count, err := strconv.Atoi(strings.Join(args, " "))
+		if err != nil || count < 1 {
+			return errors.New("shards takes a count: shards N")
+		}
+		s, err := load()
+		if err != nil {
+			return err
+		}
+		seconds, err := readDurations()
+		if err != nil {
+			return err
+		}
+		for _, l := range plan(count, s.tests, seconds) {
+			fmt.Println(l)
+		}
+		return nil
 	case "prove":
 		flags := flag.NewFlagSet("prove", flag.ExitOnError)
 		want := flags.Int("want", 0, "the number of shard reports a complete run has")
@@ -500,10 +518,9 @@ func fetchDurations(run string) error {
 	return os.WriteFile("critical/durations.json", raw, 0o644)
 }
 
-// balance puts the longest test first onto the least loaded shard. A test
-// without a measurement weighs its scenarios at the measured seconds per
-// scenario.
-func balance(count int, tests map[string]int, seconds map[string]float64) []map[string]bool {
+// weigh is each test's seconds: its measurement, or its scenarios at the
+// measured seconds per scenario.
+func weigh(tests map[string]int, seconds map[string]float64) func(string) float64 {
 	// In name order: every shard's job computes the same plan to the bit.
 	measured, scenarios := 0.0, 0
 	for _, t := range sortedKeys(tests) {
@@ -515,12 +532,17 @@ func balance(count int, tests map[string]int, seconds map[string]float64) []map[
 	if scenarios > 0 {
 		perScenario = measured / float64(scenarios)
 	}
-	of := func(t string) float64 {
+	return func(t string) float64 {
 		if v, ok := seconds[t]; ok {
 			return v
 		}
 		return float64(max(tests[t], 1)) * perScenario
 	}
+}
+
+// balance puts the longest test first onto the least loaded shard.
+func balance(count int, tests map[string]int, seconds map[string]float64) []map[string]bool {
+	of := weigh(tests, seconds)
 	order := sortedKeys(tests)
 	sort.SliceStable(order, func(i, j int) bool { return of(order[i]) > of(order[j]) })
 	loads, shards := make([]float64, count), make([]map[string]bool, count)
@@ -538,6 +560,46 @@ func balance(count int, tests map[string]int, seconds map[string]float64) []map[
 		loads[least] += of(t)
 	}
 	return shards
+}
+
+// plan is each shard's line of the balance: its seconds, its tests and its
+// longest, loaded heaviest first.
+func plan(count int, tests map[string]int, seconds map[string]float64) []string {
+	of := weigh(tests, seconds)
+	type shard struct {
+		index           int
+		load            float64
+		tests           int
+		longest         string
+		longestDuration float64
+	}
+	var shards []shard
+	for i, names := range balance(count, tests, seconds) {
+		s := shard{index: i + 1, tests: len(names)}
+		for _, t := range sortedKeys(names) {
+			s.load += of(t)
+			if of(t) > s.longestDuration {
+				s.longest, s.longestDuration = t, of(t)
+			}
+		}
+		shards = append(shards, s)
+	}
+	slices.SortStableFunc(shards, func(a, b shard) int { return cmpFloat(b.load, a.load) })
+	lines := make([]string, len(shards))
+	for i, s := range shards {
+		lines[i] = fmt.Sprintf("%d/%d\t%.0fs\ttests %d\tlongest %s %.0fs", s.index, count, s.load, s.tests, s.longest, s.longestDuration)
+	}
+	return lines
+}
+
+func cmpFloat(a, b float64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 func alternation(names map[string]bool) string {

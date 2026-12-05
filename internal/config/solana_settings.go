@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/shared/httpx"
 
 	solanago "github.com/gagliardetto/solana-go"
 )
@@ -30,20 +31,29 @@ func ValidateSolanaTreasury(treasury string) error {
 	return nil
 }
 
-// ValidateSolanaRPCURL refuses an rpc_url that is not an https URL (http only
-// on a loopback host of a non-live PSP). The URL usually carries the
-// provider's key, so no message repeats it.
+// ValidateSolanaRPCURL refuses an rpc_url that is not an https URL on a
+// publicly routable address (http and loopback only on a non-live PSP). The
+// URL usually carries the provider's key, so no message repeats it.
 func ValidateSolanaRPCURL(environment, raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
 	if err != nil || !u.IsAbs() || u.Host == "" {
 		return errors.New("secrets.rpc_url is not an absolute URL")
 	}
+	live := LiveEnvironment("solana", environment)
+	policy := httpx.Policy{}
+	if !live {
+		policy.Allow = func(ip net.IP) bool { return ip.IsLoopback() }
+	}
 	switch u.Scheme {
 	case "https":
+		if err := policy.ValidateURL(raw); err != nil {
+			return fmt.Errorf("secrets.rpc_url: %w", err)
+		}
 		return nil
 	case "http":
 		ip := net.ParseIP(u.Hostname())
-		if ip != nil && ip.IsLoopback() && !LiveEnvironment("solana", environment) {
+		if ip != nil && ip.IsLoopback() && !live {
 			return nil
 		}
 	}

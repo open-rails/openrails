@@ -135,7 +135,7 @@ func noStoreRefusals(t *testing.T) {
 	remote, _ := gateRemote(t, a)
 	for _, md := range []clientMode{{"embedded", a.alpha}, {"remote", remote}} {
 		g := newGate(t, md.c, openrails.GateDeps{})
-		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(int64(0))}}
 		admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_, err = g.Admit(admitCtx, work)
@@ -154,14 +154,6 @@ func noStoreRefusals(t *testing.T) {
 func noStoreSettings(t *testing.T) {
 	a, _ := newPSPWorld(t, withoutEventStore)
 	ctx := t.Context()
-	window := []billing.BudgetWindow{{Key: "day", WindowSeconds: 86400, Limit: 1_000_000, Currency: "USD"}}
-	for _, settings := range []billing.MerchantSettings{
-		{DelegatedInvokerWastedSpendLimits: window},
-		{BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &window}}},
-	} {
-		_, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
-		requireNoStore(t, err)
-	}
 	updated, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha without usage")})
 	require.NoError(t, err)
 	require.Equal(t, "Alpha without usage", updated.DisplayName)
@@ -175,7 +167,7 @@ func noStorePurchases(t *testing.T) {
 	pack, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -208,7 +200,7 @@ func noStoreUsageInvoices(t *testing.T) {
 	a.clock.Advance(2 * time.Hour)
 	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
-	require.EqualValues(t, 20_000_000, stopped.ChargedAmount)
+	require.EqualValues(t, amount("20 USD"), stopped.ChargedAmount)
 	require.Zero(t, stopped.PostedAmount, "the bill's posting takes it")
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(12 * time.Hour)
@@ -218,8 +210,8 @@ func noStoreUsageInvoices(t *testing.T) {
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, 20_000_000, invoice.Total)
-	require.EqualValues(t, 20_000_000, invoice.Usage.AmountPaid)
+	require.EqualValues(t, amount("20 USD"), invoice.Total)
+	require.EqualValues(t, amount("20 USD"), invoice.Usage.AmountPaid)
 	p.money(t, 1, 2000)
 }
 

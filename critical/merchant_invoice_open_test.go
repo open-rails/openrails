@@ -59,7 +59,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "open-bill", 9_990_000, nil)
+		_, price := publicSale(t, a, "open-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "open-bill", price.ID)
 		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
@@ -78,7 +78,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S73/a-merchant-voids-its-invoice-well-past-30-days", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "canceled-bill", 9_990_000, nil)
+		_, price := publicSale(t, a, "canceled-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "canceled-bill", price.ID)
 		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
@@ -90,8 +90,8 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	})
 	t.Run("OR-J08-S75/money-on-a-void-bill-is-refunded", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		passlessFleet(t, a.world)
-		_, price := publicSale(t, a, "late-void-bill", 9_990_000, nil)
+		quietFleet(t, a.world)
+		_, price := publicSale(t, a, "late-void-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "late-void-bill", price.ID)
 		pay := billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken, pay,
@@ -127,7 +127,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	})
 	t.Run("OR-J08-S89/an-invoice-is-only-a-bill-and-no-purchase-state-is-reachable", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		_, price := publicSale(t, a, "only-bills", 9_990_000, nil)
+		_, price := publicSale(t, a, "only-bills", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "only-bill", price.ID)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/invoices/"+bill.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -174,7 +174,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "lapsed-checkout", 9_990_000, nil)
+		_, price := publicSale(t, a, "lapsed-checkout", amount("9.99 USD"), nil)
 		purchase := openPurchase(t, a, price.ID, 1)
 		bill := billFor(t, a, "kept-bill", price.ID)
 		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""))

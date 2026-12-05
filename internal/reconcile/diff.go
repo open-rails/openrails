@@ -223,8 +223,8 @@ type correlator struct {
 // how documents the successful path; ambiguous=true means candidates existed
 // but identity could not be pinned to exactly one subscription.
 func (c *correlator) subForTxn(provider Provider, t *RemoteTransaction) (sub *LocalSubscription, how string, ambiguous bool) {
-	if t.StripeBill != nil {
-		if s := c.local.byPSID[t.StripeBill.SubscriptionID]; s != nil && s.CollectionPolicy == models.CollectionPolicyProvider {
+	if t.ProviderBill != nil {
+		if s := c.local.byPSID[t.ProviderBill.BillSubscriptionID()]; s != nil && s.CollectionPolicy == models.CollectionPolicyProvider {
 			return s, "verified_invoice", false
 		}
 	}
@@ -756,7 +756,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 			action.Backfill = &BackfillPaymentAction{
 				Rail:          link.railName,
 				TransactionID: t.TransactionID,
-				StripeBill:    t.StripeBill,
+				ProviderBill:  t.ProviderBill,
 				NextBillingAt: r.NextBillingAt,
 				AmountCents:   int64(minor),
 				Currency:      currency,
@@ -1390,7 +1390,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		action := &BackfillPaymentAction{
 			Rail:           sub.Rail,
 			TransactionID:  t.TransactionID,
-			StripeBill:     t.StripeBill,
+			ProviderBill:   t.ProviderBill,
 			NextBillingAt:  t.NextBillingAt,
 			AmountCents:    int64(minor),
 			Currency:       currency,

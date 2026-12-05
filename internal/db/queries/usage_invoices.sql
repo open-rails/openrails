@@ -110,19 +110,6 @@ WITH line AS (
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
 SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
 
--- name: AddUsageFailedLine :exec
--- What a failed usage charge left owed beyond the wallet, added to the
--- draft's line of its event type's failed usage.
-WITH line AS (
-  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
-  VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
-      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
-      sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz)
-  RETURNING l.id
-)
-INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
-SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
-
 -- name: AddUsageDraftAmounts :one
 -- A posting's change to the draft: its total moves by what the posting took
 -- net, and what it still has due by the owed the posting accrued less what
@@ -327,6 +314,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND (payment_status <> 'processing' OR operation_id = sqlc.narg(operation_id)::uuid)
   AND amount_paid + sqlc.arg(amount)::bigint <= total
 RETURNING *;
+
+-- name: WriteDownChargebackLine :execrows
+-- What a won dispute took off a reopened debt, off its chargeback line, as
+-- one dated posting: an update, so the line never reads below zero.
+WITH line AS (
+  UPDATE billing.invoice_lines
+  SET unit_amount = amount - sqlc.arg(amount)::bigint, amount = amount - sqlc.arg(amount)::bigint
+  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND source = 'chargeback'
+  RETURNING id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT sqlc.arg(merchant_id)::uuid, line.id, -sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
 
 -- name: WriteDownReopenedInvoice :one
 -- What a won dispute recovered off a chargeback's reopened debt still due:

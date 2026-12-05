@@ -2,7 +2,6 @@ package subscriptions
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -111,30 +110,6 @@ func (r *CustomerSubscriptionResponse) EvaluationTime() time.Time {
 		return r.EvaluatedAt.UTC()
 	}
 	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
-
-// GetCustomerSubscription retrieves a customer's current subscription with enriched data.
-func (s *CustomerSubscriptionService) GetCustomerSubscription(ctx context.Context, userID string) (*CustomerSubscriptionResponse, error) {
-	subscription, err := s.SubscriptionRepo.GetActiveSubscription(ctx, userID)
-	switch {
-	case err == nil:
-		resp := &CustomerSubscriptionResponse{Subscription: subscription}
-		if err := s.enrichSubscriptionResponses(ctx, []*CustomerSubscriptionResponse{resp}); err != nil {
-			return nil, err
-		}
-		return resp, nil
-	case db.IsNotFound(err):
-		access, accessErr := s.activeProductAccess(ctx, userID)
-		if accessErr != nil {
-			return nil, accessErr
-		}
-		if access != nil {
-			return &CustomerSubscriptionResponse{Access: access}, nil
-		}
-		return nil, sql.ErrNoRows
-	default:
-		return nil, fmt.Errorf("failed to get subscription: %w", err)
-	}
 }
 
 // GetCustomerSubscriptionByID retrieves a subscription by ID with ownership verification and enriched data
@@ -390,8 +365,8 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return fmt.Errorf("failed to bound subscription access windows: %w", err)
 		}
 		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
-			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationPremiumEnded, CreatedAt: now,
-			Data: billing.NotificationData{Reason: string(PremiumEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationSubscriptionEnded, CreatedAt: now,
+			Data: billing.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		}); err != nil {
 			return fmt.Errorf("record cancellation notification: %w", err)
 		}
@@ -459,23 +434,6 @@ func windowAccess(window *models.ProductAccess) *billing.SubscriptionAccess {
 		}
 	}
 	return grant
-}
-
-// activeProductAccess is the customer's newest live window, when they hold a
-// product without a live subscription.
-func (s *CustomerSubscriptionService) activeProductAccess(ctx context.Context, userID string) (*billing.SubscriptionAccess, error) {
-	if s.EntitlementService == nil {
-		return nil, nil
-	}
-	customer, err := uuid.Parse(userID)
-	if err != nil {
-		return nil, err
-	}
-	window, err := s.EntitlementService.FirstLiveAccess(ctx, customer, s.now())
-	if err != nil || window == nil {
-		return nil, err
-	}
-	return windowAccess(window), nil
 }
 
 // NewCustomerSubscriptionService creates a new CustomerSubscriptionService

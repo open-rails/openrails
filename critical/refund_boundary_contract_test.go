@@ -28,7 +28,7 @@ func TestRefundBoundaryContract(t *testing.T) {
 		charge, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Currency("USD"), charge.Currency)
-		require.EqualValues(t, 30_000_000, charge.Amount)
+		require.EqualValues(t, amount("30 USD"), charge.Amount)
 		require.Zero(t, charge.AmountRefunded)
 		require.Empty(t, charge.Refunds)
 		require.Equal(t, billing.PaymentSucceeded, charge.Status)
@@ -40,7 +40,7 @@ func TestRefundBoundaryContract(t *testing.T) {
 
 		manualInvoice, err := a.alpha.Invoices().Create(t.Context(), "off-rail-refund-boundary", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: input.Lines})
 		require.NoError(t, err)
-		manual, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: manualInvoice.ID, Amount: 30_000_000, TransactionID: "wire-not-card-refund"})
+		manual, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: manualInvoice.ID, Amount: amount("30 USD"), TransactionID: "wire-not-card-refund"})
 		require.NoError(t, err)
 		before, err = invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)

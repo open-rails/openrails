@@ -310,10 +310,7 @@ func TestDunning(t *testing.T) {
 		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
 		a.clock.advanceTo(due.Add(time.Hour))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
 		finished := func(id int64) river.EventKind {
@@ -350,10 +347,7 @@ func TestDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
 		a.clock.advanceTo(due)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		var progress func(context.Context) error
 		for _, probe := range a.engine.Probes() {
 			if probe.Name == "openrails_job_progress" {
@@ -399,10 +393,7 @@ func TestDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		a.clock.advanceTo(due.Add(25 * time.Hour))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The verifier reads the overdue renewal NMI skipped and collects it.
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -548,10 +539,7 @@ func skippedNMIRenewal(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bill
 	due := *sub.CurrentPeriodEndsAt
 	p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 	a.clock.advanceTo(due.Add(25 * time.Hour))
-	fleet := hostFleet(t, a.world)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, a.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	subscriptionState(t, a, sub.ID, "past_due")
 	return fleet

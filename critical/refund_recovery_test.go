@@ -210,7 +210,7 @@ func TestRefundRecovery(t *testing.T) {
 					func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 						return answer(r, http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"refund unavailable"}}`), nil
 					})
-				refund, err := a.alpha.Payments().Refund(t.Context(), "unseen", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), "unseen", payment, billing.RefundPaymentParams{Amount: amount("10 USD"), Reason: "Customer requested a refund"})
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentPending, refund.Status)
 				row := refundOperation(t, a, payment, "unseen", false)
@@ -267,7 +267,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.Equal(t, intents.StatusSucceeded, row.Status)
 					read, err := a.alpha.Payments().Get(t.Context(), payment)
 					require.NoError(t, err)
-					require.EqualValues(t, 10_000_000, read.AmountRefunded)
+					require.EqualValues(t, amount("10 USD"), read.AmountRefunded)
 				} else {
 					require.NoError(t, resolve(release))
 					require.Equal(t, intents.StatusFailedTerminal, row.Status)
@@ -556,7 +556,7 @@ func TestRefundRecovery(t *testing.T) {
 				other := p.core.AddSale(nmimock.Sale{Vault: sale.Vault, Currency: "USD", Amount: "5.00", At: a.clock.Now()})
 				foreignRefund := p.core.Refund(other.TransactionID, 500)
 				if profile == "lost-request" {
-					_, err := a.alpha.Payments().Refund(t.Context(), "recorded", payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "First partial refund"})
+					_, err := a.alpha.Payments().Refund(t.Context(), "recorded", payment, billing.RefundPaymentParams{Amount: amount("1 USD"), Reason: "First partial refund"})
 					require.NoError(t, err)
 				}
 				p.core.Intercept(nmiRefundRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
@@ -625,7 +625,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.Equal(t, intents.StatusSucceeded, row.Status)
 					read, err := a.alpha.Payments().Get(t.Context(), payment)
 					require.NoError(t, err)
-					require.EqualValues(t, 5_000_000, read.AmountRefunded)
+					require.EqualValues(t, amount("5 USD"), read.AmountRefunded)
 				} else {
 					err := resolve(release)
 					require.ErrorIs(t, err, intents.ErrResolutionRejected, "NMI's search may lag the send")

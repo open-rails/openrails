@@ -3,8 +3,10 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"regexp"
@@ -23,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	gateholds "github.com/open-rails/openrails/internal/holds"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -293,6 +296,68 @@ func TestRoutePermissions(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
 		open, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", grant)
+		require.NoError(t, err)
+		require.Equal(t, billing.IncidentOpen, open.State, "a refused action leaves the incident open")
+	})
+	t.Run("OR-J01-S71/an-incident-grant-spends-one-operation-per-item-it-names", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		// Windows are minute-aligned: count them on the world's clock, which
+		// stands still.
+		embedded.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
+		customer := customerOf(a.alice)
+		product := func(key string) billing.ProductID {
+			t.Helper()
+			created, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
+			require.NoError(t, err)
+			return created.ID
+		}
+		person := consoleStaff(t, a, "support-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		// approve approves grant_access on the items named, answering the
+		// Retry-After too.
+		approve := func(id billing.IncidentID, items ...string) (int, string, []byte) {
+			t.Helper()
+			body, err := json.Marshal(billing.IncidentActionParams{Items: items, Reason: "legitimize"})
+			require.NoError(t, err)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/merchant/incidents/"+id.String()+"/actions/"+string(incidents.ActionGrantAccess), bytes.NewReader(body))
+			require.NoError(t, err)
+			present(a.tb, a.auth, request, person)
+			request.Header.Set("Content-Type", "application/json")
+			response, err := a.server.Client().Do(request)
+			require.NoError(t, err)
+			defer response.Body.Close()
+			raw, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			return response.StatusCode, response.Header.Get("Retry-After"), raw
+		}
+		// The person's own grants spend all but two of the minute's limit.
+		hours := 1
+		batched := product("batched")
+		items := make([]billing.CreateProductAccessParams, billing.MaxBatchItems-2)
+		for i := range items {
+			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: batched, Hours: &hours}
+		}
+		status, raw := a.request(t, "POST", "/v1/admin/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+		// One approval granting two products spends the two left.
+		two := raiseRecommendationsOn(t, a, incidents.AccessUnjustified, "ownership:grants", map[string]recommend.Recommendation{
+			"ownership:grant-1": recommend.GrantAccessRec(customer, product("first"), "legitimize"),
+			"ownership:grant-2": recommend.GrantAccessRec(customer, product("second"), "legitimize"),
+		})
+		status, _, raw = approve(two, "ownership:grant-1", "ownership:grant-2")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var granted billing.IncidentActionResult
+		require.NoError(t, json.Unmarshal(raw, &granted))
+		require.Len(t, granted.Done, 2)
+		// So the minute's next approval is refused, and the person told when
+		// to come back.
+		one := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant-3", recommend.GrantAccessRec(customer, product("third"), "legitimize"))
+		status, retry, raw := approve(one, "ownership:grant-3")
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
+		seconds, err := strconv.Atoi(retry)
+		require.NoError(t, err, "Retry-After %q", retry)
+		require.Positive(t, seconds)
+		open, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", one)
 		require.NoError(t, err)
 		require.Equal(t, billing.IncidentOpen, open.State, "a refused action leaves the incident open")
 	})
@@ -648,6 +713,26 @@ func raiseRecommendationOn(t *testing.T, a *authorityWorld, typ, item string, re
 func ownerRemote(t *testing.T, a *authorityWorld) *openrails.Client {
 	t.Helper()
 	return a.remote(t, a.alpha.MerchantID(), a.aliceToken)
+}
+
+// raiseRecommendationsOn records items on one alpha incident of typ about
+// subject, each recommending its own.
+func raiseRecommendationsOn(t *testing.T, a *authorityWorld, typ, subject string, recs map[string]recommend.Recommendation) billing.IncidentID {
+	t.Helper()
+	database, err := producerDB(a.pool, a.schema)
+	require.NoError(t, err)
+	items := make([]incidents.Item, 0, len(recs))
+	for key, rec := range recs {
+		body, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+		require.NoError(t, err)
+		items = append(items, incidents.Item{Key: key, Body: body})
+	}
+	var row gen.BillingIncident
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+		row, err = incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: a.alpha.MerchantID().UUID(), Type: typ, Subject: subject}, items...)
+		return err
+	}))
+	return billing.IncidentID(row.ID)
 }
 
 // actOn approves action on incident id as token, over HTTP.

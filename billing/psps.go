@@ -238,9 +238,7 @@ type RailDefinition struct {
 // routing picks.
 type PreviewPSPRoutingParams struct {
 	PriceID PriceID `json:"price_id"`
-	// Country routing is unsupported; nonempty values are rejected.
-	Country string `json:"country"`
-	PSP     string `json:"psp"`
+	PSP     string  `json:"psp"`
 }
 
 // PSPRoutingPreview is the routing decision a purchase would get, and why

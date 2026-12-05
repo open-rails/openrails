@@ -53,7 +53,7 @@ type SavedCard struct {
 
 // stripeCardSave is the account and customer one Stripe card is saved to.
 type stripeCardSave struct {
-	vault    rails.CardVaultAdapter
+	setup    rails.CardSetupAdapter
 	target   rails.PSPTarget
 	params   rails.CardSetupParams
 	customer uuid.UUID
@@ -79,7 +79,7 @@ func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, 
 	if err != nil || account.Rail != string(models.RailStripe) {
 		return nil, ErrCollectionValidation
 	}
-	vault, ok := rails.As[rails.CardVaultAdapter](railReg, models.RailStripe)
+	setup, ok := rails.As[rails.CardSetupAdapter](railReg, models.RailStripe)
 	if !ok {
 		return nil, errors.New("Stripe account unavailable")
 	}
@@ -93,7 +93,7 @@ func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, 
 			return nil, errors.New("Stripe account unavailable")
 		}
 	}
-	return &stripeCardSave{vault: vault, target: target, customer: customer, psp: psp,
+	return &stripeCardSave{setup: setup, target: target, customer: customer, psp: psp,
 		params: rails.CardSetupParams{MerchantID: mid.UUID(), PSPID: psp, CustomerID: customer}}, nil
 }
 
@@ -121,14 +121,14 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	if (controls.View{DB: d}).Posture(ctx, account.params.MerchantID).ReadOnly() {
 		return SavedCard{}, errors.New("Stripe card save unavailable: provider writes are disabled")
 	}
-	account.params.CustomerRef, err = resolveStripeCustomerWith(ctx, d, account.vault, account.target, user)
+	account.params.CustomerRef, err = resolveStripeCustomerWith(ctx, d, account.setup, account.target, user)
 	if err != nil {
 		return SavedCard{}, err
 	}
 	if account.params.CustomerRef == "" {
 		return SavedCard{}, errors.New("Stripe customer mapping unavailable")
 	}
-	read, found, err := account.vault.ReadVaultedCard(ctx, account.target, token)
+	read, found, err := account.setup.ReadPaymentMethodCard(ctx, account.target, token)
 	if err != nil {
 		return SavedCard{}, err
 	}
@@ -136,7 +136,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 		return SavedCard{}, fmt.Errorf("%w: Stripe has no card %s for this customer", ErrPaymentMethodStale, token)
 	}
 	account.params.SessionID = id
-	setup, err := account.vault.ConfirmCardSetup(ctx, account.target, account.params, token)
+	setup, err := account.setup.ConfirmCardSetup(ctx, account.target, account.params, token)
 	var declined *rails.CardRefusal
 	if errors.As(err, &declined) {
 		code := declined.DeclineCode
@@ -223,7 +223,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	// Recovery uses the customer accepted when this card was saved. Resolving
 	// a customer again could create one while provider writes are held.
 	account.params.CustomerRef = method.RailCustomerRef
-	setup, found, err := account.vault.ReadCardSetup(ctx, account.target, account.params, method.SetupRef)
+	setup, found, err := account.setup.ReadCardSetup(ctx, account.target, account.params, method.SetupRef)
 	if err != nil {
 		return SavedCard{}, err
 	}

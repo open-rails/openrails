@@ -435,6 +435,20 @@ func (s *PaymentService) completeRefundReservation(ctx context.Context, reservat
 	return s.changed(ctx, queryMerchant.UUID(), reservationID, old)
 }
 
+func filterPaymentsByCustomer(rows []gen.BillingPayment, customerID billing.CustomerID) []gen.BillingPayment {
+	if customerID.IsZero() {
+		return rows
+	}
+	cid := customerID.UUID()
+	filtered := make([]gen.BillingPayment, 0, len(rows))
+	for _, r := range rows {
+		if r.CustomerID == cid {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
+}
+
 // ListPage is one page of payments, newest first.
 func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListParams) (billing.ListPage[*models.Payment], error) {
 	var out billing.ListPage[*models.Payment]
@@ -447,6 +461,7 @@ func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListPara
 		if err != nil {
 			return out, err
 		}
+		rows = filterPaymentsByCustomer(rows, p.CustomerID)
 		if out.Items, err = models.PaymentsFromGen(rows); err != nil {
 			return out, err
 		}

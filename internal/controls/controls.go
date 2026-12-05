@@ -343,38 +343,44 @@ func BookArmed(ctx context.Context, q *gen.Queries) (bool, error) {
 	return q.GetBookArmed(ctx)
 }
 
-// ArmBook records this database as the billing book's one live copy, in q's
-// transaction.
-func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error {
+// ArmBook records database as the billing book's one live copy, armed by who
+// attests that every other copy is stopped, and in the same commit wakes what
+// the copy held. database's River producer queues that work: the standalone
+// CLI binds one first, an engine has its own.
+func ArmBook(ctx context.Context, database *db.DB, by string, at time.Time) error {
+	by = strings.TrimSpace(by)
 	if by == "" {
-		return fmt.Errorf("arming the book needs who armed it")
+		return errors.New("arming the book needs who armed it")
 	}
 	armedAt := at.UTC()
-	if err := q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: &by, ArmedAt: &armedAt}); err != nil {
-		return err
-	}
-	if err := jobargs.WakeDisputeResponses(ctx, q); err != nil {
-		return err
-	}
-	// A copy of the book held every merchant's writes: each merchant's that
-	// its own writes no longer hold run.
-	open, err := q.ListOpenControlHolds(ctx, []string{incidents.ControlReadonly, incidents.ControlLimited})
-	if err != nil {
-		return err
-	}
-	for _, f := range open {
-		c, err := Load(ctx, q, f.MerchantID)
+	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if err := q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: &by, ArmedAt: &armedAt}); err != nil {
+			return err
+		}
+		if err := jobargs.WakeDisputeResponses(ctx, q); err != nil {
+			return err
+		}
+		// A copy of the book held every merchant's writes: each merchant's that
+		// its own writes no longer hold run.
+		open, err := q.ListOpenControlHolds(ctx, []string{incidents.ControlReadonly, incidents.ControlLimited})
 		if err != nil {
 			return err
 		}
-		if c.BookArmed = true; c.Holds(f.Subject) {
-			continue
+		for _, f := range open {
+			c, err := Load(ctx, q, f.MerchantID)
+			if err != nil {
+				return err
+			}
+			if c.BookArmed = true; c.Holds(f.Subject) {
+				continue
+			}
+			if _, err := incidents.Close(ctx, q, f.MerchantID, f.ID, incidents.StateResolved, "", "the book was armed"); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
-		if _, err := incidents.Close(ctx, q, f.MerchantID, f.ID, incidents.StateResolved, "", "the book was armed"); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-	return WakeAllNotices(ctx, q)
+		return WakeAllNotices(ctx, q)
+	})
 }
 
 // Holds reports whether the merchant's control (incidents.Control*) holds

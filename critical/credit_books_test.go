@@ -93,8 +93,8 @@ func paymentGrant(t *testing.T, client *openrails.Client, customer billing.Custo
 	return billing.WalletGrantID{}
 }
 
-// spend draws the customer's grants as every spend does (balance.Book.Spend),
-// soonest expiry first, at its own key.
+// spend draws the customer's grants as every spend does (ledger.Book.Spend),
+// by priority, then soonest expiry, at its own key.
 func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
@@ -126,7 +126,7 @@ func (s *creditShop) owe(t *testing.T, amount int64, request string) {
 	t.Helper()
 	w := s.a.world
 	priceMeter(t, s.a.alpha, "usd-compute", "usd-compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelDynamic})
-	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(),
 		Currency: "USD", EventType: "usd-compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: request})
 	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)
@@ -159,7 +159,7 @@ func booksAudited(t *testing.T, w *world) {
 func packReleasesAtItsRate(t *testing.T) {
 	s := newCreditShop(t)
 	w := s.a.world
-	_, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	_, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365), 50_000_000, "pack-55")
 	walletBalance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 	read, err := invoke[*billing.WalletGrant](t.Context(), s.a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
@@ -193,7 +193,7 @@ func packReleasesAtItsRate(t *testing.T) {
 func creditBreakage(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
+	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, amount("10 USD"), 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")
 	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, a.alpha, window(w), "USD"))
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000,
@@ -243,7 +243,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 func creditRefundsAndWonDispute(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-refund")
 
 	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Half back"})

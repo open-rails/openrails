@@ -33,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 
@@ -42,14 +43,12 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-const NMIRailName string = "NMI"
-
 type NMIWebhookService struct {
 	DB                           *db.DB
 	Clock                        clockwork.Clock
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	Data                         webhooks.NMIWebhookEvent
+	Data                         NMIWebhookEvent
 	Rail                         string
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	PaymentService               *payments.PaymentService
@@ -78,7 +77,7 @@ func (s *NMIWebhookService) disputes() *disputes.Service {
 // recordNMIChargeback records one batch entry under its case reference
 // (cb.ID), matched to its charge or not, with its reason code and text. NMI
 // reports no outcome.
-func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string, cb webhooks.NMIChargebackEntry, match *nmiChargebackMatch, reasonCode, reasonText string) (*disputes.Case, error) {
+func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string, cb NMIChargebackEntry, match *nmiChargebackMatch, reasonCode, reasonText string) (*disputes.Case, error) {
 	if s.DB == nil {
 		return nil, nil
 	}
@@ -120,58 +119,58 @@ func (s *NMIWebhookService) normalizedRail() (string, error) {
 
 const (
 	// Subscription lifecycle events
-	EventTypeNMIAddSubscription    webhooks.NMIWebhookEventType = "recurring.subscription.add"
-	EventTypeNMIUpdateSubscription webhooks.NMIWebhookEventType = "recurring.subscription.update"
-	EventTypeNMIDeleteSubscription webhooks.NMIWebhookEventType = "recurring.subscription.delete"
+	EventTypeNMIAddSubscription    NMIWebhookEventType = "recurring.subscription.add"
+	EventTypeNMIUpdateSubscription NMIWebhookEventType = "recurring.subscription.update"
+	EventTypeNMIDeleteSubscription NMIWebhookEventType = "recurring.subscription.delete"
 
 	// Transaction events - sales
-	EventTypeNMITransactionSuccess webhooks.NMIWebhookEventType = "transaction.sale.success"
-	EventTypeNMITransactionFailure webhooks.NMIWebhookEventType = "transaction.sale.failure"
-	EventTypeNMITransactionUnknown webhooks.NMIWebhookEventType = "transaction.sale.unknown"
+	EventTypeNMITransactionSuccess NMIWebhookEventType = "transaction.sale.success"
+	EventTypeNMITransactionFailure NMIWebhookEventType = "transaction.sale.failure"
+	EventTypeNMITransactionUnknown NMIWebhookEventType = "transaction.sale.unknown"
 
 	// Transaction events - refunds
-	EventTypeNMIRefundSuccess webhooks.NMIWebhookEventType = "transaction.refund.success"
-	EventTypeNMIRefundFailure webhooks.NMIWebhookEventType = "transaction.refund.failure"
+	EventTypeNMIRefundSuccess NMIWebhookEventType = "transaction.refund.success"
+	EventTypeNMIRefundFailure NMIWebhookEventType = "transaction.refund.failure"
 
 	// Transaction events - voids
-	EventTypeNMIVoidSuccess webhooks.NMIWebhookEventType = "transaction.void.success"
-	EventTypeNMIVoidFailure webhooks.NMIWebhookEventType = "transaction.void.failure"
+	EventTypeNMIVoidSuccess NMIWebhookEventType = "transaction.void.success"
+	EventTypeNMIVoidFailure NMIWebhookEventType = "transaction.void.failure"
 
 	// Automatic Card Updater (ACU) events
-	EventTypeNMIACUUpdated         webhooks.NMIWebhookEventType = "acu.summary.automaticallyupdated"
-	EventTypeNMIACUContactCustomer webhooks.NMIWebhookEventType = "acu.summary.contactcustomer"
-	EventTypeNMIACUClosedAccount   webhooks.NMIWebhookEventType = "acu.summary.closedaccount"
+	EventTypeNMIACUUpdated         NMIWebhookEventType = "acu.summary.automaticallyupdated"
+	EventTypeNMIACUContactCustomer NMIWebhookEventType = "acu.summary.contactcustomer"
+	EventTypeNMIACUClosedAccount   NMIWebhookEventType = "acu.summary.closedaccount"
 
 	// Chargeback events
-	EventTypeNMIChargebackComplete webhooks.NMIWebhookEventType = "chargeback.batch.complete"
+	EventTypeNMIChargebackComplete NMIWebhookEventType = "chargeback.batch.complete"
 )
 
-func (s *NMIWebhookService) parseRecurringEventBody() (*webhooks.NMIRecurringEventBody, error) {
-	var body webhooks.NMIRecurringEventBody
+func (s *NMIWebhookService) parseRecurringEventBody() (*NMIRecurringEventBody, error) {
+	var body NMIRecurringEventBody
 	if err := json.Unmarshal(s.Data.EventBody, &body); err != nil {
 		return nil, fmt.Errorf("failed to parse recurring event body: %w", err)
 	}
 	return &body, nil
 }
 
-func (s *NMIWebhookService) parseTransactionEventBody() (*webhooks.NMITransactionEventBody, error) {
-	var body webhooks.NMITransactionEventBody
+func (s *NMIWebhookService) parseTransactionEventBody() (*NMITransactionEventBody, error) {
+	var body NMITransactionEventBody
 	if err := json.Unmarshal(s.Data.EventBody, &body); err != nil {
 		return nil, fmt.Errorf("failed to parse transaction event body: %w", err)
 	}
 	return &body, nil
 }
 
-func (s *NMIWebhookService) parseACUEventBody() (*webhooks.NMIACUEventBody, error) {
-	var body webhooks.NMIACUEventBody
+func (s *NMIWebhookService) parseACUEventBody() (*NMIACUEventBody, error) {
+	var body NMIACUEventBody
 	if err := json.Unmarshal(s.Data.EventBody, &body); err != nil {
 		return nil, fmt.Errorf("failed to parse ACU event body: %w", err)
 	}
 	return &body, nil
 }
 
-func (s *NMIWebhookService) parseChargebackBatchEventBody() (*webhooks.NMIChargebackBatchEventBody, error) {
-	var body webhooks.NMIChargebackBatchEventBody
+func (s *NMIWebhookService) parseChargebackBatchEventBody() (*NMIChargebackBatchEventBody, error) {
+	var body NMIChargebackBatchEventBody
 	if err := json.Unmarshal(s.Data.EventBody, &body); err != nil {
 		return nil, fmt.Errorf("failed to parse chargeback batch event body: %w", err)
 	}
@@ -214,7 +213,7 @@ func nmiEventDate(body json.RawMessage) (time.Time, bool) {
 	return newest, !newest.IsZero()
 }
 
-func transactionSubscriptionID(body *webhooks.NMITransactionEventBody) string {
+func transactionSubscriptionID(body *NMITransactionEventBody) string {
 	if body == nil {
 		return ""
 	}
@@ -244,7 +243,7 @@ func transactionSubscriptionID(body *webhooks.NMITransactionEventBody) string {
 	return ""
 }
 
-func transactionAmountCandidates(body *webhooks.NMITransactionEventBody) []string {
+func transactionAmountCandidates(body *NMITransactionEventBody) []string {
 	if body == nil {
 		return nil
 	}
@@ -261,7 +260,7 @@ func transactionAmountCandidates(body *webhooks.NMITransactionEventBody) []strin
 	return candidates
 }
 
-func getOriginalTransactionID(body *webhooks.NMITransactionEventBody) string {
+func getOriginalTransactionID(body *NMITransactionEventBody) string {
 	if body == nil || body.TransactionDetail == nil {
 		return ""
 	}
@@ -269,7 +268,7 @@ func getOriginalTransactionID(body *webhooks.NMITransactionEventBody) string {
 }
 
 // transactionCurrency is the currency the event names, if any.
-func transactionCurrency(body *webhooks.NMITransactionEventBody) string {
+func transactionCurrency(body *NMITransactionEventBody) string {
 	if body == nil {
 		return ""
 	}
@@ -284,7 +283,7 @@ func transactionCurrency(body *webhooks.NMITransactionEventBody) string {
 
 // transactionAmount reads the first parseable amount candidate as rail minor
 // units of currency.
-func transactionAmount(body *webhooks.NMITransactionEventBody, currency string) (moneyutil.Cents, error) {
+func transactionAmount(body *NMITransactionEventBody, currency string) (moneyutil.Cents, error) {
 	if body == nil {
 		return 0, fmt.Errorf("transaction body is nil")
 	}
@@ -510,7 +509,7 @@ func splitNMIChargebackReason(rawReason, rawReasonCode string) (string, string) 
 	return reasonCode, reason
 }
 
-func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rail string, cb webhooks.NMIChargebackEntry) (*nmiChargebackMatch, map[string]interface{}, error) {
+func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rail string, cb NMIChargebackEntry) (*nmiChargebackMatch, map[string]interface{}, error) {
 	meta := map[string]interface{}{
 		"reconciliation_status": "unmatched",
 	}
@@ -658,7 +657,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 	refs := nmiChargebackRefs(body.Chargebacks)
 	for i, cb := range body.Chargebacks {
 		// From here on the entry is named by its case reference.
-		cb.ID = webhooks.Stringish(refs[i])
+		cb.ID = rails.Stringish(refs[i])
 		cbMetadata := map[string]interface{}{
 			"batch_id":      batchID,
 			"batch_index":   i,
@@ -754,7 +753,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 // entries of the batch. It never names the charge the entry matched, so a
 // reprocessed batch finds the case it booked even when the charge it would
 // match now differs. An entry equal to one of an earlier batch is that case.
-func nmiChargebackRefs(entries []webhooks.NMIChargebackEntry) []string {
+func nmiChargebackRefs(entries []NMIChargebackEntry) []string {
 	refs := make([]string, len(entries))
 	seen := map[string]int{}
 	for i, cb := range entries {
@@ -786,7 +785,7 @@ type nmiChargebackEffects struct {
 	ledgerErr, ledgerAlertErr, terminationErr       error
 }
 
-func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string, cb webhooks.NMIChargebackEntry, match *nmiChargebackMatch, recorded *disputes.Case, cbMetadata map[string]any, processedSubs map[uuid.UUID]struct{}, effects *nmiChargebackEffects) error {
+func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string, cb NMIChargebackEntry, match *nmiChargebackMatch, recorded *disputes.Case, cbMetadata map[string]any, processedSubs map[uuid.UUID]struct{}, effects *nmiChargebackEffects) error {
 	batchID := s.Data.EventID
 	reasonCode, reasonText := splitNMIChargebackReason(cb.Reason, cb.ReasonCode)
 	var entryLedgerErr error
@@ -1085,7 +1084,7 @@ func (s *NMIWebhookService) handleRefundSuccess(ctx context.Context) error {
 // refunds of one-time purchases), as the Stripe one-off path does: resolve the
 // original payment by transaction id, record the negative payment, and revoke
 // what the payment funded once fully refunded.
-func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *webhooks.NMITransactionEventBody, txnID string) error {
+func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *NMITransactionEventBody, txnID string) error {
 	if s.PaymentService == nil {
 		return fmt.Errorf("payment service is required for NMI refund")
 	}
@@ -1121,7 +1120,7 @@ func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *web
 // refundAmount reads a refund in the refunded payment's currency. An unreadable
 // amount is a durable alert, never a 0-amount no-op, and terminal: redelivery
 // resends the same bytes.
-func (s *NMIWebhookService) refundAmount(ctx context.Context, body *webhooks.NMITransactionEventBody, original *models.Payment) (int64, error) {
+func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransactionEventBody, original *models.Payment) (int64, error) {
 	amount, err := nmiRefundAmount(body, original.Currency)
 	if err == nil {
 		return amount, nil
@@ -1147,7 +1146,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *webhooks.NMI
 
 // nmiRefundAmount is the refund's positive native amount in currency, the
 // refunded payment's; a currency the event names must agree with it.
-func nmiRefundAmount(body *webhooks.NMITransactionEventBody, currency string) (int64, error) {
+func nmiRefundAmount(body *NMITransactionEventBody, currency string) (int64, error) {
 	if named := transactionCurrency(body); named != "" && moneyutil.NormalizeCurrency(named) != moneyutil.NormalizeCurrency(currency) {
 		return 0, fmt.Errorf("refund is in %s but the refunded payment is in %s", named, currency)
 	}

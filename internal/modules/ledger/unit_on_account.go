@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -36,16 +38,16 @@ type onAccount struct {
 // units' shortfalls take their part. Without a policy currency, a list price
 // in it or a line left, it buys nothing: what the wallet cannot pay is
 // forgiven.
-func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, reads *lineReads, merchantID, customer uuid.UUID, unit string) (onAccount, error) {
-	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, reads *lineReads, customer uuid.UUID, unit string) (onAccount, error) {
+	settings, err := reads.settingsOf(ctx, s)
 	if err != nil {
 		return onAccount{}, err
 	}
-	tier, err := trustTier(ctx, q, settings, merchantID, customer, unit)
+	tier, err := reads.tier(ctx, q, settings, customer, unit)
 	if err != nil {
 		return onAccount{}, err
 	}
-	held, err := settings.HeldEntitlements(ctx, q, merchantID, []uuid.UUID{customer}, s.now())
+	held, err := reads.heldBy(ctx, s, q, settings, customer)
 	if err != nil {
 		return onAccount{}, err
 	}
@@ -57,10 +59,8 @@ func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, reads *line
 	if !ok {
 		return onAccount{}, nil
 	}
-	receivable, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
-	if errors.Is(err, pgx.ErrNoRows) {
-		receivable = gen.BillingReceivable{MerchantID: merchantID, CustomerID: customer, Currency: currency}
-	} else if err != nil {
+	receivable, err := reads.receivable(ctx, q, customer, currency)
+	if err != nil {
 		return onAccount{}, err
 	}
 	// One line per policy currency: the other units' shortfalls priced in it
@@ -71,16 +71,16 @@ func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, reads *line
 	if err != nil {
 		return onAccount{}, err
 	}
-	unposted, err := s.unpostedOf(ctx, q, merchantID, currency, []uuid.UUID{customer})
+	unposted, err := reads.unpostedIn(ctx, s, q, customer, currency)
 	if err != nil {
 		return onAccount{}, err
 	}
-	scale, err := UnitScaleOf(ctx, q, merchantID, unit)
+	scale, err := reads.scale(ctx, q, unit)
 	if err != nil {
 		return onAccount{}, err
 	}
 	out := onAccount{currency: currency, price: price, scale: scale}
-	line := capacity.CreditLine() - unposted[customer]
+	line := capacity.CreditLine() - unposted
 	if line <= 0 {
 		return out, nil
 	}
@@ -241,15 +241,199 @@ func lineLeft(line int64, holds map[string]int64, spend string) int64 {
 	return max(line, 0)
 }
 
-// lineReads are a sync's reads of what its customers' units hold of each
-// currency's credit line: the list prices once, and each currency's holds
-// for every customer in one batch, read when first asked.
+// lineReads are a sync's reads of its customers' credit lines: the list
+// prices once, and each of what a line is read from (the merchant's
+// settings, trust tiers, held entitlements, receivables, collection
+// agreements, unposted usage, units' scales and holds) for every customer
+// in one batch, read when first asked, so a sync's statements do not grow
+// with its customers.
 type lineReads struct {
 	merchant  uuid.UUID
 	customers []uuid.UUID
 	prices    unitPrices
 	accounts  map[uuid.UUID][]string
 	holds     map[string]unitHolds
+
+	settings    *merchantconfig.Settings
+	tiers       map[string]map[uuid.UUID]string
+	held        map[uuid.UUID]map[string]bool
+	heldRead    bool
+	receivables map[account]gen.BillingReceivable
+	collections map[uuid.UUID]CustomerCollection
+	unposted    map[string]map[uuid.UUID]int64
+	scales      map[string]int
+	credit      map[string]map[uuid.UUID]int64
+}
+
+// settingsOf are the merchant's settings, read once.
+func (r *lineReads) settingsOf(ctx context.Context, s *Service) (merchantconfig.Settings, error) {
+	if r.settings == nil {
+		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+		if err != nil {
+			return settings, err
+		}
+		r.settings = &settings
+	}
+	return *r.settings, nil
+}
+
+// named reports a customer the reads batch; another is read alone.
+func (r *lineReads) named(customer uuid.UUID) bool { return slices.Contains(r.customers, customer) }
+
+// tier is the customer's trust tier in currency: every customer's in one
+// read.
+func (r *lineReads) tier(ctx context.Context, q *gen.Queries, settings merchantconfig.Settings, customer uuid.UUID, currency string) (string, error) {
+	if !r.named(customer) {
+		return trustTier(ctx, q, settings, r.merchant, customer, currency)
+	}
+	tiers, ok := r.tiers[currency]
+	if !ok {
+		rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: r.merchant, CustomerIds: r.customers, Currency: currency})
+		if err != nil {
+			return "", err
+		}
+		tiers = make(map[uuid.UUID]string, len(rows))
+		for _, row := range rows {
+			tier, _, err := settings.EffectiveTier(row.AssignedTier, row.EarnedTier, row.TierWaiting)
+			if errors.Is(err, merchantconfig.ErrTierPending) {
+				tier, err = merchantconfig.DefaultTrustLevel, nil
+			}
+			if err != nil {
+				return "", err
+			}
+			tiers[row.CustomerID] = tier
+		}
+		if r.tiers == nil {
+			r.tiers = map[string]map[uuid.UUID]string{}
+		}
+		r.tiers[currency] = tiers
+	}
+	if tier, ok := tiers[customer]; ok {
+		return tier, nil
+	}
+	return merchantconfig.DefaultTrustLevel, nil
+}
+
+// heldBy is what the customer holds of the entitlements the billing policy's
+// levels match: every customer's in one read.
+func (r *lineReads) heldBy(ctx context.Context, s *Service, q *gen.Queries, settings merchantconfig.Settings, customer uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	if !r.named(customer) {
+		return settings.HeldEntitlements(ctx, q, r.merchant, []uuid.UUID{customer}, s.now())
+	}
+	if !r.heldRead {
+		held, err := settings.HeldEntitlements(ctx, q, r.merchant, r.customers, s.now())
+		if err != nil {
+			return nil, err
+		}
+		r.held, r.heldRead = held, true
+	}
+	return r.held, nil
+}
+
+// receivable is the customer's receivable in currency, a zero one where it
+// has none: every customer's in every currency in one read.
+func (r *lineReads) receivable(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string) (gen.BillingReceivable, error) {
+	none := gen.BillingReceivable{MerchantID: r.merchant, CustomerID: customer, Currency: currency}
+	if !r.named(customer) {
+		row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: r.merchant, CustomerID: customer, Currency: currency})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none, nil
+		}
+		return row, err
+	}
+	if r.receivables == nil {
+		rows, err := q.ListCustomersReceivables(ctx, gen.ListCustomersReceivablesParams{MerchantID: r.merchant, CustomerIds: r.customers,
+			RowLimit: int32(min(len(r.customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
+		if err != nil {
+			return none, err
+		}
+		r.receivables = make(map[account]gen.BillingReceivable, len(rows))
+		for _, row := range rows {
+			r.receivables[account{row.CustomerID, row.Currency}] = row
+		}
+	}
+	if row, ok := r.receivables[account{customer, currency}]; ok {
+		return row, nil
+	}
+	return none, nil
+}
+
+// collection is the customer's collection agreement: every customer's in one
+// read.
+func (r *lineReads) collection(ctx context.Context, q *gen.Queries, customer uuid.UUID) (CustomerCollection, error) {
+	if !r.named(customer) {
+		return ReadCustomerCollection(ctx, q, r.merchant, customer)
+	}
+	if r.collections == nil {
+		rows, err := q.ListCustomersCollection(ctx, gen.ListCustomersCollectionParams{MerchantID: r.merchant, CustomerIds: r.customers})
+		if err != nil {
+			return CustomerCollection{}, err
+		}
+		r.collections = make(map[uuid.UUID]CustomerCollection, len(rows))
+		for _, row := range rows {
+			r.collections[row.CustomerID] = CustomerCollection{Card: row.DefaultPaymentMethodID, Revoked: row.CollectionRevokedAt != nil}
+		}
+	}
+	return r.collections[customer], nil
+}
+
+// unpostedIn is what the customer's usage and running charges in currency
+// have not posted (unpostedOf): every customer's in one read.
+func (r *lineReads) unpostedIn(ctx context.Context, s *Service, q *gen.Queries, customer uuid.UUID, currency string) (int64, error) {
+	if !r.named(customer) {
+		unposted, err := s.unpostedOf(ctx, q, r.merchant, currency, []uuid.UUID{customer})
+		return unposted[customer], err
+	}
+	unposted, ok := r.unposted[currency]
+	if !ok {
+		var err error
+		if unposted, err = s.unpostedOf(ctx, q, r.merchant, currency, r.customers); err != nil {
+			return 0, err
+		}
+		if r.unposted == nil {
+			r.unposted = map[string]map[uuid.UUID]int64{}
+		}
+		r.unposted[currency] = unposted
+	}
+	return unposted[customer], nil
+}
+
+// unissued is what the customer's credit allowances in unit owe it for the
+// window now falls in and have not issued (Service.unissuedCredit): every
+// customer's in one read.
+func (r *lineReads) unissued(ctx context.Context, s *Service, q *gen.Queries, customer uuid.UUID, unit string) (int64, error) {
+	if !r.named(customer) {
+		out, err := s.unissuedCredit(ctx, q, r.merchant, []uuid.UUID{customer}, unit, s.now())
+		return out[customer], err
+	}
+	credit, ok := r.credit[unit]
+	if !ok {
+		var err error
+		if credit, err = s.unissuedCredit(ctx, q, r.merchant, r.customers, unit, s.now()); err != nil {
+			return 0, err
+		}
+		if r.credit == nil {
+			r.credit = map[string]map[uuid.UUID]int64{}
+		}
+		r.credit[unit] = credit
+	}
+	return credit[customer], nil
+}
+
+// scale is a unit's scale, read once.
+func (r *lineReads) scale(ctx context.Context, q *gen.Queries, unit string) (int, error) {
+	if scale, ok := r.scales[unit]; ok {
+		return scale, nil
+	}
+	scale, err := UnitScaleOf(ctx, q, r.merchant, unit)
+	if err != nil {
+		return 0, err
+	}
+	if r.scales == nil {
+		r.scales = map[string]int{}
+	}
+	r.scales[unit] = scale
+	return scale, nil
 }
 
 // usageAccounts are the currencies each customer has a usage account in,
@@ -280,7 +464,8 @@ func (s *Service) newLineReads(ctx context.Context, q *gen.Queries, merchantID u
 
 // in is what the customers' units hold of currency's line: for each unit
 // listed in currency, the customers with a usage account in it, their
-// unposted usage and their spendable grants, each in one read.
+// unposted usage and their spendable grants with the credit their allowances
+// still owe them now, each in one read.
 func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency string) (unitHolds, error) {
 	currency = strings.ToUpper(currency)
 	if holds, ok := r.holds[currency]; ok {
@@ -323,7 +508,14 @@ func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency
 		if err != nil {
 			return nil, err
 		}
-		scale, err := UnitScaleOf(ctx, q, r.merchant, unit)
+		for _, c := range customers {
+			credit, err := r.unissued(ctx, s, q, c, unit)
+			if err != nil {
+				return nil, err
+			}
+			spendable[c] = satAdd(spendable[c], credit)
+		}
+		scale, err := r.scale(ctx, q, unit)
 		if err != nil {
 			return nil, err
 		}

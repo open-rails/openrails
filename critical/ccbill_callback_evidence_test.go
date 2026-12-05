@@ -90,10 +90,7 @@ type callbackEvidence struct {
 func startCallbackEvidence(t *testing.T, account string, active bool, paidThrough func(now time.Time) time.Time) *callbackEvidence {
 	t.Helper()
 	c := prepareCallbackEvidence(t, account, active, paidThrough)
-	fleet := hostFleet(t, c.world)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, c.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, c.world)
 	c.refresh = func() { refreshMerchant(t, fleet, c.alpha.MerchantID().UUID()) }
 	return c
 }

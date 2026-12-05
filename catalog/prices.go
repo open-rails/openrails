@@ -14,12 +14,9 @@ type MeteredPrice struct {
 	MeteredTerms
 }
 
-// MeteredTerms select and price measured usage. Included is usage free
-// before the price applies, per period (and per matrix cell), in micro-units
-// (Unit) of the price's units: units of divide_by for a per-unit price.
-// Currency belongs to Price.
+// MeteredTerms select and price measured usage. Usage an allowance with
+// overage charge includes is not priced. Currency belongs to Price.
 type MeteredTerms struct {
-	Filter   map[string][]string `json:"filter,omitempty"`
-	Included int64               `json:"included,omitempty,string"`
-	Pricing  RatePrice           `json:"pricing"`
+	Filter  map[string][]string `json:"filter,omitempty"`
+	Pricing RatePrice           `json:"pricing"`
 }

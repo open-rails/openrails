@@ -106,14 +106,24 @@ func writeVaultDoc(t *testing.T, a *authorityWorld, name string, data map[string
 }
 
 // editVaultDoc rewrites alpha's document name in Vault directly with edit,
-// announces it, and returns its version.
+// announces it, and returns its version. Something has written it: OpenRails
+// writes none until a configuration edit (servedMerchantDoc).
 func editVaultDoc(t *testing.T, a *authorityWorld, name string, edit func(map[string]any)) int64 {
 	t.Helper()
 	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", name))
 	require.NoError(t, err)
+	require.NotNil(t, held, "alpha's %s document is not in Vault", name)
 	data := held.Data["data"].(map[string]any)
 	edit(data)
 	return writeVaultDoc(t, a, name, data)
+}
+
+// servedMerchantDoc has OpenRails write alpha's merchant document to Vault
+// with a configuration edit, which then serves.
+func servedMerchantDoc(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Alpha"})
+	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
 // vaultVersion is the newest version Vault holds of alpha's document name.
@@ -221,6 +231,19 @@ func timedEdit(t *testing.T, a *authorityWorld, method, path string, body any) (
 	raw, err = io.ReadAll(response.Body)
 	require.NoError(t, err)
 	return response.StatusCode, raw, response.Header.Get("Retry-After"), time.Since(started)
+}
+
+// configurationActions are the states of alpha's configuration actions, in
+// the order they were admitted: a scenario compares what its own edits add,
+// whatever its world's setup admitted.
+func configurationActions(t *testing.T, a *authorityWorld) []string {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND kind = 'configuration_change' ORDER BY admission_sequence", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return states
 }
 
 func TestMerchantConfigEdits(t *testing.T) {
@@ -340,11 +363,11 @@ func TestMerchantConfigEdits(t *testing.T) {
 		// Each gives a field a value of the wrong type, so neither decodes;
 		// no served revision changes.
 		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "archived": "maybe", "secrets": map[string]any{"secret_key": "sk_test_new"}})
-		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": "yes"}}})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"subscription_renewed": map[string]any{"enabled": "yes"}}})
 		eventuallyRefused(t, a, "messages", "psps/newpsp")
 		served()
 
-		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": true}}})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"subscription_renewed": map[string]any{"enabled": true}}})
 		eventuallyRefused(t, a, "psps/newpsp")
 
 		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "psps/newpsp"))
@@ -500,6 +523,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
 		before := merchantConfigState(t, a)
+		spent := configurationActions(t, a)
 		var wrote atomic.Bool
 		gate.hold(func(r *http.Request) bool {
 			if r.Method != http.MethodGet {
@@ -516,11 +540,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
 		require.NoError(t, err)
 		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
-		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
-		require.NoError(t, err)
-		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		require.NoError(t, err)
-		require.Equal(t, []string{"succeeded"}, states)
+		require.Equal(t, append(spent, "succeeded"), configurationActions(t, a), "the write spent one action, which the window ended")
 	})
 
 	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {

@@ -289,8 +289,6 @@ func (r *syncRun) checkView(vp billing.ViewParams) error {
 		return invalid("customer_id", "customer_id is required")
 	case r.Allows != nil && !r.Allows(vp.CustomerID):
 		return apperr.New(http.StatusForbidden, billing.CodeServiceCredentialCustomerScopeDenied, "the credential's customer scope does not include the customer").WithParam("customer_id")
-	case vp.InvokerType != "" && vp.InvokerType != billing.InvokerTypeCustomer && vp.InvokerType != billing.InvokerTypeDelegated:
-		return invalid("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	case !r.viewable[ledger.NormalizeCurrency(string(vp.Currency))]:
 		return apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, "currency is not supported").WithParam("currency")
 	}
@@ -328,7 +326,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	held := v.usage.BalanceHeld(k.customer, k.currency)
 	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
-			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
+			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceAllowance] = true
 	// A tier level reads the tiers the customer qualifies on in every
@@ -372,6 +370,9 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
 			Tiers: tiers, CurrencyTiers: currencyTiers, TierOrder: v.tierOrder, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses,
+			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
+				return v.usage.chargeStandings(ctx, k.customer)
+			},
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.ledger.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
@@ -397,7 +398,8 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 // the gate's to switch at its end; one that never ends, or a session not yet
 // open, has none.
 func viewLine(l allowances.Line) billing.ViewAllowance {
-	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, Overrun: cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
+	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, Overage: cmp.Or(l.Def.Overage, catalog.OverageRefuse),
+		Overrun:  cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
 		Capacity: l.Capacity, Used: l.Used, Held: l.Held, Remaining: l.Remaining, ResetsAt: l.ResetsAt, Next: l.Next}
 	if period := l.Def.UsagePeriod; !allowances.Never(period) {
 		out.UsagePeriod = &period
@@ -410,8 +412,7 @@ func viewLine(l allowances.Line) billing.ViewAllowance {
 
 // allowanceSet selects the built view's allowances which measure this request.
 func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
-	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), strings.TrimSpace(vp.Invoker),
-		cmp.Or(vp.InvokerType, billing.InvokerTypeCustomer), b.key.currency)
+	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +454,8 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 
 // granted reports whether the customer holds a line on every named meter an
 // allowance counting eventType counts, none of them at an amount of 0 for
-// it; none names one that is.
+// it; none names one that is. A charge allowance at 0 includes nothing and
+// refuses nothing.
 func (v *viewing) granted(b *viewBuild, eventType string) (bool, *string) {
 	held := map[string]bool{}
 	for _, def := range v.defs {
@@ -462,7 +464,7 @@ func (v *viewing) granted(b *viewBuild, eventType string) (bool, *string) {
 		}
 	}
 	for _, def := range v.defs {
-		if def.Restriction() || !allowances.Counts(def, v.meters, eventType) {
+		if def.Restriction() || def.Charge() || !allowances.Counts(def, v.meters, eventType) {
 			continue
 		}
 		if b.none[def.Key] {

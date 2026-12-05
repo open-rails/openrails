@@ -44,7 +44,7 @@ func waitEnded(ctx context.Context, d *db.DB, locked *models.Subscription, wait 
 // decision is the end's lifecycle event at now, its effects' options and the
 // premise it re-checks on the locked row.
 func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise) {
-	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: PremiumEndReasonExpired}
+	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: SubscriptionEndReasonExpired}
 	switch e {
 	case EndAwaitingMethod:
 		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {

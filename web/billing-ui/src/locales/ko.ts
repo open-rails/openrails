@@ -7,15 +7,15 @@ export const ko: BillingUiMessageBundle = {
     collectionStoppedTitle: "자동 결제 중단",
 
     paymentFailed: "결제 실패",
-    membershipEnded: "프리미엄 멤버십 종료",
+    membershipEnded: "구독이 종료되었습니다",
     membershipDowngraded: "멤버십 다운그레이드",
     retryScheduled:
       "이 알림이 생성될 때 다음 결제 시도는 {date}로 예정되어 있었습니다.",
     paymentMethodRequired: "다시 결제하려면 새로운 결제 수단이 필요했습니다.",
     retryStopped: "추가 자동 결제 시도가 예정되어 있지 않았습니다.",
     retryUnknown: "이 알림 생성 당시 재시도 일정이 없었습니다.",
-    endedAt: "프리미엄 이용 권한이 {date}에 종료되었습니다.",
-    ended: "프리미엄 이용 권한이 종료되었습니다.",
+    endedAt: "구독 이용 권한이 {date}에 종료되었습니다.",
+    ended: "구독 이용 권한이 종료되었습니다.",
     downgradedTo: "멤버십이 {from}에서 {to}로 변경되었습니다.",
     downgraded: "예약된 멤버십 다운그레이드가 적용되었습니다.",
     instructions: {

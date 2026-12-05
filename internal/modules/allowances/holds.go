@@ -163,7 +163,7 @@ func (h Holder) Standing(ctx context.Context, c Claim) (Standing, error) {
 func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 	s := Standing{Capacity: c.Capacity}
 	if c.Throttle() {
-		// Its counter counts usage as its sync commits: nothing is held.
+		// Its counter counts usage as the event store takes it: nothing is held.
 		l, err := h.level(ctx, c)
 		s.Settled = l.Used
 		return s, err

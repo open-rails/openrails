@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -10,10 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
-
-const stripeAPIBase = "https://api.stripe.com"
 
 // StripeBill is one finalized provider invoice, separate from the monetary
 // receipts that settle it. Amounts are Stripe minor units, never catalog money.
@@ -85,7 +84,7 @@ type stripeBillEnvelope struct {
 	Payments stripeBillList `json:"payments"`
 }
 
-func stripeTime(v int64) time.Time {
+func stripeBillTime(v int64) time.Time {
 	if v <= 0 {
 		return time.Time{}
 	}
@@ -105,7 +104,7 @@ func parseStripeBill(raw json.RawMessage) (StripeBill, stripeBillEnvelope, error
 		Status: env.Status, Reason: env.Reason, Metadata: env.Metadata, Total: env.Total, AmountDue: env.AmountDue,
 		AmountPaid: env.AmountPaid, AmountRemaining: env.AmountRemaining, AmountOffStripe: env.AmountOffStripe,
 		StartingBalance: env.StartingBalance, PrePaymentCredit: env.PrePaymentCredit, PostPaymentCredit: env.PostPaymentCredit,
-		Created: stripeTime(env.Created), FinalizedAt: stripeTime(env.Transitions.FinalizedAt), PaidAt: stripeTime(env.Transitions.PaidAt), DueAt: stripeTime(env.DueAt), Raw: raw}
+		Created: stripeBillTime(env.Created), FinalizedAt: stripeBillTime(env.Transitions.FinalizedAt), PaidAt: stripeBillTime(env.Transitions.PaidAt), DueAt: stripeBillTime(env.DueAt), Raw: raw}
 	if b.ID == "" || b.Currency == "" {
 		return b, env, fmt.Errorf("Stripe invoice lacks identity or currency")
 	}
@@ -226,7 +225,7 @@ func parseStripeBillLine(raw json.RawMessage) (StripeBillLine, error) {
 		return StripeBillLine{}, fmt.Errorf("Stripe invoice line %s has invalid quantity", line.ID)
 	}
 	return StripeBillLine{ID: line.ID, PriceID: priceID, Description: line.Description, Quantity: line.Quantity, Amount: line.Amount,
-		PeriodStart: stripeTime(line.Period.Start), PeriodEnd: stripeTime(line.Period.End), Raw: raw}, nil
+		PeriodStart: stripeBillTime(line.Period.Start), PeriodEnd: stripeBillTime(line.Period.End), Raw: raw}, nil
 }
 
 func (p *HTTPStripeLivenessProber) readBillPayment(ctx context.Context, invoiceID string, raw json.RawMessage) (StripeBillPayment, error) {
@@ -246,7 +245,7 @@ func (p *HTTPStripeLivenessProber) readBillPayment(ctx context.Context, invoiceI
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return StripeBillPayment{}, fmt.Errorf("decode Stripe invoice payment: %w", err)
 	}
-	r := StripeBillPayment{ID: env.ID, Status: env.Status, Currency: strings.ToUpper(env.Currency), Kind: env.Payment.Type, PaidAt: stripeTime(env.Transitions.PaidAt)}
+	r := StripeBillPayment{ID: env.ID, Status: env.Status, Currency: strings.ToUpper(env.Currency), Kind: env.Payment.Type, PaidAt: stripeBillTime(env.Transitions.PaidAt)}
 	if env.ID == "" || stripeObjectID(env.Invoice) != invoiceID {
 		return r, fmt.Errorf("Stripe invoice payment identity mismatch")
 	}
@@ -355,16 +354,12 @@ func (p *HTTPStripeLivenessProber) billGet(ctx context.Context, path string, que
 	if len(query) != 0 {
 		path += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeAPIBase+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+path, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.SecretKey)
-	client := p.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := p.httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("read Stripe billing evidence: %w", err)
 	}

@@ -22,7 +22,7 @@ func TestWrittenAmounts(t *testing.T) {
 	t.Run("OR-J05-S37/a-rate-card-of-0.001-usd-a-call-bills-exactly", writtenRateBills)
 	t.Run("OR-J05-S38/the-integer-form-of-an-amount-is-refused-with-the-written-amount-it-means", integerAmountRefused)
 	t.Run("OR-J05-S39/an-amount-in-another-currency-than-its-price-is-refused", foreignAmountRefused)
-	t.Run("OR-J48-S21/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
+	t.Run("OR-J48-S26/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
 	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-own-unit-never-a-currency", creditGrantInUnit)
 	t.Run("OR-J48-S23/catalog-staff-read-the-merchants-units-without-its-configuration", catalogStaffReadUnits)
 }
@@ -51,17 +51,17 @@ func writtenRateBills(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	calls := make([]billing.UsageEvent, 7)
 	for i := range calls {
-		calls[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "call",
+		calls[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "call",
 			Source: "critical", ID: uuid.NewString()}
 	}
 	settleUsage(t, w.alpha, newStream(), calls...)
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)
-	same(t, []meteredLine{{meter: "calls", price: price.ID, period: month, quantity: 7 * catalog.Unit, amount: 7_000}}, meteredLines(t, invoices[0]))
+	same(t, []meteredLine{{meter: "calls", price: price.ID, period: month, quantity: qty("7"), amount: 7_000}}, meteredLines(t, invoices[0]))
 
 	// The live catalog reads back written, and applies back unchanged.
 	document, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
@@ -169,7 +169,8 @@ products:
 // in a currency the API made still writes a catalog the Go client decodes,
 // and applying it back is refused naming the fix.
 func creditGrantInUnit(t *testing.T) {
-	a := newAuthorityWorld(t, func(w *world) {
+	// Writes full: the top-up is sold at the end.
+	a := newAuthorityWorld(t, fullWrites, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
 		setCfgMerchant(&w.cfg, "alpha", m)

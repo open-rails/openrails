@@ -68,7 +68,7 @@ func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, ke
 	require.NoError(t, err)
 	// Declared terms stand in while NMI cannot be read.
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: key + "-monthly", PSP: key, PlanID: "monthly",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	b := legacyNMIBook{asOf: a.clock.Now().Truncate(time.Second)}
 	book := billing.DeclaredBilling{AsOf: b.asOf, DefaultPSP: billing.PSPRef{Key: key}}
@@ -159,7 +159,7 @@ func troubleNotices(t *testing.T, w *world, customers []billing.CustomerID) int 
 	}
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('premium_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
+		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('subscription_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
 	return n
 }
 

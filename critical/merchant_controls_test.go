@@ -303,10 +303,7 @@ func TestMerchantControls(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
 		a.clock.advanceTo(due)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.advanceTo(*waiting.Dunning.FinalRetryAt)
@@ -521,6 +518,46 @@ func TestMerchantControls(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
+		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+	})
+	t.Run("OR-J06-S185/an-embedded-host-arms-a-copy-of-the-book-and-it-runs-what-the-copy-held", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		bookArmed := func() bool {
+			t.Helper()
+			book, err := a.engine.BookStatus(t.Context())
+			require.NoError(t, err)
+			return book.Armed
+		}
+		require.True(t, bookArmed(), "the database the book was created in is its live copy")
+		sub := nmiMembershipOn(t, a, p, catalog.Value(168))
+		schedule := *sub.RailSubscriptionID
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		// The book was armed in another schema: this one is a copy.
+		identity := pgx.Identifier{a.schema, "book_identity"}.Sanitize()
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+identity+" SET schema_oid = 0")
+		require.NoError(t, err)
+		require.False(t, bookArmed(), "a copy is not armed")
+		fleet := quietFleet(t, a.world)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin + time.Minute))
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return heldByWrites(t, a.world, 1, "copy of the billing book")
+		}, 20*time.Second, 100*time.Millisecond, "the copy holds the delete on its writes")
+		settleOperations(t, fleet)
+		require.True(t, p.core.ScheduleLive(schedule), "the copy sends nothing")
+
+		var refusal *billing.StatusError
+		require.ErrorAs(t, a.engine.ArmBook(t.Context(), billing.ArmBookParams{By: "  "}), &refusal, "arming names who attests it")
+		require.Equal(t, billing.CodeInvalidParam, refusal.Code)
+		require.False(t, bookArmed(), "a refused arming arms nothing")
+
+		require.NoError(t, a.engine.ArmBook(t.Context(), billing.ArmBookParams{By: " embedded operator "}))
+		require.True(t, bookArmed(), "the armed copy is the live one")
+		var by string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT armed_by FROM "+identity+" WHERE singleton").Scan(&by))
+		require.Equal(t, "embedded operator", by)
 		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 	})

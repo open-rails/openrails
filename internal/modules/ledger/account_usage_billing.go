@@ -555,7 +555,8 @@ func (s *Service) GetAdmissionBillingMode(ctx context.Context, customer billing.
 // customer's own mode stands, and a prepaid customer's line is unread. A
 // customer that revoked collection is prepaid in every currency. In a
 // merchant's unit, nothing is owed: the line is the units the customer may
-// buy on account (unitOnAccount), and none leaves it prepaid. A real
+// buy on account (unitOnAccount), and none leaves it prepaid; its balance
+// counts what its credit allowances owe it this window. A real
 // currency's line is shared with the units bought on account in it: their
 // shortfalls hold part of it (lineLeft).
 func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
@@ -576,14 +577,16 @@ func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, cu
 // what it buys and never held against it.
 func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity, spend string) (AdmissionCapacity, error) {
 	if IsMerchantUnit(currency) {
-		mid, err := merchant.Require(ctx)
+		account, err := s.unitOnAccount(ctx, q, reads, customer.UUID(), currency)
 		if err != nil {
 			return capacity, err
 		}
-		account, err := s.unitOnAccount(ctx, q, reads, mid.UUID(), customer.UUID(), currency)
+		// What its credit allowances owe it this window counts as held.
+		credit, err := reads.unissued(ctx, s, q, customer.UUID(), currency)
 		if err != nil {
 			return capacity, err
 		}
+		capacity.Balance = satAdd(capacity.Balance, credit)
 		capacity.BillingMode, capacity.CreditLimit, capacity.OutstandingOwed = BillingModePrepaid, 0, 0
 		if account.units > 0 {
 			capacity.BillingMode, capacity.CreditLimit = BillingModeArrears, account.units
@@ -605,24 +608,18 @@ func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *
 	if cfg == nil && capacity.BillingMode != BillingModeArrears {
 		return capacity, nil
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return capacity, err
-	}
-	c, err := ReadCustomerCollection(ctx, q, mid.UUID(), customer.UUID())
+	c, err := reads.collection(ctx, q, customer.UUID())
 	if err != nil {
 		return capacity, err
 	}
 	if c.Revoked {
 		return prepaid()
 	}
-	row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
-	if errors.Is(err, pgx.ErrNoRows) {
-		row = gen.BillingReceivable{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency}
-	} else if err != nil {
+	row, err := reads.receivable(ctx, q, customer.UUID(), currency)
+	if err != nil {
 		return capacity, err
 	}
-	terms, err := s.resolveUsageTerms(ctx, q, row, cur)
+	terms, err := s.usageTermsOf(ctx, q, reads, row, cur)
 	if err != nil {
 		return capacity, err
 	}
@@ -696,16 +693,22 @@ type usageTerms struct{ creditLimit, minimum, threshold int64 }
 // threshold once. A collection threshold changes when to invoice, never how
 // much is owed. cur is nil without usage terms.
 func (s *Service) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
+	return s.usageTermsOf(ctx, q, &lineReads{merchant: row.MerchantID, customers: []uuid.UUID{row.CustomerID}}, row, cur)
+}
+
+// usageTermsOf is resolveUsageTerms over reads, a sync's reads of its
+// customers' tiers and entitlements.
+func (s *Service) usageTermsOf(ctx context.Context, q *gen.Queries, reads *lineReads, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
 	terms := usageTerms{minimum: usageMinimumInvoice(row, cur)}
-	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+	settings, err := reads.settingsOf(ctx, s)
 	if err != nil {
 		return terms, err
 	}
-	tier, err := trustTier(ctx, q, settings, row.MerchantID, row.CustomerID, row.Currency)
+	tier, err := reads.tier(ctx, q, settings, row.CustomerID, row.Currency)
 	if err != nil {
 		return terms, err
 	}
-	held, err := settings.HeldEntitlements(ctx, q, row.MerchantID, []uuid.UUID{row.CustomerID}, s.now())
+	held, err := reads.heldBy(ctx, s, q, settings, row.CustomerID)
 	if err != nil {
 		return terms, err
 	}

@@ -189,11 +189,11 @@ func (s *PurchaseService) processCCBillUpgrade(
 // another account's mapping is never read.
 // "" (no error) only when the dependencies are unavailable; the caller then
 // falls back to customer_email.
-func resolveStripeCustomerWith(ctx context.Context, database *db.DB, vault rails.CardVaultAdapter, target rails.PSPTarget, user *CustomerIdentity) (string, error) {
+func resolveStripeCustomerWith(ctx context.Context, database *db.DB, setup rails.CardSetupAdapter, target rails.PSPTarget, user *CustomerIdentity) (string, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return "", nil
 	}
-	if database == nil || vault == nil {
+	if database == nil || setup == nil {
 		// Without these wired we cannot manage a durable customer; fall back to
 		// the email-only path rather than failing the purchase.
 		return "", nil
@@ -216,7 +216,7 @@ func resolveStripeCustomerWith(ctx context.Context, database *db.DB, vault rails
 
 	// 2. Remote search / idempotent create via the rail adapter.
 	if customerID == "" {
-		resolved, err := vault.EnsureRemoteCustomer(ctx, target, userEmail(user), "", user.ID)
+		resolved, err := setup.EnsureRemoteCustomer(ctx, target, userEmail(user), "", user.ID)
 		if err != nil {
 			return "", fmt.Errorf("resolve stripe customer: %w", err)
 		}
@@ -290,7 +290,14 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	}
 	mid, _ := merchant.Require(ctx)
 	target := rails.PSPTarget{MerchantID: mid, ID: db.PSPIDFromContext(ctx), Rail: models.RailStripe}
-	opID, _ := uuid.Parse(strings.TrimSpace(params.OperationID))
+	var opID uuid.UUID
+	if raw := strings.TrimSpace(params.OperationID); raw != "" {
+		if parsed, err := billing.ParseProviderIntentID(raw); err == nil {
+			opID = parsed.UUID()
+		} else if parsedUUID, err := uuid.Parse(raw); err == nil {
+			opID = parsedUUID
+		}
+	}
 	res, err := hosted.CreateHostedCheckout(ctx, target, rails.HostedCheckoutRequest{
 		OperationID:    opID,
 		MerchantID:     mid.UUID(),

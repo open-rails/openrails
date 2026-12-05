@@ -6,20 +6,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// UsageOutcome is whether the work a usage report records delivered.
-type UsageOutcome string
-
-const (
-	UsageSucceeded UsageOutcome = "succeeded"
-	// UsageFailed is work that cost the platform and did not deliver. The
-	// customer's own failures are forgiven up to the grace windows of its
-	// billing policy (bad_spend_windows) and charged past them; with no window
-	// nothing is charged. A delegated invoker's failures are never charged and
-	// count toward its cutoff (delegated_invoker_wasted_spend_limits), past
-	// which admission refuses it failure_rate_limited.
-	UsageFailed UsageOutcome = "failed"
-)
-
 // UsageCharge is what one meter charged one usage item. Dynamic charges
 // take the stated amount; other models price the group of items settled
 // together, R(Q+Σq) - R(Q), and share it out by quantity: q is Quantity in
@@ -75,9 +61,8 @@ type GetUsageParams struct {
 }
 
 // UsageRow is one group of a usage report: EventCount usage items and Amount
-// what they cost at their accepted prices when taken, failed usage's charges
-// included; in a merchant's own unit that includes any part a posting
-// forgave. Grouped by meter, Key is the meter key, Cell its
+// what they cost at their accepted prices when taken; in a
+// merchant's own unit that includes any part a posting forgave. Grouped by meter, Key is the meter key, Cell its
 // matrix cell (null without a matrix), EventCount the items it priced,
 // Quantity the summed quantity in micro-units of the meter's unit (0.25 is
 // 250000) and Amount what it cost; Quantity is null in other groupings.

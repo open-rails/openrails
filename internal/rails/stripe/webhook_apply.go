@@ -903,7 +903,7 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 				return err
 			}
 			absorbed, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, refundID)
-			if err == nil && !absorbed && refund.Metadata[subscriptions.StripeRefundMetadataKey] == "" {
+			if err == nil && !absorbed && refund.Metadata[StripeRefundMetadataKey] == "" {
 				absorbed, err = s.disputes().AbsorbByPrevention(ctx, d, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
 			}
 			if err != nil || absorbed {

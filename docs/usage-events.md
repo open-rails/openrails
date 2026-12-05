@@ -47,12 +47,11 @@ for _, r := range res.Refused { // kept with their codes: sent again, they answe
 | `source` | no | The id's namespace, as in CloudEvents and OpenMeter. Up to 255 bytes. |
 | `customer_id` or `customer_key` | one of them | The customer's id, or your own key for it (`Customers.Update`). |
 | `event_type` | yes | What the meters of that `event_type` read. |
-| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period and, with no `admitted_at`, in the allowance and grace windows of its time. |
+| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period and, with no `admitted_at`, in the allowance windows of its time. |
 | `properties` | no | Strings, numbers (or numeric strings), booleans and objects of them, at most 4 KiB as compact JSON. A meter reads its value (a decimal, [values](#values)) and dimensions here. |
 | `currency` | no | When absent, the one currency the merchant's metered prices price the event type in; required when none prices it, several do, or a price takes any currency. |
-| `outcome` | no | `succeeded`, or `failed` with its cost in `amount`. |
-| `amount` | no | The cost a dynamic price charges, or a failed event's. A decimal string of the currency's native units. |
-| `invoker`, `invoker_type` | no | Who acted: `customer` (the default) or `delegated`. |
+| `amount` | no | The cost a dynamic price charges. A decimal string of the currency's native units. |
+| `invoker` | no | Who acted. |
 
 A batch is 1 to 10,000 events in at most 4 MiB, taken all or none. The answer is `{"refused": [{"index", "id", "status", "error"}]}`: every event not listed is stored, and a refused event is kept with its code. While the event store is out of reach the call answers `503 service_unavailable` and stores nothing; send the same batch again.
 
@@ -60,7 +59,7 @@ A batch is 1 to 10,000 events in at most 4 MiB, taken all or none. The answer is
 
 A meter's value is a decimal in its unit, written as the sender writes it: a JSON number (`0.25`, `1200`) or a numeric string (`"0.25"`), up to 6 decimal places. OpenRails reads it exactly, never through floating point, into micro-units: millionths of the unit, as money counts micros. `0.1 + 0.2` GB-hours is 0.3 exactly, priced on the period's total and rounded once. More than 6 decimal places, a negative value or more than 9,007,199,254.740992 (2^53 micro-units, the most one event counts) refuses the event `invalid_param` naming the property; a gate's estimate is refused the same. A count meter counts each event as one unit.
 
-Every quantity OpenRails reports counts micro-units in a decimal string, as amounts count native units: a usage report's `quantity`, an invoice line's `usage.quantity`, an allowance line's `capacity`, `used`, `held` and `remaining` on a meter (`"250000"` is 0.25). A strict admission's `units` count micro-units as JSON numbers, exact because one consumption takes at most the bound. Only a catalog document writes quantities in the unit (`included: "0.5"`, `up_to: "1000"`). Choose a unit that keeps a period's total under 9.2 trillion: meter megabytes, which count bytes exactly to the sixth place, rather than bytes.
+Every quantity OpenRails reports counts micro-units in a decimal string, as amounts count native units: a usage report's `quantity`, an invoice line's `usage.quantity`, an allowance line's `capacity`, `used`, `held` and `remaining` on a meter (`"250000"` is 0.25). A strict admission's `units` count micro-units as JSON numbers, exact because one consumption takes at most the bound. Only a catalog document writes quantities in the unit (an allowance's `amount: "0.5"`, `up_to: "1000"`). Choose a unit that keeps a period's total under 9.2 trillion: meter megabytes, which count bytes exactly to the sixth place, rather than bytes. An allowance's amount is at most 2^53 micro-units, about 9 billion of its meter's unit, so a terabyte allowance counts gibibytes (`"1024"`), not bytes.
 
 ## Ids and retries
 

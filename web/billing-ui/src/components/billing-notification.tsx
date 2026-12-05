@@ -47,7 +47,8 @@ export function BillingNotification({
   const type = eventTypeOf(item)
   const content = contentOf(item)
   const downgraded =
-    type === "premium_renewed" && fieldOf(item, "downgrade_applied") === "true"
+    type === "subscription_renewed" &&
+    fieldOf(item, "downgrade_applied") === "true"
   let title: string
   let detail: string
   if (isPaymentFailure(type)) {
@@ -69,7 +70,7 @@ export function BillingNotification({
           : status === "stopped"
             ? t("billingNotifications.retryStopped")
             : t("billingNotifications.retryUnknown")
-  } else if (type === "premium_ended") {
+  } else if (type === "subscription_ended") {
     title = t("billingNotifications.membershipEnded")
     const ended = date(fieldOf(item, "ended_at"), translator)
     detail = ended

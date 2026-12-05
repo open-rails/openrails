@@ -51,7 +51,7 @@ trust_tiers: # lowest first
 # guide:messages
 messages:
   events:
-    premium_renewed:
+    subscription_renewed:
       enabled: true # on: renewals send their message
     one_off_purchase_completed:
       enabled: false # off: you send receipts yourself

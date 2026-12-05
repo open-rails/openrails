@@ -18,10 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A running charge is (customer, currency, rate per hour, started_at) until it
@@ -98,8 +98,12 @@ func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in bi
 		return nil, false, fmt.Errorf("running charge requires a bound transaction")
 	}
 	in.Currency = catalog.Currency(normalizeCurrency(string(in.Currency)))
-	if err := moneyutil.ValidateCurrency(string(in.Currency)); err != nil {
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, err.Error()).WithParam("currency")
+	registry, err := merchantconfig.NewStore(txDB).Registry(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := chargeCurrency(registry, "currency", string(in.Currency)); err != nil {
+		return nil, false, err
 	}
 	txSvc := s.WithDatabase(txDB)
 	now := txSvc.now()

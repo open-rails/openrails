@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -44,7 +43,7 @@ func (r *Rail) IsCredentialsRejected(err error) bool {
 type importSource struct {
 	fetcher *Fetcher
 	// billOf is each paid charge's invoice, read once per job run.
-	billOf map[string]subscriptions.StripeBill
+	billOf map[string]StripeBill
 }
 
 type stripeCustomerJSON struct {
@@ -317,7 +316,7 @@ func (s *importSource) History(ctx context.Context, since, until time.Time, _ bo
 		if bill, ok := s.billOf[charge]; ok {
 			if typ == "sale" {
 				paid := bill
-				remote.StripeBill, remote.SubscriptionID = &paid, bill.SubscriptionID
+				remote.ProviderBill, remote.SubscriptionID = &paid, bill.SubscriptionID
 			}
 			rec.SubscriptionRef, rec.CustomerRef = bill.SubscriptionID, bill.CustomerID
 		}
@@ -341,14 +340,14 @@ func (s *importSource) Disputes(ctx context.Context, since, until time.Time) ([]
 // readBills reads every subscription's invoices and indexes them by the
 // charges that paid them.
 func (s *importSource) readBills(ctx context.Context) error {
-	s.billOf = map[string]subscriptions.StripeBill{}
+	s.billOf = map[string]StripeBill{}
 	subs, _, err := s.fetcher.StripeRoster(ctx)
 	if err != nil {
 		return fmt.Errorf("stripe subscriptions: %w", err)
 	}
 	bills := s.fetcher.Bills()
 	for _, sub := range subs {
-		if err := bills.VisitSubscriptionBills(ctx, sub.RailSubscriptionID, func(bill subscriptions.StripeBill) error {
+		if err := bills.VisitSubscriptionBills(ctx, sub.RailSubscriptionID, func(bill StripeBill) error {
 			for _, p := range bill.Payments {
 				if p.ChargeID != "" {
 					s.billOf[p.ChargeID] = bill

@@ -205,15 +205,6 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.PSPRouting = routing
 	}
-	windows, err := NormalizeBudgetWindows("merchant settings", "delegated_invoker_wasted_spend_limits", budgetWindows(in.DelegatedInvokerWastedSpendLimits))
-	if err != nil {
-		return Settings{}, err
-	}
-	for _, w := range windows {
-		if w.WindowSeconds > 0 {
-			cfg.DelegatedInvokerWastedSpendWindows = append(cfg.DelegatedInvokerWastedSpendWindows, w)
-		}
-	}
 	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers); err != nil {
 		return Settings{}, err
 	}
@@ -221,14 +212,6 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		return Settings{}, err
 	}
 	return out, nil
-}
-
-func budgetWindows(ws []billing.BudgetWindow) []models.BudgetWindowPolicy {
-	out := make([]models.BudgetWindowPolicy, 0, len(ws))
-	for _, w := range ws {
-		out = append(out, models.BudgetWindowPolicy{Key: w.Key, WindowSeconds: w.WindowSeconds, Limit: w.Limit, Currency: string(w.Currency)})
-	}
-	return out
 }
 
 func httpURL(raw string) bool {

@@ -57,7 +57,7 @@
 // through the billing import, beside any subscription of its product its
 // customer holds, or kept as an orphan of its unmapped plan or unlinked vault
 // unless an import's review holds it. Unverified schedules are read in batches of 50;
-// an operator refresh reads in bulk above 200.
+// an operator refresh reads in bulk above 100.
 //
 // The Query API's start_date and end_date select a transaction by its last
 // change, which a settlement, refund or void moves, not by when it was made.

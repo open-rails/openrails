@@ -76,19 +76,13 @@ func TestIssuerTenants(t *testing.T) {
 			{"a tenant without an issuer", []string{one}, nil, "", "without an issuer"},
 			{"one issuer spelled two ways", nil, []string{two}, "https://ACCOUNTS.critical.invalid/", "names no tenants"},
 		} {
-			cfg := w.cfg
-			cfg.Merchants = nil
-			setCfgMerchant(&cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: refused.alphaIssuer, Tenants: refused.alpha})
-			setCfgMerchant(&cfg, "beta", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Beta"}, Issuer: issuer, Tenants: refused.beta})
+			cfg := tenantConfig(w, refused.alphaIssuer, refused.alpha, issuer, refused.beta)
 			engine, err := openrails.New(t.Context(), cfg, w.deps)
 			require.Nil(t, engine, refused.name)
 			require.ErrorContains(t, err, refused.wantContains, refused.name)
 		}
 		// Different tenants of one issuer start.
-		cfg := w.cfg
-		cfg.Merchants = nil
-		setCfgMerchant(&cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: issuer, Tenants: []string{one}})
-		setCfgMerchant(&cfg, "beta", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Beta"}, Issuer: issuer, Tenants: []string{two}})
+		cfg := tenantConfig(w, issuer, []string{one}, issuer, []string{two})
 		require.NoError(t, w.engine.Close(t.Context()))
 		var err error
 		w.engine, err = openrails.New(t.Context(), cfg, w.deps)
@@ -98,4 +92,20 @@ func TestIssuerTenants(t *testing.T) {
 			require.NoError(t, err, slug)
 		}
 	})
+}
+
+// tenantConfig is w's configuration with alpha and beta, their units kept,
+// signing in at these issuers' tenants.
+func tenantConfig(w *world, alphaIssuer string, alphaTenants []string, betaIssuer string, betaTenants []string) openrails.Config {
+	cfg := w.cfg
+	cfg.Merchants = nil
+	for _, m := range []struct {
+		slug, issuer string
+		tenants      []string
+	}{{"alpha", alphaIssuer, alphaTenants}, {"beta", betaIssuer, betaTenants}} {
+		declaration := cfgMerchant(w.cfg, m.slug)
+		declaration.Issuer, declaration.Tenants = m.issuer, m.tenants
+		setCfgMerchant(&cfg, m.slug, declaration)
+	}
+	return cfg
 }

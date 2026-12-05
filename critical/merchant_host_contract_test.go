@@ -764,19 +764,14 @@ products:
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		// Vault holds the merchant's configuration: its policy is set there.
-		windows := []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}
-		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}},
-		}})
-		require.NoError(t, err)
-		// Dollars, which the window counts in.
 		usageMeter(t, a.alpha, 100)
+		// An allowance on the meter counts usage in limit_usage to delete.
+		_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "daily", billing.SetAllowanceParams{
+			Meter: "compute", Amount: "1000", UsagePeriod: &catalog.UsagePeriod{Interval: "1 day"},
+		})
+		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
-		// A failed item counts in its grace window: limit usage to delete.
-		failed := usageInput(customer, "purged-failure", 1)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
-		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2), failed)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2))
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)
@@ -809,15 +804,22 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		// The store refuses the deletion from limit_usage, the last table it
-		// deletes from and one the purge's posting does not read.
+		// The purge's own ledger posts the usage, which changes the rows
+		// counted: it refuses until a fresh inventory counts them (OR-J32-S25).
+		var refused billing.MerchantPurge
+		require.ErrorContains(t, purge(&refused, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
+			"Take a fresh purge inventory")
+		require.NoError(t, purge(&inventory))
+		// The store refuses the deletion from usage_history, the one table
+		// the purge's posting does not read (usage_events, usage_periods and
+		// limit_usage it does), and keeps it and limit_usage after it.
 		store := "`" + a.schema + "`"
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage TO "+store+".limit_usage_away"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_history TO "+store+".usage_history_away"))
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
 			"the purge commits; the store's deletion is its job's")
-		require.NotZero(t, rows("limit_usage_away"), "the store kept the merchant's limit usage")
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
+		require.NotZero(t, rows("usage_history_away", "limit_usage"), "the store kept the merchant's history and limit usage")
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_history_away TO "+store+".usage_history"))
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -856,7 +858,7 @@ products:
 		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
 		require.Error(t, err, "%s", raw)
 		require.Contains(t, string(raw), "Take a fresh purge inventory")
-		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
+		require.EqualValues(t, amount("10 USD"), oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
 		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode)
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))

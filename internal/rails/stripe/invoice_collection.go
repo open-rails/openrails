@@ -333,20 +333,6 @@ func (i stripeCollectionInvoice) receipt() StripeCollectionReceipt {
 // the operation's settled charge.
 var ErrStripeReceiptMismatch = rails.Sentinel("stripe invoice does not match the operation", rails.ErrReceiptMismatch)
 
-// GetCollectionInvoice reads one Stripe invoice by its exact id. found=false
-// on 404.
-func (s *StripeService) GetCollectionInvoice(ctx context.Context, invoiceID string) (StripeCollectionReceipt, bool, error) {
-	invoiceID = strings.TrimSpace(invoiceID)
-	if invoiceID == "" {
-		return StripeCollectionReceipt{}, false, errors.New("stripe invoice id is required")
-	}
-	inv, found, err := s.getCollectionInvoice(ctx, invoiceID)
-	if err != nil || !found {
-		return StripeCollectionReceipt{}, found, err
-	}
-	return inv.receipt(), true, nil
-}
-
 func (s *StripeService) getCollectionInvoice(ctx context.Context, invoiceID string) (stripeCollectionInvoice, bool, error) {
 	body, status, err := s.stripeGet(ctx, "/v1/invoices/"+url.PathEscape(invoiceID), url.Values{"expand[]": stripeInvoicePaymentsExpand})
 	if err != nil {

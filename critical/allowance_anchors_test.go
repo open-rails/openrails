@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 )
 
 // subscriptionWork is a monthly allowance of work units every customer
@@ -55,7 +54,7 @@ func TestAllowanceAnchors(t *testing.T) {
 		// A spend stores the grant in the calendar month.
 		w.clock.advanceTo(first.Add(time.Hour))
 		spendWork(t, w, customer, "calendar", 1)
-		same(t, map[string]storedBalance{"work": {Key: "monthly", Remaining: 99 * catalog.Unit, WindowStartsAt: first}}, storedBalances(t, w, customer))
+		same(t, map[string]storedBalance{"work": {Key: "monthly", Remaining: qty("99"), WindowStartsAt: first}}, storedBalances(t, w, customer))
 
 		// The customer subscribes on the 20th at 13:47.
 		subscribed := first.AddDate(0, 0, 19).Add(13*time.Hour + 47*time.Minute)
@@ -65,11 +64,11 @@ func TestAllowanceAnchors(t *testing.T) {
 		// Fifty units synced after the calendar month ended count in the
 		// window from its end to the subscription's renewal.
 		w.clock.advanceTo(second.AddDate(0, 0, 2))
-		settleUsage(t, w.alpha, newStream(), workReport(customer, "after-the-month", 50))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "after-the-month", 50))
 		w.clock.advanceTo(second.AddDate(0, 0, 4))
 		line := customerAllowance(t, w.alpha, customer, "monthly")
-		require.EqualValues(t, 50*catalog.Unit, line.Used, "the usage counts in the window its instant falls in")
-		require.EqualValues(t, 50*catalog.Unit, line.Remaining)
+		require.EqualValues(t, qty("50"), line.Used, "the usage counts in the window its instant falls in")
+		require.EqualValues(t, qty("50"), line.Remaining)
 		same(t, ptr(second), line.WindowStartsAt)
 		same(t, ptr(first.AddDate(0, 1, 19).Add(8*time.Hour)), line.ResetsAt, "the renewal at 13:47, floored to the grid")
 	})
@@ -90,7 +89,7 @@ func TestAllowanceAnchors(t *testing.T) {
 		w.clock.advanceTo(subscribed.Add(time.Hour))
 		spendWork(t, w, customer, "subscribed", 1)
 		renewal := second.Add(8 * time.Hour)
-		same(t, map[string]storedBalance{"work": {Key: "monthly", Remaining: 99 * catalog.Unit, WindowStartsAt: first.Add(8 * time.Hour)}}, storedBalances(t, w, customer))
+		same(t, map[string]storedBalance{"work": {Key: "monthly", Remaining: qty("99"), WindowStartsAt: first.Add(8 * time.Hour)}}, storedBalances(t, w, customer))
 
 		// The subscription ends on the 10th.
 		ended := first.AddDate(0, 0, 9)
@@ -101,18 +100,18 @@ func TestAllowanceAnchors(t *testing.T) {
 
 		// Thirty units on the 15th count in the stored window.
 		w.clock.advanceTo(first.AddDate(0, 0, 14))
-		settleUsage(t, w.alpha, newStream(), workReport(customer, "before-the-renewal", 30))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "before-the-renewal", 30))
 		w.clock.advanceTo(first.AddDate(0, 0, 15))
-		require.EqualValues(t, 31*catalog.Unit, customerAllowance(t, w.alpha, customer, "monthly").Used, "the spend and the thirty")
+		require.EqualValues(t, qty("31"), customerAllowance(t, w.alpha, customer, "monthly").Used, "the spend and the thirty")
 
 		// Forty units after the stored window ended count in the calendar
 		// month's rest, from that end.
 		w.clock.advanceTo(second.AddDate(0, 0, 4))
-		settleUsage(t, w.alpha, newStream(), workReport(customer, "after-the-renewal", 40))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "after-the-renewal", 40))
 		w.clock.advanceTo(second.AddDate(0, 0, 5))
 		line := customerAllowance(t, w.alpha, customer, "monthly")
-		require.EqualValues(t, 40*catalog.Unit, line.Used, "the usage counts in the window its instant falls in")
-		require.EqualValues(t, 60*catalog.Unit, line.Remaining)
+		require.EqualValues(t, qty("40"), line.Used, "the usage counts in the window its instant falls in")
+		require.EqualValues(t, qty("60"), line.Remaining)
 		same(t, ptr(renewal), line.WindowStartsAt)
 		same(t, ptr(second.AddDate(0, 1, 0)), line.ResetsAt)
 	})

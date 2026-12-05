@@ -252,7 +252,7 @@ func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *mode
 	return nil
 }
 
-// tellAccessEnded records premium_ended in the revoke's transaction when the
+// tellAccessEnded records subscription_ended in the revoke's transaction when the
 // revoked window was the customer's last live window of its product. A window
 // removed before it started never granted access and tells nothing.
 func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.EntitlementService, merchantID, accessID uuid.UUID, now time.Time) error {

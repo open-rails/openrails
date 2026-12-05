@@ -39,7 +39,7 @@ func TestCredits(t *testing.T) {
 		require.Equal(t, "holds[0].unit", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Amount: 600}}})
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
-		item := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+		item := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
 			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(450)), Source: "critical", ID: "reserved-work"}}
 		settleUsage(t, w.alpha, stream, item...)
 		// The 450 is pending, off what the customer may spend at once; the
@@ -49,7 +49,7 @@ func TestCredits(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		// A billing pass within the period posts nothing; the one past its
 		// end posts it.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		nextDay(w)

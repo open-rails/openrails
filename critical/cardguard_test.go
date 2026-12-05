@@ -93,7 +93,7 @@ func TestCardGuard(t *testing.T) {
 		psp := psps.Items[0].ID
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "firewalled", DisplayName: "Firewalled"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 		require.NoError(t, err)
 		checkout := func(payment billing.PaymentParams, reusable *bool) billing.CreateMyCheckoutSessionParams {
 			return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
@@ -173,7 +173,7 @@ func TestCardGuard(t *testing.T) {
 
 			// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
 			// address and a long numeric order id hold no card either.
-			FixedPriceTerms{UnitAmount: 10_000_000}})
+			FixedPriceTerms{UnitAmount: amount("10 USD")}})
 		require.NoError(t, err)
 
 		const phone, solana, invoiceRef = "+4915112345678", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "1234567890123456789"
@@ -226,10 +226,10 @@ func TestCardGuard(t *testing.T) {
 		invoice := readCheckout(t, raw)
 		pay := "/v1/me/checkout-sessions/" + invoice.ID.String() + "/pay"
 		token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
-		refused(http.MethodPost, pay, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: &billing.BillingDetails{Phone: ptr("4111111111111111")}}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, "payment.billing_details.phone", map[string]string{"Idempotency-Key": "firewall-pay-refused"})
-		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: legit}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "firewall-pay"})
+		refused(http.MethodPost, pay, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: &billing.BillingDetails{Phone: ptr("4111111111111111")}}, ExpectedTotal: amount("10 USD"), Reusable: ptr(false)}, "payment.billing_details.phone", map[string]string{"Idempotency-Key": "firewall-pay-refused"})
+		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: legit}, ExpectedTotal: amount("10 USD"), Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "firewall-pay"})
 		require.Equal(t, http.StatusOK, status, "legitimate billing details pay: %s", raw)
-		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{ReturnURL: alphaSite + "/return?invoice=" + invoiceRef}, ExpectedTotal: 10_000_000}, map[string]string{"Idempotency-Key": "firewall-pay-return"})
+		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{ReturnURL: alphaSite + "/return?invoice=" + invoiceRef}, ExpectedTotal: amount("10 USD")}, map[string]string{"Idempotency-Key": "firewall-pay-return"})
 		passed(status, raw)
 
 		// A card number as an unknown field's name is not echoed, and a test
@@ -248,11 +248,50 @@ func TestCardGuard(t *testing.T) {
 		require.NotContains(t, string(details), "4111")
 		require.NotContains(t, string(details), "e2e_run_id")
 	})
+	t.Run("OR-J12-S216/a-card-number-in-a-merchant-invoice-is-refused-and-creates-nothing", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) { declareCheckoutPage(t, &w.cfg, &w.deps) })
+		price := hostProduct(t, a.alpha, "pan-invoice")
+		customer := customerOf(a.alice)
+		create := func(remote bool, key string, pay billing.InvoicePayURLParams) error {
+			params := billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &pay}
+			var err error
+			if remote {
+				_, err = a.alphaRemote.Invoices().Create(t.Context(), key, params)
+			} else {
+				_, err = a.alpha.Invoices().Create(t.Context(), key, params)
+			}
+			return err
+		}
+		// Each return URL is on alpha's own site: only the number refuses it.
+		for i, tc := range []struct {
+			param string
+			pay   billing.InvoicePayURLParams
+		}{
+			{"pay_url.success_url", billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?card=4111111111111111"}},
+			{"pay_url.cancel_url", billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done", CancelURL: ptr(alphaSite + "/cart?card=4111-1111-1111-1111")}},
+		} {
+			// Over HTTP and in process alike.
+			for _, remote := range []bool{true, false} {
+				err := create(remote, fmt.Sprintf("pan-invoice-%d-%t", i, remote), tc.pay)
+				var refused *billing.StatusError
+				require.ErrorAs(t, err, &refused, "%s remote=%t", tc.param, remote)
+				require.Equal(t, http.StatusBadRequest, refused.Status)
+				require.Equal(t, billing.CodeInvalidParam, refused.Code)
+				require.Equal(t, ptr(tc.param), refused.Param)
+				require.NotContains(t, refused.Message, "4111", "the refusal never echoes the number")
+			}
+		}
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, invoices.Items, "nothing was created")
+		require.NoError(t, create(true, "pan-free-invoice", billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", CancelURL: ptr(alphaSite + "/cart")}),
+			"the same return URLs without the number are the merchant's own")
+	})
 	t.Run("OR-J38-S36/ccbill-references-import-and-export-unchanged", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
 		product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy-ccbill", DisplayName: "Legacy CCBill", Entitlements: []string{"legacy:member"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
+		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(amount("23 USD")), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(iw.alice.ID))
 		ended := iw.clock.Now().Add(-30 * 24 * time.Hour)

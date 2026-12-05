@@ -269,20 +269,6 @@ type Receivable struct {
 	AmountDue   int64       `json:"amount_due,string"`
 }
 
-// BudgetWindow caps spend at Limit per WindowSeconds, in Currency. A spend
-// window is at most 31 days.
-type BudgetWindow struct {
-	// Key names the window.
-	Key string `json:"key"`
-	// WindowSeconds is the rolling window, at most 31 days.
-	WindowSeconds int64 `json:"window_seconds"`
-	// Limit is the spend allowed per window, in Currency's units.
-	Limit int64 `json:"limit,string"`
-	// Currency is the window's limit's, which a document writes with it
-	// ("5 USD").
-	Currency catalog.Currency `json:"currency,omitempty"`
-}
-
 // MerchantProfile is the merchant's public and communication metadata; its
 // name is the merchant's display_name.
 type MerchantProfile struct {
@@ -308,12 +294,12 @@ type MerchantProfile struct {
 }
 
 // NotificationURL is the link a message about a notification event of kind
-// gives the customer: access ended (premium_ended) links to SubscribeURL;
+// gives the customer: access ended (subscription_ended) links to SubscribeURL;
 // failed or due payments, payment method updates, receipts and confirmations
 // link to BillingURL. Either falls back to SupportURL.
 func (p MerchantProfile) NotificationURL(kind string) string {
 	link := p.BillingURL
-	if kind == "premium_ended" {
+	if kind == "subscription_ended" {
 		link = p.SubscribeURL
 	}
 	if link == "" {
@@ -423,13 +409,11 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// BillingPolicy sets arrears, collection and failed-usage terms, for
+	// BillingPolicy sets arrears and collection terms, for
 	// every customer and by level; a patch replaces it whole.
 	BillingPolicy *BillingPolicy `json:"billing_policy,omitempty"`
 	// TrustTiers are the tiers customers graduate to by what they paid, lowest first.
 	TrustTiers []TrustTier `json:"trust_tiers,omitempty"`
-	// DelegatedInvokerWastedSpendLimits bound the wasted spend a delegated invoker is forgiven per window.
-	DelegatedInvokerWastedSpendLimits []BudgetWindow `json:"delegated_invoker_wasted_spend_limits,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
 	// They join the currency registry for this merchant alone: balances,
 	// wallet grants, prices and wallet grants may count them; the
@@ -495,12 +479,6 @@ type BillingPolicyTerms struct {
 	// DelinquencyAmountFloor is the smallest overdue balance in the policy's
 	// currency that makes the customer delinquent.
 	DelinquencyAmountFloor *int64 `json:"delinquency_amount_floor,omitempty,string"`
-	// BadSpendWindows are the per-customer direct-credential wasted-spend
-	// grace windows: at most Limit of host-reported wasted spend is forgiven
-	// per window; direct-customer overage is charged.
-	// Nil, or a nil list (null on the wire), defers; an empty list ([])
-	// names none, so a level can clear the windows of the terms below it.
-	BadSpendWindows *[]BudgetWindow `json:"bad_spend_windows,omitempty"`
 }
 
 // BillingPolicyLevel is the terms of the customers in its trust tier or

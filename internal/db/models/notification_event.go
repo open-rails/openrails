@@ -12,10 +12,10 @@ import (
 type NotificationEventType string
 
 const (
-	// Premium lifecycle notifications
-	NotificationPremiumStarted NotificationEventType = "premium_started"
-	NotificationPremiumRenewed NotificationEventType = "premium_renewed"
-	NotificationPremiumEnded   NotificationEventType = "premium_ended"
+	// Subscription lifecycle notifications
+	NotificationSubscriptionStarted NotificationEventType = "subscription_started"
+	NotificationSubscriptionRenewed NotificationEventType = "subscription_renewed"
+	NotificationSubscriptionEnded   NotificationEventType = "subscription_ended"
 	// Recurrence stopped; paid access may remain. This is distinct from access loss.
 	NotificationSubscriptionCanceled NotificationEventType = "subscription_canceled"
 

@@ -27,12 +27,16 @@ func InMerchantUnit(code string) bool { return currency.IsUnitCode(code) }
 // customer's balance in that unit, then settles it: each line draws the live
 // grants, soonest expiry first, one spend per grant at (order, order_line, line),
 // naming the invoice; the line's revenue is its grants' money at each grant's
-// rate. The customer's usage and running charges post first, lapsed grants
-// expiring in turn, so grants are spent in time order.
+// rate. The customer's credit allowances issue the window now falls in, and
+// its usage and running charges post first, lapsed grants expiring in turn,
+// so grants are spent in time order.
 func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
 	grants := ledger.NewBook(q, invoice.MerchantID, s.now)
+	if err := grants.IssueCredit(ctx, invoice.CustomerID, invoice.Currency, true); err != nil {
+		return "", err
+	}
 	if _, err := grants.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
 		return "", err
 	}

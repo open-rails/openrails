@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -34,10 +33,10 @@ func TestUsageCopies(t *testing.T) {
 
 		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "one copy of each counts")
-		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+		require.EqualValues(t, qty("4"), readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 		balance(t, w.alpha, customer, -4, 4, 0)
 		rollUp(t, w)
-		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+		require.EqualValues(t, qty("4"), readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 	})
 
 	t.Run("OR-J24-S118/copies-minutes-apart-or-either-side-of-midnight-count-once", func(t *testing.T) {
@@ -57,9 +56,9 @@ func TestUsageCopies(t *testing.T) {
 		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalSecond(180) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND "+last+")")
 		require.EqualValues(t, 8, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "two copies of each")
 
-		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+		require.EqualValues(t, qty("4"), readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 		rollUp(t, w)
-		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "each counts in its first copy's window, once")
+		require.EqualValues(t, qty("4"), readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "each counts in its first copy's window, once")
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw reads agree")
 		balance(t, w.alpha, customer, -4, 4, 0)
 	})
@@ -79,7 +78,7 @@ func TestUsageCopies(t *testing.T) {
 
 			out := resendUsage(t, w.alpha, stream, items...)
 			require.Empty(t, out.Refused, "the host is told what the store counts")
-			require.EqualValues(t, catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+			require.EqualValues(t, qty("1"), readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 		})
 		t.Run("a-refused-copy-is-answered-refused-and-never-billed-when-intake-would-now-accept-it", func(t *testing.T) {
 			w, _ := exactlyOnceWorld(t)
@@ -98,26 +97,6 @@ func TestUsageCopies(t *testing.T) {
 			require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "the refused copy counts nowhere")
 			balance(t, w.alpha, customer, 0, 0, 0)
 		})
-	})
-
-	t.Run("OR-J24-S120/a-syncs-failed-items-are-charged-in-one-spend-per-customer-and-currency", func(t *testing.T) {
-		w, _ := exactlyOnceWorld(t)
-		customer, _ := fundedCustomer(t, w)
-		// 300 failed items of 1: the hourly grace forgives 100, the rest
-		// is charged once, not item by item.
-		items := make([]billing.UsageEvent, 300)
-		for i := range items {
-			items[i] = usageInput(customer, fmt.Sprintf("failed-%d", i), 1)
-			items[i].Outcome, items[i].Amount = billing.UsageFailed, ptr(int64(1))
-		}
-		settleUsage(t, w.alpha, newStream(), items...)
-		// No wallet holds dollars: what the grace left is owed at once, on one
-		// failed-usage line.
-		require.EqualValues(t, 200, owed(t, w.alpha, customer), "what the grace left")
-		var lines int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "invoice_lines")+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND source LIKE 'failed_usage:%'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&lines))
-		require.Equal(t, 1, lines, "one line, not one per item")
 	})
 
 	t.Run("OR-J24-S122/a-sync-reads-the-event-store-only-to-settle-a-resend", func(t *testing.T) {

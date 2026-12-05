@@ -268,7 +268,7 @@ func TestVerificationBinding(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
 	})
 	t.Run("OR-J15-S07/verification-burst-reads-only-flagged-subscriptions", func(t *testing.T) {
-		const members = 201 // more than one NMI batch
+		const members = 101 // a bootstrap's burst, more than one NMI batch
 		a, accounts := nmiAccountsWorld(t)
 		old := accounts.cores["nmi-old-key"]
 		old.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
@@ -321,10 +321,7 @@ func TestVerificationBinding(t *testing.T) {
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		customer, key := chargebackLiveAccess(t, a, sub)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		// The import's queued reads, and any pull they queued, finish first:
 		// the request the hold catches is this pull's.
 		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up", "openrails.provider_refresh_requested")

@@ -57,6 +57,19 @@ func TestStatementsDropWholeLineComments(t *testing.T) {
 	}
 }
 
+func TestResolveSkipsQuotedLiteralsAndComments(t *testing.T) {
+	s := &Store{database: "billing_db"}
+	stmt := "SELECT * FROM {database}.usage_events WHERE event_type = " +
+		stringLiteral("foo{database}bar") +
+		" AND source = " + stringLiteral(`it's \{database}\`) +
+		" AND note = 'escaped''{database}' /* {database} */ -- {database}\nAND id IN (SELECT id FROM {database}.usage_events)"
+	got := s.resolve(stmt)
+	want := "SELECT * FROM `billing_db`.usage_events WHERE event_type = 'foo{database}bar'" +
+		` AND source = 'it\'s \\{database}\\'` +
+		" AND note = 'escaped''{database}' /* {database} */ -- {database}\nAND id IN (SELECT id FROM `billing_db`.usage_events)"
+	require.Equal(t, want, got)
+}
+
 func TestLiteralsAreFormattedValues(t *testing.T) {
 	id := uuid.MustParse("01938e4a-0000-7000-8000-000000000001")
 	if got := uuidLiteral(id); got != "toUUID('01938e4a-0000-7000-8000-000000000001')" {

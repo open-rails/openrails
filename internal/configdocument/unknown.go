@@ -125,10 +125,11 @@ type Walker struct {
 	// Tag names fields: "json", or "yaml" (a field without one takes its json
 	// name). JSON names match case-insensitively, as encoding/json does.
 	Tag string
-	// Retired are keys the document's root object no longer takes, with
-	// what replaced them: dropped, the document loads.
+	// Retired are paths the document no longer takes (a root key, or
+	// "billing_policy.levels[].x" with a list's items as []), with what
+	// replaced them: dropped, the document loads.
 	Retired map[string]string
-	// Removed are root keys whose meaning changed, with what replaced them:
+	// Removed are paths whose meaning changed, with what replaced them:
 	// naming one refuses the document.
 	Removed map[string]string
 	// Flat answers the keys an object of a type with its own decoder takes
@@ -144,7 +145,7 @@ type Walker struct {
 // themselves are left whole, unless Flat names their keys.
 func (w Walker) Strip(tree any, shape reflect.Type) []Ignored {
 	var out []Ignored
-	w.walk(tree, shape, "", true, &out)
+	w.walk(tree, shape, "", &out)
 	return out
 }
 
@@ -153,7 +154,7 @@ var (
 	textUnmarshaler = reflect.TypeFor[interface{ UnmarshalText([]byte) error }]()
 )
 
-func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]Ignored) {
+func (w Walker) walk(value any, t reflect.Type, path string, out *[]Ignored) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -184,16 +185,14 @@ func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]I
 			if !ok {
 				delete(object, key)
 				ignored := Ignored{Path: join(path, key)}
-				if root {
-					ignored.Hint, ignored.Replaced = w.Retired[key], w.Removed[key]
-				}
+				ignored.Hint, ignored.Replaced = w.Retired[pattern(ignored.Path)], w.Removed[pattern(ignored.Path)]
 				if ignored.Hint == "" && ignored.Replaced == "" {
 					ignored.Meant = NearMiss(key, slices.Collect(maps.Keys(fields)))
 				}
 				*out = append(*out, ignored)
 				continue
 			}
-			w.walk(object[key], field, join(path, key), false, out)
+			w.walk(object[key], field, join(path, key), out)
 		}
 		if len(object) == 0 && slices.Contains(w.Guarded, t) {
 			for i := dropped; i < len(*out); i++ {
@@ -204,12 +203,12 @@ func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]I
 		}
 	case reflect.Map:
 		for _, key := range slices.Sorted(maps.Keys(object)) {
-			w.walk(object[key], t.Elem(), join(path, key), false, out)
+			w.walk(object[key], t.Elem(), join(path, key), out)
 		}
 	case reflect.Slice, reflect.Array:
 		list, _ := value.([]any)
 		for i, item := range list {
-			w.walk(item, t.Elem(), path+"["+strconv.Itoa(i)+"]", false, out)
+			w.walk(item, t.Elem(), path+"["+strconv.Itoa(i)+"]", out)
 		}
 	}
 }
@@ -261,6 +260,20 @@ func (w Walker) fields(t reflect.Type, out map[string]reflect.Type) map[string]r
 		out[name] = f.Type
 	}
 	return out
+}
+
+// pattern is path with each list index as [].
+func pattern(path string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		b.WriteByte(path[i])
+		if path[i] == '[' {
+			for i+1 < len(path) && path[i+1] != ']' {
+				i++
+			}
+		}
+	}
+	return b.String()
 }
 
 func join(path, key string) string {

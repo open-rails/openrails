@@ -17,12 +17,20 @@ SELECT EXISTS (
     SELECT 1 FROM billing.wallet_grants
     WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
       AND remaining > 0
+      AND (source NOT IN ('allowance', 'usage_reversal') OR expires_at <= $2::timestamptz)
 )
 `
 
-// CROSS-MERCHANT: an indexed due-work probe by grant expiry.
-func (q *Queries) CreditExpiryDueBy(ctx context.Context, now time.Time) (bool, error) {
-	row := q.db.QueryRow(ctx, creditExpiryDueBy, now)
+type CreditExpiryDueByParams struct {
+	Now          time.Time
+	AllowanceNow time.Time
+}
+
+// CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit
+// allowance's grant, or credit given back to usage, once it expired by
+// allowance_now.
+func (q *Queries) CreditExpiryDueBy(ctx context.Context, arg CreditExpiryDueByParams) (bool, error) {
+	row := q.db.QueryRow(ctx, creditExpiryDueBy, arg.Now, arg.AllowanceNow)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -316,6 +324,72 @@ func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantPa
 	return i, err
 }
 
+const listAllowanceWalletGrants = `-- name: ListAllowanceWalletGrants :many
+SELECT g.customer_id, g.id, g.source_id, g.amount, g.remaining, g.effective_at, g.expires_at,
+       COALESCE(-x.amount, 0)::bigint AS expired
+FROM billing.wallet_grants g
+LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'
+WHERE g.merchant_id = $1::uuid AND g.customer_id = ANY($2::uuid[])
+  AND g.currency = $3::text AND g.source = 'allowance'
+  AND g.effective_at >= $4::timestamptz
+ORDER BY g.customer_id, g.effective_at, g.created_at, g.id
+`
+
+type ListAllowanceWalletGrantsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currency    string
+	StartsFrom  time.Time
+}
+
+type ListAllowanceWalletGrantsRow struct {
+	CustomerID  uuid.UUID
+	ID          uuid.UUID
+	SourceID    *string
+	Amount      int64
+	Remaining   int64
+	EffectiveAt time.Time
+	ExpiresAt   *time.Time
+	Expired     int64
+}
+
+// The grants credit allowances issued the customers in a unit for the
+// windows that start at or after starts_from, in window order, with what
+// lapsed at each one's end. The allowance and window are in source_id.
+func (q *Queries) ListAllowanceWalletGrants(ctx context.Context, arg ListAllowanceWalletGrantsParams) ([]ListAllowanceWalletGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listAllowanceWalletGrants,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.Currency,
+		arg.StartsFrom,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllowanceWalletGrantsRow
+	for rows.Next() {
+		var i ListAllowanceWalletGrantsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.ID,
+			&i.SourceID,
+			&i.Amount,
+			&i.Remaining,
+			&i.EffectiveAt,
+			&i.ExpiresAt,
+			&i.Expired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomerWalletGrants = `-- name: ListCustomerWalletGrants :many
 
 WITH page AS (
@@ -428,14 +502,16 @@ SELECT merchant_id, id, customer_id, currency, expires_at::timestamptz AS expire
 FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
   AND remaining > 0
-  AND ($2::timestamptz IS NULL OR
-       (expires_at, merchant_id, id) > ($2::timestamptz, $3::uuid, $4::uuid))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR expires_at <= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR
+       (expires_at, merchant_id, id) > ($3::timestamptz, $4::uuid, $5::uuid))
 ORDER BY expires_at, merchant_id, id
-LIMIT $5::int
+LIMIT $6::int
 `
 
 type ListDueCreditExpiriesParams struct {
 	Now             time.Time
+	AllowanceNow    time.Time
 	AfterAt         *time.Time
 	AfterMerchantID *uuid.UUID
 	AfterID         *uuid.UUID
@@ -450,10 +526,12 @@ type ListDueCreditExpiriesRow struct {
 	ExpiresAt  time.Time
 }
 
-// CROSS-MERCHANT: a cursor over the grants that still own unexpired work.
+// CROSS-MERCHANT: a cursor over the grants that still own unexpired work; a
+// credit allowance's, or credit given back, once it expired by allowance_now.
 func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditExpiriesParams) ([]ListDueCreditExpiriesRow, error) {
 	rows, err := q.db.Query(ctx, listDueCreditExpiries,
 		arg.Now,
+		arg.AllowanceNow,
 		arg.AfterAt,
 		arg.AfterMerchantID,
 		arg.AfterID,
@@ -489,14 +567,16 @@ FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
+  AND (source NOT IN ('allowance', 'usage_reversal') OR expires_at <= $5::timestamptz)
 ORDER BY expires_at ASC, id ASC
 `
 
 type ListLapsedWalletGrantsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	AsOf       time.Time
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Currency      string
+	AsOf          time.Time
+	AllowanceAsOf time.Time
 }
 
 type ListLapsedWalletGrantsRow struct {
@@ -505,13 +585,17 @@ type ListLapsedWalletGrantsRow struct {
 	Remaining int64
 }
 
-// Grants past their expiry with an amount left, to expire.
+// Grants past their expiry with an amount left, to expire: those that
+// expired by as_of, and of a credit allowance's and credit given back to
+// usage only those that expired by allowance_as_of, which waits for the late
+// usage of their window.
 func (q *Queries) ListLapsedWalletGrants(ctx context.Context, arg ListLapsedWalletGrantsParams) ([]ListLapsedWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listLapsedWalletGrants,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
 		arg.AsOf,
+		arg.AllowanceAsOf,
 	)
 	if err != nil {
 		return nil, err
@@ -538,6 +622,7 @@ WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE($5::timestamptz, $4::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
 `
 
@@ -558,7 +643,9 @@ type ListSpendableWalletGrantsRow struct {
 
 // Live grants (effective, unexpired, not voided) with an amount left, in
 // spending order. A posting through an instant draws the grants that had not
-// lapsed just before it (live_at). Reads only; a draw locks them.
+// lapsed just before it (live_at), and of a credit allowance's, and of
+// credit given back to usage, only those that had begun by then: neither
+// pays for usage before it. Reads only; a draw locks them.
 func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendableWalletGrantsParams) ([]ListSpendableWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listSpendableWalletGrants,
 		arg.MerchantID,
@@ -579,6 +666,86 @@ func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendab
 			&i.Amount,
 			&i.ExpiresAt,
 			&i.Available,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsageFallGrants = `-- name: ListUsageFallGrants :many
+WITH given AS (
+    SELECT split_part(b.source_id, ':', 2) AS origin, sum(b.amount)::bigint AS amount
+    FROM billing.wallet_grants b
+    WHERE b.merchant_id = $1::uuid AND b.customer_id = $3::uuid
+      AND b.currency = $4::text AND b.source = 'usage_reversal'
+    GROUP BY 1
+), recent AS (
+    SELECT x.grant_id, max(x.occurred_at) AS last_drawn_at
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = $1::uuid AND x.customer_id = $3::uuid
+      AND x.currency = $4::text AND x.type = 'spend' AND x.amount < 0
+      AND x.operation = $2::text AND x.occurred_at >= $5::timestamptz
+    GROUP BY x.grant_id
+)
+SELECT g.id, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
+FROM recent d
+JOIN billing.wallet_grants g ON g.merchant_id = $1::uuid AND g.id = d.grant_id
+CROSS JOIN LATERAL (
+    SELECT -sum(x.amount) AS drawn
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
+      AND x.type = 'spend' AND x.amount < 0 AND x.operation = $2::text
+) t
+LEFT JOIN given ON given.origin = g.id::text
+ORDER BY d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC
+`
+
+type ListUsageFallGrantsParams struct {
+	MerchantID uuid.UUID
+	Operation  string
+	CustomerID uuid.UUID
+	Currency   string
+	Since      time.Time
+}
+
+type ListUsageFallGrantsRow struct {
+	ID        uuid.UUID
+	ExpiresAt *time.Time
+	Drawn     int64
+	GivenBack int64
+}
+
+// The grants the customer's usage postings in a currency drew since an
+// instant, in the order a fall gives them back: the newest draw first, and
+// of one posting's draws the reverse of spending order. Each with its
+// expiry, what usage drew of it in all and what earlier falls gave back of
+// it (the customer's grants of usage given back whose source_id names it
+// second, read once).
+func (q *Queries) ListUsageFallGrants(ctx context.Context, arg ListUsageFallGrantsParams) ([]ListUsageFallGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listUsageFallGrants,
+		arg.MerchantID,
+		arg.Operation,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Since,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsageFallGrantsRow
+	for rows.Next() {
+		var i ListUsageFallGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExpiresAt,
+			&i.Drawn,
+			&i.GivenBack,
 		); err != nil {
 			return nil, err
 		}
@@ -680,6 +847,7 @@ WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE($5::timestamptz, $4::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
 FOR UPDATE
 `
@@ -738,6 +906,7 @@ WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
   AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE($5::timestamptz, $4::timestamptz))
 GROUP BY customer_id
 `
 

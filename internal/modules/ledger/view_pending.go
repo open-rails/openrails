@@ -43,7 +43,10 @@ const (
 // not know; the rest are read again in the background, one read per
 // merchant and currency at most once a viewPendingRefresh, so another
 // replica's usage counts within about a second. A posting the replica
-// commits forgets its account.
+// commits forgets its account. Usage of a meter an allowance with overage
+// charge includes is never added: what of it is included is judged over the
+// meter's whole window by a read, so the account is forgotten, and its next
+// view reads it.
 type viewPending struct {
 	root *Service
 
@@ -77,6 +80,11 @@ type pendingAdd struct {
 	period           time.Time
 	key              lineKey
 	quantity, stated int64
+}
+
+// apply adds a to u.
+func (a pendingAdd) apply(u *customerUsage) {
+	u.total.add(a.period, a.key, a.quantity, a.stated)
 }
 
 func newViewPending(root *Service) *viewPending {
@@ -156,15 +164,25 @@ func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, custom
 
 // install keeps what a read started after add seq found, with the adds
 // committed since: an add the read already saw counts twice until the
-// next read, which never leaves a view more to spend.
+// next read, which never leaves a view more to spend. A read that missed
+// usage of a meter an allowance includes counts it whole for its view and is
+// not kept.
 func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time) *customerUsage {
 	if prior := vp.accounts[k]; prior != nil && prior.readAt.After(readAt) {
 		return prior.usage
 	}
+	missed := false
 	for _, a := range vp.adds[k] {
-		if a.seq > seq {
-			u.total.add(a.period, a.key, a.quantity, a.stated)
+		if a.seq <= seq {
+			continue
 		}
+		// Usage of a meter an allowance includes counts whole, as if none
+		// were included, in the view that read it; the next view reads it.
+		missed = missed || u.charged[a.key.meter]
+		a.apply(u)
+	}
+	if missed {
+		return u
 	}
 	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
 		usedAt = prev.usedAt
@@ -196,7 +214,7 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 	vp.mu.Lock()
 	defer vp.mu.Unlock()
 	for _, e := range events {
-		if e == nil || e.Outcome == eventstore.UsageRefused || len(e.Charges) == 0 {
+		if e == nil || e.Outcome == eventstore.UsageRefused || !postsUsage(*e) {
 			continue
 		}
 		k := pendingKey{merchantID, e.CustomerID.UUID(), e.Currency}
@@ -205,16 +223,25 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 		if !known && !reading {
 			continue
 		}
-		period := e.PeriodStartsAt.UTC()
-		for _, c := range e.Charges {
+		add := func(a pendingAdd) {
 			vp.seq++
-			a := pendingAdd{seq: vp.seq, period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated}
+			a.seq = vp.seq
 			if reading {
 				vp.adds[k] = append(vp.adds[k], a)
 			}
-			if known {
-				entry.usage.total.add(a.period, a.key, a.quantity, a.stated)
+			// A known account's usage of a meter an allowance includes is read
+			// again by its next view.
+			if known && entry.usage.charged[a.key.meter] {
+				delete(vp.accounts, k)
+				known = false
 			}
+			if known {
+				a.apply(entry.usage)
+			}
+		}
+		period := e.PeriodStartsAt.UTC()
+		for _, c := range e.Charges {
+			add(pendingAdd{period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated})
 		}
 	}
 }
@@ -345,7 +372,8 @@ func (s *Service) CloseViews() {
 
 // clone copies the usage a view prices outside the lock.
 func (u *customerUsage) clone() *customerUsage {
-	out := &customerUsage{total: periodTotals{}, posted: periodTotals{}}
+	out := newCustomerUsage()
+	out.charged = u.charged
 	for _, from := range []struct{ src, dst periodTotals }{{u.total, out.total}, {u.posted, out.posted}} {
 		for period, lines := range from.src {
 			for k, q := range lines {

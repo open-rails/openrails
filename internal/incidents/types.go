@@ -12,6 +12,11 @@ const (
 	// PSP's Stripe account: two deployments, or a copy of this one, are wired
 	// to it. One per PSP; its endpoints are left alone.
 	ConfigForeignDatabase = "config.foreign_database"
+	// ConfigPSPKeyMoved: a configuration load moved a PSP key to another
+	// account, or an account to another key. One per merchant, an item per
+	// key: replicas declaring different accounts under a key move it on each
+	// load, and it stays one open incident.
+	ConfigPSPKeyMoved = "config.psp_key_moved"
 	// OrphanUnplaced: provider facts kept under the cause that stops OpenRails
 	// placing them (blocks.Keep): an unmapped price, an unlinked customer, an
 	// unknown charge or subscription. One per cause.
@@ -112,6 +117,12 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
+	// UsageOverbilled: usage that arrived after a posting left a posted line
+	// owing less than posted under its allowances with overage charge, and
+	// the meter's lines not yet posted could not take all of it off: the
+	// customer is overbilled by what the evidence lists per line, which is
+	// never credited back automatically. Subject: <customer>:<currency>:<period>.
+	UsageOverbilled = "usage.overbilled"
 	// UsageTotalOverflow: a customer's period total of a meter cell is past
 	// what an int64 counts in micro-units (9.2 trillion units), so the
 	// account's postings fail until a person bills the period another way.
@@ -159,6 +170,8 @@ var registry = []Type{
 		Fix: operator + "correct the field, account, price or catalog entry the incident names; it resolves when the configuration is read again."},
 	{Name: ConfigForeignDatabase, Label: "Another database uses this PSP's account", Severity: Critical, Resolver: ByCondition,
 		Fix: operator + "stop the other deployment, or give each its own Stripe account; once only this database uses the account (a restore whose source is gone for good), delete the other database's webhook endpoint or clear its openrails_database metadata at Stripe. The next endpoint pass resolves it."},
+	{Name: ConfigPSPKeyMoved, Label: "A PSP key names another account", Severity: Medium, Resolver: ByPerson,
+		Fix: operator + "check that every process sharing this database declares the account each key the incident names now names, then resolve it; while they declare different ones, each of their configuration loads moves the key again."},
 	{Name: OrphanUnplaced, Label: "Provider facts OpenRails cannot place", Severity: High, Resolver: ByCondition, Kept: true, Grouped: true, Exclusive: true,
 		Fix: operator + "map the provider price or link the provider customer; an unknown charge or subscription is placed when it appears. Discard one fact by dismissing its item with why."},
 	{Name: OrphanUnattributed, Label: "Provider subscription naming no plan or customer", Severity: High, Resolver: ByCondition, Exclusive: true,
@@ -230,6 +243,8 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
+	{Name: UsageOverbilled, Label: "Customer overbilled for usage", Severity: Medium, Resolver: ByPerson,
+		Fix: operator + "refund or credit the customer the overbilled quantity each line of the evidence lists, at that line's price; OpenRails never credits a posted line back."},
 	{Name: UsageTotalOverflow, Label: "Usage total past what OpenRails counts", Severity: High, Resolver: ByPerson,
 		Fix: operator + "bill the period's usage another way (its total is past 9.2 trillion units of the meter), and meter it in a larger unit from now on; the account's postings fail while the period is read (retention.UsageReadWindow), so its lapsed grants stay unexpired and its merchant cannot be purged."},
 	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,

@@ -75,16 +75,16 @@ func quantity(m Meter, u Usage) (int64, error) {
 	default:
 		return 0, fmt.Errorf("meter %q: aggregation %q cannot count toward an allowance", m.Key, m.Aggregation)
 	}
-	n, err := m.Quantity(u.event())
-	return n, underUsage(err)
+	return m.Quantity(u.event())
 }
 
 func (u Usage) event() catalogrules.Event {
 	return catalogrules.Event{Properties: u.Properties, Estimate: u.Estimate}
 }
 
-// underUsage names a refused value's field as a request's usage holds it.
-func underUsage(err error) error {
+// UnderUsage names a refused value's field as a gate request holds it, under
+// its usage; an event's own fields name it as the event holds it.
+func UnderUsage(err error) error {
 	var coded *apperr.Error
 	if errors.As(err, &coded) && coded.Param != "" {
 		return coded.WithParam("usage." + coded.Param)

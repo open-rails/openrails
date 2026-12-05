@@ -167,15 +167,26 @@ func UsageCollectionThreshold(currency string, p models.BillingPolicy, terms *in
 	return nil
 }
 
-// LevelTierRemoved names a trust tier an allowance's level names that order
-// (the tiers settings declare) no longer has, or "" when none.
-func LevelTierRemoved(ctx context.Context, q *gen.Queries, merchant uuid.UUID, order []string) (string, error) {
+// DeclaredTiers are the names of the tiers in, as Normalize reads them.
+func DeclaredTiers(in []billing.TrustTier) []string {
+	out := make([]string, len(in))
+	for i, tier := range in {
+		out[i] = strings.TrimSpace(tier.Name)
+	}
+	return out
+}
+
+// LevelTierRemoved names a trust tier an allowance's level names that served
+// declares and next no longer does, or "" when none: removing it would turn
+// the level's rank into an exact match. A level may name a tier never
+// declared, which a customer meets only at exactly that tier.
+func LevelTierRemoved(ctx context.Context, q *gen.Queries, merchant uuid.UUID, served, next []string) (string, error) {
 	rows, err := q.ListAllowanceLevelTiers(ctx, merchant)
 	if err != nil {
 		return "", err
 	}
 	for _, r := range rows {
-		if !slices.Contains(order, r.Tier) {
+		if slices.Contains(served, r.Tier) && !slices.Contains(next, r.Tier) {
 			return fmt.Sprintf("trust tier %q is named by a level of allowance %q: change the level first", r.Tier, r.AllowanceKey), nil
 		}
 	}

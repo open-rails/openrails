@@ -3,8 +3,10 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // An event's value may be a decimal, as the sender writes it: a JSON number
@@ -37,7 +40,7 @@ products:
 // storageEvent is one storage event of the customer's, its value as the
 // sender wrote it.
 func storageEvent(customer billing.CustomerID, id string, gbHours any) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "storage",
 		Properties: billing.UsageProperties{"gb_hours": gbHours}, Source: "critical", ID: id}
 }
 
@@ -91,7 +94,7 @@ func TestUsageDecimals(t *testing.T) {
 		require.Empty(t, createEvents(t, w.alpha, storageEvent(quarter, "quarter", "0.25")).Refused)
 		balance(t, w.alpha, quarter, -25_000, 25_000, 0)
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		dollars(t, w.alpha, customer, 0, 55_000)
@@ -141,7 +144,7 @@ func TestUsageDecimals(t *testing.T) {
 			same(t, map[string]int64{"storage": 1_500_000}, meterQuantities(t, w, w.alpha, customer))
 		}
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
@@ -154,9 +157,12 @@ func TestUsageDecimals(t *testing.T) {
 
 	t.Run("OR-J24-S175/a-tier-boundary-and-included-units-on-a-decimal-quantity-bill-as-declared", func(t *testing.T) {
 		w := newWorld(t)
-		// Half a GB-hour free, then $1 up to 1.5 billable GB-hours and $0.50
-		// past them.
-		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, included: '0.5', pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		// Half a GB-hour a billing period free (an allowance with overage
+		// charge), then $1 up to 1.5 billable GB-hours and $0.50 past them.
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "storage-included", billing.SetAllowanceParams{Meter: "storage", Amount: "0.5",
+			Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval}})
+		require.NoError(t, err)
 		customer := decimalCustomer()
 		for i, step := range []struct {
 			gbHours string
@@ -199,7 +205,7 @@ products:
 			return c
 		}
 		render := func(c billing.CustomerID, id, hours string) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit,
 				Usage: &billing.UsageEstimate{EventType: "render", Properties: billing.UsageProperties{"hours": hours}}}
 		}
 		g := newGate(t, a.alpha, openrails.GateDeps{})
@@ -237,9 +243,14 @@ products:
 		applyAllowances(t, a.alpha, `schema_version: 1
 meters:
   upload: {event_type: upload, value_property: mb, aggregation: sum}
+  exact-upload: {event_type: exact-upload, value_property: mb, aggregation: sum}
 allowances:
   uploads:
     meter: upload
+    amount: "0"
+    levels: [{entitlement: plan, amount: "9007199254.740992"}]
+  exact-uploads:
+    meter: exact-upload
     amount: "0"
     levels: [{entitlement: plan, amount: "9007199254.740992"}]
 products:
@@ -257,14 +268,14 @@ products:
 			return c
 		}
 		upload := func(c billing.CustomerID, id string, mb any) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "upload",
+			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: walletUnit, EventType: "upload",
 				Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
 		}
 		estimate := func(c billing.CustomerID, id string, mb any, strict bool) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, Strict: strict,
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit, Strict: strict,
 				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
 		}
-		used := func(c billing.CustomerID) int64 { return customerAllowance(t, a.alpha, c, "uploads").Used }
+		used := func(c billing.CustomerID, key string) int64 { return customerAllowance(t, a.alpha, c, key).Used }
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 
 		// A gate's estimate.
@@ -273,24 +284,40 @@ products:
 		require.Equal(t, "usage.properties.mb", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		require.NoError(t, gateAdmit(t, g, estimate(estimated, "at", bound, false)).Release(t.Context()))
 
-		// An exact consumption, decided on OpenRails.
+		// An exact consumption, decided on OpenRails, of a meter no price
+		// prices: a priced meter's usage is the gate's (meter_priced).
 		consumed := customer()
-		_, err = g.Admit(t.Context(), estimate(consumed, "consume-above", "9007199254.740993", true))
+		consume := func(id string, mb any) billing.AdmitParams {
+			p := estimate(consumed, id, mb, true)
+			p.Usage.EventType = "exact-upload"
+			return p
+		}
+		_, err = g.Admit(t.Context(), consume("consume-above", "9007199254.740993"))
 		requireCode(t, err, billing.CodeInvalidParam)
-		require.Zero(t, used(consumed), "the refused consumption takes nothing")
-		require.NoError(t, gateAdmit(t, g, estimate(consumed, "consume-at", bound, true)).Capture(t.Context(), nil))
-		require.EqualValues(t, int64(1)<<53, used(consumed))
+		require.Zero(t, used(consumed, "exact-uploads"), "the refused consumption takes nothing")
+		require.NoError(t, gateAdmit(t, g, consume("consume-at", bound)).Capture(t.Context(), nil))
+		require.EqualValues(t, int64(1)<<53, used(consumed, "exact-uploads"))
 
 		// A gate's capture: the store refuses the one above, as the events
-		// route would, and counts the one at the bound.
+		// route would, and counts the one at the bound. Flush returns the
+		// refusal, and only it.
 		captured := customer()
 		above := gateAdmit(t, g, estimate(captured, "capture-above", "1", false))
 		require.NoError(t, above.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": "9007199254.740993"}}))
 		at := gateAdmit(t, g, estimate(captured, "capture-at", "1", false))
 		require.NoError(t, at.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": bound}}))
-		gateFlush(t, g)
+		flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		err = g.Flush(flush)
+		var joined interface{ Unwrap() []error }
+		require.ErrorAs(t, err, &joined)
+		require.Len(t, joined.Unwrap(), 1, "%v", err)
+		require.ErrorContains(t, err, `usage event "capture-above"`)
+		refusal := requireCode(t, err, billing.CodeInvalidParam)
+		require.NotNil(t, refusal.Param, "%v", err)
+		require.True(t, strings.HasSuffix(*refusal.Param, ".properties.mb"), *refusal.Param)
 		require.EqualValues(t, 1, storeCount(t, a.world, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'capture-above' AND outcome = 'refused'"))
-		require.EqualValues(t, int64(1)<<53, used(captured))
+		require.EqualValues(t, int64(1)<<53, used(captured, "uploads"))
 
 		// The events route, rating and the allowance alike.
 		sent := customer()
@@ -383,7 +410,7 @@ products:
 
 // uploadEvent is one upload of the customer's, mb as the sender wrote it.
 func uploadEvent(c billing.CustomerID, id, mb string) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "upload",
+	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: "upload",
 		Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
 }
 

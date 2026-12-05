@@ -6,9 +6,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
 	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
-	nmicust "github.com/open-rails/openrails/internal/custodians/nmi"
 	platformcust "github.com/open-rails/openrails/internal/custodians/platform"
-	stripecust "github.com/open-rails/openrails/internal/custodians/stripe"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -69,8 +67,8 @@ func (r *Runtime) WireRails() {
 	}
 
 	r.Custodians = custodians.NewRegistry(
-		nmicust.New(),
-		stripecust.New(),
+		custodians.StaticAdapterFor(models.CustodianNMI),
+		custodians.StaticAdapterFor(models.CustodianStripe),
 		btcust.New(btcust.Deps{
 			Transport: r.CustodianTransports.TransportFor(models.CustodianBasisTheory),
 			Log:       r.Log,

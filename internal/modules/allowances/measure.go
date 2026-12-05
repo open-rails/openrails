@@ -26,7 +26,7 @@ func Measure(m Meter, card catalog.MeteredPrice, u Usage) (int64, string, bool, 
 		matrix := card.Pricing.PerUnit.Matrix
 		value, field := u.event().Text(m.Property(matrix.Dimension))
 		if _, ok := matrix.Cells[value]; !ok {
-			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: "usage." + field,
+			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: field,
 				Message: fmt.Sprintf("meter %q has no price for %s %q", card.Meter, matrix.Dimension, value)}
 		}
 		cell = value

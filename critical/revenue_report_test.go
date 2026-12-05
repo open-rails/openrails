@@ -56,13 +56,13 @@ func revenueReport(t *testing.T) {
 	s := newCreditShop(t, atClock(start), inZone("America/New_York"))
 	a, w := s.a, s.a.world
 
-	buy(t, a, s.p, "s15-annual", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-annual", 120_000_000, 12)}}, 120_000_000)
-	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", 30_000_000, nil)}}, 30_000_000)
+	buy(t, a, s.p, "s15-annual", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-annual", amount("120 USD"), 12)}}, 120_000_000)
+	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", amount("30 USD"), nil)}}, 30_000_000)
 
 	// Dollar usage on the customer's credit line, billed at once: owed, as
 	// no wallet holds dollars and no credit repays them. A gift after New
 	// York's day ends (04:00 UTC) is drawn after paid credit.
-	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
+	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("100 USD")}}})
 	require.NoError(t, err)
 	s.owe(t, 3_000_000, "s15-owed")
 	fleet := quietFleet(t, w)
@@ -74,7 +74,7 @@ func revenueReport(t *testing.T) {
 	require.EqualValues(t, 3_000_000, owed(t, a.alpha, s.customer))
 
 	// The short pack: one credit spent at $10/11.
-	packA, _ := s.buy(t, s.pack(t, "s15-pack-a", 11_000_000, 10_000_000, 30), 10_000_000, "s15-pack-a")
+	packA, _ := s.buy(t, s.pack(t, "s15-pack-a", 11_000_000, amount("10 USD"), 30), 10_000_000, "s15-pack-a")
 	s.spend(t, 1_000_000, "s15-spend")
 
 	refundAt := time.Date(y, time.June, 20, 16, 0, 0, 0, time.UTC)
@@ -85,9 +85,9 @@ func revenueReport(t *testing.T) {
 
 	// New York's 1 July: June's share of the annual plan posts.
 	passAt(t, a, fleet, time.Date(y, time.July, 1, 5, 0, 0, 0, time.UTC))
-	s.buy(t, s.pack(t, "s15-pack-b", 10_000_000, 10_000_000, 365), 10_000_000, "s15-pack-b")
+	s.buy(t, s.pack(t, "s15-pack-b", 10_000_000, amount("10 USD"), 365), 10_000_000, "s15-pack-b")
 	a.clock.advanceTo(time.Date(y, time.July, 5, 14, 0, 0, 0, time.UTC))
-	monthly := buy(t, a, s.p, "s15-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-monthly", 10_000_000, 1)}}, 10_000_000)
+	monthly := buy(t, a, s.p, "s15-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-monthly", amount("10 USD"), 1)}}, 10_000_000)
 
 	// The short pack lapses with ten credits, then its payment is charged
 	// back: its 11 credits come from the second pack and the gift.
@@ -166,7 +166,7 @@ func revenueReport(t *testing.T) {
 	a.clock.advanceTo(time.Date(y, time.August, 3, 15, 0, 0, 0, time.UTC))
 	_, err = a.alpha.Payments().Refund(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
-	buy(t, a, s.p, "s15-august", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-august", 7_000_000, nil)}}, 7_000_000)
+	buy(t, a, s.p, "s15-august", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-august", amount("7 USD"), nil)}}, 7_000_000)
 	passAt(t, a, fleet, time.Date(y, time.August, 6, 5, 0, 0, 0, time.UTC))
 	require.Equal(t, june, reportFigures(t, a, isoMonth(y, time.June)), "June reads the same")
 	require.Equal(t, julyReport, reportFigures(t, a, isoMonth(y, time.July)), "July reads the same")

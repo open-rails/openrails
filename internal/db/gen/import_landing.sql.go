@@ -124,49 +124,6 @@ func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImp
 	return items, nil
 }
 
-const countImportReads = `-- name: CountImportReads :many
-SELECT i.id AS import_id,
-    (SELECT count(*) FROM billing.import_records r WHERE r.merchant_id = i.merchant_id AND r.import_id = i.id
-        AND r.state = 'awaiting_read' AND r.kind = 'subscription')::bigint AS awaiting_read,
-    (SELECT count(*) FROM billing.import_records r WHERE r.merchant_id = i.merchant_id AND r.import_id = i.id
-        AND r.state = 'awaiting_schedule' AND r.kind = 'subscription')::bigint AS awaiting_schedule
-FROM billing.imports i
-WHERE i.merchant_id = $1::uuid AND i.id = ANY($2::uuid[])
-`
-
-type CountImportReadsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-type CountImportReadsRow struct {
-	ImportID         uuid.UUID
-	AwaitingRead     int64
-	AwaitingSchedule int64
-}
-
-// How many of each named import's subscriptions still wait for a read of
-// their provider, or for the schedule a charge names.
-func (q *Queries) CountImportReads(ctx context.Context, arg CountImportReadsParams) ([]CountImportReadsRow, error) {
-	rows, err := q.db.Query(ctx, countImportReads, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CountImportReadsRow
-	for rows.Next() {
-		var i CountImportReadsRow
-		if err := rows.Scan(&i.ImportID, &i.AwaitingRead, &i.AwaitingSchedule); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const dateCustomers = `-- name: DateCustomers :exec
 WITH d AS (
     SELECT id, created_at FROM jsonb_to_recordset($2::jsonb) AS d(id uuid, created_at timestamptz)
@@ -392,24 +349,6 @@ func (q *Queries) GetImportRecordOf(ctx context.Context, arg GetImportRecordOfPa
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const importAwaitsReads = `-- name: ImportAwaitsReads :one
-SELECT EXISTS (SELECT 1 FROM billing.import_records r WHERE r.merchant_id = $1::uuid
-    AND r.import_id = $2::uuid AND r.state IN ('awaiting_read', 'awaiting_schedule') AND r.kind = 'subscription')::boolean AS awaits
-`
-
-type ImportAwaitsReadsParams struct {
-	MerchantID uuid.UUID
-	ImportID   uuid.UUID
-}
-
-// Whether any of the import's subscriptions still waits for a read.
-func (q *Queries) ImportAwaitsReads(ctx context.Context, arg ImportAwaitsReadsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, importAwaitsReads, arg.MerchantID, arg.ImportID)
-	var awaits bool
-	err := row.Scan(&awaits)
-	return awaits, err
 }
 
 const landBookContacts = `-- name: LandBookContacts :many

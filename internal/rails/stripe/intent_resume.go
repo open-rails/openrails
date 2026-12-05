@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -58,7 +57,7 @@ func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 }
 
 func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
 	}
@@ -102,7 +101,7 @@ func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingPro
 // Verify reads: billing on is success; still set to cancel means the resume
 // did not apply and may be retried.
 func (h *StripeResumeHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
 	}
@@ -149,7 +148,7 @@ func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingPr
 
 // stripeResumeSettled is what a read alone answers: Stripe bills the
 // subscription on (resumed), or ended it (nothing to resume).
-func stripeResumeSettled(psid string, rec subscriptions.StripeLivenessRecord) (intents.Outcome, bool) {
+func stripeResumeSettled(psid string, rec StripeLivenessRecord) (intents.Outcome, bool) {
 	switch {
 	case !rec.Found, rec.Status == "canceled", rec.Status == "incomplete_expired":
 		return intents.TerminalWithEvidence("stripe ended the subscription; nothing to resume", map[string]any{"rail_subscription_id": psid, "stripe_status": rec.Status, "found": rec.Found}), true

@@ -554,44 +554,6 @@ func RevisionMismatch(obj string, expected, current int64) error {
 		WithMetadata(map[string]any{"revision": current})
 }
 
-// SetPSPAccount points the PSP document under key at another account: the
-// Solana signer identity an operator approved. A file is not written; its
-// declaration derives the account itself.
-func (s *Service) SetPSPAccount(ctx context.Context, id billing.MerchantID, key, account string) error {
-	if !s.config.Writable() {
-		return nil
-	}
-	key = strings.ToLower(strings.TrimSpace(key))
-	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct{ Key, Account string }{key, account})
-	if err != nil {
-		return err
-	}
-	defer finishEdit()
-	for attempt := 0; ; attempt++ {
-		set, err := s.config.Reload(ctx, id)
-		if err != nil {
-			return err
-		}
-		doc, ok := set.PSPs[key]
-		if !ok {
-			return ErrPSPNotFound
-		}
-		if doc.Value.AccountID == account {
-			return nil
-		}
-		next := clonePSP(doc.Value)
-		next.AccountID = account
-		_, err = s.config.PutPSP(ctx, id, key, next, doc.Revision)
-		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
-			if attempt >= 2 {
-				return ErrRevisionMismatch
-			}
-			continue
-		}
-		return err
-	}
-}
-
 func clonePSP(p merchantdocs.PSP) merchantdocs.PSP {
 	p.Settings = maps.Clone(p.Settings)
 	p.Secrets = maps.Clone(p.Secrets)

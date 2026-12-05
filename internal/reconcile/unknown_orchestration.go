@@ -61,19 +61,19 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		if t.TransactionID == "" || t.OccurredAt.Before(now.Add(-lookbackCap)) {
 			continue
 		}
-		if t.StripeBill == nil && !chargeAttempt(t.Type) {
+		if t.ProviderBill == nil && !chargeAttempt(t.Type) {
 			if t.Type == TransactionTypeRefund || t.Type == TransactionTypeChargeback {
 				recordUnlinkedReversalFinding(ctx, database.Log, database.Gen(ctx), sub, *t)
 			}
 			continue
 		}
 		// A Stripe decline is attempt history; its open invoice is the bill.
-		if t.StripeBill == nil && t.Type == TransactionTypeDecline && sub.Rail == models.RailStripe {
+		if t.ProviderBill == nil && t.Type == TransactionTypeDecline && sub.Rail == models.RailStripe {
 			continue
 		}
 		// A decline is placed by its attempt, which names its invoice: one
 		// older than the attempts kept is placed nowhere.
-		if t.StripeBill == nil && !t.Success && t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+		if t.ProviderBill == nil && !t.Success && t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
 			continue
 		}
 		var result observed.Result
@@ -84,12 +84,12 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			if err != nil {
 				return err
 			}
-			if t.StripeBill != nil {
-				bill, _, err := subscriptions.StripeBillObservation(ctx, d, current, *t.StripeBill)
+			if t.ProviderBill != nil {
+				bill, _, err := t.ProviderBill.Observe(ctx, d, current)
 				if err != nil {
 					return err
 				}
-				result, err = subscriptions.RecordStripeBill(ctx, d, current, *t.StripeBill, now)
+				result, err = t.ProviderBill.Record(ctx, d, current, now)
 				if err == nil {
 					t.ObservedBill, done = &bill, true
 				}

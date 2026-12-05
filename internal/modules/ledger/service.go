@@ -262,22 +262,6 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 	}), nil
 }
 
-// GetAccountSettingsForCustomer returns the customer's stored money-account
-// settings (billing mode and expiry default) in the request merchant. Never
-// nil: missing rows return the defaults.
-func (s *Service) GetAccountSettingsForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
-	var out *models.ReceivableTerms
-	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		st, e := s.GetAccountSettings(ctx, customer, currency)
-		if e != nil {
-			return e
-		}
-		out = st
-		return nil
-	})
-	return out, err
-}
-
 type DepositParams struct {
 	// CustomerID owns the deposited balance; nil means the invoker's own UUID.
 	// A non-UUID Invoker without CustomerID is refused.

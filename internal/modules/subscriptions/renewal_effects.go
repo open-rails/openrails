@@ -82,7 +82,7 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 		data.EffectiveAt = &effects.PeriodStart
 	}
 	key := renewalNoticeKey(effects.PeriodStart, effects.PeriodEnd)
-	notification := &models.NotificationEvent{ID: uuidutil.DerivedV7(effects.PeriodStart, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationPremiumRenewed, Data: data}
+	notification := &models.NotificationEvent{ID: uuidutil.DerivedV7(effects.PeriodStart, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionRenewed, Data: data}
 	if err := CreateNotificationIfAbsent(ctx, d, notification); err != nil {
 		return nil, fmt.Errorf("queue renewed notification: %w", err)
 	}

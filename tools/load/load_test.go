@@ -12,6 +12,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
 )
 
 func TestHistQuantilesWithinABucket(t *testing.T) {
@@ -269,5 +272,36 @@ func TestABacklogBelowZeroSettles(t *testing.T) {
 	}
 	if (Step{Rate: 400, BacklogStart: 100, BacklogEnd: 2000}).settles() {
 		t.Error("a backlog that grew past three seconds of traffic settled")
+	}
+}
+
+// Wallets hold only a merchant's units: every load merchant declares the one
+// its usage is priced in, and at the price the worlds were built on.
+func TestLoadMerchantsPriceTheirDeclaredUnit(t *testing.T) {
+	if _, ok := currency.Lookup(string(loadUnit.Code)); ok || !currency.IsUnitCode(string(loadUnit.Code)) {
+		t.Fatalf("%s is a registry currency, which no wallet holds", loadUnit.Code)
+	}
+	cfg := embeddedConfig("load_x", "load_x", []string{"hot", "n1"})
+	for _, m := range cfg.Merchants {
+		if !slices.Contains(m.Currencies, loadUnit) {
+			t.Errorf("%s declares %v, not %s", m.Slug, m.Currencies, loadUnit.Code)
+		}
+		if _, refused := merchantbootstrap.ScopeDeclaration(&cfg, m.MerchantDocument); len(refused) > 0 {
+			t.Errorf("%s's declaration is refused: %v", m.Slug, refused)
+		}
+	}
+	doc := meteredCatalog(defaultPlan())
+	if err := doc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	price := doc.Products["usage-compute"].Prices["compute"]
+	if price.Currency.Value != loadUnit.Code {
+		t.Errorf("usage is priced in %s, not %s", price.Currency.Value, loadUnit.Code)
+	}
+	if got := (catalog.Amount{Value: price.Metered.Pricing.PerUnit.UnitAmount, Currency: price.Currency.Value}).String(); got != "0.001 CREDITS" {
+		t.Errorf("a unit of compute costs %s, not 0.001 CREDITS", got)
+	}
+	if got := credits(defaultPlan().DrainFunding); got != "10 CREDITS" {
+		t.Errorf("a draining customer is funded %s", got)
 	}
 }

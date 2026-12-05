@@ -7,14 +7,14 @@ export const zh: BillingUiMessageBundle = {
     collectionStoppedTitle: "自动付款已停止",
 
     paymentFailed: "付款失败",
-    membershipEnded: "高级会员已到期",
+    membershipEnded: "订阅已结束",
     membershipDowngraded: "会员等级已降低",
     retryScheduled: "创建此通知时，下次付款尝试安排在{date}。",
     paymentMethodRequired: "再次尝试付款前需要新的付款方式。",
     retryStopped: "当时未安排进一步的自动付款尝试。",
     retryUnknown: "创建此通知时没有可用的重试计划。",
-    endedAt: "您的高级会员访问权限已于{date}结束。",
-    ended: "您的高级会员访问权限已结束。",
+    endedAt: "您的订阅访问权限已于{date}结束。",
+    ended: "您的订阅访问权限已结束。",
     downgradedTo: "您的会员从{from}变更为{to}。",
     downgraded: "您预约的会员降级已生效。",
     instructions: {
