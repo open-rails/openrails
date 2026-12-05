@@ -28,7 +28,7 @@ func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor,
 	if id.IsZero() {
 		return nil, invoices.ErrNotFound
 	}
-	key, err := RequireIdempotencyKey(key)
+	key, err := RequireIdempotencyKeyQuery(key)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 	if id.IsZero() {
 		return nil, checkout.ErrNotFound
 	}
-	key, err := RequireIdempotencyKey(key)
+	key, err := RequireIdempotencyKeyQuery(key)
 	if err != nil {
 		return nil, err
 	}

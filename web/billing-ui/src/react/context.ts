@@ -38,7 +38,7 @@ export const BILLING_RESOURCES = [
   "entitlements",
   "allowances",
   "wallet",
-  "agreements",
+  "mandates",
 ] as const
 
 export type BillingResource = (typeof BILLING_RESOURCES)[number]
@@ -55,7 +55,7 @@ export function initialBillingVersions(): BillingVersions {
     entitlements: 0,
     allowances: 0,
     wallet: 0,
-    agreements: 0,
+    mandates: 0,
   }
 }
 
@@ -76,7 +76,7 @@ export function resourcesForChange(
     case "subscription.canceled":
     case "subscription.resumed":
     case "subscription.payment_method_changed":
-      return ["subscriptions", "paymentMethods", "agreements"]
+      return ["subscriptions", "paymentMethods", "mandates"]
     case "subscription.changed":
       return [
         "subscriptions",
@@ -85,13 +85,13 @@ export function resourcesForChange(
         "invoices",
         "entitlements",
         "allowances",
-        "agreements",
+        "mandates",
       ]
     case "payment_method.added":
     case "payment_method.removed":
-      return ["paymentMethods", "agreements"]
+      return ["paymentMethods", "mandates"]
     case "payment_method.default_changed":
-      return ["paymentMethods", "subscriptions", "agreements"]
+      return ["paymentMethods", "subscriptions", "mandates"]
   }
 }
 

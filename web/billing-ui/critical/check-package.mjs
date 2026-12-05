@@ -119,8 +119,8 @@ try {
     expires_at: "2026-01-02T00:00:00Z",
     created_at: "2026-01-01T00:00:00Z",
   }
-  const sampleAgreement = {
-    id: "agr_1",
+  const sampleMandate = {
+    id: "mdt_1",
     kind: "recurring",
     status: "active",
     currency: "USD",
@@ -137,6 +137,30 @@ try {
     accepted_at: "2026-01-01T00:00:00Z",
     ended_at: null,
   }
+  const sampleInvoiceCollection = {
+    id: "pin_1",
+    invoice_id: "inv_1",
+    checkout_session_id: null,
+    customer_id: "cus_1",
+    status: "succeeded",
+    payment_id: "pay_1",
+    payment_method_id: "pm_1",
+    psp_id: "psp_1",
+    amount: "10",
+    currency: "USD",
+  }
+  const sampleCheckoutCollection = {
+    id: "pin_2",
+    invoice_id: null,
+    checkout_session_id: "cs_1",
+    customer_id: "cus_1",
+    status: "succeeded",
+    payment_id: "pay_2",
+    payment_method_id: "pm_1",
+    psp_id: "psp_1",
+    amount: "10",
+    currency: "USD",
+  }
   let retryAttempt = 0
   const apiClient = client.createBillingClient({
     baseUrl: "https://example.test/v1",
@@ -150,21 +174,40 @@ try {
       })
       const parsedUrl = new URL(input)
       const pathname = parsedUrl.pathname
-      if (pathname === "/v1/me/agreements" && (init.method ?? "GET") === "GET") {
+      if (pathname === "/v1/me/mandates" && (init.method ?? "GET") === "GET") {
         return new Response(
-          JSON.stringify({ data: [sampleAgreement], next_cursor: "agr_next" }),
+          JSON.stringify({ data: [sampleMandate], next_cursor: "mdt_next" }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
       }
-      if (pathname === "/v1/me/agreements/agr_1/revoke" && init.method === "POST") {
+      if (pathname === "/v1/me/mandates/mdt_1/revoke" && init.method === "POST") {
         return new Response(
           JSON.stringify({
-            agreement: { ...sampleAgreement, status: "revoked" },
+            mandate: { ...sampleMandate, status: "revoked" },
             subscription: sampleSubscription,
             usage_invoices: [sampleInvoice],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
+      }
+      if (pathname === "/v1/me/invoices/inv_1/collection" && (init.method ?? "GET") === "GET") {
+        assert.equal(parsedUrl.searchParams.get("idempotency_key"), "idem_inv_1")
+        assert.equal(headers.get("Idempotency-Key"), null)
+        return new Response(JSON.stringify(sampleInvoiceCollection), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
+      if (
+        pathname === "/v1/me/checkout-sessions/cs_1/collection" &&
+        (init.method ?? "GET") === "GET"
+      ) {
+        assert.equal(parsedUrl.searchParams.get("idempotency_key"), "idem_cs_1")
+        assert.equal(headers.get("Idempotency-Key"), null)
+        return new Response(JSON.stringify(sampleCheckoutCollection), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
       }
       if (pathname === "/v1/me/subscriptions/sub_1/retry-now" && init.method === "POST") {
         retryAttempt += 1
@@ -250,12 +293,12 @@ try {
     },
   })
 
-  const agreements = await apiClient.listAgreements({ limit: 10, cursor: "cur_1" })
-  assert.equal(agreements.data.length, 1)
-  assert.equal(agreements.next_cursor, "agr_next")
+  const mandates = await apiClient.listMandates({ limit: 10, cursor: "cur_1" })
+  assert.equal(mandates.data.length, 1)
+  assert.equal(mandates.next_cursor, "mdt_next")
 
-  const revoked = await apiClient.revokeAgreement("agr_1")
-  assert.equal(revoked.agreement.status, "revoked")
+  const revoked = await apiClient.revokeMandate("mdt_1")
+  assert.equal(revoked.mandate.status, "revoked")
   assert.equal(revoked.usage_invoices.length, 1)
 
   const retry202 = await apiClient.retrySubscriptionNow("sub_1", {
@@ -305,11 +348,16 @@ try {
   assert.equal(failedCs.error?.status, 402)
   assert.equal(failedCs.error?.code, "payment_failed")
 
+  const invCollection = await apiClient.getInvoiceCollection("inv_1", "idem_inv_1")
+  assert.equal(invCollection.id, "pin_1")
+  const csCollection = await apiClient.getCheckoutSessionCollection("cs_1", "idem_cs_1")
+  assert.equal(csCollection.id, "pin_2")
+
   assert.deepEqual(
     calls.slice(0, 7).map((c) => [c.method, c.url, c.idempotencyKey, c.body]),
     [
-      ["GET", "https://example.test/v1/me/agreements?limit=10&cursor=cur_1", null, undefined],
-      ["POST", "https://example.test/v1/me/agreements/agr_1/revoke", null, undefined],
+      ["GET", "https://example.test/v1/me/mandates?limit=10&cursor=cur_1", null, undefined],
+      ["POST", "https://example.test/v1/me/mandates/mdt_1/revoke", null, undefined],
       [
         "POST",
         "https://example.test/v1/me/subscriptions/sub_1/retry-now",
@@ -354,7 +402,7 @@ try {
     })
   )
   assert.equal(afterPmAdd.paymentMethods, 1)
-  assert.equal(afterPmAdd.agreements, 1)
+  assert.equal(afterPmAdd.mandates, 1)
   assert.equal(afterPmAdd.subscriptions, 0)
   assert.equal(afterPmAdd.payments, 0)
   assert.equal(afterPmAdd.invoices, 0)
@@ -372,7 +420,7 @@ try {
   )
   assert.equal(afterPmDefault.paymentMethods, 1)
   assert.equal(afterPmDefault.subscriptions, 1)
-  assert.equal(afterPmDefault.agreements, 1)
+  assert.equal(afterPmDefault.mandates, 1)
   assert.equal(afterPmDefault.invoices, 0)
   assert.equal(afterPmDefault.usage, 0)
 

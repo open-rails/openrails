@@ -5,9 +5,9 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
-// ListMyAgreements handles GET /v1/me/agreements: the customer's live charge
-// agreements, newest first.
-func ListMyAgreements(r *httprequest.Request) {
+// ListMyMandates handles GET /v1/me/mandates: the customer's live charge
+// mandates, newest first.
+func ListMyMandates(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
@@ -20,34 +20,34 @@ func ListMyAgreements(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.ListAgreements(r.Request.Context(), billing.CustomerID(customer), page)
+	out, err := svc.ListMandates(r.Request.Context(), billing.CustomerID(customer), page)
 	if err != nil {
-		writeRefusal(r, err, "listing agreements failed")
+		writeRefusal(r, err, "listing mandates failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
 	r.SuccessJSON(out)
 }
 
-// RevokeMyAgreement handles POST /v1/me/agreements/{id}/revoke: the
+// RevokeMyMandate handles POST /v1/me/mandates/{id}/revoke: the
 // merchant charges the card under it no more.
-func RevokeMyAgreement(r *httprequest.Request) {
+func RevokeMyMandate(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
 	id, err := billing.ParseMandateID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.ErrorCode(billing.CodeInvalidParam, "id is not an agreement id")
+		r.ErrorCode(billing.CodeInvalidParam, "id is not a mandate id")
 		return
 	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, err := svc.RevokeAgreement(r.Request.Context(), billing.CustomerID(customer), id)
+	out, err := svc.RevokeMandate(r.Request.Context(), billing.CustomerID(customer), id)
 	if err != nil {
-		writeRefusal(r, err, "revoking the agreement failed")
+		writeRefusal(r, err, "revoking the mandate failed")
 		return
 	}
 	r.SuccessJSON(out)

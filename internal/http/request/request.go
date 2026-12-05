@@ -130,7 +130,7 @@ func (r *Request) InternalError(msg string, cause error) {
 	// A saturated database pool is a retryable 503, never a 500.
 	var refusal *apperr.Error
 	if errors.As(cause, &refusal) && refusal.Status == http.StatusServiceUnavailable {
-		r.APIError(api.NewAPIError(refusal.Status, api.ErrorTypeForStatus(refusal.Status), refusal.Code, refusal.Message))
+		r.APIError(api.NewAPIError(refusal.Status, api.TypeForCode(refusal.Status, refusal.Code), refusal.Code, refusal.Message))
 		return
 	}
 	requestID := r.RequestID()

@@ -1281,27 +1281,6 @@ pkg openrails/billing, type AdmitParams struct, Roles []uuid.UUID `json:"roles,o
 pkg openrails/billing, type AdmitParams struct, Source string `json:"source,omitempty"`
 pkg openrails/billing, type AdmitParams struct, Strict bool `json:"strict,omitempty"`
 pkg openrails/billing, type AdmitParams struct, Usage *UsageEstimate `json:"usage,omitempty"`
-pkg openrails/billing, type Agreement struct
-pkg openrails/billing, type Agreement struct, AcceptedAt *time.Time `json:"accepted_at"`
-pkg openrails/billing, type Agreement struct, Card *CardDetails `json:"card"`
-pkg openrails/billing, type Agreement struct, Currency *catalog.Currency `json:"currency"`
-pkg openrails/billing, type Agreement struct, EndedAt *time.Time `json:"ended_at"`
-pkg openrails/billing, type Agreement struct, ID MandateID `json:"id"`
-pkg openrails/billing, type Agreement struct, Kind MandateKind `json:"kind"`
-pkg openrails/billing, type Agreement struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
-pkg openrails/billing, type Agreement struct, Status MandateStatus `json:"status"`
-pkg openrails/billing, type Agreement struct, Subscription *AgreementSubscription `json:"subscription"`
-pkg openrails/billing, type AgreementRevocation struct
-pkg openrails/billing, type AgreementRevocation struct, Agreement Agreement `json:"agreement"`
-pkg openrails/billing, type AgreementRevocation struct, Subscription *Subscription `json:"subscription"`
-pkg openrails/billing, type AgreementRevocation struct, UsageInvoices []Invoice `json:"usage_invoices"`
-pkg openrails/billing, type AgreementSubscription struct
-pkg openrails/billing, type AgreementSubscription struct, Amount catalog.Decimal `json:"amount"`
-pkg openrails/billing, type AgreementSubscription struct, BillingIntervalHours *int `json:"billing_interval_hours"`
-pkg openrails/billing, type AgreementSubscription struct, BillingIntervalMonths *int `json:"billing_interval_months"`
-pkg openrails/billing, type AgreementSubscription struct, ID SubscriptionID `json:"id"`
-pkg openrails/billing, type AgreementSubscription struct, NextChargeAt *time.Time `json:"next_charge_at"`
-pkg openrails/billing, type AgreementSubscription struct, Product string `json:"product"`
 pkg openrails/billing, type Allowance struct
 pkg openrails/billing, type Allowance struct, Amount catalog.AllowanceAmount `json:"amount"`
 pkg openrails/billing, type Allowance struct, CreatedAt time.Time `json:"created_at"`
@@ -2186,6 +2165,8 @@ pkg openrails/billing, type FraudWarningRefund string
 pkg openrails/billing, type GetAccessTenureParams struct
 pkg openrails/billing, type GetAccessTenureParams struct, At time.Time `form:"at"`
 pkg openrails/billing, type GetAccessTenureParams struct, Entitlements []string `form:"entitlement"`
+pkg openrails/billing, type GetCollectionParams struct
+pkg openrails/billing, type GetCollectionParams struct, IdempotencyKey string `form:"idempotency_key"`
 pkg openrails/billing, type GetRevenueReportParams struct
 pkg openrails/billing, type GetRevenueReportParams struct, Month string `form:"month"`
 pkg openrails/billing, type GetUsageParams struct
@@ -2473,8 +2454,10 @@ pkg openrails/billing, type MRRRisk struct, Since time.Time `json:"since"`
 pkg openrails/billing, type MRRRiskReason string
 pkg openrails/billing, type Mandate struct
 pkg openrails/billing, type Mandate struct, AcceptedAt *time.Time `json:"accepted_at"`
+pkg openrails/billing, type Mandate struct, Card *CardDetails `json:"card"`
 pkg openrails/billing, type Mandate struct, CardBrand *string `json:"card_brand"`
 pkg openrails/billing, type Mandate struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type Mandate struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type Mandate struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type Mandate struct, EndReason *MandateEndReason `json:"end_reason"`
 pkg openrails/billing, type Mandate struct, EndedAt *time.Time `json:"ended_at"`
@@ -2486,6 +2469,7 @@ pkg openrails/billing, type Mandate struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type Mandate struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 pkg openrails/billing, type Mandate struct, Status MandateStatus `json:"status"`
 pkg openrails/billing, type Mandate struct, StoringAttemptID *PaymentAttemptID `json:"storing_attempt_id"`
+pkg openrails/billing, type Mandate struct, Subscription *MandateSubscription `json:"subscription"`
 pkg openrails/billing, type Mandate struct, SubscriptionID *SubscriptionID `json:"subscription_id"`
 pkg openrails/billing, type Mandate struct, TransactionLinkID *string `json:"transaction_link_id"`
 pkg openrails/billing, type MandateEndReason string
@@ -2498,7 +2482,18 @@ pkg openrails/billing, type MandateHostEvent struct, RevokedAt time.Time `json:"
 pkg openrails/billing, type MandateHostEvent struct, SubscriptionID *SubscriptionID `json:"subscription_id"`
 pkg openrails/billing, type MandateID [16]byte
 pkg openrails/billing, type MandateKind string
+pkg openrails/billing, type MandateRevocation struct
+pkg openrails/billing, type MandateRevocation struct, Mandate Mandate `json:"mandate"`
+pkg openrails/billing, type MandateRevocation struct, Subscription *Subscription `json:"subscription"`
+pkg openrails/billing, type MandateRevocation struct, UsageInvoices []Invoice `json:"usage_invoices"`
 pkg openrails/billing, type MandateStatus string
+pkg openrails/billing, type MandateSubscription struct
+pkg openrails/billing, type MandateSubscription struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type MandateSubscription struct, BillingIntervalHours *int `json:"billing_interval_hours"`
+pkg openrails/billing, type MandateSubscription struct, BillingIntervalMonths *int `json:"billing_interval_months"`
+pkg openrails/billing, type MandateSubscription struct, ID SubscriptionID `json:"id"`
+pkg openrails/billing, type MandateSubscription struct, NextChargeAt *time.Time `json:"next_charge_at"`
+pkg openrails/billing, type MandateSubscription struct, Product string `json:"product"`
 pkg openrails/billing, type Merchant struct
 pkg openrails/billing, type Merchant struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Merchant struct, DeletedAt *time.Time `json:"deleted_at"`

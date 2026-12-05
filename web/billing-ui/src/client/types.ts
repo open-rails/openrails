@@ -1040,8 +1040,8 @@ export interface CardCaptureReference {
   token: string
 }
 
-/** A subscription summary embedded on a recurring charge agreement. */
-export const agreementSubscriptionSchema: z.ZodType<wire.AgreementSubscription> =
+/** A subscription summary embedded on a recurring charge mandate. */
+export const mandateSubscriptionSchema: z.ZodType<wire.MandateSubscription> =
   z.object({
     id: z.string(),
     product: z.string(),
@@ -1050,32 +1050,32 @@ export const agreementSubscriptionSchema: z.ZodType<wire.AgreementSubscription> 
     billing_interval_months: z.number().int().nullable(),
     next_charge_at: time.nullable(),
   })
-export type AgreementSubscription = wire.AgreementSubscription
+export type MandateSubscription = wire.MandateSubscription
 
-/** A live customer charge agreement (`GET /me/agreements`). */
-export const agreementSchema = z.object({
+/** A live customer charge mandate (`GET /me/mandates`). */
+export const mandateSchema = z.object({
   id: z.string(),
   kind: z.enum(["card_on_file", "recurring", "unscheduled"]),
   status: z.enum(["active", "ended", "requires_reconsent", "revoked"]),
   currency: z.string().nullable(),
   payment_method_id: z.string().nullable(),
   card: cardSummarySchema.nullable(),
-  subscription: agreementSubscriptionSchema.nullable(),
+  subscription: mandateSubscriptionSchema.nullable(),
   accepted_at: time.nullable(),
   ended_at: time.nullable(),
 })
-export type Agreement = z.infer<typeof agreementSchema>
+export type Mandate = z.infer<typeof mandateSchema>
 
-/** Result of revoking a customer charge agreement (`POST /me/agreements/{id}/revoke`). */
-export const agreementRevocationSchema = z.object({
-  agreement: agreementSchema,
+/** Result of revoking a customer charge mandate (`POST /me/mandates/{id}/revoke`). */
+export const mandateRevocationSchema = z.object({
+  mandate: mandateSchema,
   subscription: subscriptionSchema.nullable(),
   usage_invoices: z
     .array(invoiceSchema)
     .nullish()
     .transform((v) => v ?? []),
 })
-export type AgreementRevocation = z.infer<typeof agreementRevocationSchema>
+export type MandateRevocation = z.infer<typeof mandateRevocationSchema>
 
 /** Result of retrying a past-due subscription now (`POST /me/subscriptions/{id}/retry-now`). */
 export const subscriptionRetryNowResultSchema = z.object({

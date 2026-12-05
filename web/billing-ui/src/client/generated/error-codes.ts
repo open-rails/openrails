@@ -262,7 +262,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   incident_action_failed: { status: 502, type: "api_error", meaning: "Running the incident's action failed; the incident stays open with the error as its reason." },
   incident_facts_moved: { status: 409, type: "invalid_request_error", meaning: "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it." },
   incident_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases." },
-  insufficient_credits: { status: 402, type: "card_error", meaning: "The customer's credit balance does not cover the operation." },
+  insufficient_credits: { status: 402, type: "invalid_request_error", meaning: "The customer's credit balance does not cover the operation." },
   insufficient_funds: { status: 402, type: "card_error", meaning: "The payment instrument lacks funds." },
   internal_error: { status: 500, type: "api_error", meaning: "OpenRails failed; request_id identifies the failure in its logs." },
   invalid_cursor: { status: 400, type: "invalid_request_error", meaning: "The cursor is not one this list issued." },

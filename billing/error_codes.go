@@ -334,7 +334,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture."},
 	{CodeIdempotencyKeyReused, 422, invalid, "The idempotency key already committed with different terms."},
 	{CodeIdempotencyKeyInUse, 409, invalid, "The request first sent with this Idempotency-Key is still running; retry once it finishes."},
-	{CodeInsufficientCredits, 402, card, "The customer's credit balance does not cover the operation."},
+	{CodeInsufficientCredits, 402, invalid, "The customer's credit balance does not cover the operation."},
 	{CodeInsufficientFunds, 402, card, "The payment instrument lacks funds."},
 	{CodeDatabaseBusy, 503, fault, "No database connection is available; retry shortly."},
 

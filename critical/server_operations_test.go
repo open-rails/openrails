@@ -231,7 +231,7 @@ func TestServerOperations(t *testing.T) {
 		require.Equal(t, catalog.Currency("USD"), readCustomer.PaymentSummaries[0].Currency)
 		require.Equal(t, decUSD(10_000_000), readCustomer.PaymentSummaries[0].NetPaidAmount)
 		require.NotNil(t, readCustomer.PaymentSummaries[0].FirstPaidAt)
-		overHTTP, err := invoke[*billing.Collection](t.Context(), w.alpha, "GetInvoiceCollection", "wallet-pay", invoice.ID)
+		overHTTP, err := invoke[*billing.Collection](t.Context(), w.alpha, "GetInvoiceCollection", invoice.ID, billing.GetCollectionParams{IdempotencyKey: "wallet-pay"})
 		require.NoError(t, err)
 		require.Equal(t, *overHTTP, receipt, "the server answers the route's receipt")
 		code, status = w.serverCall(t, "wallet-receipt", "alpha", "", walletCall{Invoice: invoice.ID, Key: "another-pay"}, nil)

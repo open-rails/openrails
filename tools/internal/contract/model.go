@@ -377,6 +377,9 @@ func newModel(fsys fs.FS, list []routes.Route) (*model, error) {
 				}
 			}
 		}
+		if err := visit(reflect.TypeFor[billing.ErrorDetails](), false); err != nil {
+			return fmt.Errorf("error details: %w", err)
+		}
 		return nil
 	}
 	if err := bodies(func(t reflect.Type, _ bool) error { return find(t, "") }); err != nil {

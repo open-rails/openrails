@@ -29,29 +29,27 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// ErrAgreementNotFound answers an agreement that is not the customer's live
-// one.
-var ErrAgreementNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "agreement not found")
+// ErrMandateNotFound answers a mandate that is not the customer's live one.
+var ErrMandateNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "mandate not found")
 
 // openUsageInvoiceLimit bounds the open usage invoices a revocation stops: each
 // is a closed billing window, so a customer has a few.
 const openUsageInvoiceLimit = 100
 
-// ListAgreements is one page of the customer's live charge agreements,
-// newest first.
-func (s *Service) ListAgreements(ctx context.Context, customer billing.CustomerID, page billing.PageRequest) (billing.ListPage[billing.Agreement], error) {
+// ListMandates is one page of the customer's live charge mandates, newest first.
+func (s *Service) ListMandates(ctx context.Context, customer billing.CustomerID, page billing.PageRequest) (billing.ListPage[billing.Mandate], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.Agreement]{}, err
+		return billing.ListPage[billing.Mandate]{}, err
 	}
 	defer release()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return billing.ListPage[billing.Agreement]{}, err
+		return billing.ListPage[billing.Mandate]{}, err
 	}
 	limit, err := pagination.Limit(page)
 	if err != nil {
-		return billing.ListPage[billing.Agreement]{}, err
+		return billing.ListPage[billing.Mandate]{}, err
 	}
 	type position struct {
 		At time.Time `json:"a"`
@@ -60,7 +58,7 @@ func (s *Service) ListAgreements(ctx context.Context, customer billing.CustomerI
 	var after position
 	present, err := pagination.Decode(page.Cursor, &after)
 	if err != nil {
-		return billing.ListPage[billing.Agreement]{}, err
+		return billing.ListPage[billing.Mandate]{}, err
 	}
 	params := gen.ListLiveAgreementsPageParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), RowLimit: pagination.Fetch(limit)}
 	if present {
@@ -68,16 +66,17 @@ func (s *Service) ListAgreements(ctx context.Context, customer billing.CustomerI
 	}
 	rows, err := s.rt.DB.Gen(ctx).ListLiveAgreementsPage(ctx, params)
 	if err != nil {
-		return billing.ListPage[billing.Agreement]{}, err
+		return billing.ListPage[billing.Mandate]{}, err
 	}
 	cut := pagination.Cut(rows, limit, func(m gen.BillingMandate) any { return position{At: m.CreatedAt, I: m.ID} })
-	items, err := s.agreements(ctx, customer, cut.Items)
-	return billing.ListPage[billing.Agreement]{Items: items, Next: cut.Next}, err
+	items, err := s.mandates(ctx, customer, cut.Items)
+	return billing.ListPage[billing.Mandate]{Items: items, Next: cut.Next}, err
 }
 
-// agreements are mandates as their customer reads them: the card and, for a
-// recurring one, its subscription's terms.
-func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, rows []gen.BillingMandate) ([]billing.Agreement, error) {
+// mandates are mandates as their customer reads them: the stored-credential
+// record enriched with the card and, for a recurring one, its subscription's
+// terms.
+func (s *Service) mandates(ctx context.Context, customer billing.CustomerID, rows []gen.BillingMandate) ([]billing.Mandate, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -115,27 +114,27 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 			subs[view.ID.UUID()] = view
 		}
 	}
-	out := make([]billing.Agreement, 0, len(rows))
+	out := make([]billing.Mandate, 0, len(rows))
 	for _, m := range rows {
-		a := billing.Agreement{ID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status)}
-		if m.AcceptedAt != nil {
-			at := m.AcceptedAt.UTC()
+		a := payments.MandateView(m)
+		a.CreatedAt = a.CreatedAt.UTC()
+		if a.AcceptedAt != nil {
+			at := a.AcceptedAt.UTC()
 			a.AcceptedAt = &at
 		}
-		if m.EndedAt != nil {
-			at := m.EndedAt.UTC()
+		if a.EndedAt != nil {
+			at := a.EndedAt.UTC()
 			a.EndedAt = &at
 		}
 		if m.PaymentMethodID != nil {
-			id := billing.PaymentMethodID(*m.PaymentMethodID)
-			a.PaymentMethodID, a.Card = &id, cards[*m.PaymentMethodID]
+			a.Card = cards[*m.PaymentMethodID]
 		}
 		if m.SubscriptionID != nil {
 			sub, ok := subs[*m.SubscriptionID]
-			terms := &billing.AgreementSubscription{ID: billing.SubscriptionID(*m.SubscriptionID)}
+			terms := &billing.MandateSubscription{ID: billing.SubscriptionID(*m.SubscriptionID)}
 			if ok {
 				var err error
-				if terms.Product, terms.NextChargeAt, err = agreementTerms(sub, terms); err != nil {
+				if terms.Product, terms.NextChargeAt, err = mandateTerms(sub, terms); err != nil {
 					return nil, err
 				}
 				if sub.Price != nil {
@@ -150,9 +149,9 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 	return out, nil
 }
 
-// agreementTerms fills what a subscription charges: its amount every
+// mandateTerms fills what a subscription charges: its amount every
 // interval, next at its period's end while it renews.
-func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscription) (string, *time.Time, error) {
+func mandateTerms(sub billing.Subscription, terms *billing.MandateSubscription) (string, *time.Time, error) {
 	product := ""
 	if sub.Product != nil {
 		product = sub.Product.DisplayName
@@ -180,7 +179,7 @@ func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscripti
 	return product, &next, nil
 }
 
-// RevokeAgreement revokes one of the customer's live charge agreements: the
+// RevokeMandate revokes one of the customer's live charge mandates: the
 // merchant charges its card under it no more. A recurring one cancels its
 // subscription at the period's end, through the customer's own cancel; when
 // that cannot run (a provider-billed schedule while the merchant's
@@ -190,45 +189,45 @@ func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscripti
 // and leaves each balance only what it holds until the customer sets a
 // default card again.
 // The merchant hears mandate.revoked; the customer gets the confirmation.
-func (s *Service) RevokeAgreement(ctx context.Context, customer billing.CustomerID, id billing.MandateID) (billing.AgreementRevocation, error) {
+func (s *Service) RevokeMandate(ctx context.Context, customer billing.CustomerID, id billing.MandateID) (billing.MandateRevocation, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.AgreementRevocation{}, err
+		return billing.MandateRevocation{}, err
 	}
 	defer release()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return billing.AgreementRevocation{}, err
+		return billing.MandateRevocation{}, err
 	}
 	m, err := s.rt.DB.Gen(ctx).GetLiveAgreement(ctx, gen.GetLiveAgreementParams{MerchantID: mid.UUID(), ID: id.UUID(), CustomerID: customer.UUID()})
 	switch {
 	case db.IsNotFound(err):
-		return billing.AgreementRevocation{}, ErrAgreementNotFound
+		return billing.MandateRevocation{}, ErrMandateNotFound
 	case err != nil:
-		return billing.AgreementRevocation{}, err
+		return billing.MandateRevocation{}, err
 	}
-	out := billing.AgreementRevocation{UsageInvoices: []billing.Invoice{}}
+	out := billing.MandateRevocation{UsageInvoices: []billing.Invoice{}}
 	switch billing.MandateKind(m.Kind) {
 	case billing.MandateRecurring:
 		if out.Subscription, err = s.revokeRecurring(ctx, customer, m); err != nil {
-			return billing.AgreementRevocation{}, err
+			return billing.MandateRevocation{}, err
 		}
 	case billing.MandateUnscheduled:
 		if out.UsageInvoices, err = s.revokeUnscheduled(ctx, customer, m); err != nil {
-			return billing.AgreementRevocation{}, err
+			return billing.MandateRevocation{}, err
 		}
 	default:
-		return billing.AgreementRevocation{}, ErrAgreementNotFound
+		return billing.MandateRevocation{}, ErrMandateNotFound
 	}
 	revoked, err := s.rt.DB.Gen(ctx).GetMandate(ctx, gen.GetMandateParams{MerchantID: mid.UUID(), ID: m.ID})
 	if err != nil {
-		return billing.AgreementRevocation{}, err
+		return billing.MandateRevocation{}, err
 	}
-	views, err := s.agreements(ctx, customer, []gen.BillingMandate{revoked})
+	views, err := s.mandates(ctx, customer, []gen.BillingMandate{revoked})
 	if err != nil {
-		return billing.AgreementRevocation{}, err
+		return billing.MandateRevocation{}, err
 	}
-	out.Agreement = views[0]
+	out.Mandate = views[0]
 	return out, nil
 }
 
@@ -397,7 +396,7 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 			return err
 		}
 		if n == 0 {
-			return ErrAgreementNotFound
+			return ErrMandateNotFound
 		}
 		event := billing.MandateHostEvent{MandateID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), CustomerID: billing.CustomerID(m.CustomerID), Currency: currency, RevokedAt: now}
 		if m.SubscriptionID != nil {

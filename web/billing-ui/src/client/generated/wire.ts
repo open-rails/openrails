@@ -41,33 +41,6 @@ export type AdmitParams = {
   strict?: boolean
 }
 
-export type Agreement = {
-  id: string
-  kind: "card_on_file" | "recurring" | "unscheduled"
-  status: "active" | "ended" | "requires_reconsent" | "revoked"
-  currency: string | null
-  payment_method_id: string | null
-  card: CardDetails | null
-  subscription: AgreementSubscription | null
-  accepted_at: string | null
-  ended_at: string | null
-}
-
-export type AgreementRevocation = {
-  agreement: Agreement
-  subscription: Subscription | null
-  usage_invoices: Invoice[]
-}
-
-export type AgreementSubscription = {
-  id: string
-  product: string
-  amount: string
-  billing_interval_hours: number | null
-  billing_interval_months: number | null
-  next_charge_at: string | null
-}
-
 export type Allowance = {
   key: string
   meter: string | null
@@ -1357,17 +1330,35 @@ export type Mandate = {
   payment_method_id: string | null
   psp_id: string
   kind: "card_on_file" | "recurring" | "unscheduled"
+  currency: string | null
   subscription_id: string | null
   status: "active" | "ended" | "requires_reconsent" | "revoked"
   end_reason: "brand_changed" | "closed" | "customer_revoked" | "disputed" | "payment_method_removed" | "replaced" | "subscription_ended" | null
   ended_at: string | null
   card_brand: string | null
+  card: CardDetails | null
+  subscription: MandateSubscription | null
   initial_transaction_id: string | null
   network_transaction_id: string | null
   transaction_link_id: string | null
   storing_attempt_id: string | null
   accepted_at: string | null
   created_at: string
+}
+
+export type MandateRevocation = {
+  mandate: Mandate
+  subscription: Subscription | null
+  usage_invoices: Invoice[]
+}
+
+export type MandateSubscription = {
+  id: string
+  product: string
+  amount: string
+  billing_interval_hours: number | null
+  billing_interval_months: number | null
+  next_charge_at: string | null
 }
 
 export type Matrix = {

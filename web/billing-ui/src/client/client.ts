@@ -14,8 +14,8 @@ import { isTokenSource } from "./token-source"
 import {
   accessTenureSchema,
   accountSchema,
-  agreementRevocationSchema,
-  agreementSchema,
+  mandateRevocationSchema,
+  mandateSchema,
   customerConfigSchema,
   customerEntitlementSchema,
   customerAllowanceSchema,
@@ -39,8 +39,8 @@ import {
   walletTransactionSchema,
   type AccessTenure,
   type Account,
-  type Agreement,
-  type AgreementRevocation,
+  type Mandate,
+  type MandateRevocation,
   type CustomerConfig,
   type CustomerEntitlement,
   type CustomerAllowance,
@@ -413,7 +413,7 @@ function buildBillingClient(
   const entitlementPage = listPageSchema(customerEntitlementSchema)
   const allowancePage = listPageSchema(customerAllowanceSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
-  const agreementPage = listPageSchema(agreementSchema)
+  const mandatePage = listPageSchema(mandateSchema)
   const walletTransactionPage = listPageSchema(walletTransactionSchema)
   const cursorQuery = (opts: CursorOptions, limit: number) => ({
     limit: opts.limit ?? limit,
@@ -557,7 +557,7 @@ function buildBillingClient(
       return json(
         collectionSchema,
         `/me/checkout-sessions/${id(sessionId)}/collection`,
-        { headers: { "Idempotency-Key": idempotencyKey }, signal }
+        { query: { idempotency_key: idempotencyKey }, signal }
       )
     },
 
@@ -888,7 +888,7 @@ function buildBillingClient(
         collectionSchema,
         `/me/invoices/${id(invoiceId)}/collection`,
         {
-          headers: { "Idempotency-Key": idempotencyKey },
+          query: { idempotency_key: idempotencyKey },
           signal,
         }
       )
@@ -1067,22 +1067,22 @@ function buildBillingClient(
       return json(allowancePage, "/me/allowances", { signal })
     },
 
-    /** One page of the customer's live charge agreements, newest first. */
-    listAgreements(opts: CursorOptions = {}): Promise<ListPage<Agreement>> {
-      return json(agreementPage, "/me/agreements", {
+    /** One page of the customer's live charge mandates, newest first. */
+    listMandates(opts: CursorOptions = {}): Promise<ListPage<Mandate>> {
+      return json(mandatePage, "/me/mandates", {
         query: cursorQuery(opts, 100),
         signal: opts.signal,
       })
     },
 
-    /** Revokes a customer charge agreement so the merchant charges its card no more. */
-    revokeAgreement(
-      agreementId: string,
+    /** Revokes a customer charge mandate so the merchant charges its card no more. */
+    revokeMandate(
+      mandateId: string,
       signal?: AbortSignal
-    ): Promise<AgreementRevocation> {
+    ): Promise<MandateRevocation> {
       return json(
-        agreementRevocationSchema,
-        `/me/agreements/${id(agreementId)}/revoke`,
+        mandateRevocationSchema,
+        `/me/mandates/${id(mandateId)}/revoke`,
         { method: "POST", signal }
       )
     },

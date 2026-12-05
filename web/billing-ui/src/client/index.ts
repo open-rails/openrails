@@ -41,9 +41,9 @@ export {
 export type {
   AccessTenure,
   Account,
-  Agreement,
-  AgreementRevocation,
-  AgreementSubscription,
+  Mandate,
+  MandateRevocation,
+  MandateSubscription,
   Receivable,
   Wallet,
   WalletTransaction,
