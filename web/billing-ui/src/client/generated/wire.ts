@@ -2770,8 +2770,6 @@ export type SyncUsageParams = {
   views?: ViewParams[]
   close?: boolean
   resend?: boolean
-  peers?: string[]
-  shared_epoch?: string
 }
 
 export type SyncUsageResult = {
@@ -2783,7 +2781,6 @@ export type SyncUsageResult = {
   pricing: ViewPricing[]
   gates: number
   unit_scales?: Record<string, number>
-  commit_seq?: number
 }
 
 export type TieredPrice = {
@@ -3005,8 +3002,6 @@ export type View = {
   customer_id: string
   currency: string
   as_of: string
-  version?: number
-  covered_seq?: number
   allowances: ViewAllowance[]
 }
 

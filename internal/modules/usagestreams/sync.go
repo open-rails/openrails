@@ -118,10 +118,6 @@ func validateAndParseHolds(reg currency.Registry, p billing.SyncUsageParams) ([]
 		return nil, invalid("holds", "a sync carries at most %d usage holds", billing.MaxSyncHolds)
 	case len(p.Views) > billing.MaxSyncViews:
 		return nil, invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
-	case len(p.Peers) > billing.MaxSyncPeers:
-		return nil, invalid("peers", "a sync names at most %d peers", billing.MaxSyncPeers)
-	case len(p.SharedEpoch) > 128:
-		return nil, invalid("shared_epoch", "shared_epoch must be at most 128 bytes")
 	}
 	holds := make([]admissionstate.Hold, 0, len(p.Holds))
 	for i, h := range p.Holds {
@@ -296,13 +292,6 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	if err := r.store(); err != nil {
 		return nil, err
 	}
-	if len(r.p.Events) > 0 {
-		xid, err := r.q.CurrentXactID(r.ctx)
-		if err != nil {
-			return nil, err
-		}
-		r.result.CommitSeq = xid
-	}
 	return r.result, nil
 }
 
@@ -365,11 +354,7 @@ func (r *syncRun) replaceHolds(ctx context.Context) {
 			}
 		}
 	}
-	epoch := ""
-	if !r.closed {
-		epoch = r.p.SharedEpoch
-	}
-	if err := store.ReplaceHoldsWithEpoch(ctx, r.merchant, r.stream.ID, r.now, holds, epoch); err != nil && r.DB.Log != nil {
+	if err := store.ReplaceHolds(ctx, r.merchant, r.stream.ID, r.now, holds); err != nil && r.DB.Log != nil {
 		r.DB.Log.WarnContext(ctx, "usage sync: the stream's usage holds were not replaced", "stream_id", r.stream.ID, logx.Err(err))
 	}
 }

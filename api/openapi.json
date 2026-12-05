@@ -29638,15 +29638,6 @@
           },
           "resend": {
             "type": "boolean"
-          },
-          "peers": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "shared_epoch": {
-            "type": "string"
           }
         }
       },
@@ -29694,9 +29685,6 @@
             "additionalProperties": {
               "type": "integer"
             }
-          },
-          "commit_seq": {
-            "type": "integer"
           }
         },
         "required": [
@@ -30734,12 +30722,6 @@
           "as_of": {
             "type": "string",
             "format": "date-time"
-          },
-          "version": {
-            "type": "integer"
-          },
-          "covered_seq": {
-            "type": "integer"
           },
           "allowances": {
             "type": "array",

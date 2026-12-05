@@ -203,9 +203,6 @@ type AdmissionCapacity struct {
 	// amount_due), read in the same lookup. The credit line caps debt, so the
 	// line still available is CreditLimit - this.
 	OutstandingOwed int64
-	// PendingCoveredSeq is the PostgreSQL transaction-id watermark from before
-	// Pending was read from the event store (zero when not read via viewPending).
-	PendingCoveredSeq int64
 }
 
 // Unposted is what the balance has not taken: pending usage and accrual.

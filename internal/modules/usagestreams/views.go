@@ -58,19 +58,6 @@ type viewBuild struct {
 	spendRates map[string]float64
 }
 
-// peerUUIDs are the peer streams whose holds the views leave out when they
-// reported holds under this sync's SharedEpoch.
-func (r *syncRun) peerUUIDs() []uuid.UUID {
-	if len(r.p.Peers) == 0 {
-		return nil
-	}
-	out := make([]uuid.UUID, 0, len(r.p.Peers))
-	for _, p := range r.p.Peers {
-		out = append(out, p.UUID())
-	}
-	return out
-}
-
 // viewing is what one sync's views read, in their snapshot: every read but
 // the event store's runs once for all the views' customers, never once a
 // view.
@@ -98,11 +85,6 @@ type viewing struct {
 	suspended   map[uuid.UUID]bool
 	delinquency map[delinquency.Key]delinquency.Status
 	undecided   map[delinquency.Key]error
-	// asOf is when the views were read, after the sync committed; version and
-	// coveredSeq are PostgreSQL's monotonic snapshot xid bounds.
-	asOf       time.Time
-	version    int64
-	coveredSeq int64
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -136,22 +118,15 @@ func (r *syncRun) views(ctx context.Context) error {
 		code := ledger.NormalizeCurrency(string(vp.Currency))
 		r.viewable[code] = currencies.Supported(ctx, code)
 	}
-	// A view is as of its snapshot, which starts after this: it counts all
-	// committed before it, this sync's usage among them.
-	asOf := r.Now()
 	return r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The snapshot is taken here, before any event store read.
 		q := gen.New(tx)
 		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: r.merchant.String(), IsLocal: true}); err != nil {
 			return err
 		}
-		wm, err := q.SnapshotWatermark(ctx)
-		if err != nil {
-			return err
-		}
 		d := r.DB.NewWithPgxTx(tx)
 		v := &viewing{run: r, ctx: ctx, db: d, q: q, ledger: r.Ledger.WithDatabase(d),
-			builds: map[viewKey]*viewBuild{}, asOf: asOf, version: wm.Xmax, coveredSeq: wm.Xmin}
+			builds: map[viewKey]*viewBuild{}}
 		v.usage = &storeUsage{v: v, admission: r.Ledger.Admission()}
 		return v.answer()
 	})
@@ -426,13 +401,9 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	// is owed); held is what other live streams' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
-	covered := v.coveredSeq
-	if capacity.PendingCoveredSeq > 0 && (covered == 0 || capacity.PendingCoveredSeq < covered) {
-		covered = capacity.PendingCoveredSeq
-	}
 	w := moneyutil.Wire{Reg: r.reg}
 	b := &viewBuild{key: k, cap: capacity, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
-		Currency: catalog.Currency(k.currency), AsOf: v.asOf, Version: v.version, CoveredSeq: covered, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
+		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
 			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate,
 			Capacity: w.Amount(capacity.Balance, k.currency), Used: w.Amount(subSat(capacity.Balance, available), k.currency),
 			Held: w.Amount(held, k.currency), Remaining: w.Amount(subSat(available, held), k.currency),
@@ -457,7 +428,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		}
 		entitled := v.entitled[k.customer]
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer, Entitled: &entitled,
-			Now: r.now, SelfStream: r.stream.ID, ExceptStreams: r.peerUUIDs(), SharedEpoch: r.p.SharedEpoch, Spend: v.spend(k.customer),
+			Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses, OwnLimits: v.ownLimits[k.customer],
 			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
 				return v.usage.chargeStandings(ctx, k.customer)

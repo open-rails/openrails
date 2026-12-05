@@ -48,10 +48,6 @@ type gateSpec struct {
 	LongShare    float64        `json:"long_share"`
 	ReleaseShare float64        `json:"release_share"`
 
-	// SharedView is the Redis prefix the world's gates share their views
-	// under; empty, each keeps its own.
-	SharedView string `json:"shared_view"`
-
 	// Outbox is a file outbox; CaptureLog lists each captured request id.
 	Outbox     string `json:"outbox"`
 	CaptureLog string `json:"capture_log"`
@@ -344,14 +340,6 @@ func gatesCmd(ctx context.Context, args []string) error {
 		}
 		defer ob.close()
 		deps.Outbox = ob
-	}
-	if spec.SharedView != "" {
-		rdb, err := openRedis(spec.RedisURL)
-		if err != nil || rdb == nil {
-			return fmt.Errorf("shared view: Redis %q: %v", spec.RedisURL, err)
-		}
-		defer rdb.Close()
-		deps.Redis, deps.RedisPrefix = rdb, spec.SharedView
 	}
 	for _, gm := range spec.Merchants {
 		w.ms = append(w.ms, &mrun{gateMerchant: gm})

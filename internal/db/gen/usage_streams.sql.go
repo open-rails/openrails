@@ -50,19 +50,6 @@ func (q *Queries) CountLiveUsageStreams(ctx context.Context, arg CountLiveUsageS
 	return live, err
 }
 
-const currentXactID = `-- name: CurrentXactID :one
-SELECT pg_current_xact_id()::text::bigint AS xid
-`
-
-// The current write transaction's monotonic 64-bit PostgreSQL transaction id,
-// used to order settled usage against view snapshots without process clocks.
-func (q *Queries) CurrentXactID(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, currentXactID)
-	var xid int64
-	err := row.Scan(&xid)
-	return xid, err
-}
-
 const insertUsageStream = `-- name: InsertUsageStream :one
 INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, stored_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
@@ -200,26 +187,6 @@ type RenewUsageStreamParams struct {
 func (q *Queries) RenewUsageStream(ctx context.Context, arg RenewUsageStreamParams) error {
 	_, err := q.db.Exec(ctx, renewUsageStream, arg.Now, arg.MerchantID, arg.ID)
 	return err
-}
-
-const snapshotWatermark = `-- name: SnapshotWatermark :one
-SELECT
-    pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin,
-    pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS xmax
-`
-
-type SnapshotWatermarkRow struct {
-	Xmin int64
-	Xmax int64
-}
-
-// The current snapshot's monotonic transaction id bounds: every transaction
-// below xmin committed before this snapshot was taken; xmax orders snapshots.
-func (q *Queries) SnapshotWatermark(ctx context.Context) (SnapshotWatermarkRow, error) {
-	row := q.db.QueryRow(ctx, snapshotWatermark)
-	var i SnapshotWatermarkRow
-	err := row.Scan(&i.Xmin, &i.Xmax)
-	return i, err
 }
 
 const syncElapsed = `-- name: SyncElapsed :one

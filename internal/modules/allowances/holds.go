@@ -87,18 +87,16 @@ type SpendFunc func(ctx context.Context, unit string, edges []time.Time) ([]int6
 // Holder reads where one customer's rate allowances and rated-spend allowances
 // stand: a rate allowance's count is its counter in Admission, a rated-spend
 // allowance's is Spend's. Held is what live streams' usage holds claim of each
-// allowance there (Holds, when set, already read), leaving out ExceptStreams'.
+// allowance there (Holds, when set, already read), leaving out ExceptStream's.
 type Holder struct {
-	Q             *gen.Queries
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	Now           time.Time
-	SelfStream    uuid.UUID
-	ExceptStreams []uuid.UUID
-	SharedEpoch   string
-	Spend         SpendFunc
-	Admission     *admissionstate.Store
-	Holds         map[string]int64
+	Q            *gen.Queries
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	Now          time.Time
+	ExceptStream *uuid.UUID
+	Spend        SpendFunc
+	Admission    *admissionstate.Store
+	Holds        map[string]int64
 }
 
 // ResetsAt is when a refused claim's allowance resets.
@@ -122,7 +120,7 @@ func (h Holder) holds(ctx context.Context) (map[string]int64, error) {
 	if h.Holds != nil || h.Admission == nil {
 		return h.Holds, nil
 	}
-	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID, Self: h.SelfStream, Except: h.ExceptStreams, SharedEpoch: h.SharedEpoch}})
+	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID, Except: h.except()}})
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +134,13 @@ func HoldsByAllowance(r admissionstate.Read) map[string]int64 {
 		out[k.Allowance] = addSat(out[k.Allowance], v)
 	}
 	return out
+}
+
+func (h Holder) except() uuid.UUID {
+	if h.ExceptStream == nil {
+		return uuid.Nil
+	}
+	return *h.ExceptStream
 }
 
 // level is a throttle's level, read from the store.

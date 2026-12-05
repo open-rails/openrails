@@ -27,18 +27,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- the transaction's own clock, which a test's business clock leaves alone.
 SELECT (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000000)::bigint AS elapsed_micros;
 
--- name: CurrentXactID :one
--- The current write transaction's monotonic 64-bit PostgreSQL transaction id,
--- used to order settled usage against view snapshots without process clocks.
-SELECT pg_current_xact_id()::text::bigint AS xid;
-
--- name: SnapshotWatermark :one
--- The current snapshot's monotonic transaction id bounds: every transaction
--- below xmin committed before this snapshot was taken; xmax orders snapshots.
-SELECT
-    pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin,
-    pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS xmax;
-
 -- name: MarkUsageStreamStored :exec
 -- A committing first send that stored events records when, by the
 -- database's clock: the event store's stamps are compared with it.

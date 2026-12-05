@@ -47,7 +47,6 @@ const (
 	MaxSyncResponseBytes = 4 << 20
 	MaxSyncViews         = 1000
 	MaxSyncHolds         = 10_000
-	MaxSyncPeers         = 256
 )
 
 // SyncUsageParams is one sync of a gate's usage stream, its session: the
@@ -71,15 +70,6 @@ type SyncUsageParams struct {
 	// could first have sent longer ago than the store keeps raw events (less
 	// a day) is refused usage_expired.
 	Resend bool `json:"resend,omitempty"`
-	// Peers are the live streams of gates sharing this one's view (an app's
-	// replicas, GateDeps.Redis): its views leave out their holds as they
-	// leave out its own, which the shared view counts itself, provided the
-	// peer reported its holds under the same non-empty SharedEpoch.
-	Peers []UsageStreamID `json:"peers,omitempty"`
-	// SharedEpoch identifies the host Redis instance epoch this stream shares
-	// with its Peers. Empty when the gate has no shared view or cannot reach
-	// its Redis, so peers never exclude its holds while it is cut off.
-	SharedEpoch string `json:"shared_epoch,omitempty"`
 }
 
 // UsageHold is a gate's upper-bound claim on one customer's balance, declared
@@ -132,9 +122,6 @@ type SyncUsageResult struct {
 	// appearing in this sync's views so remote gates convert unit decimals
 	// without extra lookups.
 	UnitScales map[string]int `json:"unit_scales,omitempty"`
-	// CommitSeq is the server's monotonic transaction sequence at which this
-	// sync's events committed; zero when the sync carried no events.
-	CommitSeq int64 `json:"commit_seq,omitempty"`
 }
 
 // ViewRefusal is one refused ViewParams, by its index in Views: Status is
@@ -156,20 +143,12 @@ type UsageStream struct {
 // View is where one customer stands on every allowance its requests in
 // Currency may claim, as of AsOf: balance, each declared allowance it is
 // granted in the currency or a named unit, and the spend windows of the
-// allowance sets the sync resolved. It reserves nothing. AsOf is when its read
-// began: it counts everything committed before, the sync's own usage among it.
+// allowance sets the sync resolved. It reserves nothing.
 type View struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
 	AsOf       time.Time        `json:"as_of"`
-	// Version is the server's monotonic snapshot sequence, used to order
-	// standings across replicas without relying on wall clocks.
-	Version int64 `json:"version,omitempty"`
-	// CoveredSeq is the server's commit watermark for this view: every sync
-	// with CommitSeq > 0 and CommitSeq < CoveredSeq is reflected in its
-	// standings.
-	CoveredSeq int64           `json:"covered_seq,omitempty"`
-	Allowances []ViewAllowance `json:"allowances"`
+	Allowances []ViewAllowance  `json:"allowances"`
 }
 
 // ViewAllowance is one allowance of a view in its current window. Used is what
