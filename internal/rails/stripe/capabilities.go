@@ -33,6 +33,7 @@ var (
 	_ rails.HostedCheckoutAdapter     = (*Rail)(nil)
 	_ rails.SubscriptionChangeAdapter = (*Rail)(nil)
 	_ rails.PriceMigrationPusher      = (*Rail)(nil)
+	_ rails.PriceMigrationReleaser    = (*Rail)(nil)
 )
 
 func (r *Rail) scopedContext(ctx context.Context, target rails.PSPTarget) context.Context {
@@ -528,4 +529,11 @@ func (r *Rail) PushPriceMigration(ctx context.Context, target rails.PSPTarget, r
 		req.BillingCycleDays,
 		req.BillingIntervalMonths,
 	)
+}
+
+// PriceMigrationReleaser
+
+func (r *Rail) ReleaseSubscriptionSchedule(ctx context.Context, target rails.PSPTarget, scheduleID, idempotencyKey string) (rails.StripeScheduleState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().ReleaseSubscriptionSchedule(ctx, scheduleID, idempotencyKey)
 }

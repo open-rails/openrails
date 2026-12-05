@@ -142,9 +142,9 @@ type PriceMigrationPreview struct {
 }
 
 // PriceMigrationCancel reports a canceled migration: Canceled moves stopped.
-// A Stripe subscription already carrying the move as a Stripe subscription
-// schedule is in RailReleaseRequired: release that schedule in Stripe, or
-// the price still changes at period end.
+// Pushed Stripe schedules are released automatically via durable
+// price_migration_release operations; RailReleaseRequired lists only
+// subscriptions on rails without automatic release.
 type PriceMigrationCancel struct {
 	PriceMigration      PriceMigration   `json:"price_migration"`
 	Canceled            int              `json:"canceled"`

@@ -15,6 +15,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -492,12 +495,21 @@ func TestPriceMigrationScale(t *testing.T) {
 		canceled, err := invoke[*billing.PriceMigrationCancel](t.Context(), s.alpha, "CancelPriceMigration", migration.ID)
 		require.NoError(t, err)
 		require.Equal(t, 1, canceled.Canceled)
-		require.Equal(t, []billing.SubscriptionID{s.sub.ID}, canceled.RailReleaseRequired, "Stripe still holds the schedule")
+		require.Empty(t, canceled.RailReleaseRequired, "Stripe schedule release is queued automatically")
 		require.Equal(t, 1, canceled.PriceMigration.Canceled)
 		require.Zero(t, canceled.PriceMigration.Pushed)
 		require.NotNil(t, canceled.PriceMigration.CanceledAt)
-		attached, _ := s.stripe.Subscription(remote)["schedule"].(string)
-		require.Equal(t, schedule, attached, "OpenRails does not release it")
+		releaseID := subscriptionOperation(t, s.world, intents.TypePriceMigrationRelease, s.sub.ID)
+		runner := embedded.Graph(s.engine).Runtime.IntentRunner()
+		mctx := merchant.WithID(t.Context(), s.alpha.MerchantID())
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			row, err := runner.Store.Get(mctx, releaseID)
+			return err == nil && row.Status == intents.StatusSucceeded
+		}, 20*time.Second, 50*time.Millisecond, "the cancel queues and executes the Stripe schedule release")
+		require.Len(t, s.stripe.Mutations("/v1/subscription_schedules/"+schedule+"/release"), 1)
+		require.Nil(t, s.stripe.Subscription(remote)["schedule"], "Stripe schedule is detached from the subscription")
+		require.Equal(t, "released", s.stripe.Schedule(schedule)["status"])
 		current, err := s.alpha.Subscriptions().Get(t.Context(), s.sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.ScheduledChange)

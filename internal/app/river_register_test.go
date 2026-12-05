@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/checkout"
@@ -146,4 +147,6 @@ func TestOutboxIntentTypesHaveHandlers(t *testing.T) {
 	for _, typ := range retention.OutboxIntentTypes {
 		require.Contains(t, registered, typ, "retention.OutboxIntentTypes names %q, which no handler runs", typ)
 	}
+	require.Contains(t, registered, intents.TypePriceMigrationPush)
+	require.Contains(t, registered, intents.TypePriceMigrationRelease)
 }

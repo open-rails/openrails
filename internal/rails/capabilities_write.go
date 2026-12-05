@@ -804,12 +804,13 @@ type StripeSchedulePhase struct {
 // StripeScheduleState is one Stripe subscription schedule read back by its
 // exact id. Field JSON tags are persisted in tier-change operation evidence.
 type StripeScheduleState struct {
-	ID             string                `json:"id"`
-	SubscriptionID string                `json:"subscription_id"`
-	Status         string                `json:"status"`
-	EndBehavior    string                `json:"end_behavior,omitempty"`
-	TierChangeKey  string                `json:"tier_change_key,omitempty"`
-	Phases         []StripeSchedulePhase `json:"phases"`
+	ID                string                `json:"id"`
+	SubscriptionID    string                `json:"subscription_id"`
+	Status            string                `json:"status"`
+	EndBehavior       string                `json:"end_behavior,omitempty"`
+	TierChangeKey     string                `json:"tier_change_key,omitempty"`
+	PriceMigrationKey string                `json:"price_migration_key,omitempty"`
+	Phases            []StripeSchedulePhase `json:"phases"`
 }
 
 // MatchesCreation checks a schedule adopted from the frozen subscription.
@@ -922,6 +923,15 @@ func (e *PriceMigrationBlockedError) Error() string {
 // subscription schedule (Stripe schedule-at-period-end, NMI plan_amount flip).
 type PriceMigrationPusher interface {
 	PushPriceMigration(ctx context.Context, target PSPTarget, req PriceMigrationPushRequest) error
+}
+
+// PriceMigrationReleaser releases a provider-billed subscription schedule
+// planted by a price migration when that migration is canceled, and reads
+// subscription and schedule state for verification.
+type PriceMigrationReleaser interface {
+	GetSubscriptionState(ctx context.Context, target PSPTarget, subscriptionID string) (StripeSubscriptionState, error)
+	GetScheduleState(ctx context.Context, target PSPTarget, scheduleID string) (StripeScheduleState, error)
+	ReleaseSubscriptionSchedule(ctx context.Context, target PSPTarget, scheduleID, idempotencyKey string) (StripeScheduleState, error)
 }
 
 // PriceMigrationPushRequest carries the frozen terms of one subscription price

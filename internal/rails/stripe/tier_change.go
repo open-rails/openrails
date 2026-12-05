@@ -18,6 +18,11 @@ import (
 // operation.
 const StripeTierChangeKeyMetadata = "openrails_tier_change"
 
+// StripePriceMigrationKeyMetadata stamps the price-migration move key
+// (<migration_id>:<subscription_id>) on the Stripe schedule it plants, so a
+// cancel's release targets only the schedule that migration created.
+const StripePriceMigrationKeyMetadata = "openrails_price_migration"
+
 type (
 	StripeSubscriptionState    = rails.StripeSubscriptionState
 	StripePriceChangeParams    = rails.StripePriceChangeParams
@@ -251,6 +256,35 @@ func (s *StripeService) GetScheduleState(ctx context.Context, scheduleID string)
 	return state, true, nil
 }
 
+// ReleaseSubscriptionSchedule releases an active or not-yet-started Stripe
+// subscription schedule (POST /v1/subscription_schedules/{id}/release) so the
+// subscription continues billing its current price without the scheduled
+// phase change. Retrying on an already-released, canceled, or completed
+// schedule reads back the schedule state and returns it cleanly.
+func (s *StripeService) ReleaseSubscriptionSchedule(ctx context.Context, scheduleID, idempotencyKey string) (StripeScheduleState, error) {
+	scheduleID = strings.TrimSpace(scheduleID)
+	if scheduleID == "" {
+		return StripeScheduleState{}, errors.New("stripe schedule id is required")
+	}
+	body, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(scheduleID)+"/release", nil, idempotencyKey)
+	if err == nil {
+		return parseStripeScheduleState(body)
+	}
+	var apiErr *StripeAPIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusNotFound && apiErr.Code == "resource_missing" {
+			return StripeScheduleState{}, rails.ErrNotFound
+		}
+		if apiErr.StatusCode == http.StatusBadRequest {
+			if state, found, getErr := s.GetScheduleState(ctx, scheduleID); getErr == nil && found &&
+				(state.Status == "released" || state.Status == "canceled" || state.Status == "completed" || state.SubscriptionID == "") {
+				return state, nil
+			}
+		}
+	}
+	return StripeScheduleState{}, err
+}
+
 func parseStripeScheduleState(body []byte) (StripeScheduleState, error) {
 	var raw struct {
 		ID           string            `json:"id"`
@@ -273,8 +307,14 @@ func parseStripeScheduleState(body []byte) (StripeScheduleState, error) {
 	if strings.TrimSpace(raw.ID) == "" {
 		return StripeScheduleState{}, errors.New("stripe subscription schedule response has no id")
 	}
-	out := StripeScheduleState{ID: raw.ID, Status: raw.Status, EndBehavior: raw.EndBehavior,
-		SubscriptionID: stripeObjectID(raw.Subscription), TierChangeKey: strings.TrimSpace(raw.Metadata[StripeTierChangeKeyMetadata])}
+	out := StripeScheduleState{
+		ID:                raw.ID,
+		Status:            raw.Status,
+		EndBehavior:       raw.EndBehavior,
+		SubscriptionID:    stripeObjectID(raw.Subscription),
+		TierChangeKey:     strings.TrimSpace(raw.Metadata[StripeTierChangeKeyMetadata]),
+		PriceMigrationKey: strings.TrimSpace(raw.Metadata[StripePriceMigrationKeyMetadata]),
+	}
 	for _, phase := range raw.Phases {
 		p := StripeSchedulePhase{StartDate: phase.StartDate, EndDate: phase.EndDate}
 		if len(phase.Items) > 0 {

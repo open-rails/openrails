@@ -285,7 +285,11 @@ func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key
 	if current.StartDate <= 0 || current.EndDate <= current.StartDate {
 		return fmt.Errorf("stripe subscription schedule %s has no open current phase", created.ID)
 	}
-	if _, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(created.ID), schedulePhasesForm(current, newPriceID, billingCycleDays, billingIntervalMonths), key+":phases"); err != nil {
+	values := schedulePhasesForm(current, newPriceID, billingCycleDays, billingIntervalMonths)
+	if strings.TrimSpace(key) != "" {
+		values.Set("metadata["+StripePriceMigrationKeyMetadata+"]", strings.TrimSpace(key))
+	}
+	if _, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(created.ID), values, key+":phases"); err != nil {
 		return fmt.Errorf("stripe subscription schedule update failed: %w", err)
 	}
 	return nil
