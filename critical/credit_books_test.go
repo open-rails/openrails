@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -282,7 +283,8 @@ func creditRefundsAndWonDispute(t *testing.T) {
 // (20) are held beside it. Refunding A withdraws the 20 A still holds and
 // nothing else: the 80 spent stay spent, owed in no unit, and B and the gift
 // keep their credit. The spent credits' $8 is the refund's contra; B's $5
-// stays deferred.
+// stays deferred. Returned by Stripe, the refund's repair item says it
+// withdrew units of A's grant.
 func refundWithdrawsOwnGrant(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
@@ -312,5 +314,19 @@ func refundWithdrawsOwnGrant(t *testing.T) {
 	require.EqualValues(t, 5_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's price, unspent")
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 170_000_000, billing.WalletTransactionSpend: -80_000_000,
 		billing.WalletTransactionRefund: -20_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
+
+	// Stripe returns the refund after it settled: the repair item says it
+	// withdrew units of A's grant, and nothing moves.
+	s.p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
+	returned, err := s.p.core.ReturnRefund(refund.TransactionID)
+	require.NoError(t, err)
+	_, err = s.p.core.SendEvent(t.Context(), "refund.failed", returned)
+	require.NoError(t, err)
+	items := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+	require.Len(t, items, 1)
+	meta, ok := items[0].Evidence["metadata"].(map[string]any)
+	require.True(t, ok, "%v", items[0].Evidence)
+	require.Equal(t, true, meta["units_withdrawn"])
+	walletBalance(t, a.alpha, s.customer, 70_000_000, 0, 70_000_000)
 	booksAudited(t, w)
 }

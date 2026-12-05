@@ -1,6 +1,6 @@
 # Refunds and disputes
 
-This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge; revenue reads it ([revenue and balances](revenue.md)), and when a settled debit bought credit it withdraws live units from the customer's balance. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
+This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge; revenue reads it ([revenue and balances](revenue.md)), and when a settled debit bought credit it withdraws what is left of that purchase's grant, up to its share. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
 
 ## Concepts
 
@@ -89,7 +89,7 @@ when the refund completes) and an invoice paid after it closed
   applies the merchant's `provider_refund_access` (`ApplyRefundAccessPolicy`) to
   that payment's access only. No refund, voids and refresh reads included,
   cancels a membership; cancelling is a separate action. An engine Stripe renewal whose charge reads back refunded in full renews its period and then takes the same policy (`refundedRenewalAccess`); one read back disputed ends the membership as a chargeback.
-- A Stripe refund booked as succeeded that Stripe later reports `failed` or `canceled` returned its money to the merchant. OpenRails changes no payment, wallet or access for it and raises one `ledger.unbooked` item keyed by the refund, naming the payment, the reversal, the amount, whether the payment's refunds revoked its access and whether the refund withdrew units; a person corrects the book. A resolved item is never raised again.
+- A Stripe refund booked as succeeded that Stripe later reports `failed` or `canceled` returned its money to the merchant. OpenRails changes no payment, wallet or access for it and raises one `ledger.unbooked` item keyed by the refund, naming the payment, the reversal, the amount, whether the payment's refunds revoked its access and whether the refund withdrew units of the grant the payment bought (`PaymentService.UnitsWithdrawn`); a person corrects the book. A resolved item is never raised again.
 
 ### Dispute cases and payment protection
 
