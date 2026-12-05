@@ -246,11 +246,16 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 				w.fail("balance of %s: %v", c, err)
 				continue
 			}
+			avail, err := usdMicros(b.AvailableAmount)
+			if err != nil {
+				w.fail("balance %s available %q: %v", c, b.AvailableAmount, err)
+				continue
+			}
 			adms := byCustomer[c.String()]
 			sort.Slice(adms, func(i, j int) bool { return adms[i].At < adms[j].At })
 			bound, gates := overshootBound(adms, boundWindow, e.plan.maxCost())
 			co := CustomerOvershoot{Merchant: slug, Customer: c.String(), Funding: e.plan.DrainFunding, Captured: w.amounts[slug][c.String()],
-				Available: b.AvailableAmount, Overshoot: max(0, -b.AvailableAmount), Bound: bound, Gates: gates, Admitted: len(adms)}
+				Available: avail, Overshoot: max(0, -avail), Bound: bound, Gates: gates, Admitted: len(adms)}
 			for _, a := range adms {
 				if a.Path == "server" {
 					co.Server++
@@ -567,16 +572,25 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			w.fail("usage before lapse: %v", err)
 			continue
 		}
-		if got.ExpiredAmount > 0 || got.RemainingAmount == 0 {
+		amount, err1 := usdMicros(got.Amount)
+		spent, err2 := usdMicros(got.SpentAmount)
+		expired, err3 := usdMicros(got.ExpiredAmount)
+		remaining, err4 := usdMicros(got.RemainingAmount)
+		refunded, err5 := usdMicros(got.RefundedAmount)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
+			w.fail("grant %s amounts: %v %v %v %v %v", g.ID, err1, err2, err3, err4, err5)
+			continue
+		}
+		if expired > 0 || remaining == 0 {
 			lapsed++
 		}
-		want := min(before, got.Amount)
-		conserved := got.SpentAmount+got.ExpiredAmount+got.RemainingAmount+got.RefundedAmount == got.Amount
-		if conserved && got.SpentAmount == want && got.RemainingAmount == 0 {
+		want := min(before, amount)
+		conserved := spent+expired+remaining+refunded == amount
+		if conserved && spent == want && remaining == 0 {
 			ok++
 		} else {
 			mismatched++
-			worst = max(worst, abs(got.SpentAmount-want))
+			worst = max(worst, abs(spent-want))
 		}
 	}
 	w.check("grant-expiry-charges-usage-before-lapse", ok == len(grants), "%d grants, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %d micros)",

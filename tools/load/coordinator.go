@@ -618,6 +618,17 @@ type seeded struct {
 
 const steadyFunding = 10_000_000_000 // $10,000: never runs out
 
+func usdDecimal(micros int64) catalog.Decimal {
+	return catalog.FormatDecimal(micros, 6)
+}
+
+func usdMicros(d catalog.Decimal) (int64, error) {
+	if d == "" {
+		return 0, nil
+	}
+	return d.ParseInt64(6)
+}
+
 // seed gives a merchant its meter (UnitPrice per unit) and funds its
 // customers: steady ones generously, draining ones with DrainFunding.
 func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, customers, drains int) error {
@@ -626,7 +637,7 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 		Products: map[string]catalog.ApplyProduct{"usage-compute": {DisplayName: catalog.Value("Usage compute"), Prices: map[string]catalog.ApplyPrice{"compute": {
 			Kind: catalog.PriceMetered, Currency: catalog.Value(catalog.Currency("USD")),
 			Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
-				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: plan.UnitPrice, DivideBy: 1}},
+				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: usdDecimal(plan.UnitPrice), DivideBy: 1}},
 			}},
 		}}}},
 	}
@@ -643,7 +654,7 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 			s.drains = append(s.drains, id)
 			amount = plan.DrainFunding
 		}
-		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: id, Currency: "USD", Amount: amount, Source: "load", SourceID: "fund-" + id.String()})
+		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: id, Currency: "USD", Amount: usdDecimal(amount), Source: "load", SourceID: "fund-" + id.String()})
 	}
 	return grantAll(ctx, c, grants)
 }

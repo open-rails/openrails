@@ -452,7 +452,7 @@ export type ConnectionWebhooks = {
 export type Consumption = {
   id: string
   customer_id: string
-  units: Record<string, number> | null
+  units: Record<string, string> | null
   allowances: CustomerAllowance[]
   refusal: Refusal | null
   consumed_at: string | null
@@ -2775,6 +2775,7 @@ export type SyncUsageResult = {
   refused_views: ViewRefusal[]
   pricing: ViewPricing[]
   gates: number
+  unit_scales?: Record<string, number>
 }
 
 export type TieredPrice = {

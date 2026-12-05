@@ -90,6 +90,8 @@ func (m *model) schema(t reflect.Type) *obj {
 			return newObj("type", "string", "enum", values)
 		}
 		return newObj("type", "string")
+	case kindDecimal:
+		return newObj("type", "string", "pattern", `^-?(0|[1-9]\d*)(\.\d+)?$`)
 	case kindInteger:
 		return newObj("type", "integer")
 	case kindNumber:

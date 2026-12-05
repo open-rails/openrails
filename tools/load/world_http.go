@@ -257,7 +257,7 @@ func (e *env) grantExpiring(ctx context.Context, w *WorldResult, admin map[strin
 	at := time.Now().Add(lead).UTC().Truncate(time.Second)
 	var grants []billing.CreateWalletGrantParams
 	for _, c := range s.customers[:min(e.plan.Expiring, len(s.customers))] {
-		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: c, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "expiring-" + c.String(), ExpiresAt: &at})
+		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: c, Currency: "USD", Amount: usdDecimal(5_000_000), Source: "load", SourceID: "expiring-" + c.String(), ExpiresAt: &at})
 	}
 	out, err := admin[s.slug].Customers().Credit(ctx, grants)
 	if err != nil {
@@ -278,7 +278,7 @@ func (e *env) topUps(ctx context.Context, w *WorldResult, admin map[string]*open
 	s := seeds[e.plan.Normal[1].Slug]
 	for i, c := range s.customers[:min(e.plan.TopUps, len(s.customers))] {
 		start := time.Now()
-		_, err := admin[s.slug].Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: c, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}})
+		_, err := admin[s.slug].Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: c, Currency: "USD", Amount: usdDecimal(1_000_000), Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}})
 		if err != nil {
 			w.fail("top-up %s: %v", c, err)
 			continue
@@ -300,7 +300,7 @@ func (e *env) lapseGrants(ctx context.Context, w *WorldResult, schema string, ad
 			return out
 		}
 		got, err := walletGrant(ctx, admin[e.plan.Normal[0].Slug], grants[0].ID)
-		if err == nil && (got.ExpiredAmount > 0 || got.RemainingAmount == 0) {
+		if err == nil && (got.ExpiredAmount.Sign() > 0 || got.RemainingAmount.IsZero()) {
 			return out
 		}
 		sleepCtx(ctx, 10*time.Second)

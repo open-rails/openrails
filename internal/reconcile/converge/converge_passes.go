@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -671,18 +672,27 @@ type ownershipPurchaseRow struct {
 }
 
 type ownershipPurchase struct {
-	AccessID    string  `json:"access_id"`
-	SourceType  string  `json:"source_type"`
-	SourceID    string  `json:"source_id"`
-	PaymentID   *string `json:"payment_id"`
-	Amount      *int64  `json:"amount,string"`
-	Currency    *string `json:"currency"`
-	PurchasedAt string  `json:"purchased_at"`
+	AccessID     string           `json:"access_id"`
+	SourceType   string           `json:"source_type"`
+	SourceID     string           `json:"source_id"`
+	PaymentID    *string          `json:"payment_id"`
+	Amount       *catalog.Decimal `json:"amount"`
+	Currency     *string          `json:"currency"`
+	PurchasedAt  string           `json:"purchased_at"`
+	amountMicros *int64
 }
 
 func (r ownershipPurchaseRow) evidence() ownershipPurchase {
 	var paymentID *uuid.UUID
-	p := ownershipPurchase{AccessID: r.AccessID, SourceType: r.SourceType, Amount: r.Amount, Currency: r.Currency, PurchasedAt: r.PurchasedAt}
+	p := ownershipPurchase{AccessID: r.AccessID, SourceType: r.SourceType, Currency: r.Currency, PurchasedAt: r.PurchasedAt, amountMicros: r.Amount}
+	if r.Amount != nil {
+		cur := ""
+		if r.Currency != nil {
+			cur = *r.Currency
+		}
+		d := moneyutil.FormatWire(*r.Amount, cur)
+		p.Amount = &d
+	}
 	if r.PaymentID != nil {
 		if u, err := uuid.Parse(*r.PaymentID); err == nil {
 			paymentID = &u
@@ -701,8 +711,8 @@ func (p ownershipPurchase) describe() string {
 	if p.PaymentID != nil {
 		s += ", payment " + *p.PaymentID
 	}
-	if p.Amount != nil && p.Currency != nil {
-		s += ", " + moneyutil.FormatAmount(*p.Amount, *p.Currency)
+	if p.amountMicros != nil && p.Currency != nil {
+		s += ", " + moneyutil.FormatAmount(*p.amountMicros, *p.Currency)
 	}
 	return s + ")"
 }

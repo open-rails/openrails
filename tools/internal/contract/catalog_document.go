@@ -9,8 +9,8 @@ import (
 // A catalog document's declarations as their codecs read and write them:
 // every amount a string in major units with its currency ("9.99 USD"), every
 // quantity a decimal string in its meter's unit ("1.5"), and readable
-// durations beside their hours. The catalog types hold native
-// units; documentMirrors pins each mirror's members to its type's.
+// durations beside their hours. The catalog types hold major-unit decimals
+// without currency suffixes; documentMirrors pins each mirror's members to its type's.
 
 // ApplyProduct is catalog.ApplyProduct in a document.
 type ApplyProduct struct {
