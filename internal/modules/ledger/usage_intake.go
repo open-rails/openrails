@@ -506,6 +506,18 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 		for _, def := range defs {
 			units := p.units[def.Key]
 			switch {
+			case def.Credit():
+				// Priced in a credit allowance's unit, it uses the window it
+				// falls in: the posting due at its end issues its grant. No
+				// meter counts toward one, so its units are none.
+				if !credited || def.Currency != it.Currency || amounts[customer][def.Key] <= 0 {
+					continue
+				}
+				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)
+				if err != nil {
+					return err
+				}
+				p.limits = append(p.limits, eventstore.UsageLimit{Key: allowances.CreditKey(def), WindowStartsAt: w.StartsAt, WindowEndsAt: w.EndsAt, Units: 1})
 			case units == 0:
 			case def.Throttle():
 				// A counter counts in the admission store once the event store
@@ -519,14 +531,6 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 					return err
 				}
 				p.limits = append(p.limits, eventstore.UsageLimit{Key: allowances.LimitKey(def), WindowStartsAt: w.StartsAt, WindowEndsAt: w.EndsAt, Units: units})
-			case credited && def.Credit() && def.Currency == it.Currency && amounts[customer][def.Key] > 0:
-				// Priced in a credit allowance's unit, it uses the window it
-				// falls in: the posting due at its end issues its grant.
-				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)
-				if err != nil {
-					return err
-				}
-				p.limits = append(p.limits, eventstore.UsageLimit{Key: allowances.CreditKey(def), WindowStartsAt: w.StartsAt, WindowEndsAt: w.EndsAt, Units: 1})
 			}
 		}
 		p.limits = append(p.limits, chargeLimits(defs, grids, it.Currency, p, at)...)
