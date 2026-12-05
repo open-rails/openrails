@@ -44,14 +44,19 @@ type Results struct {
 // WorldResult is one world: the standalone server over HTTP, or embedded
 // engines.
 type WorldResult struct {
-	Name       string           `json:"name"`
-	Mode       string           `json:"mode"`
-	Phases     []Span           `json:"phases"`
-	Decisions  map[string]*Hist `json:"decisions"`
-	Syncs      map[string]*Hist `json:"syncs"`
-	Counters   map[string]int64 `json:"counters"`
-	Steps      []Step           `json:"steps"`
-	Saturation string           `json:"saturation"`
+	Name      string           `json:"name"`
+	Mode      string           `json:"mode"`
+	Phases    []Span           `json:"phases"`
+	Decisions map[string]*Hist `json:"decisions"`
+	Syncs     map[string]*Hist `json:"syncs"`
+	// ReplyBytes, ViewsAsked and ViewsAnswered are each remote sync's reply
+	// length and its views, by phase and class.
+	ReplyBytes    map[string]*Hist `json:"reply_bytes"`
+	ViewsAsked    map[string]*Hist `json:"views_asked"`
+	ViewsAnswered map[string]*Hist `json:"views_answered"`
+	Counters      map[string]int64 `json:"counters"`
+	Steps         []Step           `json:"steps"`
+	Saturation    string           `json:"saturation"`
 	// CooldownSeconds is how long the settlement backlog took to settle at
 	// the base rates after the ramp, within four minutes; SettleSeconds how
 	// long, once traffic stopped, every capture took to be stored before the
@@ -558,6 +563,7 @@ func (f *fleet) stopAll() {
 func (w *WorldResult) collect(specs []gateSpec) {
 	if w.Decisions == nil {
 		w.Decisions, w.Syncs, w.Counters = map[string]*Hist{}, map[string]*Hist{}, map[string]int64{}
+		w.ReplyBytes, w.ViewsAsked, w.ViewsAnswered = map[string]*Hist{}, map[string]*Hist{}, map[string]*Hist{}
 		w.captured, w.amounts = map[string]map[string]int64{}, map[string]map[string]int64{}
 	}
 	merge := func(dst map[string]*Hist, src map[string]*Hist) {
@@ -576,6 +582,9 @@ func (w *WorldResult) collect(specs []gateSpec) {
 		}
 		merge(w.Decisions, r.Decisions)
 		merge(w.Syncs, r.Syncs)
+		merge(w.ReplyBytes, r.ReplyBytes)
+		merge(w.ViewsAsked, r.ViewsAsked)
+		merge(w.ViewsAnswered, r.ViewsAnswered)
 		for k, v := range r.Counters {
 			w.Counters[k] += v
 		}
@@ -596,6 +605,30 @@ func (w *WorldResult) collect(specs []gateSpec) {
 			}
 		}
 	}
+	for i := range w.Steps {
+		st := &w.Steps[i]
+		st.Started, st.Unavailable, st.Errors = w.startedIn(stepPhase(st.Rate))
+	}
+}
+
+// startedIn counts the decisions that started in phase, of every merchant,
+// and those of them that answered unavailable or failed, whenever they
+// ended: one that waited past its step counts in it.
+func (w *WorldResult) startedIn(phase string) (started, unavailable, failed int64) {
+	for k, h := range w.Decisions {
+		parts := strings.SplitN(k, "|", 4)
+		if len(parts) != 4 || parts[0] != phase {
+			continue
+		}
+		started += int64(h.N)
+		switch parts[3] {
+		case "unavailable":
+			unavailable += int64(h.N)
+		case "error":
+			failed += int64(h.N)
+		}
+	}
+	return started, unavailable, failed
 }
 
 func freeAddr() (string, error) {

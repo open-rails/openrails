@@ -99,6 +99,18 @@ func (s *hists) add(key string, d time.Duration) {
 	s.mu.Unlock()
 }
 
+// count adds n, a count rather than a duration, to key's histogram.
+func (s *hists) count(key string, n int64) {
+	s.mu.Lock()
+	h := s.m[key]
+	if h == nil {
+		h = newHist()
+		s.m[key] = h
+	}
+	h.AddUS(n)
+	s.mu.Unlock()
+}
+
 func (s *hists) snapshot() map[string]*Hist {
 	s.mu.Lock()
 	defer s.mu.Unlock()

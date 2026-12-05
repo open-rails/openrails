@@ -73,7 +73,7 @@ func compare(out io.Writer, world string, sides []side) {
 			st := s.w.Steps[i]
 			l := loadOf(st)
 			unavailable := "-"
-			if n := st.Achieved * st.Seconds; n > 0 {
+			if n := st.decided(); n > 0 {
 				unavailable = fmt.Sprintf("%.1f%%", 100*float64(st.Unavailable)/n)
 			}
 			waits := "not measured"

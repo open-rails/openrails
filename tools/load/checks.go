@@ -695,10 +695,19 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 	w.check("ramp-complete", len(missing) == 0, "%s", detail)
 }
 
-// served reports whether at most maxUnserved of the step's decisions
-// answered unavailable or failed.
+// decided is how many decisions the step's unavailable and failed ones are
+// of: those that started in it, once the processes reported.
+func (st Step) decided() float64 {
+	if st.Started > 0 {
+		return float64(st.Started)
+	}
+	return st.Achieved * st.Seconds
+}
+
+// served reports whether at most maxUnserved of the decisions that started
+// in the step answered unavailable or failed.
 func (st Step) served() (bool, string) {
-	decided := st.Achieved * st.Seconds
+	decided := st.decided()
 	unserved := float64(st.Unavailable + st.Errors)
 	ok := decided > 0 && unserved <= maxUnserved*decided
 	return ok, fmt.Sprintf("%d unavailable and %d failed of %.0f decisions (at most %.0f%%)", st.Unavailable, st.Errors, decided, 100*maxUnserved)

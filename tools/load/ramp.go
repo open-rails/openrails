@@ -30,17 +30,22 @@ type Step struct {
 	// BacklogStart and BacklogEnd are the hot merchant's captured events
 	// not yet stored. One may read below zero: a process reports its
 	// captures once a second, and some are stored before it does.
-	BacklogStart      int64              `json:"backlog_start"`
-	BacklogEnd        int64              `json:"backlog_end"`
-	BacklogUnmeasured bool               `json:"backlog_unmeasured,omitempty"`
-	Shed              int64              `json:"shed"`
-	Lagged            int64              `json:"lagged"`
-	Unavailable       int64              `json:"unavailable"`
-	Errors            int64              `json:"errors"`
-	MachineBusy       float64            `json:"machine_busy"`
-	Cores             map[string]float64 `json:"cores"`
-	Saturated         bool               `json:"saturated"`
-	Reasons           []string           `json:"reasons"`
+	BacklogStart      int64 `json:"backlog_start"`
+	BacklogEnd        int64 `json:"backlog_end"`
+	BacklogUnmeasured bool  `json:"backlog_unmeasured,omitempty"`
+	Shed              int64 `json:"shed"`
+	Lagged            int64 `json:"lagged"`
+	// Started counts the decisions that started in the step, Unavailable
+	// and Errors those of them that answered unavailable or failed, from the
+	// processes' final results; while the step runs they are the ones that
+	// ended in its measured window.
+	Started     int64              `json:"started"`
+	Unavailable int64              `json:"unavailable"`
+	Errors      int64              `json:"errors"`
+	MachineBusy float64            `json:"machine_busy"`
+	Cores       map[string]float64 `json:"cores"`
+	Saturated   bool               `json:"saturated"`
+	Reasons     []string           `json:"reasons"`
 	// HotStored is the hot merchant's events stored a second.
 	HotStored float64 `json:"hot_stored"`
 	// WarmP99US is the p99 of the hot merchant's decisions made on a view
