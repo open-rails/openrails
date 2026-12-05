@@ -17,13 +17,50 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 		price
 		Fixed   json.RawMessage `json:"fixed"`
 		Metered json.RawMessage `json:"metered"`
+		Meter   json.RawMessage `json:"meter"`
+		Filter  json.RawMessage `json:"filter"`
+		Pricing json.RawMessage `json:"pricing"`
+		Model   json.RawMessage `json:"model"`
+		PerUnit json.RawMessage `json:"per_unit"`
+		Tiered  json.RawMessage `json:"tiered"`
+		Package json.RawMessage `json:"package"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
-	if present(decoded.Metered) {
+	flatMetered := map[string]json.RawMessage{}
+	for name, field := range map[string]json.RawMessage{
+		"meter":    decoded.Meter,
+		"filter":   decoded.Filter,
+		"pricing":  decoded.Pricing,
+		"model":    decoded.Model,
+		"per_unit": decoded.PerUnit,
+		"tiered":   decoded.Tiered,
+		"package":  decoded.Package,
+	} {
+		if len(field) > 0 {
+			flatMetered[name] = field
+		}
+	}
+	if len(decoded.Metered) > 0 && len(flatMetered) > 0 {
+		return fmt.Errorf("metered cannot be combined with top-level metered fields (meter, filter, pricing, model, per_unit, tiered, package)")
+	}
+	if len(flatMetered) > 0 {
+		if decoded.price.Kind == PriceFixed {
+			return fmt.Errorf("fixed price cannot have metered terms")
+		}
+		flatRaw, err := json.Marshal(flatMetered)
+		if err != nil {
+			return fmt.Errorf("metered: %w", err)
+		}
+		metered, err := decodeMetered(flatRaw, &decoded.Currency)
+		if err != nil {
+			return fmt.Errorf("metered: %w", err)
+		}
+		decoded.price.Metered = metered
+	} else if present(decoded.Metered) {
 		metered, err := decodeMetered(decoded.Metered, &decoded.Currency)
 		if err != nil {
 			return fmt.Errorf("metered: %w", err)
@@ -36,6 +73,7 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 	}
 	var fixed struct {
 		ApplyFixedPrice
+		UnitAmount      json.RawMessage               `json:"unit_amount"`
 		Amount          json.RawMessage               `json:"amount"`
 		CustomerAmount  Field[customerAmountDocument] `json:"customer_amount,omitzero"`
 		AccessDuration  Field[string]                 `json:"access_duration,omitzero"`
@@ -46,20 +84,19 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 	if err := decoder.Decode(&fixed); err != nil {
 		return err
 	}
-	if fixed.UnitAmount.Set {
+	if len(fixed.UnitAmount) > 0 {
 		hint := Field[Currency]{}
 		if decoded.Currency.Set {
 			hint = decoded.Currency
 		}
-		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", string(fixed.UnitAmount.Value))), &hint)
-		return fmt.Errorf("fixed: a document writes a fixed price's amount, not its unit_amount: %w", err)
+		return refuseUnitAmount("fixed: ", "fixed price", fixed.UnitAmount, hint)
 	}
 	if present(fixed.Amount) {
 		amount, err := readWritten("amount", "price", fixed.Amount, &decoded.Currency)
 		if err != nil {
 			return fmt.Errorf("fixed: %w", err)
 		}
-		fixed.UnitAmount = Value(amount)
+		fixed.ApplyFixedPrice.UnitAmount = Value(amount)
 	}
 	if fixed.CustomerAmount.Set {
 		if fixed.CustomerAmount.Null {

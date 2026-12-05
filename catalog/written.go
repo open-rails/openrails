@@ -115,6 +115,70 @@ func meteredQuantities(top map[string]any, convert func(path string, value any) 
 	return walkRateCard(top["pricing"], "pricing", rateCardQuantity, convert)
 }
 
+// refuseUnitAmount rejects a document's unit_amount field, naming the written
+// amount it means without failing raw JSON decoding on unquoted numbers or
+// formatting a nil error when a currency was already written.
+func refuseUnitAmount(prefix, noun string, raw json.RawMessage, hint Field[Currency]) error {
+	if !present(raw) {
+		return fmt.Errorf("%sa document writes a %s's amount, not its unit_amount", prefix, noun)
+	}
+	d, err := readWritten("unit_amount", "price", raw, &hint)
+	if err != nil {
+		return fmt.Errorf("%sa document writes a %s's amount, not its unit_amount: %w", prefix, noun, err)
+	}
+	return fmt.Errorf("%sa document writes a %s's amount, not its unit_amount: write amount: %q", prefix, noun, d.String()+" "+strings.ToUpper(string(hint.Value)))
+}
+
+// normalizeMeteredTree lifts flattened pricing fields (model, per_unit,
+// tiered, package) into pricing and infers pricing.model from a sole charge
+// model block when omitted. Conflicting declarations are refused.
+func normalizeMeteredTree(top map[string]any) error {
+	pricingKeys := []string{"model", "per_unit", "tiered", "package"}
+	hasFlatPricing := false
+	for _, k := range pricingKeys {
+		if _, ok := top[k]; ok {
+			hasFlatPricing = true
+			break
+		}
+	}
+	if _, hasPricing := top["pricing"]; hasPricing && hasFlatPricing {
+		return fmt.Errorf("pricing cannot be combined with top-level pricing fields (model, per_unit, tiered, package)")
+	}
+	if hasFlatPricing {
+		pricing := map[string]any{}
+		for _, k := range pricingKeys {
+			if v, ok := top[k]; ok {
+				pricing[k] = v
+				delete(top, k)
+			}
+		}
+		top["pricing"] = pricing
+	}
+	pricing, ok := top["pricing"].(map[string]any)
+	if !ok || pricing == nil {
+		return nil
+	}
+	var setBlocks []string
+	for _, block := range []string{"per_unit", "tiered", "package"} {
+		if v, exists := pricing[block]; exists && v != nil {
+			setBlocks = append(setBlocks, block)
+		}
+	}
+	if len(setBlocks) > 1 {
+		return fmt.Errorf("pricing can declare at most one charge model block (per_unit, tiered, or package)")
+	}
+	if len(setBlocks) == 1 {
+		block := setBlocks[0]
+		modelVal, hasModel := pricing["model"]
+		if !hasModel || modelVal == nil || modelVal == "" {
+			pricing["model"] = block
+		} else if modelStr, ok := modelVal.(string); ok && modelStr != block {
+			return fmt.Errorf("pricing: model %q conflicts with %s block", modelStr, block)
+		}
+	}
+	return nil
+}
+
 // decodeMetered reads a document's metered price, its rate card's amounts
 // written with currencies, into Decimal fields.
 func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, error) {
@@ -124,6 +188,9 @@ func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, err
 	}
 	top, ok := tree.(map[string]any)
 	if ok {
+		if err := normalizeMeteredTree(top); err != nil {
+			return nil, err
+		}
 		if err := meteredQuantities(top, readQuantity); err != nil {
 			return nil, err
 		}

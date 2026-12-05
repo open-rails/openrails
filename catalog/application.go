@@ -427,6 +427,20 @@ func (a Application) CanonicalDigest() ([32]byte, error) {
 		products[key] = p
 	}
 	a.Products = products
+	if len(a.Allowances) > 0 {
+		allowances := make(map[string]ApplyAllowance, len(a.Allowances))
+		for key, l := range a.Allowances {
+			if l.UsagePeriod.Set && !l.UsagePeriod.Null {
+				norm, err := l.UsagePeriod.Value.Normalized()
+				if err != nil {
+					return [32]byte{}, err
+				}
+				l.UsagePeriod.Value.Interval = norm.Interval
+			}
+			allowances[key] = l
+		}
+		a.Allowances = allowances
+	}
 	a.DefaultEntitlements.Value = slices.Sorted(slices.Values(a.DefaultEntitlements.Value))
 	if a.DefaultEntitlements.Set && a.DefaultEntitlements.Value == nil {
 		a.DefaultEntitlements.Value = []string{}

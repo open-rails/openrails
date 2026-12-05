@@ -117,6 +117,26 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 				fields[name] = reflect.TypeFor[Field[string]]()
 			}
 		}
+		if shape == reflect.TypeFor[ApplyProviderPrice]() {
+			fields["nmi"] = reflect.TypeFor[providerPriceNMI]()
+			fields["stripe"] = reflect.TypeFor[providerPriceStripe]()
+			fields["ccbill"] = reflect.TypeFor[providerPriceCCBill]()
+		}
+		if shape == reflect.TypeFor[ApplyPrice]() {
+			fields["meter"] = reflect.TypeFor[string]()
+			fields["filter"] = reflect.TypeFor[map[string][]string]()
+			fields["pricing"] = reflect.TypeFor[RatePrice]()
+			fields["model"] = reflect.TypeFor[Model]()
+			fields["per_unit"] = reflect.TypeFor[PerUnitPrice]()
+			fields["tiered"] = reflect.TypeFor[TieredPrice]()
+			fields["package"] = reflect.TypeFor[PackagePrice]()
+		}
+		if shape == reflect.TypeFor[MeteredPrice]() {
+			fields["model"] = reflect.TypeFor[Model]()
+			fields["per_unit"] = reflect.TypeFor[PerUnitPrice]()
+			fields["tiered"] = reflect.TypeFor[TieredPrice]()
+			fields["package"] = reflect.TypeFor[PackagePrice]()
+		}
 		applicationStructFields(shape, fields)
 		if shape == reflect.TypeFor[CreditGrantSpec]() {
 			// A document writes a unit's price with its currency ("1 USD").
@@ -130,7 +150,7 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 			if hint, retired := retiredFields[shape][name]; !ok && retired {
 				return fmt.Errorf("%s", hint)
 			}
-			if shape == reflect.TypeFor[MeteredPrice]() && name == "included" && !ok {
+			if (shape == reflect.TypeFor[MeteredPrice]() || shape == reflect.TypeFor[ApplyPrice]()) && name == "included" && !ok {
 				return fmt.Errorf("%s", retiredIncluded(object))
 			}
 			if to, renamed := renamedFields[shape][name]; !ok && renamed {
@@ -239,16 +259,27 @@ func retiredIncluded(object map[string]json.RawMessage) string {
 	if !ok {
 		return hint
 	}
-	var pricing struct {
-		PerUnit *struct {
-			DivideBy json.RawMessage `json:"divide_by"`
-		} `json:"per_unit"`
+	var perUnit *struct {
+		DivideBy json.RawMessage `json:"divide_by"`
 	}
 	if raw, ok := object["pricing"]; ok {
+		var pricing struct {
+			PerUnit *struct {
+				DivideBy json.RawMessage `json:"divide_by"`
+			} `json:"per_unit"`
+		}
 		_ = json.Unmarshal(raw, &pricing)
+		perUnit = pricing.PerUnit
+	} else if raw, ok := object["per_unit"]; ok {
+		var direct struct {
+			DivideBy json.RawMessage `json:"divide_by"`
+		}
+		if json.Unmarshal(raw, &direct) == nil {
+			perUnit = &direct
+		}
 	}
-	if pricing.PerUnit != nil && len(pricing.PerUnit.DivideBy) > 0 {
-		if divide, ok := number(pricing.PerUnit.DivideBy); ok && divide.Sign() > 0 {
+	if perUnit != nil && len(perUnit.DivideBy) > 0 {
+		if divide, ok := number(perUnit.DivideBy); ok && divide.Sign() > 0 {
 			included.Mul(included, divide)
 		}
 	}
