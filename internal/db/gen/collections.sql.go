@@ -148,6 +148,44 @@ func (q *Queries) CloseCollection(ctx context.Context, arg CloseCollectionParams
 	return result.RowsAffected(), nil
 }
 
+const countCheckoutSessionFailedCollectionsByPSP = `-- name: CountCheckoutSessionFailedCollectionsByPSP :many
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+  AND status = 'failed_terminal'
+GROUP BY psp_id
+`
+
+type CountCheckoutSessionFailedCollectionsByPSPParams struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+}
+
+type CountCheckoutSessionFailedCollectionsByPSPRow struct {
+	PspID  uuid.UUID
+	Failed int32
+}
+
+// A checkout session's failed collections, by the PSP each went through.
+func (q *Queries) CountCheckoutSessionFailedCollectionsByPSP(ctx context.Context, arg CountCheckoutSessionFailedCollectionsByPSPParams) ([]CountCheckoutSessionFailedCollectionsByPSPRow, error) {
+	rows, err := q.db.Query(ctx, countCheckoutSessionFailedCollectionsByPSP, arg.MerchantID, arg.CheckoutSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountCheckoutSessionFailedCollectionsByPSPRow
+	for rows.Next() {
+		var i CountCheckoutSessionFailedCollectionsByPSPRow
+		if err := rows.Scan(&i.PspID, &i.Failed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countInvoiceFailedCollectionsByPSP = `-- name: CountInvoiceFailedCollectionsByPSP :many
 SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid

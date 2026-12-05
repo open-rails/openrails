@@ -12,7 +12,6 @@ import {
 import type { BillingClient } from "./client/client"
 import type { CheckoutSession, Attribution } from "./client/types"
 import { PayButton } from "./components/pay-button"
-import type { PaymentFallbacks } from "./fallbacks"
 import { LoadingSkeleton } from "./components/states"
 import { useMessages } from "./i18n/context"
 import { formatAmount } from "./lib/money"
@@ -31,8 +30,6 @@ export interface CartProps {
   onCheckout?: (session: CheckoutSession) => void
   /** The checkout completed or its payment is processing. */
   onSettled?: (session: CheckoutSession) => void
-  /** Payment providers kept back until others fail on the checkout. */
-  fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
   appearance?: BillingAppearance
@@ -44,7 +41,6 @@ export function Cart({
   client: given,
   onCheckout,
   onSettled,
-  fallbacks,
   attribution,
   appearance,
   className,
@@ -96,7 +92,6 @@ export function Cart({
         session={session}
         client={client}
         onSettled={onSettled}
-        fallbacks={fallbacks}
         appearance={appearance}
         className={className}
       />

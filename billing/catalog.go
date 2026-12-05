@@ -1,6 +1,8 @@
 package billing
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/catalog"
@@ -170,9 +172,19 @@ type PriceProvider struct {
 }
 
 // BuyerPrices are prices as a buyer sees them, for a host to put in its own
-// pages: ours, and the provider prices that still sell new (CCBill), naming
+// pages: ours, and the provider prices that still sell new (CCBill) when they
+// do not stand in for one of our live card prices on the same terms, naming
 // their PSP without the provider's identifiers.
 func BuyerPrices(prices []Price) []Price {
+	liveCard := make([]Price, 0, len(prices))
+	for _, p := range prices {
+		if p.Kind != catalog.PriceFixed || p.FixedPriceTerms == nil || p.Archived || p.Provider != nil || p.CustomerAmount != nil {
+			continue
+		}
+		if len(p.SellVia) == 0 || slices.Contains(p.SellVia, catalog.SellViaCard) {
+			liveCard = append(liveCard, p)
+		}
+	}
 	out := make([]Price, 0, len(prices))
 	for _, p := range prices {
 		if p.Kind != catalog.PriceFixed || p.FixedPriceTerms == nil {
@@ -182,12 +194,38 @@ func BuyerPrices(prices []Price) []Price {
 			if p.Provider.Rail != "ccbill" || p.BillingIntervalHours == nil {
 				continue
 			}
+			if !p.Archived && slices.ContainsFunc(liveCard, func(o Price) bool { return sameBuyerTerms(o, p) }) {
+				continue
+			}
 			p.Provider = &PriceProvider{PSP: p.Provider.PSP, PSPID: p.Provider.PSPID, Rail: p.Provider.Rail, AccessDurationDefault: p.Provider.AccessDurationDefault, IDs: map[string]string{}, SyncStatus: SyncStatusUnknown, Drift: []DriftField{}}
 		}
 		p.SolanaPlan = nil
 		out = append(out, p)
 	}
 	return out
+}
+
+func sameBuyerTerms(a, b Price) bool {
+	if a.ProductID != b.ProductID {
+		return false
+	}
+	if a.FixedPriceTerms == nil || b.FixedPriceTerms == nil {
+		return false
+	}
+	if a.UnitAmount != b.UnitAmount || !strings.EqualFold(string(a.Currency), string(b.Currency)) {
+		return false
+	}
+	if a.Quantity != nil || b.Quantity != nil || a.CustomerAmount != nil || b.CustomerAmount != nil {
+		return false
+	}
+	eq := func(x, y *int) bool { return x == nil && y == nil || x != nil && y != nil && *x == *y }
+	bAccess := b.AccessDurationHours
+	if b.Provider != nil && b.Provider.AccessDurationDefault {
+		bAccess = b.BillingIntervalHours
+	}
+	return eq(a.BillingIntervalHours, b.BillingIntervalHours) &&
+		eq(a.BillingIntervalMonths, b.BillingIntervalMonths) &&
+		eq(a.AccessDurationHours, bAccess)
 }
 
 // SyncStatus is whether a provider's copy of a provider price matches

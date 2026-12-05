@@ -322,6 +322,21 @@ type MerchantCheckoutSettings struct {
 	// OpenRails requires; absent, country always and the postal code in the
 	// US.
 	BillingFields *BillingFieldSettings `json:"billing_fields,omitempty"`
+	// Fallbacks keeps a backup PSP out of payment_options until the PSPs it
+	// stands in for are not offered or have failed AfterFailures times
+	// combined on the payable. Keyed by fallback PSP key (e.g. "ccbill").
+	Fallbacks map[string]CheckoutFallback `json:"fallbacks,omitempty"`
+}
+
+// CheckoutFallback keeps a backup PSP out of payment_options while any PSP in
+// For is offered and their combined failed attempts on the payable are below
+// AfterFailures.
+type CheckoutFallback struct {
+	// For names the primary PSP keys this fallback stands in for (e.g. ["mobius"]).
+	For []string `json:"for"`
+	// AfterFailures is the combined failed attempts on the payable through For
+	// that reveal this fallback (1 to 100).
+	AfterFailures int `json:"after_failures"`
 }
 
 // BalanceNoticeSettings are a merchant's default alert lines: a customer's

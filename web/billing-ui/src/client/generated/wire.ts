@@ -361,6 +361,11 @@ export type CheckoutFacts = {
   attribution: Attribution
 }
 
+export type CheckoutFallback = {
+  for: string[]
+  after_failures: number
+}
+
 export type CheckoutPayURLParams = {
   embedded?: boolean
   success_url?: string
@@ -1393,6 +1398,7 @@ export type MatrixDocument = {
 export type MerchantCheckoutSettings = {
   embed_origins?: string[]
   billing_fields?: BillingFieldSettings
+  fallbacks?: Record<string, CheckoutFallback>
 }
 
 export type MerchantConfigurationState = {
@@ -1947,6 +1953,7 @@ export type PaymentOption = {
   accepts: string[]
   failed_attempts: number
   requires?: string[]
+  fallback?: boolean
 }
 
 export type PaymentParams = {

@@ -74,10 +74,12 @@ The browser never reads the catalog: your server reads the products it sells
   `reusable: true`, the customer's own opt-in.
 - Saved payment methods report `reusable` for one-click buys and `default_eligible` when making the card a default would be accepted.
 - A card the customer pays with becomes their default card. When they have a default and pay with another card, the form offers an unticked "Keep … as my default card" checkbox; ticked, the payment sends `keep_default: true`.
-- `fallbacks` keeps a PSP back until the PSPs it stands in for fail
-  (`{ ccbill: { for: ["nmi-main"], afterFailures: 2 } }`), then offers it under
-  "Card payment isn't working?". `BuyButton`, `ProductList`, `Cart`,
-  `CheckoutPayment`, `InvoicePayment` and `EmbeddedPayment` take it.
+- Fallback PSPs are configured server-side in the merchant's
+  `checkout.fallbacks` (e.g. `{ ccbill: { for: ["nmi-main"], after_failures: 2 } }`).
+  OpenRails withholds a fallback PSP from `payment_options` while its primaries
+  are offered and have fewer failed attempts than `after_failures`, then
+  surfaces it marked `fallback: true` so the payment form offers it under
+  "Card payment isn't working?".
 - A `customer_amount` price takes the buyer's `amount`: validate and normalize it with
   `parseAmount(text, currency.decimals)` and check the price's bounds with
   `compareDecimals`. `<Cart>` shows the customer's draft checkout session, their cart, and freezes it into the checkout it pays or hands to a host through `onCheckout`; hosts fill it with `client.setDraftLine`.

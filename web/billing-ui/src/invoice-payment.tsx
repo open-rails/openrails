@@ -3,8 +3,9 @@
 // Pay through a Stripe PSP (when asked), a Solana wallet through a Solana
 // Pay QR, or a PSP's own page. A card other than the customer's default
 // becomes it unless they tick "keep" (keep_default). A bank challenge runs in
-// the page, then confirm. A fallback PSP (`fallbacks`) waits until the PSPs it stands in for
-// fail, then is offered as the way out of a failing card.
+// the page, then confirm. Server-evaluated fallback PSPs (merchant
+// checkout.fallbacks) appear once their primary PSPs hit their failure
+// threshold or are unavailable.
 // Driven only by the invoice API (GET, pay, confirm), GET /config and GET
 // /me/config; never cancels.
 import * as React from "react"
@@ -35,7 +36,6 @@ import {
 } from "./components/stripe-card"
 import { StripeWallets } from "./components/stripe-wallets"
 import { useMessages } from "./i18n/context"
-import { hiddenFallbacks, type PaymentFallbacks } from "./fallbacks"
 import { billingDetailsOf } from "./lib/billing"
 import { decimalToMinorUnits, formatAmount, isZeroDecimal } from "./lib/money"
 import { loadStripeFor } from "./lib/stripe"
@@ -72,12 +72,6 @@ interface PaymentFormProps {
    * that Stripe account. Default false.
    */
   wallets?: boolean
-  /**
-   * PSPs kept back until the PSPs they stand in for are not offered, or have
-   * failed `afterFailures` times on the invoice; then offered under "Card
-   * payment isn't working?". `{ ccbill: { for: ["mobius"], afterFailures: 2 } }`.
-   */
-  fallbacks?: PaymentFallbacks
   appearance?: BillingAppearance
   className?: string
 }
@@ -210,7 +204,6 @@ function CollectionPayment<T extends Payable>({
   savedPaymentMethods = true,
   serverCardEntry = false,
   wallets = false,
-  fallbacks,
   onSettled,
   appearance,
   className,
@@ -350,21 +343,18 @@ function CollectionPayment<T extends Payable>({
     return () => abort.abort()
   }, [confirming, client, commands, payableId])
 
-  // What the payable offers here, less the fallbacks still kept back.
-  const offered = React.useMemo(
+  // What the payable offers here (server-filtered for merchant checkout.fallbacks).
+  const options = React.useMemo(
     () => (collectible ? (payable?.payment_options ?? []) : []),
     [collectible, payable]
   )
-  const known = React.useMemo(
+  const psps = React.useMemo(
     () =>
       (merchant?.payment.psps ?? []).filter((psp) =>
-        offered.some((option) => option.psp_id === psp.psp_id)
+        options.some((option) => option.psp_id === psp.psp_id)
       ),
-    [merchant, offered]
+    [merchant, options]
   )
-  const hidden = hiddenFallbacks(fallbacks, offered, known)
-  const options = offered.filter((option) => !hidden.has(option.psp_id))
-  const psps = known.filter((psp) => !hidden.has(psp.psp_id))
   // New cards: PSPs whose own fields make a token, where the payable takes
   // one (a renewal takes saved cards only).
   const cardPsps = psps.filter((psp) => {
@@ -421,9 +411,8 @@ function CollectionPayment<T extends Payable>({
       )
   )
   const fallsBack = (item: PspConfig) =>
-    !!fallbacks &&
-    Object.keys(fallbacks).some(
-      (key) => key.toLowerCase() === item.key.toLowerCase()
+    options.some(
+      (option) => option.psp_id === item.psp_id && option.fallback === true
     )
   const hosted = redirects.filter((item) => !fallsBack(item))
   const revealed = redirects.filter(fallsBack)
@@ -917,29 +906,57 @@ function CollectionPayment<T extends Payable>({
               {m.t("paymentMethods.unavailable")}
             </p>
           )}
-          {hosted.map((item) => (
-            <form
-              key={item.psp_id}
-              onSubmit={(event) => {
-                event.preventDefault()
-                void pay(async () => ({
-                  return_url: returnUrl ?? pageURL(),
-                  psp_id: item.psp_id,
-                }))
-              }}
-            >
-              <PayButton
-                label={`${payLabel} with ${item.display_name}`}
-                processing={busy}
-                disabled={!open || !!pendingSaved}
-              />
-            </form>
-          ))}
+          {hosted.map((item) => {
+            const requires =
+              options.find((option) => option.psp_id === item.psp_id)
+                ?.requires ?? []
+            const blocked = requires.length > 0
+            const reason = `${item.psp_id}-requires`
+            return (
+              <form
+                key={item.psp_id}
+                className="grid gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void pay(async () => ({
+                    return_url: returnUrl ?? pageURL(),
+                    psp_id: item.psp_id,
+                  }))
+                }}
+              >
+                <PayButton
+                  label={`${payLabel} with ${item.display_name}`}
+                  processing={busy}
+                  disabled={!open || !!pendingSaved || blocked}
+                />
+                {blocked ? (
+                  <p id={reason} className="text-[13px] text-muted-foreground">
+                    {m.t(
+                      requires.length > 1
+                        ? "errors.customer_email_required"
+                        : requires[0] === "username"
+                          ? "errors.ccbill_username_required"
+                          : "errors.ccbill_email_required"
+                    )}
+                  </p>
+                ) : null}
+              </form>
+            )
+          })}
           {revealed.length > 0 ? (
-            <div className="grid gap-2 border-t border-border pt-4">
-              <p className="text-[13px] text-muted-foreground">
-                Card payment isn&apos;t working?
-              </p>
+            <div
+              className={cn(
+                "grid gap-2",
+                cardPsps.length > 0 || saved.length > 0
+                  ? "border-t border-border pt-4"
+                  : undefined
+              )}
+            >
+              {cardPsps.length > 0 || saved.length > 0 ? (
+                <p className="text-[13px] text-muted-foreground">
+                  Card payment isn&apos;t working?
+                </p>
+              ) : null}
               {revealed.map((item) => {
                 // A CCBill page names the customer; one it cannot name yet
                 // says what to add first.

@@ -50,6 +50,7 @@ const collectionTTL = 24 * time.Hour
 // account; "" when the PSP holds its own.
 type InvoiceOption struct {
 	PSPID                 uuid.UUID
+	PSPKey                string
 	Rail                  string
 	Hosted                bool
 	Custodian             string
@@ -125,7 +126,7 @@ func (s *Collector) InvoiceOptions(ctx context.Context, prices []*models.Price, 
 				continue
 			}
 			if i == 0 || containsOption(out, c.PSPID) {
-				line = append(line, InvoiceOption{PSPID: c.PSPID, Rail: c.Rail})
+				line = append(line, InvoiceOption{PSPID: c.PSPID, PSPKey: c.Selector, Rail: c.Rail})
 			}
 		}
 		out = line
@@ -178,7 +179,7 @@ func (s *Collector) ccbillStandIns(ctx context.Context, price *models.Price, pro
 		}
 		for _, c := range decision.Candidates {
 			if c.Skip == "" && c.PSPID != uuid.Nil && models.Rail(c.Rail) == models.RailCCBill && !containsOption(out, c.PSPID) {
-				out = append(out, InvoiceOption{PSPID: c.PSPID, Rail: c.Rail, PriceID: candidate.ID})
+				out = append(out, InvoiceOption{PSPID: c.PSPID, PSPKey: c.Selector, Rail: c.Rail, PriceID: candidate.ID})
 			}
 		}
 	}
@@ -251,6 +252,23 @@ func (s *Collector) FailedAttempts(ctx context.Context, invoice uuid.UUID) (map[
 		return nil, err
 	}
 	rows, err := s.deps.db.Gen(ctx).CountInvoiceFailedCollectionsByPSP(ctx, gen.CountInvoiceFailedCollectionsByPSPParams{MerchantID: mid.UUID(), InvoiceID: invoice})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]int, len(rows))
+	for _, row := range rows {
+		out[row.PspID] = int(row.Failed)
+	}
+	return out, nil
+}
+
+// CheckoutFailedAttempts counts a checkout session's failed collections by PSP.
+func (s *Collector) CheckoutFailedAttempts(ctx context.Context, session uuid.UUID) (map[uuid.UUID]int, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.db.Gen(ctx).CountCheckoutSessionFailedCollectionsByPSP(ctx, gen.CountCheckoutSessionFailedCollectionsByPSPParams{MerchantID: mid.UUID(), CheckoutSessionID: session})
 	if err != nil {
 		return nil, err
 	}

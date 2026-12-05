@@ -57,6 +57,10 @@ type MerchantConfiguration struct {
 	// BillingFields are the billing details a new card needs, defaults
 	// filled in.
 	BillingFields billing.BillingFieldSettings `json:"billing_fields"`
+
+	// CheckoutFallbacks keeps backup PSPs out of payment_options until the
+	// primaries they stand in for are absent or hit their failure threshold.
+	CheckoutFallbacks map[string]billing.CheckoutFallback `json:"checkout_fallbacks,omitempty"`
 }
 
 // UsageBillingConfiguration is a merchant's validated monthly/threshold usage

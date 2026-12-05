@@ -1,0 +1,132 @@
+package checkout
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFilterFallbackOptions(t *testing.T) {
+	stripeID := uuid.New()
+	mobiusID := uuid.New()
+	ccbillID := uuid.New()
+	solanaID := uuid.New()
+
+	keyOf := map[uuid.UUID]string{
+		stripeID: "stripe",
+		mobiusID: "mobius",
+		ccbillID: "ccbill",
+		solanaID: "solana",
+	}
+
+	rules := map[string]billing.CheckoutFallback{
+		"ccbill": {For: []string{"stripe"}, AfterFailures: 2},
+	}
+
+	opt := func(id uuid.UUID, rail billing.Rail, failed int) billing.PaymentOption {
+		return billing.PaymentOption{
+			PSPID:          billing.PSPID(id),
+			Rail:           rail,
+			Accepts:        []string{"new_card"},
+			FailedAttempts: failed,
+		}
+	}
+
+	t.Run("no rules leaves options unchanged", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 0),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		got := FilterFallbackOptions(nil, in, keyOf)
+		require.Equal(t, in, got)
+	})
+
+	t.Run("primary healthy hides fallback and keeps unrelated options", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 0),
+			opt(ccbillID, billing.RailCCBill, 0),
+			opt(solanaID, billing.RailSolana, 0),
+		}
+		got := FilterFallbackOptions(rules, in, keyOf)
+		require.Len(t, got, 2)
+		require.Equal(t, billing.PSPID(stripeID), got[0].PSPID)
+		require.False(t, got[0].Fallback)
+		require.Equal(t, billing.PSPID(solanaID), got[1].PSPID)
+		require.False(t, got[1].Fallback)
+	})
+
+	t.Run("primary below threshold hides fallback", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 1),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		got := FilterFallbackOptions(rules, in, keyOf)
+		require.Len(t, got, 1)
+		require.Equal(t, billing.PSPID(stripeID), got[0].PSPID)
+		require.Equal(t, 1, got[0].FailedAttempts)
+	})
+
+	t.Run("primary at threshold reveals fallback marked as fallback", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 2),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		got := FilterFallbackOptions(rules, in, keyOf)
+		require.Len(t, got, 2)
+		require.Equal(t, billing.PSPID(stripeID), got[0].PSPID)
+		require.False(t, got[0].Fallback)
+		require.Equal(t, billing.PSPID(ccbillID), got[1].PSPID)
+		require.True(t, got[1].Fallback)
+	})
+
+	t.Run("primary above threshold reveals fallback", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 5),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		got := FilterFallbackOptions(rules, in, keyOf)
+		require.Len(t, got, 2)
+		require.Equal(t, billing.PSPID(ccbillID), got[1].PSPID)
+		require.True(t, got[1].Fallback)
+	})
+
+	t.Run("primary held or unavailable reveals fallback immediately", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(ccbillID, billing.RailCCBill, 0),
+			opt(solanaID, billing.RailSolana, 0),
+		}
+		got := FilterFallbackOptions(rules, in, keyOf)
+		require.Len(t, got, 2)
+		require.Equal(t, billing.PSPID(ccbillID), got[0].PSPID)
+		require.True(t, got[0].Fallback)
+		require.Equal(t, billing.PSPID(solanaID), got[1].PSPID)
+		require.False(t, got[1].Fallback)
+	})
+
+	t.Run("multiple primaries sum failed attempts across offered primaries", func(t *testing.T) {
+		multi := map[string]billing.CheckoutFallback{
+			"CCBill": {For: []string{"Stripe", "Mobius"}, AfterFailures: 2},
+		}
+		// 1 failure on stripe, 0 on mobius -> total 1 < 2 -> hidden.
+		below := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 1),
+			opt(mobiusID, billing.RailNMI, 0),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		gotBelow := FilterFallbackOptions(multi, below, keyOf)
+		require.Len(t, gotBelow, 2)
+
+		// 1 failure on stripe, 1 on mobius -> total 2 >= 2 -> revealed.
+		at := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 1),
+			opt(mobiusID, billing.RailNMI, 1),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		gotAt := FilterFallbackOptions(multi, at, keyOf)
+		require.Len(t, gotAt, 3)
+		require.Equal(t, billing.PSPID(ccbillID), gotAt[2].PSPID)
+		require.True(t, gotAt[2].Fallback)
+	})
+}
