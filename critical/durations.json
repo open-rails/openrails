@@ -229,6 +229,7 @@
     "TestReadonlyGates": 12.1,
     "TestReadonlyMessages": 3.4,
     "TestRecordedRenewals": 11.4,
+    "TestRecurringCredits": 12.1,
     "TestRedisAdmission": 15.7,
     "TestRefundApprovals": 39.6,
     "TestRefundBoundaryContract": 4.7,

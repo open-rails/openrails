@@ -9,6 +9,7 @@ migration 0005_customer_terms.up.sql sha256:7c3fe30d043eb767f0b9c14bf1d1e5787238
 migration 0006_currency_credits_contract.up.sql sha256:d3539bd75693bee9485bfa5ca98818b2efc969f68401ff09bee740108f461d6d
 migration 0007_usage_period_anchor_contract.up.sql sha256:eae682a5e2eb9400a34e3b7e2e6e37299281faba86609aa0323392e9a6b14cce
 migration 0008_subscription_calendar_anchor.up.sql sha256:7e733098eaa2cdca8f49ed78262698ee6322939272faa2d3959c7bc625c26c6f
+migration 0009_recurring_credit_grants_contract.up.sql sha256:37afb49b6ce3f16ac66a7be9c7ccc77bef2082f2a9f76059fcc3549e124356cb
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -2275,8 +2276,8 @@ table billing.wallet_grants
   constraint wallet_grants_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint wallet_grants_description_check CHECK ((description <> ''::text))
   constraint wallet_grants_emptied_check CHECK (((remaining = 0) = (emptied_at IS NOT NULL)))
-  constraint wallet_grants_funding_check CHECK ((((funding_source = 'purchase'::text) = (paid_amount > 0)) OR (funding_source = 'import'::text)))
-  constraint wallet_grants_funding_source_check CHECK ((funding_source = ANY (ARRAY['purchase'::text, 'grant'::text, 'promotion'::text, 'import'::text])))
+  constraint wallet_grants_funding_check CHECK ((((funding_source = ANY (ARRAY['purchase'::text, 'recurring'::text])) = (paid_amount > 0)) OR (funding_source = 'import'::text)))
+  constraint wallet_grants_funding_source_check CHECK ((funding_source = ANY (ARRAY['purchase'::text, 'recurring'::text, 'grant'::text, 'promotion'::text, 'import'::text])))
   constraint wallet_grants_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines(merchant_id, id)
   constraint wallet_grants_invoker_check CHECK (((octet_length(invoker) >= 1) AND (octet_length(invoker) <= 512)))
   constraint wallet_grants_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT

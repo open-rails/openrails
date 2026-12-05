@@ -31244,7 +31244,8 @@
               "grant",
               "import",
               "promotion",
-              "purchase"
+              "purchase",
+              "recurring"
             ]
           },
           "paid_amount": {

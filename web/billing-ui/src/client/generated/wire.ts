@@ -3100,7 +3100,7 @@ export type WalletGrant = {
   refunded_amount: string
   priority: number
   state: "active" | "expired" | "refunded" | "scheduled" | "spent" | "voided"
-  funding_source: "grant" | "import" | "promotion" | "purchase"
+  funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
   paid_amount: string
   paid_currency: string | null
   source_id: string | null

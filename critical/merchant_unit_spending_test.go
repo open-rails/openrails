@@ -316,8 +316,7 @@ func unitPackInEUR(t *testing.T) {
 	}
 }
 
-// A gift of 25 GOLD: units nobody paid for, given, not sold. A plan's units
-// each period are an allowance, never a recurring price's credit.
+// A gift of 25 GOLD: units nobody paid for, given, not sold.
 func unitGift(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a

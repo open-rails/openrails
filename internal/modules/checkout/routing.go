@@ -127,7 +127,7 @@ func (s *Collector) Route(ctx context.Context, in RoutingInput) (*RoutingDecisio
 		// take new payments.
 		skip := newPaymentsSkip(target)
 		if skip == "" {
-			skip = s.railSkipReason(in.Price, target, providerConfig, in.Mode)
+			skip = s.railSkipReason(in.Price, in.Product, target, providerConfig, in.Mode)
 		}
 		if skip != "" {
 			decision.Target = railTarget{}
@@ -310,7 +310,7 @@ func (s *Collector) evaluateCandidate(ctx context.Context, in RoutingInput, sele
 	if skip := newPaymentsSkip(target); skip != "" {
 		return target, skip
 	}
-	return target, s.railSkipReason(in.Price, target, providerConfig, in.Mode)
+	return target, s.railSkipReason(in.Price, in.Product, target, providerConfig, in.Mode)
 }
 
 // DryRunRouting answers "which PSP would this checkout get, and why" without

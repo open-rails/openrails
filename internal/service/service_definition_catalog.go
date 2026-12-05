@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -266,7 +267,7 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 				return nil, err
 			}
 			for _, price := range prices {
-				if price.BillingIntervalHours != nil {
+				if price.FixedPriceTerms != nil && (price.BillingIntervalHours != nil || price.BillingIntervalMonths != nil) {
 					return nil, apperr.Invalidf("a product with recurring prices cannot change between service credit and access; create a new product")
 				}
 			}
@@ -473,7 +474,7 @@ func (s *Service) inlinePriceLinks(ctx context.Context, req billing.CreatePriceP
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	links, err := s.createPriceLinks(ctx, req, priceID, existing)
+	links, err := s.createPriceLinks(ctx, product, req, priceID, existing)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +566,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	} else if s.catalog.writeLocked {
 		// A provider call never runs under the catalog lock.
 		return nil, fmt.Errorf("price %q has no provider links prepared before the catalog transaction", key)
-	} else if rails, err = s.createPriceLinks(ctx, req, priceID, existing); err != nil {
+	} else if rails, err = s.createPriceLinks(ctx, product, req, priceID, existing); err != nil {
 		return nil, err
 	}
 
@@ -621,7 +622,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 // application takes: its stored version's, else the Solana plan a recurring
 // price sells on, published when missing. A price that sells only on Solana
 // and cannot is refused; otherwise it sells without Solana.
-func (s *Service) createPriceLinks(ctx context.Context, req billing.CreatePriceParams, priceID uuid.UUID, existing *models.Price) (map[string]map[string]string, error) {
+func (s *Service) createPriceLinks(ctx context.Context, product *models.Product, req billing.CreatePriceParams, priceID uuid.UUID, existing *models.Price) (map[string]map[string]string, error) {
 	links := map[string]map[string]string{}
 	if existing != nil {
 		maps.Copy(links, cloneRails(existing.PSPLinks))
@@ -634,12 +635,16 @@ func (s *Service) createPriceLinks(ctx context.Context, req billing.CreatePriceP
 	if err != nil {
 		return nil, err
 	}
-	if why := sellViaRefusal(req, accounts); why != "" && !req.Archived {
+	hasCreditGrant := product != nil && product.CreditGrant != nil
+	if why := sellViaRefusal(req, accounts, hasCreditGrant); why != "" && !req.Archived {
 		return nil, fmt.Errorf("%w: %s", ErrPriceNotSellable, why)
 	}
 	account := solanaPSP(accounts)
 	solanaOnly := len(req.SellVia) == 1 && req.SellVia[0] == catalogwire.SellViaSolana
 	if req.Archived || req.BillingIntervalHours == nil || account == nil || !sellsVia(req.SellVia, catalogwire.SellViaSolana) || len(models.PSPLinksOnRail(links, models.RailSolana)) > 0 {
+		return links, nil
+	}
+	if hasCreditGrant && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
 		return links, nil
 	}
 	if why := solanaPlanRefusal(req); why != "" {
@@ -755,6 +760,23 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 			return nil, ErrCatalogConflict
 		}
 		if req.SetSellVia && !slices.Equal(current.SellVia, req.SellVia) {
+			if !current.Archived && current.IsRecurring() {
+				products, err := scoped.requireProductService()
+				if err != nil {
+					return nil, err
+				}
+				product, err := products.GetByID(ctx, current.ProductID)
+				if err != nil {
+					return nil, productLookup(err)
+				}
+				if product.CreditGrant != nil {
+					for _, ch := range req.SellVia {
+						if !sellViaSupportsRecurringCreditGrant(ch) {
+							return nil, apperr.Invalidf("recurring credit_grant prices cannot sell via %s: recurring credit requires an engine-owned card rail", ch).WithParam("sell_via")
+						}
+					}
+				}
+			}
 			if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
 				return nil, priceLookup(err)
 			}

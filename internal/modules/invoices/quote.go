@@ -344,11 +344,13 @@ func SeatBounds(price *models.Price) (low, high int, ok bool) {
 	return price.Quantity.Min, price.Quantity.Max, true
 }
 
-// creditSnapshot is a credit product's frozen benefit for one unit of
-// price: credit is bought once, never by a recurring price.
+// creditSnapshot is a credit product's frozen benefit for one unit of price.
 func creditSnapshot(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, product *models.Product, price *models.Price) (*models.CreditGrantSnapshot, error) {
-	if price.IsRecurring() {
-		return nil, fmt.Errorf("a recurring price grants no credit")
+	if price.IsRecurring() && price.ProviderOwned {
+		return nil, fmt.Errorf("recurring credit benefits require an engine-owned price")
+	}
+	if price.IsRecurring() && product.CreditGrant.FromPayment {
+		return nil, fmt.Errorf("credit_grant.from_payment only applies to one-off deposit prices")
 	}
 	scale, err := ledger.UnitScaleOf(ctx, q, merchantID, string(product.CreditGrant.Currency))
 	if err != nil {

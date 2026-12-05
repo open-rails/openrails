@@ -768,7 +768,7 @@ var families = map[Family]familySpec{
 			"product_id": `COALESCE('prod_' || g.product_id::text, '')`,
 			"customer":   `g.customer_id::text`,
 		},
-		BaseWhere: `g.funding_source = 'purchase'`,
+		BaseWhere: `g.funding_source IN ('purchase', 'recurring')`,
 	},
 	// Usage is the event store's history at intake's prices (usage.go), or
 	// by invoker its raw events: each row once for what it charged and once
@@ -1662,7 +1662,7 @@ var declared = []Measure{
 		Expr: `COALESCE(SUM(CASE WHEN EXISTS (
 			SELECT 1 FROM billing.wallet_grants g2
 			WHERE g2.merchant_id = g.merchant_id AND g2.customer_id = g.customer_id
-			  AND g2.funding_source = 'purchase'
+			  AND g2.funding_source IN ('purchase', 'recurring')
 			  AND g2.created_at < g.created_at
 		) THEN 1 ELSE 0 END), 0)::bigint`,
 		Dims: creditDims},

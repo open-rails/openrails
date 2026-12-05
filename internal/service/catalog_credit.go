@@ -8,6 +8,7 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
+	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -124,7 +125,22 @@ func (s *Service) storedCreditGrant(ctx context.Context, spec *catalogwire.Credi
 	return stored, nil
 }
 
+// sellViaSupportsRecurringCreditGrant reports whether any rail on channel ch
+// supports recurring prices carrying a credit_grant.
+func sellViaSupportsRecurringCreditGrant(ch catalogwire.SellVia) bool {
+	for _, d := range railreg.All() {
+		if d.SellVia == ch && d.SupportsRecurringCreditGrant {
+			return true
+		}
+	}
+	return false
+}
+
 func validateCreditPrice(credit *creditSale, price billing.CreatePriceParams) error {
+	return validateCreditPriceTerms(credit, price, false)
+}
+
+func validateCreditPriceTerms(credit *creditSale, price billing.CreatePriceParams, providerOwned bool) error {
 	if price.Archived || price.Metered != nil {
 		return nil
 	}
@@ -137,8 +153,19 @@ func validateCreditPrice(credit *creditSale, price billing.CreatePriceParams) er
 	if price.Quantity != nil {
 		return apperr.Invalidf("credit products do not support per-seat prices")
 	}
-	if price.BillingIntervalHours != nil || price.BillingIntervalMonths != nil {
-		return apperr.Invalidf("a recurring price grants no credit_grant: credit a plan delivers each period is an allowance with an amount in a currency or unit and an entitlement: level").WithParam("credit_grant")
+	recurring := price.BillingIntervalHours != nil || price.BillingIntervalMonths != nil
+	if recurring && providerOwned {
+		return apperr.Invalidf("recurring credit_grant products require an engine-owned price, not a provider-owned price").WithParam("credit_grant")
+	}
+	if recurring && credit.fromPayment {
+		return apperr.Invalidf("credit_grant.from_payment only applies to one-off deposit prices").WithParam("credit_grant")
+	}
+	if recurring {
+		for _, ch := range price.SellVia {
+			if !sellViaSupportsRecurringCreditGrant(ch) {
+				return apperr.Invalidf("recurring credit_grant prices cannot sell via %s: recurring credit requires an engine-owned card rail", ch).WithParam("sell_via")
+			}
+		}
 	}
 	if currency.IsUnitCode(string(price.Currency)) {
 		return apperr.Invalidf("a credit product is bought with money, never with a merchant's unit")
@@ -155,8 +182,13 @@ func validateCreditPrice(credit *creditSale, price billing.CreatePriceParams) er
 			return apperr.Invalidf("a credit_grant.from_payment product is sold in its unit_price's currency")
 		}
 	}
-	if price.CustomerAmount != nil && !credit.fromPayment {
-		return apperr.Invalidf("customer_amount requires credit_grant.from_payment")
+	if price.CustomerAmount != nil {
+		if !credit.fromPayment {
+			return apperr.Invalidf("customer_amount requires credit_grant.from_payment")
+		}
+		if recurring {
+			return apperr.Invalidf("customer_amount only applies to one-off deposit prices")
+		}
 	}
 	if price.CustomerAmount == nil && (!price.UnitAmount.Valid() || price.UnitAmount.Sign() <= 0) {
 		return apperr.Invalidf("purchased credit prices must have a positive amount")
@@ -172,7 +204,7 @@ func (s *Service) validateProductCreditUpdate(ctx context.Context, id billing.Pr
 		return err
 	}
 	for _, price := range prices {
-		if err := validateCreditPrice(credit, billing.CreatePriceParams{Currency: price.Currency, Kind: price.Kind, FixedPriceTerms: price.FixedPriceTerms, Metered: price.Metered}); err != nil {
+		if err := validateCreditPriceTerms(credit, billing.CreatePriceParams{Currency: price.Currency, Kind: price.Kind, FixedPriceTerms: price.FixedPriceTerms, Metered: price.Metered}, price.Provider != nil); err != nil {
 			return err
 		}
 	}

@@ -371,6 +371,9 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 	if err := validateCatalogPriceTerms(currency.Registry{}, &out.request); err != nil {
 		return nil, err
 	}
+	if err := validateCreditPriceTerms(storedCreditSale(product.CreditGrant), providerCreditRequest(out.request, out.months), true); err != nil {
+		return nil, err
+	}
 	if out.terms, err = storedTerms(currency.Registry{}, out.request); err != nil {
 		return nil, err
 	}
@@ -401,10 +404,25 @@ func providerRefs(link map[string]string) map[string]string {
 	return out
 }
 
+// providerCreditRequest copies req with its resolved calendar-month cadence so
+// credit-price validation sees both hour and month recurring provider prices
+// without mutating req.FixedPriceTerms.
+func providerCreditRequest(req billing.CreatePriceParams, months *int) billing.CreatePriceParams {
+	if req.FixedPriceTerms != nil && months != nil {
+		fixed := *req.FixedPriceTerms
+		fixed.BillingIntervalMonths = months
+		req.FixedPriceTerms = &fixed
+	}
+	return req
+}
+
 // writeProviderPrice stores a prepared provider price: the version its terms
 // name takes the key and its provider object, which leaves earlier versions.
 // It reports whether anything changed.
 func (s *Service) writeProviderPrice(ctx context.Context, product *models.Product, p *providerPrice) (*models.Price, bool, error) {
+	if err := validateCreditPriceTerms(storedCreditSale(product.CreditGrant), providerCreditRequest(p.request, p.months), true); err != nil {
+		return nil, false, err
+	}
 	prices, err := s.requirePriceService()
 	if err != nil {
 		return nil, false, err

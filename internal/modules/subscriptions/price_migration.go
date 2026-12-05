@@ -190,6 +190,9 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 		}
 		plan.sources[plan.fromPrice.ID] = plan.fromPrice
 		plan.productID = plan.fromPrice.ProductID
+		if err := s.resolveProducts(ctx, plan); err != nil {
+			return nil, err
+		}
 		return plan, nil
 	}
 	plan.key = strings.TrimSpace(p.PriceKey)
@@ -201,6 +204,9 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 		return nil, err
 	}
 	plan.productID = plan.product.ID
+	if err := s.resolveProducts(ctx, plan); err != nil {
+		return nil, err
+	}
 	chain, err := s.prices.ListChainByKey(ctx, mid.UUID(), plan.product.ID, plan.key)
 	if err != nil {
 		return nil, err
@@ -217,6 +223,57 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 		}
 	}
 	return plan, nil
+}
+
+// resolveProducts loads plan's source and target products, enforces that
+// cross-product migrations never involve a credit product, and attaches
+// target.Product so moveOf can guard non-engine moves onto credit products.
+func (s *PriceMigrationService) resolveProducts(ctx context.Context, plan *migrationPlan) error {
+	if plan.target == nil {
+		return nil
+	}
+	products := catalog.NewProductService(s.db)
+	source := plan.product
+	if source == nil {
+		var err error
+		source, err = products.GetByID(ctx, plan.productID)
+		if db.IsNotFound(err) {
+			return errMigrationProductNotFound
+		}
+		if err != nil {
+			return err
+		}
+		plan.product = source
+	}
+	target := source
+	if plan.target.ProductID != source.ID {
+		var err error
+		target, err = products.GetByID(ctx, plan.target.ProductID)
+		if db.IsNotFound(err) {
+			return errMigrationProductNotFound
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := validateMigrationProducts(source, target); err != nil {
+		return err
+	}
+	plan.target.Product = target
+	return nil
+}
+
+// validateMigrationProducts refuses cross-product migrations where either
+// product carries a credit_grant so a renewal cannot silently flip between
+// service credit and access (or across distinct credit products).
+func validateMigrationProducts(source, target *models.Product) error {
+	if source == nil || target == nil || source.ID == target.ID {
+		return nil
+	}
+	if source.CreditGrant != nil || target.CreditGrant != nil {
+		return apperr.Invalidf("credit subscriptions cannot migrate across products; migrate within the same product or cancel and subscribe to the new plan")
+	}
+	return nil
 }
 
 func (s *PriceMigrationService) price(ctx context.Context, id billing.PriceID) (*models.Price, error) {
@@ -350,6 +407,10 @@ func moveOf(source, target *models.Price, rail models.Rail, policy models.Collec
 		return moveBlocked, migrationBlockedTargetArchived
 	case policy == models.CollectionPolicyEngine:
 		return moveRenewal, ""
+	case target.Product != nil && target.Product.CreditGrant != nil:
+		// Recurring credit lots are delivered only by engine-owned renewals
+		// (never by provider-owned schedules or legacy NMI gateway schedules).
+		return moveBlocked, migrationBlockedRailUserAction
 	case !railRef:
 		return moveBlocked, migrationBlockedRailUserAction
 	case rail == models.RailStripe:
@@ -857,9 +918,13 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 	if m.FromPriceKey != nil {
 		out.ProductKey = productKey
 	}
-	target, err := s.prices.GetByID(ctx, m.ToPriceID)
+	targets, err := s.prices.GetWithProductByIDs(ctx, []uuid.UUID{m.ToPriceID})
 	if err != nil {
 		return out, err
+	}
+	target, ok := targets[m.ToPriceID]
+	if !ok {
+		return out, pgx.ErrNoRows
 	}
 	sources, err := s.sources(ctx, m)
 	if err != nil {
