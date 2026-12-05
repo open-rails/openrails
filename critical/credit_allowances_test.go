@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/service"
 )
 
@@ -1178,5 +1179,64 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 		require.EqualValues(t, 20*credit, issued[1].spent, "the second week's credit pays its calls")
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
 		booksAudited(t, w)
+	})
+}
+
+// creditsDueAt is when the customer's CREDITS usage is next posted; nil while
+// none is queued.
+func creditsDueAt(t *testing.T, w *world, customer billing.CustomerID) *time.Time {
+	t.Helper()
+	var due *time.Time
+	err := w.pool.QueryRow(t.Context(), "SELECT post_due_at FROM "+booksTable(w, "usage_accounts")+" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3",
+		w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit).Scan(&due)
+	require.NoError(t, err)
+	return due
+}
+
+// A window's usage posts at its end only when the window issues a grant: a
+// customer holding no level in it posts with its pricing period.
+func TestCreditAllowanceDue(t *testing.T) {
+	t.Run("OR-J23-S172/a-customer-holding-no-level-in-a-week-falls-due-with-its-pricing-period-not-at-the-weeks-end", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		pro, lapsed, none := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, pro, "pro", 24*60)
+		// Pro from Monday 09:00 until 12:00.
+		grantAllowanceProduct(t, w.alpha, lapsed, "pro", 3)
+		fleet := quietFleet(t, w)
+		// A promotion of none's lapses on Wednesday.
+		wednesday := week.AddDate(0, 0, 2).Add(9 * time.Hour)
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: none, Currency: walletUnit, Amount: 10 * credit,
+			Source: "critical", SourceID: "s172-promotion", ExpiresAt: &wednesday}})
+		require.NoError(t, err)
+		for _, c := range []billing.CustomerID{pro, lapsed, none} {
+			paidPack(t, w, c, "s172-pack")
+		}
+		w.clock.advanceTo(week.AddDate(0, 0, 1).Add(9 * time.Hour))
+		for _, c := range []billing.CustomerID{pro, lapsed, none} {
+			settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), callUse(c, "s172-calls", 5))
+		}
+
+		// The week issues Pro's 100 for pro and for lapsed, which held it on
+		// Monday: their calls post minutes after it ends. none's week issues
+		// nothing, so its calls wait for the month's posting.
+		weekDue := week.AddDate(0, 0, 7).Add(ledger.AllowanceFoldDelay)
+		_, monthEnd := monthOf(week)
+		periodDue := monthEnd.Add(UsageGrace)
+		sameInstant(t, weekDue, *creditsDueAt(t, w, pro))
+		sameInstant(t, weekDue, *creditsDueAt(t, w, lapsed), "held on Monday")
+		sameInstant(t, periodDue, *creditsDueAt(t, w, none), "no level this week")
+
+		// The promotion's lapse posts none's calls first; the posting leaves
+		// the account due with its month, not the week.
+		w.clock.advanceTo(wednesday.Add(time.Minute))
+		require.False(t, runPass(t, fleet))
+		for _, g := range grants(t, w.alpha, none, walletUnit) {
+			if g.SourceID != nil && *g.SourceID == "s172-promotion" {
+				require.EqualValues(t, 5*credit, g.SpentAmount, "the promotion paid the calls before it lapsed")
+				require.EqualValues(t, 5*credit, g.ExpiredAmount)
+			}
+		}
+		sameInstant(t, periodDue, *creditsDueAt(t, w, none), "rescheduled with its month")
+		require.Empty(t, issuedCredits(t, w, none))
 	})
 }

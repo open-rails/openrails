@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,8 +24,10 @@ import (
 // spends from it in the window, or when a posting reaches usage stamped in
 // it. Nothing sweeps customers; a window nobody used issues nothing. Views,
 // gates and staff or host reads write nothing: they count what the windows
-// owe (unissuedCredit). A posting falls due when a stamped window ends, so a
-// gate-only customer's window posts against its own grant within minutes.
+// owe (unissuedCredit). A posting falls due when a stamped window that
+// issues a grant ends (heldCredit), so a gate-only customer's window posts
+// against its own grant within minutes; one holding no level in it posts
+// with its pricing period.
 
 // creditDefs are defs' credit allowances in unit.
 func creditDefs(defs []allowances.Definition, unit string) []allowances.Definition {
@@ -453,24 +456,22 @@ func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID
 	if err != nil {
 		return nil, err
 	}
+	owed, ends := map[uuid.UUID]int64{}, map[uuid.UUID]time.Time{}
 	for _, c := range read {
-		var owed int64
-		var end time.Time
 		for _, e := range before[c.UUID()] {
 			if slices.ContainsFunc(rows, func(r eventstore.CreditRow) bool {
 				return r.CustomerID == c && r.Key == e.key && r.Units > 0 && r.StartsAt.Equal(e.window.StartsAt)
 			}) {
-				owed, end = satAdd(owed, e.owed), later(end, *e.window.EndsAt)
+				owed[c.UUID()], ends[c.UUID()] = satAdd(owed[c.UUID()], e.owed), later(ends[c.UUID()], *e.window.EndsAt)
 			}
 		}
-		if owed == 0 {
-			continue
-		}
-		pending, err := s.pendingBefore(ctx, q, merchantID, c.UUID(), unit, end, now)
-		if err != nil {
-			return nil, err
-		}
-		out[c.UUID()] = satAdd(out[c.UUID()], min(owed, pending))
+	}
+	pending, err := s.pendingBefore(ctx, q, merchantID, unit, ends, now)
+	if err != nil {
+		return nil, err
+	}
+	for c, n := range owed {
+		out[c] = satAdd(out[c], min(n, pending[c]))
 	}
 	return out, nil
 }
@@ -496,15 +497,19 @@ func (s *Service) OwedCredit(ctx context.Context, customer billing.CustomerID, u
 }
 
 // creditDue is when the account next falls due for a window of a credit
-// allowance its usage was stamped in that has not ended: AllowanceFoldDelay
-// after the earliest one ends; nil with none.
+// allowance its usage was stamped in that has not ended and issues a grant
+// (heldCredit): AllowanceFoldDelay after the earliest one ends; nil with
+// none.
 func (s *Service) creditDue(ctx context.Context, q *gen.Queries, a *usageAccount) (*time.Time, error) {
 	if !IsMerchantUnit(a.currency) {
 		return nil, nil
 	}
 	defs, err := allowances.Definitions(ctx, q, a.merchant)
-	if err != nil || len(creditDefs(defs, a.currency)) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if defs = creditDefs(defs, a.currency); len(defs) == 0 {
+		return nil, nil
 	}
 	store := s.eventStore(q)
 	if store == nil {
@@ -514,14 +519,89 @@ func (s *Service) creditDue(ctx context.Context, q *gen.Queries, a *usageAccount
 	if err != nil {
 		return nil, err
 	}
-	var due *time.Time
+	stamped := map[uuid.UUID][]creditWindow{}
 	for _, r := range rows {
-		if r.EndsAt == nil || r.Units <= 0 || !slices.ContainsFunc(creditDefs(defs, a.currency), func(d allowances.Definition) bool { return d.Key == r.Key }) {
-			continue
+		if r.EndsAt != nil && r.Units > 0 {
+			stamped[a.customer] = append(stamped[a.customer], creditWindow{r.Key, allowances.Window{StartsAt: r.StartsAt, EndsAt: r.EndsAt, Open: true}})
 		}
-		if at := r.EndsAt.Add(AllowanceFoldDelay); due == nil || at.Before(*due) {
+	}
+	held, err := s.heldCredit(ctx, q, a.merchant, defs, stamped, a.now)
+	if err != nil {
+		return nil, err
+	}
+	var due *time.Time
+	for _, w := range held[a.customer] {
+		if at := w.window.EndsAt.Add(AllowanceFoldDelay); due == nil || at.Before(*due) {
 			due = &at
 		}
 	}
 	return due, nil
+}
+
+// creditWindow is a window of credit allowance key.
+type creditWindow struct {
+	key    string
+	window allowances.Window
+}
+
+// heldCredit are the stamped windows of defs' credit allowances that issue,
+// or owe, the customer a grant: those whose amount its levels gave it was
+// above 0 at some instant from the window's start through now
+// (Customer.CreditLevel). The rest fall due with their pricing period: no
+// grant of theirs needs their usage posted at their end. One read for every
+// customer; none for a window that is open now of an allowance every
+// customer holds.
+func (s *Service) heldCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, defs []allowances.Definition, stamped map[uuid.UUID][]creditWindow,
+	now time.Time) (map[uuid.UUID][]creditWindow, error) {
+	byKey := map[string]allowances.Definition{}
+	for _, d := range defs {
+		if d.Credit() {
+			byKey[d.Key] = d
+		}
+	}
+	out := map[uuid.UUID][]creditWindow{}
+	var read []uuid.UUID
+	from := now
+	for c, windows := range stamped {
+		for _, w := range windows {
+			d, ok := byKey[w.key]
+			switch {
+			case !ok:
+			case d.Amount > 0 && !now.Before(w.window.StartsAt) && (w.window.EndsAt == nil || now.Before(*w.window.EndsAt)):
+				out[c] = append(out[c], w)
+			default:
+				if !slices.Contains(read, c) {
+					read = append(read, c)
+				}
+				from = earlier(from, w.window.StartsAt)
+			}
+		}
+	}
+	if len(read) == 0 {
+		return out, nil
+	}
+	readers, err := s.allowanceReaders(ctx, q, merchantID, read, defs, now)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := allowances.LoadVersions(ctx, q, merchantID, slices.Collect(maps.Keys(byKey)))
+	if err != nil {
+		return nil, err
+	}
+	history, err := s.levelHistory(ctx, q, merchantID, read, from)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range read {
+		for _, w := range stamped[c] {
+			d, ok := byKey[w.key]
+			if !ok || slices.ContainsFunc(out[c], func(h creditWindow) bool { return h.key == w.key && h.window.StartsAt.Equal(w.window.StartsAt) }) {
+				continue
+			}
+			if readers[c].CreditLevel(d, versions[d.Key], history[c], w.window, now).Amount > 0 {
+				out[c] = append(out[c], w)
+			}
+		}
+	}
+	return out, nil
 }

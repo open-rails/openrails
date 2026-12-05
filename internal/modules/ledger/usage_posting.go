@@ -585,57 +585,119 @@ func (s *Service) usageBefore(ctx context.Context, q *gen.Queries, a *usageAccou
 	return out, nil
 }
 
-// pendingBefore is what the customer's usage in a currency that occurred
-// before cut costs and no posting took: per period, the price of what
-// occurred before cut (never less than what posted) less the price of what
-// posted, as a posting with that cut would take it. Read only.
-func (s *Service) pendingBefore(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, cut, now time.Time) (int64, error) {
-	usage, err := s.readUsage(ctx, q, merchantID, currency, []uuid.UUID{customer}, now)
+// pendingBefore is what each customer's usage in a currency that occurred
+// before its cut costs and no posting took: per period, the price of what
+// occurred before the cut (never less than what posted) less the price of
+// what posted, as a posting with that cut would take it. Read only, for every
+// customer at once: one store read per distinct cut.
+func (s *Service) pendingBefore(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, cuts map[uuid.UUID]time.Time, now time.Time) (map[uuid.UUID]int64, error) {
+	out := make(map[uuid.UUID]int64, len(cuts))
+	if len(cuts) == 0 {
+		return out, nil
+	}
+	customers := slices.Collect(maps.Keys(cuts))
+	usage, err := s.readUsage(ctx, q, merchantID, currency, customers, now)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	u := usage[customer]
-	if u == nil {
-		return 0, nil
-	}
-	occurred, err := s.usageBefore(ctx, q, &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: now}, u, cut, cut)
-	if err != nil {
-		return 0, err
-	}
-	versions, err := loadVersions(ctx, q, merchantID, u.versionIDs())
-	if err != nil {
-		return 0, err
-	}
-	var out int64
-	for period, lines := range u.total {
-		if !period.Before(cut) || !u.unposted(period) {
+	// Each cut's customers with usage before it, read together.
+	groups := map[time.Time][]uuid.UUID{}
+	var ids []uuid.UUID
+	for c, cut := range cuts {
+		u := usage[c]
+		if u == nil {
 			continue
 		}
-		taken := periodTotals{}
-		for k, t := range lines {
-			var quantity, stated int64
-			switch o := occurred.get(period, k); {
-			case u.charged[k.meter]:
-				quantity = min(u.excessBefore(period, k, cut), t.quantity)
-				stated = proRata(t.stated, quantity, t.quantity)
-			case o != nil:
-				quantity, stated = min(o.quantity, t.quantity), min(o.stated, t.stated)
-			}
-			if was := u.posted.get(period, k); was != nil {
-				quantity, stated = max(quantity, was.quantity), max(stated, was.stated)
-			}
-			taken.set(period, k, quantity, stated)
+		if from, ok := u.earliest(); ok && from.Before(cut) {
+			groups[cut] = append(groups[cut], c)
 		}
-		target, err := versions.priceQuantities(taken.quantities(period))
+		ids = append(ids, u.versionIDs()...)
+	}
+	occurred := map[uuid.UUID]periodTotals{}
+	for cut, group := range groups {
+		read, err := s.usageBeforeOf(ctx, q, merchantID, currency, group, usage, cut, now)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		posted, err := versions.priceQuantities(u.posted.quantities(period))
-		if err != nil {
-			return 0, err
+		maps.Copy(occurred, read)
+	}
+	slices.SortFunc(ids, compareUUID)
+	versions, err := loadVersions(ctx, q, merchantID, slices.Compact(ids))
+	if err != nil {
+		return nil, err
+	}
+	for c, cut := range cuts {
+		u := usage[c]
+		if u == nil {
+			continue
 		}
-		_, amount := postingDelta(target[period], posted[period])
-		out = addSat(out, max(amount, 0))
+		for period, lines := range u.total {
+			if !period.Before(cut) || !u.unposted(period) {
+				continue
+			}
+			taken := periodTotals{}
+			for k, t := range lines {
+				var quantity, stated int64
+				switch o := occurred[c].get(period, k); {
+				case u.charged[k.meter]:
+					quantity = min(u.excessBefore(period, k, cut), t.quantity)
+					stated = proRata(t.stated, quantity, t.quantity)
+				case o != nil:
+					quantity, stated = min(o.quantity, t.quantity), min(o.stated, t.stated)
+				}
+				if was := u.posted.get(period, k); was != nil {
+					quantity, stated = max(quantity, was.quantity), max(stated, was.stated)
+				}
+				taken.set(period, k, quantity, stated)
+			}
+			target, err := versions.priceQuantities(taken.quantities(period))
+			if err != nil {
+				return nil, err
+			}
+			posted, err := versions.priceQuantities(u.posted.quantities(period))
+			if err != nil {
+				return nil, err
+			}
+			_, amount := postingDelta(target[period], posted[period])
+			out[c] = addSat(out[c], max(amount, 0))
+		}
+	}
+	return out, nil
+}
+
+// usageBeforeOf is usageBefore for customers at one cut, read together:
+// what of their usage in the periods that began before cut occurred before
+// it, from the oldest unposted period of any of them on.
+func (s *Service) usageBeforeOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, usage map[uuid.UUID]*customerUsage,
+	cut, now time.Time) (map[uuid.UUID]periodTotals, error) {
+	var from time.Time
+	read := make([]billing.CustomerID, 0, len(customers))
+	for _, c := range customers {
+		if at, ok := usage[c].earliest(); ok && (from.IsZero() || at.Before(from)) {
+			from = at
+		}
+		read = append(read, billing.CustomerID(c))
+	}
+	store := s.eventStore(q)
+	if store == nil {
+		return nil, eventstore.Required("usage posting")
+	}
+	// The raw events of cut's quarter hour are kept EventsKept after they
+	// arrived: a cut older than that takes its quarter hour from its start.
+	if bucket := cut.Truncate(eventstore.HistoryBucket); bucket.Before(now.Add(-store.EventsKept())) {
+		cut = bucket
+	}
+	rows, err := store.UsageBeforeOf(merchant.WithID(ctx, billing.MerchantID(merchantID)), read, currency, from, cut)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]periodTotals{}
+	for _, r := range rows {
+		c := r.CustomerID.UUID()
+		if out[c] == nil {
+			out[c] = periodTotals{}
+		}
+		out[c].add(r.PeriodStartsAt, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
 	}
 	return out, nil
 }
