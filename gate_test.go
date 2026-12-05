@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/gateview"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -1475,7 +1476,7 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	quota := billing.ViewAllowance{Allowance: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: dec(100), Remaining: dec(100)}
 	for _, v := range []*custView{usd, eur} {
 		v.apply(parseView(billing.View{CustomerID: customer, Currency: catalog.Currency(v.key.currency),
-			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: dec(1000)}, quota}}, nil), now)
+			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: dec(1000)}, quota}}, nil, 0, ""), now)
 	}
 	var price *pricing
 	admit := func(v *custView, amount int64, rates map[string]float64) decision {
@@ -1488,7 +1489,7 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.decideLocked(set, fixedCosts(costs), now, outage{})
+		return v.decideLocked(set, fixedCosts(costs), now, outage{}, nil)
 	}
 	dollars := admit(usd, 50, nil)
 	if dollars.verdict != verdictLocal {
@@ -1498,7 +1499,7 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	// account for the hold already made by the first currency view.
 	eur.apply(parseView(billing.View{CustomerID: customer, Currency: "EUR", Allowances: []billing.ViewAllowance{
 		{Allowance: catalog.BalanceAllowance, Unit: "EUR", Remaining: dec(1000)}, quota,
-	}}, nil), now)
+	}}, nil, 0, ""), now)
 	rates := map[string]float64{"USD": 1.25}
 	if d := admit(eur, 41, rates); d.verdict != verdictRefuse || d.refusal == nil || d.refusal.Allowance == nil || *d.refusal.Allowance != quota.Allowance {
 		t.Fatalf("EUR hold exceeds the same USD quota after conversion: %+v", d)
@@ -1532,7 +1533,7 @@ func TestGateOfflineShare(t *testing.T) {
 	dec := func(n int64) catalog.Decimal { return catalog.FormatDecimal(n, 6) }
 	viewOf := func(lines ...billing.ViewAllowance) *custView {
 		v := newCustomerViews(customer).view(viewKey{customer, "USD"})
-		v.apply(parseView(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, nil), t0)
+		v.apply(parseView(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, nil, 0, ""), t0)
 		return v
 	}
 	balance := func(remaining, drain int64) billing.ViewAllowance {
@@ -1563,10 +1564,10 @@ func TestGateOfflineShare(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d := c.v.decideLocked(parsed, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
+			if d := c.v.decideLocked(parsed, fixedCosts(costs(c.refused)), c.at, down(c.gates), nil); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
-			if d := c.v.decideLocked(parsed, fixedCosts(costs(c.fits)), c.at, down(c.gates)); d.verdict != verdictLocal {
+			if d := c.v.decideLocked(parsed, fixedCosts(costs(c.fits)), c.at, down(c.gates), nil); d.verdict != verdictLocal {
 				t.Fatalf("%d within the share: verdict %d", c.fits, d.verdict)
 			}
 		})
@@ -1578,7 +1579,7 @@ func TestGateOfflineShare(t *testing.T) {
 			t.Fatal(err)
 		}
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
-		if d := v.decideLocked(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
+		if d := v.decideLocked(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late, nil); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)
 		}
 	})
@@ -1756,7 +1757,7 @@ func TestGateKeepsAViewAnOpenTicketHoldsAcrossWindows(t *testing.T) {
 		end := start.Add(time.Hour)
 		return parseView(billing.View{CustomerID: customer, Currency: "USD", Allowances: []billing.ViewAllowance{{Allowance: "hourly", Meter: "work", Unit: "units",
 			Overrun: catalog.OverrunRequireEstimate, Capacity: catalog.FormatDecimal(100, catalog.UnitScale), Remaining: catalog.FormatDecimal(100, catalog.UnitScale),
-			WindowStartsAt: &start, WindowEndsAt: &end}}}, nil)
+			WindowStartsAt: &start, WindowEndsAt: &end}}}, nil, 0, "")
 	}
 	set, err := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", Allowances: []string{"hourly"}}, nil)
 	if err != nil {
@@ -1766,7 +1767,7 @@ func TestGateKeepsAViewAnOpenTicketHoldsAcrossWindows(t *testing.T) {
 	v := c.view(viewKey{customer, "USD"})
 	g.views.Add(1)
 	v.apply(window(t0), t0)
-	if d := v.decideLocked(set, fixedCosts([]int64{10}), t0.Add(time.Minute), outage{}); d.verdict != verdictLocal {
+	if d := v.decideLocked(set, fixedCosts([]int64{10}), t0.Add(time.Minute), outage{}, nil); d.verdict != verdictLocal {
 		c.mu.Unlock()
 		t.Fatalf("verdict %d", d.verdict)
 	}
@@ -1846,4 +1847,72 @@ func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+func TestGateSharedNextWindowRolloverKeyed(t *testing.T) {
+	w1Start := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	w1End := w1Start.Add(time.Hour)
+	w2End := w1End.Add(time.Hour)
+	sent := w1End.Add(-500 * time.Millisecond)
+	customer := billing.CustomerID(uuid.New())
+	sv := gateview.New(nil, "test:", uuid.NewString(), newStreamID().String())
+	dec := func(n int64) catalog.Decimal { return catalog.FormatDecimal(n, 6) }
+
+	v := newCustomerViews(customer).view(viewKey{customer, "USD"})
+	v.mu.Lock()
+	v.apply(parseView(billing.View{
+		CustomerID: customer,
+		Currency:   "USD",
+		AsOf:       sent,
+		Version:    10,
+		CoveredSeq: 10,
+		Allowances: []billing.ViewAllowance{
+			{Allowance: catalog.BalanceAllowance, Unit: "USD", Remaining: dec(1000)},
+			{
+				Allowance:      "hourly",
+				Meter:          "calls",
+				Unit:           "calls",
+				Capacity:       dec(10),
+				Remaining:      dec(2),
+				WindowStartsAt: &w1Start,
+				WindowEndsAt:   &w1End,
+				Next:           &billing.ViewWindow{StartsAt: &w1End, EndsAt: &w2End, Remaining: dec(10)},
+			},
+		},
+	}, nil, 0, ""), sent)
+	v.mu.Unlock()
+
+	set, err := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance, "hourly"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := &sharedDecide{sv: sv, customer: customer, claim: true}
+
+	// Decision in current window uses w1Start's key.
+	v.mu.Lock()
+	d1 := v.decideLocked(set, fixedCosts([]int64{0, 1}), w1End.Add(-100*time.Millisecond), outage{}, sh)
+	v.mu.Unlock()
+	if d1.verdict != verdictLocal || len(d1.shared) != 2 {
+		t.Fatalf("current window decision = %+v", d1)
+	}
+	wantCurKey := sv.Key(customer.String(), "hourly", "calls", "calls", &w1Start)
+	if d1.takes[1].key != wantCurKey || d1.shared[1].Key != wantCurKey {
+		t.Fatalf("cur window key = %q / %q, want %q", d1.takes[1].key, d1.shared[1].Key, wantCurKey)
+	}
+
+	// Decision after rollover into l.next uses w1End's deterministic key with
+	// Next.Remaining as its standing — identical to l.cur after the next sync!
+	v.mu.Lock()
+	d2 := v.decideLocked(set, fixedCosts([]int64{0, 3}), w1End.Add(500*time.Millisecond), outage{}, sh)
+	v.mu.Unlock()
+	if d2.verdict != verdictLocal || len(d2.shared) != 2 {
+		t.Fatalf("next window decision = %+v", d2)
+	}
+	wantNextKey := sv.Key(customer.String(), "hourly", "calls", "calls", &w1End)
+	if d2.takes[1].key != wantNextKey || d2.shared[1].Key != wantNextKey {
+		t.Fatalf("next window key = %q / %q, want %q", d2.takes[1].key, d2.shared[1].Key, wantNextKey)
+	}
+	if d2.shared[1].Standing != 10 {
+		t.Fatalf("next window standing = %d, want 10", d2.shared[1].Standing)
+	}
 }

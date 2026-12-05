@@ -621,6 +621,6 @@ func (c Customer) exhausted(ctx context.Context, h Holder, line Line) *billing.R
 
 // holder is the customer's Holder.
 func (c Customer) holder() Holder {
-	return Holder{Q: c.Q, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptStream: c.ExceptStream,
+	return Holder{Q: c.Q, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, SelfStream: c.SelfStream, ExceptStreams: c.ExceptStreams, SharedEpoch: c.SharedEpoch,
 		Spend: c.Spend, Admission: c.Admission, Holds: c.Holds}
 }

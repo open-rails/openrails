@@ -27,8 +27,8 @@ const (
 	viewPendingFresh = 2*viewPendingRefresh + viewPendingRefresh/2
 	// viewPendingIdle forgets an account no view used for this long.
 	viewPendingIdle = 10 * time.Minute
-	// viewPendingMax bounds the accounts a replica keeps; past it a view
-	// reads an account it does not know without keeping it.
+	// viewPendingMax bounds the accounts a replica keeps; past it those
+	// used longest ago are forgotten.
 	viewPendingMax = 100_000
 	// viewPendingBudget bounds one background read; viewPendingReads how
 	// many run at once, each merchant and currency on its own.
@@ -72,6 +72,7 @@ type pendingKey struct {
 type pendingEntry struct {
 	usage          *customerUsage
 	readAt, usedAt time.Time
+	xmin           int64
 }
 
 // pendingAdd is a committed event's line, numbered in commit order.
@@ -93,14 +94,17 @@ func newViewPending(root *Service) *viewPending {
 }
 
 // viewPendingUsage is each customer's pending usage in currency as views
-// answer it, the customers being accounts queued for posting.
-func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
+// answer it, the customers being accounts queued for posting, along with the
+// PostgreSQL xmin watermark captured before each entry's event-store read.
+func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, map[uuid.UUID]int64, error) {
 	vp := s.views
 	if vp == nil || len(customers) == 0 {
-		return s.pendingUsage(ctx, q, merchantID, currency, customers)
+		out, err := s.pendingUsage(ctx, q, merchantID, currency, customers)
+		return out, nil, err
 	}
 	now := time.Now() //openrails:clock ages the replica's in-memory copy (freshness, last use) by wall time; the read takes the engine clock
 	usages := make(map[uuid.UUID]*customerUsage, len(customers))
+	covered := make(map[uuid.UUID]int64, len(customers))
 	var cold []uuid.UUID
 	vp.mu.Lock()
 	for _, c := range customers {
@@ -108,6 +112,7 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 		if e := vp.accounts[k]; e != nil && now.Sub(e.readAt) < viewPendingFresh {
 			e.usedAt = now
 			usages[c] = e.usage.clone()
+			covered[c] = e.xmin
 			continue
 		}
 		cold = append(cold, c)
@@ -115,32 +120,41 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 	seq := vp.startReading(merchantID, currency, cold)
 	vp.mu.Unlock()
 	if len(cold) > 0 {
+		wm, err := q.SnapshotWatermark(ctx)
+		if err != nil {
+			vp.mu.Lock()
+			vp.stopReading(merchantID, currency, cold)
+			vp.mu.Unlock()
+			return nil, nil, err
+		}
 		read, err := s.readUsage(ctx, q, merchantID, currency, cold, s.now())
 		vp.mu.Lock()
 		if err == nil {
 			for c, u := range read {
-				usages[c] = vp.install(pendingKey{merchantID, c, currency}, u, seq, now, now).clone()
+				installed, cov := vp.install(pendingKey{merchantID, c, currency}, u, seq, now, now, wm.Xmin)
+				usages[c] = installed.clone()
+				covered[c] = cov
 			}
 			vp.trim()
 		}
 		vp.stopReading(merchantID, currency, cold)
 		vp.mu.Unlock()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	vp.start()
 	versions, err := vp.load(ctx, q, merchantID, usages)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make(map[uuid.UUID]int64, len(usages))
 	for c, u := range usages {
 		if out[c], err = u.pending(versions); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, covered, nil
 }
 
 // startReading marks a read of customers' accounts in flight: the adds
@@ -167,9 +181,9 @@ func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, custom
 // next read, which never leaves a view more to spend. A read that missed
 // usage of a meter an allowance includes counts it whole for its view and is
 // not kept.
-func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time) *customerUsage {
+func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time, xmin int64) (*customerUsage, int64) {
 	if prior := vp.accounts[k]; prior != nil && prior.readAt.After(readAt) {
-		return prior.usage
+		return prior.usage, prior.xmin
 	}
 	missed := false
 	for _, a := range vp.adds[k] {
@@ -182,13 +196,13 @@ func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readA
 		a.apply(u)
 	}
 	if missed {
-		return u
+		return u, xmin
 	}
 	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
 		usedAt = prev.usedAt
 	}
-	vp.accounts[k] = &pendingEntry{usage: u, readAt: readAt, usedAt: usedAt}
-	return u
+	vp.accounts[k] = &pendingEntry{usage: u, readAt: readAt, usedAt: usedAt, xmin: xmin}
+	return u, xmin
 }
 
 // trim forgets what is past viewPendingMax, the accounts used longest ago
@@ -344,13 +358,18 @@ func (vp *viewPending) refresh(merchantID uuid.UUID, currency string, customers 
 	vp.mu.Lock()
 	seq := vp.startReading(merchantID, currency, customers)
 	vp.mu.Unlock()
-	read, err := s.readUsage(ctx, s.db.Gen(ctx), merchantID, currency, customers, s.now())
+	q := s.db.Gen(ctx)
+	wm, err := q.SnapshotWatermark(ctx)
+	var read map[uuid.UUID]*customerUsage
+	if err == nil {
+		read, err = s.readUsage(ctx, q, merchantID, currency, customers, s.now())
+	}
 	vp.mu.Lock()
 	if err == nil {
 		for c, u := range read {
 			k := pendingKey{merchantID, c, currency}
 			if e := vp.accounts[k]; e != nil {
-				vp.install(k, u, seq, readAt, e.usedAt)
+				_, _ = vp.install(k, u, seq, readAt, e.usedAt, wm.Xmin)
 			}
 		}
 	}

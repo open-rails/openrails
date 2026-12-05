@@ -162,6 +162,8 @@ pkg openrails, type EntitlementCheckCacheOptions struct, Redis redis.UniversalCl
 pkg openrails, type Gate struct
 pkg openrails, type GateDeps struct
 pkg openrails, type GateDeps struct, Outbox UsageOutbox
+pkg openrails, type GateDeps struct, Redis redis.UniversalClient
+pkg openrails, type GateDeps struct, RedisPrefix string
 pkg openrails, type Invoices struct
 pkg openrails, type Merchant struct
 pkg openrails, type NMIPSP struct
@@ -776,6 +778,7 @@ pkg openrails/billing, const MaxRunningChargeRatePerHour untyped int = 100000000
 pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
 pkg openrails/billing, const MaxSyncBodyBytes untyped int = 8388608
 pkg openrails/billing, const MaxSyncHolds untyped int = 10000
+pkg openrails/billing, const MaxSyncPeers untyped int = 256
 pkg openrails/billing, const MaxSyncResponseBytes untyped int = 4194304
 pkg openrails/billing, const MaxSyncViews untyped int = 1000
 pkg openrails/billing, const MaxUsageBuckets untyped int = 1000
@@ -3989,11 +3992,14 @@ pkg openrails/billing, type SyncUsageParams struct
 pkg openrails/billing, type SyncUsageParams struct, Close bool `json:"close,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, Events []UsageEvent `json:"events"`
 pkg openrails/billing, type SyncUsageParams struct, Holds []UsageHold `json:"holds"`
+pkg openrails/billing, type SyncUsageParams struct, Peers []UsageStreamID `json:"peers,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, Resend bool `json:"resend,omitempty"`
+pkg openrails/billing, type SyncUsageParams struct, SharedEpoch string `json:"shared_epoch,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, StreamID UsageStreamID `json:"stream_id"`
 pkg openrails/billing, type SyncUsageParams struct, Views []ViewParams `json:"views"`
 pkg openrails/billing, type SyncUsageResult struct
 pkg openrails/billing, type SyncUsageResult struct, AllowanceSets []*AllowanceSet `json:"allowance_sets"`
+pkg openrails/billing, type SyncUsageResult struct, CommitSeq int64 `json:"commit_seq,omitempty"`
 pkg openrails/billing, type SyncUsageResult struct, Gates int `json:"gates"`
 pkg openrails/billing, type SyncUsageResult struct, Pricing []ViewPricing `json:"pricing"`
 pkg openrails/billing, type SyncUsageResult struct, Refused []UsageEventRefusal `json:"refused"`
@@ -4193,8 +4199,10 @@ pkg openrails/billing, type VaultConfig struct, TransitMount string `yaml:"trans
 pkg openrails/billing, type View struct
 pkg openrails/billing, type View struct, Allowances []ViewAllowance `json:"allowances"`
 pkg openrails/billing, type View struct, AsOf time.Time `json:"as_of"`
+pkg openrails/billing, type View struct, CoveredSeq int64 `json:"covered_seq,omitempty"`
 pkg openrails/billing, type View struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type View struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type View struct, Version int64 `json:"version,omitempty"`
 pkg openrails/billing, type ViewAllowance struct
 pkg openrails/billing, type ViewAllowance struct, Allowance string `json:"allowance"`
 pkg openrails/billing, type ViewAllowance struct, Capacity catalog.Decimal `json:"capacity"`

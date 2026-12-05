@@ -18,9 +18,9 @@ on:
         description: OpenRails commit (full SHA), branch or tag to measure; empty for the dispatched ref
         default: ""
       world:
-        description: "b: one merchant's 30,000 customers on 30 gate processes ramped to 150k events/s beside 4 merchants; a: one merchant's 2,500 customers on 4 gate processes ramped to 16k beside 3; faults; storage"
+        description: "b: one merchant's 30,000 customers on 30 gate processes ramped to 150k events/s beside 4 merchants; a: one merchant's 2,500 customers on 4 gate processes ramped to 16k beside 3; a-shared: a, its gate processes sharing their views in Redis; faults; storage"
         type: choice
-        options: [b, a, faults, storage]
+        options: [b, a, a-shared, faults, storage]
         default: b
       ramp:
         description: The hot merchant's rates, events/s (comma separated; empty for the world's). In a and b the hot gate processes are the top rate over the world's process rate.

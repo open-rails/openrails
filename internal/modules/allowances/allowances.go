@@ -183,14 +183,16 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads and moves one customer's allowances: its allowance balances in
 // PostgreSQL, its counters and its streams' holds in the admission store
 // (Holds, when set, already read), and its rated spend priced by Spend.
-// ExceptStream leaves one stream's holds out of what it reads as held.
+// ExceptStreams leaves streams' holds out of what it reads as held.
 type Customer struct {
-	Q            *gen.Queries
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	Period       PeriodFunc
-	Now          time.Time
-	ExceptStream *uuid.UUID
+	Q             *gen.Queries
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Period        PeriodFunc
+	Now           time.Time
+	SelfStream    uuid.UUID
+	ExceptStreams []uuid.UUID
+	SharedEpoch   string
 	// Spend prices a rated-spend allowance's usage (Holder.Spend).
 	Spend SpendFunc
 	// Admission counts throttles and keeps synced holds (Holder.Admission).

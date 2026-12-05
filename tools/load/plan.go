@@ -22,6 +22,9 @@ type Plan struct {
 	// Processes is how many gate processes each world runs; every process
 	// has one gate per merchant and serves every customer of it.
 	Processes int `json:"processes"`
+	// GateRedis has a world's gate processes share their views in Redis
+	// (GateDeps.Redis), as one app's replicas.
+	GateRedis bool `json:"gate_redis"`
 	// Hot is the busy merchant whose rate is ramped; Normal merchants keep
 	// their rate throughout. The hot merchant's active customers grow with
 	// its rate, each making CustomerRate requests a second, up to all of

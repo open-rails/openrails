@@ -76,22 +76,25 @@ end
 `
 
 // replaceScript replaces one stream's holds on one customer. KEYS: the
-// holds. ARGV: stream, now (ms), lease (ms), idle (ms), holds, then each
-// hold's allowance, unit and amount.
+// holds. ARGV: stream, now (ms), lease (ms), idle (ms), sharedEpoch, holds,
+// then each hold's allowance, unit and amount.
 var replaceScript = redis.NewScript(luaCommon + `
 local key, stream = KEYS[1], ARGV[1]
-local now, lease, idle, n = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local now, lease, idle, epoch, n = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), ARGV[5], tonumber(ARGV[6])
 local suffix = '|' .. stream
 for _, k in ipairs(redis.call('HKEYS', key)) do
   if string.sub(k, 1, 2) == 'h|' and string.sub(k, -#suffix) == suffix then redis.call('HDEL', key, k) end
 end
-redis.call('HDEL', key, 'x|' .. stream)
+redis.call('HDEL', key, 'x|' .. stream, 'e|' .. stream)
 for i = 1, n do
-  local a = 5 + (i - 1) * 3
+  local a = 6 + (i - 1) * 3
   redis.call('HSET', key, 'h|' .. ARGV[a + 1] .. '|' .. ARGV[a + 2] .. suffix, ARGV[a + 3])
 end
 if n > 0 then
   redis.call('HSET', key, 'x|' .. stream, int(now + lease))
+  if epoch ~= '' then
+    redis.call('HSET', key, 'e|' .. stream, epoch)
+  end
   redis.call('PEXPIRE', key, idle)
 end
 return 1`)
@@ -174,11 +177,14 @@ for i = 2, #KEYS do
 end
 return 1`)
 
-// readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
-// now (ms), then each throttle's kind, window (s), bucket (s), capacity and
-// phase (s). A fixed window counts only its current bucket.
+// readScript is Read. KEYS: the holds, then the throttles. ARGV: self stream
+// ("" when none), peer streams left out (comma separated), sharedEpoch ("" when
+// none), now (ms), then each throttle's kind, window (s), bucket (s), capacity
+// and phase (s). A fixed window counts only its current bucket.
 var readScript = redis.NewScript(luaCommon + `
-local except, now = ARGV[1], tonumber(ARGV[2])
+local self_stream, req_epoch, now = ARGV[1], ARGV[3], tonumber(ARGV[4])
+local except = {}
+for s in string.gmatch(ARGV[2], '[^,]+') do except[s] = true end
 local out = {}
 local f = redis.call('HGETALL', KEYS[1])
 local h = {}
@@ -187,7 +193,15 @@ local held = {}
 for k, v in pairs(h) do
   if string.sub(k, 1, 2) == 'h|' then
     local stream = string.match(k, '|([^|]*)$')
-    if stream ~= except and tonumber(h['x|' .. stream] or '0') > now then
+    local excluded = false
+    if self_stream ~= '' then
+      excluded = (stream == self_stream) or (req_epoch ~= '' and except[stream] and h['e|' .. stream] == req_epoch)
+    elseif req_epoch ~= '' then
+      excluded = (except[stream] and h['e|' .. stream] == req_epoch)
+    else
+      excluded = except[stream] == true
+    end
+    if not excluded and tonumber(h['x|' .. stream] or '0') > now then
       local hk = string.sub(k, 3, #k - #stream - 1)
       held[hk] = (held[hk] or 0) + tonumber(v)
     end
@@ -201,7 +215,7 @@ for hk, v in pairs(held) do
   table.insert(out, v)
 end
 for i = 2, #KEYS do
-  local a = 2 + (i - 2) * 5
+  local a = 4 + (i - 2) * 5
   local used, oldest = level(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), tonumber(ARGV[a + 5]), now)
   table.insert(out, used)
   table.insert(out, oldest)
@@ -316,7 +330,11 @@ func (s *Store) redisRelease(ctx context.Context, merchant, customer uuid.UUID, 
 func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {
 	calls := make([]call, len(reqs))
 	for i, r := range reqs {
-		c := call{keys: []string{holdsKey(r.Merchant, r.Customer)}, args: []any{exceptOf(r.Except), now.UnixMilli()}}
+		self := ""
+		if r.Self != uuid.Nil {
+			self = r.Self.String()
+		}
+		c := call{keys: []string{holdsKey(r.Merchant, r.Customer)}, args: []any{self, exceptOf(r.Except), r.SharedEpoch, now.UnixMilli()}}
 		for j, t := range r.Throttles {
 			c.keys = append(c.keys, throttleKey(r.Merchant, r.Customer, t))
 			c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(r.Capacities[j]), t.PhaseSeconds)
@@ -384,14 +402,17 @@ func decodeRead(r ReadRequest, got []any) (Read, error) {
 	return out, nil
 }
 
-func exceptOf(id uuid.UUID) string {
-	if id == uuid.Nil {
-		return ""
+func exceptOf(ids []uuid.UUID) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != uuid.Nil {
+			out = append(out, id.String())
+		}
 	}
-	return id.String()
+	return strings.Join(out, ",")
 }
 
-func (s *Store) redisReplace(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold) error {
+func (s *Store) redisReplace(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold, sharedEpoch string) error {
 	index := streamKey(merchant, stream)
 	old, err := s.rdb.SMembers(ctx, index).Result()
 	if err != nil {
@@ -424,7 +445,7 @@ func (s *Store) redisReplace(ctx context.Context, merchant, stream uuid.UUID, no
 	calls := make([]call, 0, len(order))
 	for _, c := range order {
 		hs := byCustomer[c]
-		cl := call{keys: []string{holdsKey(merchant, c)}, args: []any{stream.String(), now.UnixMilli(), Lease.Milliseconds(), idle.Milliseconds(), len(hs)}}
+		cl := call{keys: []string{holdsKey(merchant, c)}, args: []any{stream.String(), now.UnixMilli(), Lease.Milliseconds(), idle.Milliseconds(), sharedEpoch, len(hs)}}
 		for _, h := range hs {
 			cl.args = append(cl.args, h.Allowance, h.Unit, h.Amount)
 		}

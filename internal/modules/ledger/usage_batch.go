@@ -126,13 +126,14 @@ func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers 
 	if err != nil {
 		return nil, nil, err
 	}
-	pending, err := s.viewPendingUsage(ctx, q, mid.UUID(), cur, queued)
+	pending, covered, err := s.viewPendingUsage(ctx, q, mid.UUID(), cur, queued)
 	if err != nil {
 		return nil, nil, err
 	}
 	for c, p := range pending {
 		capacity := balances[c]
 		capacity.Pending = p
+		capacity.PendingCoveredSeq = covered[c]
 		balances[c] = capacity
 	}
 	reads := s.newLineReads(mid.UUID(), customers)
