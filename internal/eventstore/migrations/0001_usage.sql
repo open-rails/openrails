@@ -135,7 +135,9 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- lifetime allowance) stays. A meter's charged usage (limit_key
 -- charge:<meter>, per price line, in its charge grid's buckets) goes 180
 -- days after its bucket ends: billing judges what allowances with overage
--- charge include over it while a period it holds is read. by_window_end,
+-- charge include over it while a period it holds is read. A credit
+-- allowance's stamps (limit_key credit:<key>) go 40 days after their window
+-- ends: the posting due at that end issues the window's grant. by_window_end,
 -- a minmax of merchant_id and window_ends_at, lets the fold job's read of
 -- the windows that ended since its last pass skip the granules holding
 -- none: a window that never ends is in no range, and the merchant lets the
@@ -156,5 +158,6 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
 TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 180 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'charge:'),
+    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'credit:'),
     toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;

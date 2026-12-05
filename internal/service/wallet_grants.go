@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	currencyunit "github.com/open-rails/openrails/internal/currency"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -126,14 +132,54 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	return out, nil
 }
 
-// ListWalletGrants lists wallet grants, newest first.
+// ListWalletGrants lists wallet grants, newest first. A customer's listing
+// reads its wallets: their credit allowances issue what they owe first.
 func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) (billing.ListPage[billing.WalletGrant], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	defer release()
+	if params.IDs == nil && !params.CustomerID.IsZero() {
+		unit := strings.ToUpper(strings.TrimSpace(string(params.Currency)))
+		if err := s.issueWalletCredit(ctx, params.CustomerID, unit); err != nil {
+			return billing.ListPage[billing.WalletGrant]{}, err
+		}
+	}
 	return s.ledgerService().ListWalletGrants(ctx, params)
+}
+
+// issueWalletCredit issues, in a transaction of its own, what the customer's
+// credit allowances in unit ("": every unit one names) owe it now: a read of
+// its wallet uses the window now falls in (ledger.Book.IssueCredit).
+func (s *Service) issueWalletCredit(ctx context.Context, customer billing.CustomerID, unit string) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	defs, err := allowances.Definitions(ctx, s.rt.DB.Gen(ctx), mid.UUID())
+	if err != nil {
+		return err
+	}
+	var units []string
+	for _, d := range defs {
+		if d.Credit() && (unit == "" || d.Currency == unit) && !slices.Contains(units, d.Currency) {
+			units = append(units, d.Currency)
+		}
+	}
+	if len(units) == 0 {
+		return nil
+	}
+	slices.Sort(units)
+	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		book := ledger.NewBook(gen.New(tx), mid.UUID(), s.now)
+		for _, u := range units {
+			if err := book.IssueCredit(ctx, customer.UUID(), u, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // GetWalletGrant reads one wallet grant.

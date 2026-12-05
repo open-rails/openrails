@@ -555,7 +555,8 @@ func (s *Service) GetAdmissionBillingMode(ctx context.Context, customer billing.
 // customer's own mode stands, and a prepaid customer's line is unread. A
 // customer that revoked collection is prepaid in every currency. In a
 // merchant's unit, nothing is owed: the line is the units the customer may
-// buy on account (unitOnAccount), and none leaves it prepaid. A real
+// buy on account (unitOnAccount), and none leaves it prepaid; its balance
+// counts what its credit allowances owe it this window. A real
 // currency's line is shared with the units bought on account in it: their
 // shortfalls hold part of it (lineLeft).
 func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
@@ -580,6 +581,12 @@ func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *
 		if err != nil {
 			return capacity, err
 		}
+		// What its credit allowances owe it this window counts as held.
+		credit, err := reads.unissued(ctx, s, q, customer.UUID(), currency)
+		if err != nil {
+			return capacity, err
+		}
+		capacity.Balance = satAdd(capacity.Balance, credit)
 		capacity.BillingMode, capacity.CreditLimit, capacity.OutstandingOwed = BillingModePrepaid, 0, 0
 		if account.units > 0 {
 			capacity.BillingMode, capacity.CreditLimit = BillingModeArrears, account.units

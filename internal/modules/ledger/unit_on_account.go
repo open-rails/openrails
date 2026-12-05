@@ -262,6 +262,7 @@ type lineReads struct {
 	collections map[uuid.UUID]CustomerCollection
 	unposted    map[string]map[uuid.UUID]int64
 	scales      map[string]int
+	credit      map[string]map[uuid.UUID]int64
 }
 
 // settingsOf are the merchant's settings, read once.
@@ -397,6 +398,28 @@ func (r *lineReads) unpostedIn(ctx context.Context, s *Service, q *gen.Queries, 
 	return unposted[customer], nil
 }
 
+// unissued is what the customer's credit allowances in unit owe it for the
+// window now falls in and have not issued (Service.unissuedCredit): every
+// customer's in one read.
+func (r *lineReads) unissued(ctx context.Context, s *Service, q *gen.Queries, customer uuid.UUID, unit string) (int64, error) {
+	if !r.named(customer) {
+		out, err := s.unissuedCredit(ctx, q, r.merchant, []uuid.UUID{customer}, unit, s.now())
+		return out[customer], err
+	}
+	credit, ok := r.credit[unit]
+	if !ok {
+		var err error
+		if credit, err = s.unissuedCredit(ctx, q, r.merchant, r.customers, unit, s.now()); err != nil {
+			return 0, err
+		}
+		if r.credit == nil {
+			r.credit = map[string]map[uuid.UUID]int64{}
+		}
+		r.credit[unit] = credit
+	}
+	return credit[customer], nil
+}
+
 // scale is a unit's scale, read once.
 func (r *lineReads) scale(ctx context.Context, q *gen.Queries, unit string) (int, error) {
 	if scale, ok := r.scales[unit]; ok {
@@ -441,7 +464,8 @@ func (s *Service) newLineReads(ctx context.Context, q *gen.Queries, merchantID u
 
 // in is what the customers' units hold of currency's line: for each unit
 // listed in currency, the customers with a usage account in it, their
-// unposted usage and their spendable grants, each in one read.
+// unposted usage and their spendable grants with the credit their allowances
+// still owe them now, each in one read.
 func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency string) (unitHolds, error) {
 	currency = strings.ToUpper(currency)
 	if holds, ok := r.holds[currency]; ok {
@@ -483,6 +507,13 @@ func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency
 		spendable, err := s.spendableOf(ctx, q, r.merchant, unit, customers)
 		if err != nil {
 			return nil, err
+		}
+		for _, c := range customers {
+			credit, err := r.unissued(ctx, s, q, c, unit)
+			if err != nil {
+				return nil, err
+			}
+			spendable[c] = satAdd(spendable[c], credit)
 		}
 		scale, err := r.scale(ctx, q, unit)
 		if err != nil {

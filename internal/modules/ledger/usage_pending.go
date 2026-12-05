@@ -405,9 +405,19 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 }
 
 // postingDue is when an event's posting falls due: an hour's grace after its
-// pricing period ends.
+// pricing period ends, or AllowanceFoldDelay after the window of a credit
+// allowance it used ends if that is sooner, so that window's grant is issued
+// and its usage posts against it.
 func postingDue(e eventstore.UsageEvent) time.Time {
-	return e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
+	due := e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
+	for _, l := range e.Limits {
+		if strings.HasPrefix(l.Key, eventstore.CreditPrefix) && l.WindowEndsAt != nil {
+			if end := l.WindowEndsAt.UTC().Add(AllowanceFoldDelay); end.Before(due) {
+				due = end
+			}
+		}
+	}
+	return due
 }
 
 // postsUsage reports an event a posting takes: priced usage.
