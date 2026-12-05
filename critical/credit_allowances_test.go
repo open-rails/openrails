@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -634,6 +635,37 @@ func TestCreditAllowanceUse(t *testing.T) {
 		require.EqualValues(t, 60*credit, issued[0].expired)
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack))
 		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S149/a-wallet-read-with-nothing-owed-writes-nothing-and-waits-on-no-spend-lock", func(t *testing.T) {
+		w, _ := creditsWorld(t, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		rows := walletRows(t, w, customer)
+
+		// Another transaction holds the customer's spend lock until it
+		// commits, as a posting does. The week is issued, so its reads owe
+		// nothing: they answer without waiting and write nothing.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		_, err = tx.Exec(t.Context(), "SELECT id FROM "+booksTable(w, "customers")+" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		started := time.Now()
+		_, err = invoke[*billing.Wallet](ctx, w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		require.NoError(t, err, "GetWallet")
+		_, err = invoke[*billing.ListPage[billing.WalletGrant]](ctx, w.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: walletUnit})
+		require.NoError(t, err, "ListWalletGrants")
+		_, err = invoke[*billing.ListPage[billing.CustomerAllowance]](ctx, w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+		require.NoError(t, err, "ListCustomerAllowances")
+		require.Less(t, time.Since(started), 2*time.Second, "the reads waited on no lock")
+		require.NoError(t, tx.Rollback(t.Context()))
+		require.Equal(t, rows, walletRows(t, w, customer), "the reads wrote nothing")
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
 	})
 
 	t.Run("OR-J23-S142/a-staff-grant-naming-the-allowance-source-is-refused-and-the-week-still-issues", func(t *testing.T) {
