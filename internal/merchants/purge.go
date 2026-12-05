@@ -45,7 +45,7 @@ var merchantOwnedTables = []string{
 	"product_access", "allowance_log", "allowance_balances", "charge_checkpoints", "disputes", "payments", "subscriptions",
 	"checkout_session_lines", "checkout_sessions",
 	// receivables: their settings; what is owed stays.
-	"receivables", "payment_methods", "psp_customers",
+	"receivables", "customer_allowance_overrides", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
 	// destinations' circuits, the customers' billing contacts and keys, the
 	// invoices' billing contacts, and imported roster contact facts.
@@ -105,6 +105,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsProviderIntents(ctx, id)
 	case "receivables":
 		return q.CountMerchantRowsReceivables(ctx, id)
+	case "customer_allowance_overrides":
+		return q.CountMerchantRowsCustomerAllowanceOverrides(ctx, id)
 	case "notifier_contacts":
 		return q.CountMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
@@ -177,6 +179,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
 	case "receivables":
 		return q.PurgeMerchantRowsReceivables(ctx, id)
+	case "customer_allowance_overrides":
+		return q.PurgeMerchantRowsCustomerAllowanceOverrides(ctx, id)
 	case "notifier_contacts":
 		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":

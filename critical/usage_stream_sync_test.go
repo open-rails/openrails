@@ -237,22 +237,26 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// Gates decide on views that lag settled usage by a few syncs: usage
 		// can settle past zero. It is pending, and the balance shows it.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "past-zero", 15))
-		walletBalance(t, w.alpha, customer, -500, 1500, 1000)
+		walletBalance(t, w.alpha, customer, 0, 1500, 1000)
 		view := walletView(customer)
 		view.Currency = walletUnit
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
-		// The period's end posting takes the balance and forgives the rest:
-		// nothing is owed in a unit.
+		// The period's end posting takes the balance and records the overrun on
+		// wallets.overdraft: nothing is owed as money in a unit.
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		walletBalance(t, w.alpha, customer, 0, 0, 0)
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		require.NoError(t, err)
+		require.Zero(t, b.Balance)
+		require.Zero(t, b.AvailableAmount)
+		require.EqualValues(t, 500, b.OverdraftAmount, "unit overrun posts to wallets.overdraft")
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1, "the grant's spend")
 		require.EqualValues(t, -1000, deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
-		require.Equal(t, [2]any{int64(1000), int64(0)}, [2]any{invoice.Total, invoice.Usage.AmountDue}, "500 forgiven")
+		require.Equal(t, [2]any{int64(1500), int64(0)}, [2]any{invoice.Total, invoice.Usage.AmountDue}, "unit invoice is never owed as money")
 	})
 
 	t.Run("OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled", func(t *testing.T) {

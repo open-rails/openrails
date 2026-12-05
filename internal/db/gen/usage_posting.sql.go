@@ -68,9 +68,8 @@ type ListCustomersUsageAccountsRow struct {
 	Currency   string
 }
 
-// The customers' usage accounts in every currency: the units whose
-// shortfalls a real currency's line is shared with, and those a customer has
-// a balance line in without a wallet.
+// The customers' usage accounts in every currency: currencies with recorded or
+// pending usage even before a wallet or receivable row opens.
 func (q *Queries) ListCustomersUsageAccounts(ctx context.Context, arg ListCustomersUsageAccountsParams) ([]ListCustomersUsageAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersUsageAccounts, arg.MerchantID, arg.CustomerIds)
 	if err != nil {

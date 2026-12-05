@@ -134,7 +134,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 		// Usage by key is the customer's: pending on its account and stored
 		// under its id.
 		settleUsage(t, w.alpha, newStream(), byKey(usageInput(customer, "by-key", 2), "acct-billed"))
-		balance(t, w.alpha, customer, -200, 200, 0)
+		balance(t, w.alpha, customer, 0, 200, 0)
 		require.Equal(t, [][]string{{customer.String(), "succeeded"}},
 			storeRows(t, w, "SELECT toString(customer_id), toString(outcome) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 

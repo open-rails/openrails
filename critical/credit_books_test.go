@@ -218,8 +218,9 @@ func creditBreakage(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// An empty wallet's 3 CREDITS of usage are forgiven, never owed: a unit is
-// never debt. A gift after repays nothing and is no revenue.
+// An empty unit wallet's 3 CREDITS of usage post to wallets.overdraft, never
+// owed as money. A 5 CREDITS gift after settles the 3 CREDITS overdraft first,
+// leaving 2 CREDITS available, and is no revenue.
 func giftSpendAndRepaidOwed(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
@@ -227,13 +228,19 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
 	require.NoError(t, err)
 	if invoice != nil {
-		require.Zero(t, invoice.Total, "forgiven: nothing billed, nothing owed")
+		require.EqualValues(t, "paid", invoice.Status, "never owed as money")
 	}
+	b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
+	require.NoError(t, err)
+	require.EqualValues(t, 3_000_000, b.OverdraftAmount, "overrun tracked in unit overdraft")
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	require.Empty(t, grantTransactions(t, w, gift[0].ID, "spend"), "nothing to repay")
-	walletBalance(t, a.alpha, s.customer, 5_000_000, 0, 5_000_000)
-	require.Zero(t, netRevenueIn(t, a.alpha, window(w), "USD"), "forgiven usage and a gift are no revenue")
+	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"), "new grant settles prior unit overdraft")
+	walletBalance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
+	b, err = invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
+	require.NoError(t, err)
+	require.Zero(t, b.OverdraftAmount)
+	require.Zero(t, netRevenueIn(t, a.alpha, window(w), "USD"), "unit overdraft settled by a gift is no revenue")
 	booksAudited(t, w)
 }
 

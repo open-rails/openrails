@@ -7201,7 +7201,7 @@
           "admin"
         ],
         "operationId": "CreateWalletGrants",
-        "description": "CreateWalletGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "description": "CreateWalletGrants grants 1 to billing.MaxBatchItems closed-loop billing credits (ISO registry currencies such as USD/EUR or merchant-defined virtual units), across any customers, all or none; the answer is in request order. Billing credits are non-withdrawable, non-transferable prepaid/promotional invoice and usage offsets (deferred revenue) redeemable solely against the issuing merchant's own charges — NEVER a custodial cash or bank account. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -7274,7 +7274,7 @@
           "admin"
         ],
         "operationId": "ListWalletGrants",
-        "description": "ListWalletGrants lists params.CustomerID's wallet grants, newest first, or the grants params.IDs names.",
+        "description": "ListWalletGrants lists params.CustomerID's closed-loop billing credit grants, newest first, or the grants params.IDs names.",
         "parameters": [
           {
             "name": "currency",
@@ -7395,7 +7395,7 @@
           "admin"
         ],
         "operationId": "GetWalletGrant",
-        "description": "GetWalletGrant reads one wallet grant.",
+        "description": "GetWalletGrant reads one closed-loop billing credit grant.",
         "parameters": [
           {
             "name": "id",
@@ -7455,7 +7455,7 @@
           "admin"
         ],
         "operationId": "ListWalletTransactions",
-        "description": "ListWalletTransactions lists a customer's wallet transactions in one currency, newest first, each with the wallet's balance after it, or the transactions params.IDs names.",
+        "description": "ListWalletTransactions lists a customer's closed-loop billing credit movements in one currency, newest first, each with the credit balance after it, or the transactions params.IDs names.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7571,7 +7571,7 @@
           "admin"
         ],
         "operationId": "GetWallet",
-        "description": "GetWallet reads a customer's wallet in params.Currency: its balance, what is pending against it, and what the customer owes there (its receivable).",
+        "description": "GetWallet reads a customer's closed-loop billing credit balance in params.Currency (non-withdrawable, non-transferable prepaid/promotional invoice offsets — NEVER custodial cash), what is pending against it, and any strictly separate postpaid receivable owed there.",
         "parameters": [
           {
             "name": "customer_id",
@@ -15588,6 +15588,21 @@
           "min_rollover_amount"
         ]
       },
+      "AllowanceOverrideInput": {
+        "type": "object",
+        "properties": {
+          "allowance": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "inherit": {
+            "type": "boolean"
+          }
+        }
+      },
       "AllowanceSet": {
         "type": "object",
         "properties": {
@@ -15628,7 +15643,8 @@
               "delinquent_unpaid_invoice",
               "insufficient_balance",
               "insufficient_credit",
-              "outstanding_cap_reached"
+              "outstanding_cap_reached",
+              "usage_suspended"
             ]
           },
           "refusal": {
@@ -16589,58 +16605,6 @@
           "blocked",
           "reasons"
         ]
-      },
-      "BillingPolicy": {
-        "type": "object",
-        "properties": {
-          "outstanding_cap_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "collection_threshold_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "delinquency_grace_days": {
-            "type": "integer"
-          },
-          "delinquency_amount_floor": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "levels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicyLevel"
-            }
-          },
-          "policy_currency": {
-            "type": "string"
-          }
-        }
-      },
-      "BillingPolicyLevel": {
-        "type": "object",
-        "properties": {
-          "entitlement": {
-            "type": "string"
-          },
-          "outstanding_cap_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "collection_threshold_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "delinquency_grace_days": {
-            "type": "integer"
-          },
-          "delinquency_amount_floor": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
       },
       "CancelProviderIntentsParams": {
         "type": "object",
@@ -18650,6 +18614,22 @@
           "resets_at"
         ]
       },
+      "CustomerAllowanceOverride": {
+        "type": "object",
+        "properties": {
+          "allowance": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "allowance",
+          "amount"
+        ]
+      },
       "CustomerAmount": {
         "type": "object",
         "properties": {
@@ -18901,13 +18881,47 @@
                 "type": "null"
               }
             ]
+          },
+          "usage_suspended": {
+            "type": "boolean"
+          },
+          "usage_suspended_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usage_suspension_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "allowance_overrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerAllowanceOverride"
+            }
           }
         },
         "required": [
           "credit_limits",
           "low_balance_lines",
           "amount_due_lines",
-          "invoice_profile"
+          "invoice_profile",
+          "usage_suspended",
+          "usage_suspended_at",
+          "usage_suspension_reason",
+          "allowance_overrides"
         ]
       },
       "CustomerSettingsResult": {
@@ -21717,10 +21731,6 @@
               }
             ]
           },
-          "forgiven": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "running_charge_id": {
             "oneOf": [
               {
@@ -21744,7 +21754,6 @@
           "meter_key",
           "cell",
           "quantity",
-          "forgiven",
           "running_charge_id",
           "period_starts_at",
           "period_ends_at"
@@ -22523,9 +22532,6 @@
               "refund"
             ]
           },
-          "arrears_grace_days": {
-            "type": "integer"
-          },
           "psp_routing": {
             "type": "array",
             "items": {
@@ -22546,9 +22552,6 @@
           },
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
-          },
-          "billing_policy": {
-            "$ref": "#/components/schemas/BillingPolicy"
           },
           "currencies": {
             "type": "array",
@@ -27347,11 +27350,16 @@
           "amount_due": {
             "type": "string",
             "description": "A number as a decimal string."
+          },
+          "estimated_unbilled_due": {
+            "type": "string",
+            "description": "A number as a decimal string."
           }
         },
         "required": [
           "billing_mode",
-          "amount_due"
+          "amount_due",
+          "estimated_unbilled_due"
         ]
       },
       "RecordExternalPaymentParams": {
@@ -27430,7 +27438,8 @@
               "delinquent_unpaid_invoice",
               "insufficient_balance",
               "insufficient_credit",
-              "outstanding_cap_reached"
+              "outstanding_cap_reached",
+              "usage_suspended"
             ]
           },
           "allowance": {
@@ -29701,6 +29710,18 @@
                 "type": "null"
               }
             ]
+          },
+          "usage_suspended": {
+            "type": "boolean"
+          },
+          "usage_suspension_reason": {
+            "type": "string"
+          },
+          "allowance_overrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowanceOverrideInput"
+            }
           }
         }
       },
@@ -29747,9 +29768,6 @@
               "refund"
             ]
           },
-          "arrears_grace_days": {
-            "type": "integer"
-          },
           "psp_routing": {
             "type": "array",
             "items": {
@@ -29770,9 +29788,6 @@
           },
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
-          },
-          "billing_policy": {
-            "$ref": "#/components/schemas/BillingPolicy"
           },
           "currencies": {
             "type": "array",
@@ -30145,13 +30160,48 @@
                 "type": "null"
               }
             ]
+          },
+          "collection_threshold": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_grace_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_floor": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "currency",
           "billing_anchor",
           "next_bill_at",
-          "minimum_invoice_amount"
+          "minimum_invoice_amount",
+          "collection_threshold",
+          "delinquency_grace_days",
+          "delinquency_floor"
         ]
       },
       "UsageBillingAccountUpdate": {
@@ -30172,6 +30222,36 @@
             ]
           },
           "minimum_invoice_amount": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collection_threshold": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_grace_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_floor": {
             "oneOf": [
               {
                 "type": "string"
@@ -30207,6 +30287,9 @@
                 "type": "null"
               }
             ]
+          },
+          "delinquency_grace_days": {
+            "type": "integer"
           },
           "delinquency_floor": {
             "oneOf": [
@@ -30938,6 +31021,10 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
+          "overdraft_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
           "pending_amount": {
             "type": "string",
             "description": "A number as a decimal string."
@@ -30985,6 +31072,7 @@
           "currency",
           "unit",
           "balance",
+          "overdraft_amount",
           "pending_amount",
           "accrued_amount",
           "available_amount",

@@ -267,7 +267,7 @@ func TestResolveLevels(t *testing.T) {
 		for _, k := range entitlements {
 			e.Entitlements[k] = true
 		}
-		return Customer{}.resolve(def, e)
+		return Customer{}.resolve(def, e, nil)
 	}
 	require.EqualValues(t, 10, at().Amount)
 	pro := at("pro")
@@ -277,6 +277,17 @@ func TestResolveLevels(t *testing.T) {
 	require.EqualValues(t, 50, both.Amount, "the later level wins")
 	require.EqualValues(t, 1, both.MaxRolloverAmount, "the winning level keeps the base's rollover")
 	require.EqualValues(t, 50, at("premium").Amount)
+
+	// Per-customer overrides replace the resolved amount on abuse-protection
+	// (overage: refuse) allowances, and are ignored on purchased plan
+	// (overage: charge) allowances.
+	refuseOverride := Customer{}.resolve(def, Entitled{Entitlements: map[string]bool{"pro": true}}, map[string]int64{"calls": 25})
+	require.EqualValues(t, 25, refuseOverride.Amount)
+
+	chargeDef := def
+	chargeDef.Overage = catalog.OverageCharge
+	chargeIgnored := Customer{}.resolve(chargeDef, Entitled{Entitlements: map[string]bool{"pro": true}}, map[string]int64{"calls": 25})
+	require.EqualValues(t, 100, chargeIgnored.Amount)
 }
 
 // Calendar windows tile from the epoch, a Monday or January; subscription

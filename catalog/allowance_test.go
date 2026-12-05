@@ -31,7 +31,6 @@ products:
 allowances:
   api-calls-per-minute: {meter: api-calls, usage_period: {interval: "1 minute"}, amount: "10", levels: [{entitlement: trusted, amount: "100"}]}
   votes: {meter: votes, usage_period: {interval: "1 week"}, amount: 1, levels: [{entitlement: premium, amount: "10", max_rollover_amount: "20"}]}
-  api-credits: {usage_period: {interval: "1 month"}, amount: "0 CREDITS", levels: [{entitlement: pro, amount: "10 CREDITS"}]}
   spend: {meter: rated-spend, amount: "100 USD", usage_period: {interval: "1 day", kind: rolling}}
   lifetime: {meter: votes, amount: "3", max_rollover_amount: "0"}
 `))
@@ -54,15 +53,16 @@ allowances:
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                      "kind week is gone",
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n": "window_seconds is gone",
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                "ambiguous",
-		"allowances:\n  a: {amount: \"10 USD\"}\n":                                                           "never a real currency",
+		"allowances:\n  a: {amount: \"10 USD\"}\n":                                                           "requires a meter",
+		"allowances:\n  a: {amount: \"10 CREDITS\"}\n":                                                       "requires a meter",
 		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                         "counts its units",
-		"allowances:\n  a: {amount: \"10\"}\n":                                                               "names a meter, or an amount in a declared unit",
+		"allowances:\n  a: {amount: \"10\"}\n":                                                               "requires a meter",
 		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                           "names a real currency",
 		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                "overage must be refuse or charge",
 		includedDocument: includedRefusal,
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                                "entitlement is required",
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{entitlement: pro, amount: \"2\"}, {entitlement: pro, amount: \"3\"}]}\n": "repeats",
-		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                                   "must take the form",
+		"allowances:\n  a: {meter: rated-spend, amount: \"1 USD\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                    "must take the form",
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1 month\", kind: rolling}}\n":                    "minutes, hours, days or weeks",
 		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                                       "no list or product grants",
 		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":            "no list or product grants",

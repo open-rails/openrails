@@ -230,16 +230,13 @@ type InvoiceLine struct {
 // InvoiceLineUsage is what a usage invoice's line bills over
 // [PeriodStartsAt, PeriodEndsAt): a meter cell's quantity in that pricing
 // period under the line's price version (MeterKey, Cell, Quantity in
-// micro-units of the meter's unit: 0.25 is 250000), of which
-// a merchant's unit could not take Forgiven (the invoice's total excludes it;
-// negative where a fall took forgiveness back), or a running charge over
+// micro-units of the meter's unit: 0.25 is 250000), or a running charge over
 // that span (RunningChargeID). A metered line is negative where a volume
 // tier's price fell below what earlier invoices billed of the period.
 type InvoiceLineUsage struct {
 	MeterKey        *string          `json:"meter_key"`
 	Cell            *string          `json:"cell"`
 	Quantity        *int64           `json:"quantity,string"`
-	Forgiven        int64            `json:"forgiven,string"`
 	RunningChargeID *RunningChargeID `json:"running_charge_id"`
 	PeriodStartsAt  time.Time        `json:"period_starts_at"`
 	PeriodEndsAt    time.Time        `json:"period_ends_at"`

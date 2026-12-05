@@ -75,8 +75,7 @@ func usageBillingAccountAt(t *testing.T, manual bool, hour time.Duration, config
 	changes := append([]func(*world){func(w *world) {
 		w.clock.advanceTo(dayOfMonth(w.clock.Now(), 24).Add(hour))
 		m := cfgMerchant(w.cfg, "alpha")
-		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000, DelinquencyFloor: ptr(int64(0))}}}
-		m.ArrearsGraceDays = ptr(0)
+		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000, DelinquencyFloor: ptr(int64(0)), DelinquencyGraceDays: ptr(0)}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	}}, configure...)
 	a, p := newNMIWorld(t, changes...)
@@ -954,11 +953,13 @@ func TestUsageBillingContracts(t *testing.T) {
 		sameInstant(t, declinedAt.Add(retry), *invoice.Usage.NextCollectionAttemptAt, "the merchant's schedule sets the retry")
 	})
 	t.Run("OR-J26-S60/a-policys-delinquency-floor-holds-only-debt-in-its-currency", func(t *testing.T) {
-		// The policy's floor is a million euros; the debt is in dollars.
+		// EUR's floor is a million euros; the debt is in dollars.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "EUR", BillingPolicyTerms: billing.BillingPolicyTerms{
-				DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(1_000_000_000_000))}}
+			m.UsageBilling.Currencies = append(m.UsageBilling.Currencies, billing.UsageBillingCurrency{
+				Currency: "EUR", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000,
+				DelinquencyGraceDays: ptr(0), DelinquencyFloor: ptr(int64(1_000_000_000_000)),
+			})
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-in-dollars", 3))
@@ -967,21 +968,23 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "dollar debt is held to the dollar floor, not the policy's euro one")
+		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "dollar debt is held to the dollar floor, not the euro one")
 	})
 	t.Run("OR-J26-S61/a-policys-cap-in-another-currency-binds-no-dollar-money", func(t *testing.T) {
-		// A yen policy caps debt at ¥1,000 and collects at ¥1,000; the dollar
+		// JPY caps debt at ¥1,000 and collects at ¥1,000; the dollar
 		// account has its own $5,000 line and collects at $30.
 		a, p, customer := usageBillingWorld(t, false, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.UsageBilling.Currencies = []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 5_000_000_000, MinimumInvoiceAmount: 1_000_000,
-				CollectionThreshold: ptr(int64(30_000_000)), DelinquencyFloor: ptr(int64(0))}}
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "JPY", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000)), CollectionThresholdAmount: ptr(int64(10_000_000))}}
+			m.UsageBilling.Currencies = []billing.UsageBillingCurrency{
+				{Currency: "USD", CreditLimit: 5_000_000_000, MinimumInvoiceAmount: 1_000_000,
+					CollectionThreshold: ptr(int64(30_000_000)), DelinquencyFloor: ptr(int64(0))},
+				{Currency: "JPY", CreditLimit: 10_000_000, MinimumInvoiceAmount: 1_000_000,
+					CollectionThreshold: ptr(int64(10_000_000))},
+			}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// $30 of dollar usage reaches the dollar threshold and is collected at
-		// once: the yen threshold, at the fixture's rate of 1 $1,000, withholds
-		// nothing.
+		// once: the yen threshold withholds nothing.
 		oneUsage(t, a.alpha, usageInput(customer, "dollar-work", 3))
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
@@ -1000,22 +1003,28 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining+set.CreditLine, int64(1_500_000_000))
 	})
 	t.Run("OR-J26-S30/a-view-applies-the-customers-own-delinquency-policy", func(t *testing.T) {
-		// The customer holds "strict", whose policy level has no grace.
+		// The merchant default has 30 days of grace, while this customer's
+		// own USD override sets 0 grace days and 0 floor.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.ArrearsGraceDays = ptr(30)
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", Levels: []billing.BillingPolicyLevel{{Entitlement: "strict",
-				BillingPolicyTerms: billing.BillingPolicyTerms{DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(0))}}}}
+			m.UsageBilling.Currencies[0].DelinquencyGraceDays = ptr(30)
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		holdEntitlement(t, a.alpha, customer, "strict")
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{
+			UsageBilling: []billing.UsageBillingAccountUpdate{{
+				Currency:             "USD",
+				DelinquencyGraceDays: catalog.Value(0),
+				DelinquencyFloor:     catalog.Value(int64(0)),
+			}},
+		})
+		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-under-strict-policy", 3))
 		fleet := startFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
 		runUsageDue(t, fleet)
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "the customer's policy has no grace")
+		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "the customer's override has no grace")
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.AllowanceSets[0].Refusal)
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.AllowanceSets[0].Refusal.DenyCode)

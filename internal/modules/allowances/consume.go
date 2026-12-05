@@ -2,6 +2,7 @@ package allowances
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -357,6 +359,11 @@ type Consumed struct {
 // counters count, is logged.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
+	if row, err := c.Q.GetCustomerUsageSuspended(ctx, gen.GetCustomerUsageSuspendedParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID}); err == nil && row.UsageSuspendedAt != nil {
+		return Consumed{Lines: []billing.CustomerAllowance{}, Refusal: &billing.Refusal{DenyCode: billing.DenyUsageSuspended}}, nil
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Consumed{}, err
+	}
 	var counting []Definition
 	for _, def := range defs {
 		if !def.Restriction() && units[def.Meter] > 0 {

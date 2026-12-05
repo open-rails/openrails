@@ -102,11 +102,9 @@ func TestUsageRecovery(t *testing.T) {
 			require.False(t, runPass(t, fleet))
 			invoices := periodUsageInvoices(t, w.alpha, customer)
 			require.Len(t, invoices, 1, "the lapse and the period's end bill one invoice")
-			var forgiven int64
-			for _, l := range meteredLines(t, invoices[0]) {
-				forgiven += l.forgiven
-			}
-			require.EqualValues(t, 50, forgiven, "only the usage after the lapse is forgiven, nothing owed in a unit")
+			b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+			require.NoError(t, err)
+			require.EqualValues(t, 50, b.OverdraftAmount, "only the usage after the lapse posts to unit overdraft, nothing owed in a unit")
 			require.Zero(t, invoices[0].Usage.AmountDue)
 		})
 		t.Run("a-running-charge-posted-at-the-lapse-draws-it-too", func(t *testing.T) {
@@ -155,13 +153,10 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 40, grant.ExpiredAmount)
 		nextMonth(w)
 		require.False(t, runPass(t, fleet))
-		var forgiven int64
-		for _, invoice := range periodUsageInvoices(t, w.alpha, customer) {
-			for _, l := range meteredLines(t, invoice) {
-				forgiven += l.forgiven
-			}
-		}
-		require.EqualValues(t, 25, forgiven, "the usage after the lapse is forgiven, never owed in a unit")
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		require.NoError(t, err)
+		require.EqualValues(t, 25, b.OverdraftAmount, "the usage after the lapse posts to unit overdraft, never owed in a unit")
+		require.Zero(t, owedOf(b))
 	})
 
 	t.Run("OR-J24-S65/a-merchants-configuration-first-read-inside-credit-expiry-loads", func(t *testing.T) {

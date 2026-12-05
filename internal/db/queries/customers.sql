@@ -179,3 +179,36 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   )
 GROUP BY p.customer_id, p.currency
 ORDER BY p.customer_id, p.currency;
+
+-- name: SetCustomerUsageSuspended :exec
+-- Suspends or unsuspends the customer's usage admissions.
+UPDATE billing.customers
+SET usage_suspended_at = CASE WHEN sqlc.arg(suspended)::boolean THEN COALESCE(usage_suspended_at, sqlc.arg(now)::timestamptz) ELSE NULL END,
+    usage_suspension_reason = CASE WHEN sqlc.arg(suspended)::boolean THEN sqlc.narg(reason)::text ELSE NULL END
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: GetCustomerUsageSuspended :one
+SELECT usage_suspended_at, usage_suspension_reason FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: ListCustomersUsageSuspended :many
+SELECT id AS customer_id, usage_suspended_at, usage_suspension_reason FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND usage_suspended_at IS NOT NULL;
+
+-- name: UpsertCustomerAllowanceOverride :exec
+INSERT INTO billing.customer_allowance_overrides (merchant_id, customer_id, allowance_key, amount, updated_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(allowance_key)::text, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz)
+ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
+    amount = EXCLUDED.amount, updated_at = EXCLUDED.updated_at;
+
+-- name: DeleteCustomerAllowanceOverride :exec
+DELETE FROM billing.customer_allowance_overrides
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND allowance_key = sqlc.arg(allowance_key)::text;
+
+-- name: ListCustomersAllowanceOverrides :many
+SELECT customer_id, allowance_key, amount, updated_at
+FROM billing.customer_allowance_overrides
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+ORDER BY customer_id, allowance_key;

@@ -242,10 +242,6 @@ type Descriptor struct {
 	// OpenRails-owned prices) sell on this rail (CCBill).
 	ProviderOwnedOnly bool
 
-	// SupportsRecurringCreditGrant reports whether recurring prices carrying a
-	// credit_grant can sell on this rail.
-	SupportsRecurringCreditGrant bool
-
 	// HostedOneOff reports whether one-off invoices/checkouts may open a
 	// provider-hosted checkout page on this rail (Stripe Checkout).
 	HostedOneOff bool
@@ -411,7 +407,6 @@ var descriptors = []Descriptor{
 		true,                // SupportsCustomerAmount
 		true,                // SupportsCalendarMonths
 		false,               // ProviderOwnedOnly
-		true,                // SupportsRecurringCreditGrant
 		false,               // HostedOneOff
 		false,               // HostedSubscription
 		false,               // TierChangeProrationEstimate
@@ -463,7 +458,6 @@ var descriptors = []Descriptor{
 		false,        // SupportsCustomerAmount
 		false,        // SupportsCalendarMonths
 		true,         // ProviderOwnedOnly
-		false,        // SupportsRecurringCreditGrant
 		false,        // HostedOneOff
 		true,         // HostedSubscription
 		false,        // TierChangeProrationEstimate
@@ -516,7 +510,6 @@ var descriptors = []Descriptor{
 		true,                // SupportsCustomerAmount
 		true,                // SupportsCalendarMonths
 		false,               // ProviderOwnedOnly
-		true,                // SupportsRecurringCreditGrant
 		true,                // HostedOneOff
 		false,               // HostedSubscription
 		true,                // TierChangeProrationEstimate
@@ -568,7 +561,6 @@ var descriptors = []Descriptor{
 		false,                 // SupportsCustomerAmount
 		false,                 // SupportsCalendarMonths
 		false,                 // ProviderOwnedOnly
-		false,                 // SupportsRecurringCreditGrant
 		false,                 // HostedOneOff
 		false,                 // HostedSubscription
 		false,                 // TierChangeProrationEstimate

@@ -56,6 +56,9 @@ const (
 	OpCreditAdjustment Operation = "credit_adjustment"
 	// OpUsagePosting is one posting of a customer's usage in a period.
 	OpUsagePosting Operation = "usage_posting"
+	// OpOverdraftSettle draws a newly issued virtual-unit grant to clear a
+	// prior async usage overrun (wallets.overdraft).
+	OpOverdraftSettle Operation = "overdraft_settle"
 )
 
 // Coord is the key a money write posts at, within (merchant, customer,
@@ -94,9 +97,6 @@ var (
 	// ErrUndeclaredUnit refuses a grant in a unit the merchant does not
 	// declare.
 	ErrUndeclaredUnit = errors.New("balance: the merchant does not declare the unit")
-	// ErrRealCurrencyWallet refuses a grant in a real currency: wallets hold
-	// only the merchant's units, and real currency lives in receivables.
-	ErrRealCurrencyWallet = errors.New("balance: a wallet holds only the merchant's units, never a real currency")
 )
 
 // UnitsLock is the transaction lock key a unit's first grant takes, and a

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -554,44 +553,35 @@ func unitOverrun(t *testing.T) {
 
 	// The first request overruns its estimate: 5 images cost 20 and the
 	// second 8, against 20 in the grants. The period's end posting takes the
-	// 20 and forgives 8: nothing is owed in a unit.
+	// 20 and records the 8 overrun in wallets.overdraft: nothing is owed as money.
 	used := a.clock.Now()
 	first.capture(t, imageUse(5))
 	phone.capture(t, imageUse(2))
-	unitBalance(t, a.alpha, s.alice, "GOLD", -8, 28, 20)
+	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 28, 20)
 	fleet := quietFleet(t, a.world)
 	a.clock.Advance(time.Since(a.clock.Now()) + time.Second)
-	// A posting knows no invoker: each invoker's usage is what it charged,
-	// read from the raw events while they are kept (a week).
 	settle(t, fleet, "openrails.usage_delivery")
-	byInvoker := map[string]int64{s.alice.String() + "/charged": 20, "alice-phone/charged": 8}
+	byInvoker := map[string]int64{s.alice.String(): 20, "alice-phone": 8}
 	require.Equal(t, byInvoker, usageChargedBetween(t, a, s.alice, used, a.clock.Now(), "invoker"))
-	usedOn := a.clock.Now().UTC().Format(time.DateOnly)
-	_, end := monthOf(a.clock.Now())
 	nextMonth(a.world)
 	require.False(t, runPass(t, fleet))
-	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 1, Source: "critical", SourceID: "after"}})
+	b := unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.EqualValues(t, 8, b.OverdraftAmount, "overrun posts to wallets.overdraft")
+	// A future grant of 10 GOLD settles the 8 GOLD overdraft automatically and
+	// leaves 2 GOLD available.
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "after"}})
 	require.NoError(t, err)
-	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
+	b = unitBalance(t, a.alpha, s.alice, "GOLD", 2, 0, 2)
+	require.Zero(t, b.OverdraftAmount, "new grant settled the unit overdraft")
 	invoices := periodUsageInvoices(t, a.alpha, s.alice)
 	require.Len(t, invoices, 1)
-	require.Equal(t, [2]any{int64(20), billing.InvoicePaid}, [2]any{invoices[0].Total, invoices[0].Status}, "the invoice totals what the grants paid")
-	require.Equal(t, [][]lineForgiveness{{{"images", 28, 8}}}, invoiceForgiveness(t, a, s.alice), "and its line what it forgave")
+	require.Equal(t, [2]any{int64(28), billing.InvoicePaid}, [2]any{invoices[0].Total, invoices[0].Status})
 	var owed int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "receivables")+
 		" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), s.alice.UUID()).Scan(&owed))
-	require.Zero(t, owed, "nothing is owed in a unit")
+	require.Zero(t, owed, "nothing is owed as money in a unit")
 
-	require.Equal(t, map[string]int64{"charged": 20, "forgiven": 8}, usageChargedBetween(t, a, s.alice, used, a.clock.Now()), "the overrun shows as forgiven usage")
-	// The forgiveness moves out of charged with no invoker, on the period's
-	// last day: that day's raw usage, if the usage fell on it, beside it.
-	last := end.Add(-time.Microsecond)
-	want := map[string]int64{"/charged": -8, "/forgiven": 8}
-	if usedOn == last.Format(time.DateOnly) {
-		maps.Copy(want, byInvoker)
-	}
-	require.Equal(t, want, usageChargedBetween(t, a, s.alice, last, a.clock.Now(), "invoker"))
+	require.Equal(t, map[string]int64{"": 28}, usageChargedBetween(t, a, s.alice, used, a.clock.Now()))
 
 	status, raw := a.request(t, http.MethodGet, "/v1/me/usage?currency=GOLD", a.aliceToken, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
@@ -654,18 +644,11 @@ func unitExpiry(t *testing.T) {
 	require.Equal(t, billing.WalletGrantExpired, grant.State)
 	require.EqualValues(t, 8, grant.SpentAmount, "the grant pays the usage of its life")
 	require.EqualValues(t, 2, grant.ExpiredAmount)
-	require.Equal(t, map[string]int64{"charged": 8}, usageByCharge(t, b, lapsing, captured), "nothing forgiven")
-}
-
-// usageByCharge is customer's usage_charged in GOLD on day's UTC day, by
-// charge.
-func usageByCharge(t *testing.T, a *authorityWorld, customer billing.CustomerID, day time.Time) map[string]int64 {
-	t.Helper()
-	return usageCharged(t, a, customer, day)
+	require.Equal(t, map[string]int64{"": 8}, usageCharged(t, b, lapsing, captured))
 }
 
 // usageCharged is customer's usage_charged in GOLD on day's UTC day, by the
-// dimensions by and then charge, keyed by their values joined with "/".
+// dimensions by, keyed by their values joined with "/".
 func usageCharged(t *testing.T, a *authorityWorld, customer billing.CustomerID, day time.Time, by ...string) map[string]int64 {
 	t.Helper()
 	return usageChargedBetween(t, a, customer, day, day, by...)
@@ -674,7 +657,7 @@ func usageCharged(t *testing.T, a *authorityWorld, customer billing.CustomerID, 
 // usageChargedBetween is usageCharged over the UTC days from one to another.
 func usageChargedBetween(t *testing.T, a *authorityWorld, customer billing.CustomerID, from, to time.Time, by ...string) map[string]int64 {
 	t.Helper()
-	dims := append(slices.Clone(by), "charge")
+	dims := slices.Clone(by)
 	result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: dims,
 		Filters: map[string][]string{"customer": {customer.String()}, "currency": {"GOLD"}},
 		Range:   &billing.MetricsRange{From: from.UTC().Format(time.DateOnly), To: to.UTC().Format(time.DateOnly)}})
@@ -885,40 +868,31 @@ func unitPriceFalls(t *testing.T) {
 	grant("ten", 10)
 	day := a.clock.Now().UTC()
 	useImages(t, a, s.alice, "five", 5)
-	unitBalance(t, a.alpha, s.alice, "GOLD", -10, 20, 10)
-	// Five images cost 20: the period's end posting takes the 10 and
-	// forgives 10.
+	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 20, 10)
+	// Five images cost 20: the period's end posting takes the 10 and records
+	// 10 in wallets.overdraft.
 	fleet := startFleet(t, a.world)
 	nextMonth(a.world)
 	postDays(t, fleet)
-	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	b := unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.EqualValues(t, 10, b.OverdraftAmount)
+	// A 1 GOLD grant settles 1 GOLD of overdraft, leaving 9 GOLD overdraft.
 	grant("one", 1)
-	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
+	b = unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.EqualValues(t, 9, b.OverdraftAmount)
 	// A sixth of the same day, reported late, brings the period's price to
-	// 6: it billed 20. Its marginal price is never below zero.
+	// 6: it billed 20 (delta -14).
 	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(),
 		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "sixth", Timestamp: day.Add(time.Hour)})
-	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	nextMonth(a.world)
 	postDays(t, fleet)
-	totals := func() []int64 {
-		var out []int64
-		for _, invoice := range periodUsageInvoices(t, a.alpha, s.alice) {
-			out = append(out, invoice.Total)
-		}
-		return out
-	}
-	// The next period's invoice credits the 14 the period's invoice took
-	// beyond its price: the 10 forgiven are taken back first, and only the 4
-	// the grants paid beyond it comes back.
-	require.Equal(t, []int64{10, -4}, totals(), "the fall is credited on the invoice that takes it")
-	require.Equal(t, [][]lineForgiveness{{{"images", 20, 10}}, {{"images", -14, -10}}}, invoiceForgiveness(t, a, s.alice),
-		"the falling line takes back what its period forgave")
-	unitBalance(t, a.alpha, s.alice, "GOLD", 5, 0, 5)
+	// The 14 GOLD price drop clears the remaining 9 GOLD overdraft first, and
+	// restores the remaining 5 GOLD back into the wallet (10 + 1 paid - 6 cost = 5).
+	b = unitBalance(t, a.alpha, s.alice, "GOLD", 5, 0, 5)
+	require.Zero(t, b.OverdraftAmount)
 	// Its late window closing changes nothing.
 	a.clock.Advance(70 * 24 * time.Hour)
 	postDays(t, fleet)
-	require.Equal(t, []int64{10, -4}, totals())
 	unitBalance(t, a.alpha, s.alice, "GOLD", 5, 0, 5)
 }
 
@@ -997,30 +971,6 @@ func unitFirstBalance(t *testing.T) {
 		t.Fatal("a gift in a counted unit waited for the units lock")
 	}
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
-}
-
-// lineForgiveness is one metered line's meter, amount and forgiveness.
-type lineForgiveness struct {
-	meter            string
-	amount, forgiven int64
-}
-
-// invoiceForgiveness is what each of customer's GOLD usage invoices forgave,
-// by metered line, oldest period first.
-func invoiceForgiveness(t *testing.T, a *authorityWorld, customer billing.CustomerID) [][]lineForgiveness {
-	t.Helper()
-	var out [][]lineForgiveness
-	for _, invoice := range periodUsageInvoices(t, a.alpha, customer) {
-		if invoice.Currency != "GOLD" {
-			continue
-		}
-		lines := []lineForgiveness{}
-		for _, l := range meteredLines(t, invoice) {
-			lines = append(lines, lineForgiveness{l.meter, l.amount, l.forgiven})
-		}
-		out = append(out, lines)
-	}
-	return out
 }
 
 // calendarMonthDeclared prices a declaration's usage by calendar month.

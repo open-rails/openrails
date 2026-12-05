@@ -44,3 +44,12 @@ JOIN billing.invoices o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.sta
   AND o.due_at > w.lo AND o.due_at <= w.hi
 WHERE o.origin = 'usage' AND o.amount_paid < o.total
 ORDER BY o.customer_id, o.currency;
+
+-- name: ListCustomerDelinquencyOverrides :many
+-- Per-customer delinquency grace-day and floor overrides in billing.receivables.
+SELECT customer_id, currency, delinquency_grace_days, delinquency_floor
+FROM billing.receivables
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR customer_id = ANY(sqlc.narg(customer_ids)::uuid[]))
+  AND (delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
+ORDER BY customer_id, currency;

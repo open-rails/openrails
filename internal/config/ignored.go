@@ -22,8 +22,10 @@ var RetiredMerchantKeys = map[string]string{
 // meaning changed, with what replaced them: a document naming one is
 // refused.
 var RemovedMerchantKeys = map[string]string{
-	"billing_policies":        "one billing_policy replaces them: its terms apply to every customer and its levels match an entitlement",
-	"billing_policy_bindings": "a billing_policy level names the entitlement it applies to",
+	"billing_policies":        "per-currency usage_billing.currencies and per-customer overrides replace billing policies",
+	"billing_policy_bindings": "per-currency usage_billing.currencies and per-customer overrides replace billing policies",
+	"billing_policy":          "per-currency usage_billing.currencies (with delinquency_grace_days) and per-customer overrides replace billing_policy",
+	"arrears_grace_days":      "moved per-currency to usage_billing.currencies[].delinquency_grace_days",
 }
 
 // GuardedTypes are the configuration types whose empty object means

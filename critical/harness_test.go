@@ -482,12 +482,21 @@ func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	balanceIn(t, client, customer, "USD", available, pending, posted)
 }
 
-// dollars asserts a dollar customer's reads: no wallet holds dollars, so
-// what it may spend is minus its pending usage, nothing is posted, and what
-// it was charged is owed on its receivable.
+// dollars asserts a dollar customer's reads with no prepaid USD billing credits:
+// available clamps at 0, pending usage is shown on the wallet and as the
+// receivable's estimated_unbilled_due, balance is 0, and billed debt is owed.
 func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID, pending, owes int64) {
 	t.Helper()
-	balance(t, client, customer, -pending, pending, 0)
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	require.NoError(t, err)
+	require.Equal(t, customer, b.CustomerID)
+	require.Equal(t, catalog.Currency("USD"), b.Currency)
+	require.EqualValues(t, 0, b.AvailableAmount)
+	require.Equal(t, pending, b.PendingAmount)
+	require.EqualValues(t, 0, b.Balance)
+	if b.Receivable != nil {
+		require.Equal(t, pending, b.Receivable.EstimatedUnbilledDue, "estimated_unbilled_due")
+	}
 	require.Equal(t, owes, owed(t, client, customer), "owed")
 }
 
@@ -508,6 +517,5 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 	require.Equal(t, posted, b.Balance)
 }
 
-// walletUnit is the merchant's unit scenarios fund wallets in: no wallet
-// holds a real currency.
+// walletUnit is the merchant's unit scenarios fund unit wallets in.
 const walletUnit = "CREDITS"

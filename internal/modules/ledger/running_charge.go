@@ -529,18 +529,25 @@ func (s *Service) capacityFloor(ctx context.Context, q *gen.Queries, merchantID,
 	return floor, owed, nil
 }
 
-// PublicWallet is bal as a customer's wallet in one currency: its pending
-// usage and what its running charges accrued, the rate they draw it at and
-// when its capacity reaches zero, with what it owes there (nil in a merchant's
-// unit). It reads through s's own connection.
+// PublicWallet is bal as a customer's closed-loop billing credit balance in
+// one currency: its prepaid balance, virtual-unit overdraft, pending usage and
+// running-charge accrual, non-negative available amount, and strictly separate
+// postpaid receivable (nil in a merchant's unit). It reads through s's own
+// connection.
 func (s *Service) PublicWallet(ctx context.Context, bal *models.MoneyBalance, receivable *billing.Receivable) (*billing.Wallet, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
+	var rec *billing.Receivable
+	if receivable != nil {
+		copyRec := *receivable
+		copyRec.EstimatedUnbilledDue = max(satSub(bal.Unposted(), bal.Balance), 0)
+		rec = &copyRec
+	}
 	out := &billing.Wallet{
 		CustomerID: billing.CustomerID(bal.CustomerID), Currency: catalog.Currency(bal.Currency),
-		Balance: bal.Balance, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
-		AvailableAmount: bal.Available(), AsOf: bal.AsOf, Receivable: receivable,
+		Balance: bal.Balance, OverdraftAmount: bal.Overdraft, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
+		AvailableAmount: max(bal.Available(), 0), AsOf: bal.AsOf, Receivable: rec,
 	}
 	q := s.db.Gen(ctx)
 	charges, err := runningCharges(ctx, q, bal)

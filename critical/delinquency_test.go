@@ -59,7 +59,7 @@ func TestDelinquency(t *testing.T) {
 	t.Run("OR-J26-S67/grace-at-the-due-date-and-delinquent-at-the-grace-end-are-read-at-once-and-told-once-at-their-instants", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.ArrearsGraceDays = ptr(2)
+			m.UsageBilling.Currencies[0].DelinquencyGraceDays = ptr(2)
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		oneUsage(t, a.alpha, usageInput(customer, "owed-through-grace", 3))
@@ -105,7 +105,7 @@ func TestDelinquency(t *testing.T) {
 			t.Run(disposition, func(t *testing.T) {
 				a, p, customer := usageBillingWorld(t, true, func(w *world) {
 					m := cfgMerchant(w.cfg, "alpha")
-					m.ArrearsGraceDays = ptr(2)
+					m.UsageBilling.Currencies[0].DelinquencyGraceDays = ptr(2)
 					setCfgMerchant(&w.cfg, "alpha", m)
 				})
 				oneUsage(t, a.alpha, usageInput(customer, "settled-in-grace", 3))

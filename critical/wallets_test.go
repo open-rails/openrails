@@ -301,7 +301,11 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	nextMonth(a.world)
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
-	require.Equal(t, [][]lineForgiveness{{{"images", 80, 0}}}, invoiceForgiveness(t, a, s.alice), "the hold's usage posted in full")
+	invoices := periodUsageInvoices(t, a.alpha, s.alice)
+	require.Len(t, invoices, 1)
+	lines := meteredLines(t, invoices[0])
+	require.Len(t, lines, 1)
+	require.Equal(t, [2]any{"images", int64(80)}, [2]any{lines[0].meter, lines[0].amount}, "the hold's usage posted in full")
 }
 
 // Alice's $30 credit line is the merchant's usage terms' own, not hers: a

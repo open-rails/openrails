@@ -25,28 +25,32 @@ func TestMerchantAmounts(t *testing.T) {
 	t.Run("OR-J06-S184/the-one-off-rewrite-writes-an-earlier-builds-native-amounts-once", rewriteNativeAmounts)
 }
 
-// A policy's 20 USD cap and low-balance amount read as native units, each
+// Usage billing terms and low-balance amounts read as native units, each
 // entry naming its currency through its amounts; the integer form is refused
-// naming the written amount, and so are a separate currency and a policy's
-// amounts in two currencies.
+// naming the written amount, and so are a separate currency and amounts in
+// two currencies on one entry.
 func merchantDocumentAmounts(t *testing.T) {
 	m, _, err := openrails.ParseMerchantDocument([]byte(`slug: shop
 display_name: Shop
-billing_policy:
-  outstanding_cap_amount: 20 USD
+usage_billing:
+  billing_day: 13
+  currencies:
+    - {credit_limit: 20 USD, minimum_invoice_amount: 1 USD, delinquency_grace_days: 14}
 balance_notices:
   low_amounts: [{amount: 2.5 USD}]
 `))
 	require.NoError(t, err)
-	policy := m.BillingPolicy
-	require.EqualValues(t, 20_000_000, *policy.OutstandingCapAmount)
-	require.EqualValues(t, "USD", policy.PolicyCurrency, "the policy names its currency through its cap")
+	require.NotNil(t, m.UsageBilling)
+	require.Len(t, m.UsageBilling.Currencies, 1)
+	cur := m.UsageBilling.Currencies[0]
+	require.EqualValues(t, 20_000_000, cur.CreditLimit)
+	require.EqualValues(t, "USD", cur.Currency, "the currency entry names its currency through its amounts")
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_500_000}}, m.BalanceNotices.LowAmounts)
 
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\nbalance_notices: {due_amounts: [{currency: USD, amount: \"5000000\"}]}\n":               `balance_notices.due_amounts[0].amount "5000000" needs a currency: write "5 USD"`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: USD, outstanding_cap_amount: 20 USD}\n":               `billing_policy takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}\n": `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
+		"slug: shop\ndisplay_name: Shop\nbalance_notices: {due_amounts: [{currency: USD, amount: \"5000000\"}]}\n":                              `balance_notices.due_amounts[0].amount "5000000" needs a currency: write "5 USD"`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 13, currencies: [{currency: USD, credit_limit: 20 USD}]}\n":                `usage_billing.currencies[0] takes its currency from its amounts: write credit_limit: "20 USD", with no separate currency`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 13, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n": `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
 	} {
 		_, _, err := openrails.ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)
@@ -55,14 +59,22 @@ balance_notices:
 
 // A configuration edit in native units, with its currencies, is kept in Vault
 // written ("5 USD") with none beside the amounts, and reads back native; over
-// the API a policy with a cap and no currency is refused. An operator's
-// integer amount refuses the document, naming the written amount, while the
-// served revision keeps serving.
+// the API a currency entry with no currency is refused. An operator's integer
+// amount refuses the document, naming the written amount, while the served
+// revision keeps serving.
 func vaultMerchantAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
 		"balance_notices": map[string]any{"due_amounts": []any{map[string]any{"currency": "USD", "amount": "5000000"}}},
-		"billing_policy":  map[string]any{"policy_currency": "USD", "outstanding_cap_amount": "20000000", "collection_threshold_amount": "5000000"},
+		"usage_billing": map[string]any{
+			"billing_day": 13,
+			"currencies": []any{map[string]any{
+				"currency":               "USD",
+				"credit_limit":           "20000000",
+				"minimum_invoice_amount": "1000000",
+				"collection_threshold":   "5000000",
+			}},
+		},
 	})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -71,21 +83,24 @@ func vaultMerchantAmounts(t *testing.T) {
 	doc := held.Data["data"].(map[string]any)
 	due := doc["balance_notices"].(map[string]any)["due_amounts"].([]any)[0]
 	require.Equal(t, map[string]any{"amount": "5 USD"}, due, "its currency is its amount's")
-	policy := doc["billing_policy"].(map[string]any)
-	require.Equal(t, "20 USD", policy["outstanding_cap_amount"])
-	require.NotContains(t, policy, "policy_currency")
+	cur := doc["usage_billing"].(map[string]any)["currencies"].([]any)[0].(map[string]any)
+	require.Equal(t, "20 USD", cur["credit_limit"])
+	require.NotContains(t, cur, "currency")
 	state := merchantConfigState(t, a)
 	require.Equal(t, "5000000", state["balance_notices"].(map[string]any)["due_amounts"].([]any)[0].(map[string]any)["amount"], "the API reads native units")
 	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"billing_policy": map[string]any{"outstanding_cap_amount": "20000000"},
+		"usage_billing": map[string]any{
+			"billing_day": 13,
+			"currencies":  []any{map[string]any{"credit_limit": "20000000", "minimum_invoice_amount": "1000000"}},
+		},
 	})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	require.Contains(t, string(raw), "policy_currency")
+	require.Contains(t, string(raw), "currency")
 
 	// Edits come first: once a refused revision is newest, an edit not
 	// naming it answers revision_mismatch before it is judged.
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
-		doc["billing_policy"].(map[string]any)["outstanding_cap_amount"] = "30000000"
+		doc["usage_billing"].(map[string]any)["currencies"].([]any)[0].(map[string]any)["credit_limit"] = "30000000"
 	})
 	eventuallyRefused(t, a, "merchant")
 	var reason string
@@ -94,8 +109,8 @@ func vaultMerchantAmounts(t *testing.T) {
 			reason = *f.Action
 		}
 	}
-	require.Contains(t, reason, `outstanding_cap_amount "30000000" needs a currency: write "30 USD"`)
-	require.Equal(t, "20000000", merchantConfigState(t, a)["billing_policy"].(map[string]any)["outstanding_cap_amount"], "the served revision keeps serving")
+	require.Contains(t, reason, `credit_limit "30000000" needs a currency: write "30 USD"`)
+	require.Equal(t, "20000000", merchantConfigState(t, a)["usage_billing"].(map[string]any)["currencies"].([]any)[0].(map[string]any)["credit_limit"], "the served revision keeps serving")
 }
 
 // An earlier build's Vault document, a usage billing amount native beside its

@@ -355,7 +355,7 @@ func TestBillingPass(t *testing.T) {
 	t.Run("OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.ArrearsGraceDays = ptr(1)
+			m.UsageBilling.Currencies[0].DelinquencyGraceDays = ptr(1)
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		oneUsage(t, a.alpha, usageInput(customer, "owed-past-grace", 3))

@@ -52,10 +52,16 @@ func (id *WalletTransactionID) UnmarshalText(text []byte) error {
 	return err
 }
 
-// CreateWalletGrantParams grants a customer prepaid credit. SourceID identifies the
-// grant per customer and must be reproducible across retries: an identical
-// retry returns the existing grant (Replayed), one whose amount, currency,
-// expiry, priority or named funding source differs is
+// CreateWalletGrantParams grants a customer closed-loop prepaid/promotional
+// billing credit (in an ISO registry currency such as USD or EUR, or a
+// merchant-defined virtual unit). Billing credits are non-withdrawable,
+// non-transferable invoice and usage offsets (deferred revenue) redeemable
+// solely against the issuing merchant's own charges — NEVER a custodial cash
+// account or stored-value bank balance.
+//
+// SourceID identifies the grant per customer and must be reproducible across
+// retries: an identical retry returns the existing grant (Replayed), one whose
+// amount, currency, expiry, priority or named funding source differs is
 // ErrIdempotencyKeyReused; a retry that names no funding source or priority
 // matches the grant's. Source labels where the credit came from; Invoker
 // records who granted it (default: the customer), at most 512 bytes.
@@ -113,13 +119,17 @@ const (
 	WalletGrantVoided    WalletGrantState = "voided"
 )
 
-// WalletGrant is one grant of prepaid credit in a customer's wallet, spent
-// in priority order (lowest first), then soonest expiry, then oldest. Amount
-// is its face value; RemainingAmount what is left, and the spent, expired
-// and refunded amounts what left it. RefundedAmount is what settled refunds
-// and chargebacks took. PaidAmount and PaidCurrency are what was paid for
-// it: 0 and null for a free grant. Its money follows what was paid, pro rata
-// as its face is spent. SourceID is the funding's id: the payment that
+// WalletGrant is one grant of closed-loop billing credit in a customer's
+// credit balance (ISO currency or merchant virtual unit), spent in priority
+// order (lowest first), then soonest expiry, then oldest. Billing credits are
+// non-withdrawable, non-transferable prepaid/promotional invoice and usage
+// offsets (deferred revenue) redeemable solely against the issuing merchant's
+// own charges — NEVER a custodial cash account or stored-value bank balance.
+// Amount is its face value; RemainingAmount what is left, and the spent,
+// expired and refunded amounts what left it. RefundedAmount is what settled
+// refunds and chargebacks took. PaidAmount and PaidCurrency are what was paid
+// for it: 0 and null for a free grant. Its money follows what was paid, pro
+// rata as its face is spent. SourceID is the funding's id: the payment that
 // bought it, or the caller's key. Replayed: a create that found the grant
 // already made.
 type WalletGrant struct {
@@ -227,24 +237,31 @@ type GetWalletParams struct {
 	Currency catalog.Currency `form:"currency"`
 }
 
-// Wallet is a customer's wallet in one currency or merchant unit, as of AsOf.
-// Balance is what its grants hold; AvailableAmount is Balance less
-// PendingAmount and AccruedAmount. No wallet holds a real currency: there
-// Balance is 0, AvailableAmount is minus what is pending and accrued, and it
-// returns to 0 when a posting moves that usage onto a usage invoice, owed in
-// Receivable.
+// Wallet is a customer's closed-loop billing credit balance in one ISO
+// currency or merchant unit, as of AsOf, paired with any postpaid Receivable
+// in a registry currency.
 //
-// PendingAmount is usage the wallet has not taken yet, at the prices intake
-// gave it: it posts at the end of the merchant's accounting day, before a
-// usage invoice, and before a grant's expiry, revocation or refund.
-// AccruedAmount is what the customer's running charges have accrued and the
-// wallet has not taken, and AccrualRatePerHour their rates summed: until
-// DepletesAt a page shows AvailableAmount - AccrualRatePerHour x hours since
-// AsOf, without reading again. DepletesAt is when the customer's capacity
-// (what is available less what it owes, plus its overdraft or credit line)
+// ISO-currency billing credits (e.g., USD, EUR) and virtual units are
+// closed-loop prepaid/promotional invoice and usage offsets (deferred revenue)
+// redeemable solely against the issuing merchant's own charges. They are
+// non-withdrawable, non-transferable, and NEVER a custodial cash account or
+// stored-value bank balance.
+//
+// Balance is what its live grants hold (>= 0). OverdraftAmount is virtual-unit
+// async usage overrun not yet settled by a future grant (>= 0; always 0 for
+// registry currencies, whose unpaid usage flows into Receivable instead).
+// AvailableAmount is max(Balance - OverdraftAmount - PendingAmount - AccruedAmount, 0)
+// and is never negative.
+//
+// PendingAmount is unposted metered usage at the prices intake gave it: it
+// posts at the end of the merchant's accounting day, before a usage invoice,
+// and before a grant's expiry, revocation or refund. AccruedAmount is what the
+// customer's running charges have accrued and not yet posted, and
+// AccrualRatePerHour their rates summed. DepletesAt is when the customer's
+// capacity (available credit less overdraft and owed, plus any credit line)
 // reaches zero at that rate, counting each grant's expiry; null with no
-// running charge. Receivable is what the customer owes in the currency and
-// how it is billed; null in a merchant's unit, which is never owed.
+// running charge. Receivable is strictly separate postpaid debt owed by the
+// customer in a registry currency; null for a merchant virtual unit.
 type Wallet struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
@@ -252,6 +269,7 @@ type Wallet struct {
 	// scale its amounts show at; null for a currency of OpenRails' registry.
 	Unit               *MerchantCurrency `json:"unit"`
 	Balance            int64             `json:"balance,string"`
+	OverdraftAmount    int64             `json:"overdraft_amount,string"`
 	PendingAmount      int64             `json:"pending_amount,string"`
 	AccruedAmount      int64             `json:"accrued_amount,string"`
 	AvailableAmount    int64             `json:"available_amount,string"`
@@ -261,12 +279,15 @@ type Wallet struct {
 	Receivable         *Receivable       `json:"receivable"`
 }
 
-// Receivable is what a customer owes in a registry currency: AmountDue is
-// what its usage invoices leave due, never negative; BillingMode how its
-// spend is paid, from the wallet first or billed in arrears.
+// Receivable is strictly separate postpaid debt owed by a customer in a
+// registry currency: AmountDue is what its usage invoices leave due (>= 0);
+// EstimatedUnbilledDue is max(PendingAmount + AccruedAmount - Balance, 0),
+// the estimated unbilled usage beyond the customer's billing credit balance;
+// BillingMode is how its spend is paid (prepaid or billed in arrears).
 type Receivable struct {
-	BillingMode BillingMode `json:"billing_mode"`
-	AmountDue   int64       `json:"amount_due,string"`
+	BillingMode          BillingMode `json:"billing_mode"`
+	AmountDue            int64       `json:"amount_due,string"`
+	EstimatedUnbilledDue int64       `json:"estimated_unbilled_due,string"`
 }
 
 // MerchantProfile is the merchant's public and communication metadata; its
@@ -365,9 +386,8 @@ const PlatformCustodian = "platform"
 // (MerchantProfile.NotificationURL), else support_url. UsageBilling is the billing day of every
 // account without its own anchor (a change moves each from its next bill) and
 // per-currency credit limits, minimum invoices,
-// collection thresholds and delinquency floors; BillingPeriodBoundary and
-// ArrearsGraceDays govern when usage arrears are billed and become
-// delinquent. BillingPolicy sets what customers may owe, by entitlement level.
+// collection thresholds, delinquency grace days, and delinquency floors;
+// BillingPeriodBoundary governs how usage statement periods are cut.
 // RepriceNoticeWindowDays is the notice before a price migration takes
 // effect. PSPRouting chooses the PSP for a new charge.
 type MerchantSettings struct {
@@ -387,8 +407,6 @@ type MerchantSettings struct {
 	// FraudWarningRefund decides what an actionable early fraud warning does:
 	// FraudWarningRefundCharge (default) or FraudWarningRecord.
 	FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
-	// ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
 	// PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 	PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
 	// DunningPolicy replaces the built-in dunning schedule. Nil keeps the
@@ -408,13 +426,10 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// BillingPolicy sets arrears and collection terms, for
-	// every customer and by level; a patch replaces it whole.
-	BillingPolicy *BillingPolicy `json:"billing_policy,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
-	// They join the currency registry for this merchant alone: balances,
-	// wallet grants, prices and wallet grants may count them; the
-	// money settings refuse them (merchant_unit_unsupported).
+	// They join the currency registry for this merchant alone: billing credit
+	// balances, wallet grants and metered prices may count them; postpaid
+	// receivables and money settings refuse them (merchant_unit_unsupported).
 	Currencies []MerchantCurrency `json:"currencies,omitempty"`
 }
 
@@ -441,49 +456,6 @@ const (
 	AccountingAccrual AccountingBasis = "accrual"
 	AccountingCash    AccountingBasis = "cash"
 )
-
-// BillingPolicy is what a customer may owe and how its arrears are
-// collected. Its terms apply to every customer, and each of its Levels a
-// customer qualifies for overrides the terms it names, in list order, a later
-// level winning. A customer's own credit limit (Customers.Update) wins over
-// any cap.
-type BillingPolicy struct {
-	BillingPolicyTerms `yaml:",inline"`
-	// Levels are the terms of customers holding an entitlement, applied in
-	// list order.
-	Levels []BillingPolicyLevel `json:"levels,omitempty"`
-	// PolicyCurrency is the currency of every amount of the policy, its
-	// levels' included, which a policy with amounts names (a document writes
-	// it with them, "20 USD"). The outstanding cap and collection threshold
-	// bind only money in it, in admission and usage billing.
-	PolicyCurrency catalog.Currency `json:"policy_currency,omitempty"`
-}
-
-// BillingPolicyTerms are a billing policy's terms; one left out defers, to
-// an earlier level or the merchant's usage terms.
-type BillingPolicyTerms struct {
-	// OutstandingCapAmount is the credit line on unpaid arrears of a customer
-	// without its own credit limit; what it owes is taken from it, and a
-	// request past it is refused with outstanding_cap_reached. Zero allows
-	// none.
-	OutstandingCapAmount *int64 `json:"outstanding_cap_amount,omitempty,string"`
-	// CollectionThresholdAmount invoices arrears once they reach it, before
-	// the credit line.
-	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
-	// DelinquencyGraceDays is how long an unpaid usage invoice may be overdue
-	// before the customer is delinquent: 0 to 3650 days.
-	DelinquencyGraceDays *int `json:"delinquency_grace_days,omitempty"`
-	// DelinquencyAmountFloor is the smallest overdue balance in the policy's
-	// currency that makes the customer delinquent.
-	DelinquencyAmountFloor *int64 `json:"delinquency_amount_floor,omitempty,string"`
-}
-
-// BillingPolicyLevel is the terms of the customers holding its entitlement.
-type BillingPolicyLevel struct {
-	// Entitlement is the entitlement a matched customer holds.
-	Entitlement        string `json:"entitlement,omitempty"`
-	BillingPolicyTerms `yaml:",inline"`
-}
 
 // DunningPolicy is a merchant's retry schedule for declined renewals. A
 // dunning case runs under the policy in force at its first decline; an edit

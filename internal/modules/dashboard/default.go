@@ -193,7 +193,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	case p.Usage && p.Credits:
 		charts = append(charts, chart("usage-vs-credits", "Usage against credits sold", "line", series([]string{"usage_charged", "credits_sold"})))
 	case p.Usage:
-		charts = append(charts, chart("usage-by-charge", "Usage charged and forgiven", "bar", series([]string{"usage_charged"}, "charge")))
+		charts = append(charts, chart("usage-by-charge", "Usage charged", "bar", series([]string{"usage_charged"}, "charge")))
 	case p.Credits:
 		charts = append(charts, chart("credits-sold", "Credits sold", "line", series([]string{"credits_sold"})))
 	}

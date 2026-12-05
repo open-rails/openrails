@@ -48,15 +48,8 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units curren
 		return allowances.Definition{}, apperr.Invalidf("allowance %q: %s", key, err).WithParam("amount")
 	}
 	scale := catalogwire.UnitScale
-	switch spends {
-	case catalogwire.SpendsRatedSpend:
+	if spends == catalogwire.SpendsRatedSpend {
 		u, _ := currency.Lookup(code)
-		code, scale = u.Code, u.Decimals
-	case catalogwire.SpendsCredit:
-		u, ok := units.Unit(code)
-		if !ok {
-			return allowances.Definition{}, fmt.Errorf("%w: allowance %q names unit %s, which the merchant does not declare", ErrCurrencyUnsupported.WithParam("amount"), key, code)
-		}
 		code, scale = u.Code, u.Decimals
 	}
 	native := func(field string, a catalogwire.AllowanceAmount) (int64, error) {
@@ -144,13 +137,11 @@ func validateAllowance(d allowances.Definition) error {
 	switch {
 	case d.Restriction() && period.FirstUse():
 		return apperr.Invalidf("allowance %q: rated spend resets by the clock or subscription, not at first use", d.Key).WithParam("usage_period")
-	case d.Credit() && (period.Rolling() || period.Rate()):
-		return apperr.Invalidf("allowance %q: credit resets in fixed windows, never rolling or rate", d.Key).WithParam("usage_period")
-	case rollover && !d.Balanced() && !d.Credit():
-		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day, or anchored to a subscription or first use, or credit", d.Key).WithParam("max_rollover_amount")
+	case rollover && !d.Balanced():
+		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day, or anchored to a subscription or first use", d.Key).WithParam("max_rollover_amount")
 	case d.MinRolloverAmount > d.MaxRolloverAmount:
 		return apperr.Invalidf("allowance %q: min_rollover_amount cannot exceed max_rollover_amount", d.Key).WithParam("min_rollover_amount")
-	case d.Charge() && (d.Credit() || d.Restriction()):
+	case d.Charge() && d.Restriction():
 		return apperr.Invalidf("allowance %q: overage charge includes a meter's usage, which its metered price rates past it: name a meter", d.Key).WithParam("overage")
 	case d.Charge() && (period.Rolling() || period.Rate()):
 		return apperr.Invalidf("allowance %q: an allowance with overage charge resets in fixed windows or at first use, never rolling or rate", d.Key).WithParam("usage_period")
@@ -200,7 +191,7 @@ func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID
 		return apperr.Invalidf("allowance %q: a product or entitlement list grants %q; they grant boolean entitlements only: remove it there, and give the amount by levels", next.Key, next.Key).WithParam("key")
 	}
 	var meterKey *string
-	if !next.Credit() && !next.Restriction() {
+	if !next.Restriction() {
 		meters, err := q.ListCatalogMeters(ctx, merchantID)
 		if err != nil {
 			return err
@@ -519,12 +510,9 @@ func allowanceView(d allowances.Definition, units currency.Registry) billing.All
 	written := func(v int64) catalogwire.AllowanceAmount {
 		return catalogwire.FormatAllowanceAmount(v, d.Currency, scale)
 	}
-	out := billing.Allowance{Key: d.Key, Amount: written(d.Amount), Levels: []catalogwire.AllowanceLevel{}, Overage: d.Overage, Overrun: d.Overrun,
+	out := billing.Allowance{Key: d.Key, Meter: &d.Meter, Amount: written(d.Amount), Levels: []catalogwire.AllowanceLevel{}, Overage: d.Overage, Overrun: d.Overrun,
 		MaxRolloverAmount: written(d.MaxRolloverAmount), MinRolloverAmount: written(d.MinRolloverAmount), PreserveOverageAtReset: d.PreserveOverageAtReset,
 		Revision: d.Revision, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
-	if !d.Credit() {
-		out.Meter = &d.Meter
-	}
 	if !allowances.Never(d.UsagePeriod) {
 		period := d.UsagePeriod
 		out.UsagePeriod = &period

@@ -87,12 +87,12 @@ func TestUsageDecimals(t *testing.T) {
 {"id":"c","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":"0.25"}}]}`, customer)
 		require.Empty(t, postEvents(t, w.alpha, body).Refused)
 		// 0.55 GB-hours at $0.10 is $0.055: 55,000 micros, owed.
-		balance(t, w.alpha, customer, -55_000, 55_000, 0)
+		balance(t, w.alpha, customer, 0, 55_000, 0)
 		same(t, map[string]int64{"storage": 550_000}, meterQuantities(t, w, w.alpha, customer), "reported in micro-units")
 		// A lone quarter GB-hour is a quarter of the price: $0.025.
 		quarter := decimalCustomer()
 		require.Empty(t, createEvents(t, w.alpha, storageEvent(quarter, "quarter", "0.25")).Refused)
-		balance(t, w.alpha, quarter, -25_000, 25_000, 0)
+		balance(t, w.alpha, quarter, 0, 25_000, 0)
 
 		fleet := startFleet(t, w)
 		nextMonth(w)
@@ -122,7 +122,7 @@ func TestUsageDecimals(t *testing.T) {
 			require.Equal(t, fmt.Sprintf("events[%d].properties.gb_hours", i), *refused.Error.Param)
 		}
 		// 0.000001 + 2.123456 + 3.5 (its trailing zeros are no places) at $1.
-		balance(t, w.alpha, customer, -5_623_457, 5_623_457, 0)
+		balance(t, w.alpha, customer, 0, 5_623_457, 0)
 		same(t, map[string]int64{"storage": 5_623_457}, meterQuantities(t, w, w.alpha, customer))
 	})
 
@@ -140,7 +140,7 @@ func TestUsageDecimals(t *testing.T) {
 		}
 		require.Empty(t, createEvents(t, w.alpha, each...).Refused)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
-			balance(t, w.alpha, customer, -11, 11, 0)
+			balance(t, w.alpha, customer, 0, 11, 0)
 			same(t, map[string]int64{"storage": 1_500_000}, meterQuantities(t, w, w.alpha, customer))
 		}
 

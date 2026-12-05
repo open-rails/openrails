@@ -419,7 +419,6 @@ type QueryStats struct {
 const queryKinds = `multiIf(
   query_kind = 'Insert' AND match(query, '(?i)^\\s*INSERT INTO \\S*usage_events'), 'insert_usage',
   query_kind = 'Insert', 'insert_rollups',
-  query ILIKE '%usage_events FINAL ARRAY JOIN%', 'forgiveness_shares',
   query ILIKE '%usage_events%', 'usage_events',
   query ILIKE '%limit_usage%', 'view_limit_usage',
   query ILIKE '%usage_periods%', 'usage_periods',

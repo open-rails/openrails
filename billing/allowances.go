@@ -9,13 +9,12 @@ import (
 )
 
 // Allowance is a metered entitlement: what spends it, and how much each
-// customer gets per usage period. With Meter, a plain Amount counts the
-// meter's units (on rated-spend, a real-currency amount caps spend); without
-// one, an Amount in a declared unit ("10 CREDITS") is credit. Every customer
-// gets Amount; Levels raise it, the last one the customer qualifies for
-// winning, never a sum. At a reset what is left carries over within
-// MinRolloverAmount and MaxRolloverAmount; an overspend carries over only
-// with PreserveOverageAtReset. A null UsagePeriod never resets. Amounts are
+// customer gets per usage period. A plain Amount counts the meter's units; on
+// rated-spend, a real-currency amount caps spend. Every customer gets Amount;
+// Levels raise it, the last one the customer qualifies for winning, never a
+// sum. At a reset what is left carries over within MinRolloverAmount and
+// MaxRolloverAmount; an overspend carries over only with
+// PreserveOverageAtReset. A null UsagePeriod never resets. Amounts are
 // written in major units, as the catalog document writes them.
 type Allowance struct {
 	Key                    string                   `json:"key"`
@@ -34,9 +33,8 @@ type Allowance struct {
 }
 
 // SetAllowanceParams declares an allowance whole, as the catalog document
-// does. Meter names a catalog meter or rated-spend; none, with an amount in a
-// declared unit, is credit. Overage defaults to refuse, Overrun to
-// require_estimate and the rollover amounts to 0.
+// does. Meter names a catalog meter or rated-spend. Overage defaults to
+// refuse, Overrun to require_estimate and the rollover amounts to 0.
 type SetAllowanceParams struct {
 	Meter                  string                   `json:"meter,omitempty"`
 	Amount                 catalog.AllowanceAmount  `json:"amount"`
@@ -56,20 +54,19 @@ type CustomerAllowanceListParams struct {
 }
 
 // CustomerAllowance is where one customer stands on one allowance in its
-// current window, at the amount its levels give it (one at 0 is listed: it
-// refuses what it counts), and its balance in each currency. For
-// a balance that refills, Capacity is the most a refill leaves it and
-// Remaining its balance less Held; for a counter or rated-spend allowance,
-// Capacity is the amount (for balance, the balance plus any credit line)
-// and Used what usage took (for balance, what is owed, pending and
-// accrued: in a real currency, which no wallet holds, a posting moves usage
-// from pending to owed and Used stays). A balance line is listed for each
-// wallet, each real currency the customer has an account in, and each unit
-// it uses or can buy on account. Unit is a currency allowance's currency, else its meter's
-// name. Held is what live gates' usage holds claim. Remaining is Capacity -
-// Used - Held and may be negative. A first-use window before its first use,
-// a rate allowance and one that never resets have no WindowStartsAt;
-// ResetsAt is null when nothing will refill.
+// current window, at the amount its levels (or abuse-limit override) give it
+// (one at 0 is listed: it refuses what it counts), and its balance in each
+// currency. For a balance that refills, Capacity is the most a refill leaves
+// it and Remaining its balance less Held; for a counter or rated-spend
+// allowance, Capacity is the amount (for balance, the balance plus any credit
+// line) and Used what usage took (for balance, what is owed, overdraft,
+// pending and accrued). A balance line is listed for each credit balance,
+// each real currency the customer has a receivable in, and each unit it uses.
+// Unit is a currency allowance's currency, else its meter's name. Held is what
+// live gates' usage holds claim. Remaining is Capacity - Used - Held and may
+// be negative. A first-use window before its first use, a rate allowance and
+// one that never resets have no WindowStartsAt; ResetsAt is null when nothing
+// will refill.
 type CustomerAllowance struct {
 	CustomerID     CustomerID `json:"customer_id"`
 	Allowance      string     `json:"allowance"`
@@ -111,6 +108,9 @@ const (
 	// DenyDelinquentUnpaidInvoice: a debt has outlived the merchant's grace
 	// window.
 	DenyDelinquentUnpaidInvoice DenyCode = "delinquent_unpaid_invoice"
+	// DenyUsageSuspended: the merchant suspended usage admissions for the
+	// customer.
+	DenyUsageSuspended DenyCode = "usage_suspended"
 	// DenyAllowanceNotGranted: an allowance counts the meter and gives the
 	// customer none (its amount is 0 for it).
 	DenyAllowanceNotGranted DenyCode = "allowance_not_granted"

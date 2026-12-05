@@ -81,14 +81,14 @@ func TestUsageEvents(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		event := usageInput(customer, "req-7f3a", 2)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		balance(t, w.alpha, customer, -2, 2, 0)
+		balance(t, w.alpha, customer, 0, 2, 0)
 		require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer))
 		w.clock.Advance(5 * time.Minute)
 		// The first send committed: its duplicate is answered as it was and
 		// takes nothing of the metered entitlement again.
 		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
 		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
-		balance(t, w.alpha, customer, -2, 2, 0)
+		balance(t, w.alpha, customer, 0, 2, 0)
 		require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer), "the duplicate takes nothing again")
 
 		fleet := startFleet(t, w)
@@ -156,7 +156,7 @@ func TestUsageEvents(t *testing.T) {
 		require.NoError(t, errors.Join(errs...))
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
-		balance(t, w.alpha, customer, -5, 5, 0)
+		balance(t, w.alpha, customer, 0, 5, 0)
 		rollUp(t, w)
 		// The compute quota counts the event's units once too.
 		require.Equal(t, billedUsage{Requests: 1, Quantity: 5 * catalog.Unit, PeriodQuantity: 5 * catalog.Unit, Units: 5 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
@@ -286,8 +286,8 @@ products:
 		}
 		require.Empty(t, createEvents(t, w.alpha, each...).Refused)
 		// Tokens: 100 at 3 for each. Requests: one, against a hundred.
-		balance(t, w.alpha, aggregated, -301, 301, 0)
-		balance(t, w.alpha, individual, -400, 400, 0)
+		balance(t, w.alpha, aggregated, 0, 301, 0)
+		balance(t, w.alpha, individual, 0, 400, 0)
 		byMeter := func(customer billing.CustomerID) map[string]int64 {
 			t.Helper()
 			now := w.clock.Now()
@@ -347,7 +347,7 @@ products:
 		// the value stays a numeric string.
 		stripe := fmt.Sprintf(`{"events":[{"id":"req_7f3a","event_type":"llm_tokens","timestamp":%q,"customer_id":%q,"properties":{"value":"12","model":"gpt-x"}}]}`, at, customer)
 		require.Empty(t, postEvents(t, w.alpha, stripe).Refused)
-		balance(t, w.alpha, customer, -120, 120, 0)
+		balance(t, w.alpha, customer, 0, 120, 0)
 		// OpenMeter's CloudEvent, renamed: type is event_type, subject is
 		// customer_id, time is timestamp, data is properties; id and source
 		// stay, and sent again it counts once.
@@ -355,7 +355,7 @@ products:
 		for range 2 {
 			require.Empty(t, postEvents(t, w.alpha, openmeter).Refused)
 		}
-		balance(t, w.alpha, customer, -420, 420, 0)
+		balance(t, w.alpha, customer, 0, 420, 0)
 		// The same id from another source is another event.
 		require.EqualValues(t, 2, storedCopies(t, w, "req_7f3a"))
 	})
@@ -542,7 +542,7 @@ products:
 		resendUsage(t, w.alpha, stream, event)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'keyed-work'"), "the resend took no second copy")
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
-		balance(t, w.alpha, first, -4, 4, 0)
+		balance(t, w.alpha, first, 0, 4, 0)
 		balance(t, w.alpha, second, 0, 0, 0)
 	})
 
@@ -580,7 +580,7 @@ products:
 		}
 		gateFlush(t, g)
 		require.EqualValues(t, 50*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
-		balance(t, a.alpha, customer, -30, 30, 0)
+		balance(t, a.alpha, customer, 0, 30, 0)
 		// The events route counts the same reading toward the allowance.
 		require.Empty(t, createEvents(t, a.alpha, billing.UsageEvent{ID: "batch-chat", CustomerID: customer, Currency: "USD", EventType: "chat", Properties: chat("gpt-y", 5)}).Refused)
 		require.EqualValues(t, 55*catalog.Unit, customerAllowance(t, a.alpha, customer, "daily-tokens").Used)

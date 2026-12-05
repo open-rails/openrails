@@ -77,7 +77,7 @@ func overageMonday(w *world) time.Time {
 // let them owe at all.
 func owingPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(5_000_000))}}
+	m.UsageBilling.Currencies[0].CreditLimit = 5_000_000
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -151,52 +151,82 @@ func modelUse(customer billing.CustomerID, id, model string, n int64) billing.Us
 func TestAllowanceOverage(t *testing.T) {
 	const u = catalog.Unit
 	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-owed", func(t *testing.T) {
-		// Alice can owe: the merchant's dollar usage terms collect from her
-		// card, and the policy caps her line at $5.
+		// Alice can owe in USD: the merchant's dollar usage terms collect from
+		// her card up to $5, and she also holds $10 of closed-loop USD billing
+		// credits. Tokens beyond Pro's included allowances cost $0.10 each:
+		// billing credits offset the first $10 and $1 spills into arrears.
 		a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, calendarMonths, owingPolicy)
 		w := a.world
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
-		applyAllowances(t, w.alpha, claudeCode)
-		fund(t, w.alpha, customer, "credits", 1000)
+		const usdCatalog = `schema_version: 1
+meters:
+  tokens: {event_type: completion, value_property: tokens, aggregation: sum}
+allowances:
+  five-hours: {meter: tokens, overage: charge, usage_period: {interval: "5 hours", anchor: first_use}, amount: "0", levels: [{entitlement: pro, amount: "100"}]}
+  weekly: {meter: tokens, overage: charge, usage_period: {interval: "1 week"}, amount: "0", levels: [{entitlement: pro, amount: "250"}]}
+products:
+  pro: {display_name: Pro, entitlements: [pro]}
+  api:
+    display_name: API
+    prices:
+      tokens: {kind: metered, currency: USD, metered: {meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.1 USD'}}}}
+`
+		applyAllowances(t, w.alpha, usdCatalog)
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "usd-credits"}})
+		require.NoError(t, err)
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		at := func(d time.Duration) { w.clock.advanceTo(monday.Add(d)) }
+		usdTokenUse := func(id string, n int64) billing.UsageEvent {
+			ev := tokenUse(customer, id, n)
+			ev.Currency = "USD"
+			return ev
+		}
+		usdWallet := func() *billing.Wallet {
+			t.Helper()
+			bal, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+			require.NoError(t, err)
+			return bal
+		}
 
 		// Sixty of the five hours' hundred and the week's 250: free.
-		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "first", 60))
-		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
+		settleUsage(t, w.alpha, newStream(), usdTokenUse("first", 60))
+		require.EqualValues(t, 10_000_000, usdWallet().AvailableAmount)
 		require.EqualValues(t, 40*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
-		// Seventy more: forty fit the five hours, thirty are past them.
+		// Seventy more: forty fit the five hours, thirty are past them ($3).
 		at(30 * time.Minute)
-		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "second", 70))
-		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		settleUsage(t, w.alpha, newStream(), usdTokenUse("second", 70))
+		require.EqualValues(t, 7_000_000, usdWallet().AvailableAmount)
 		require.EqualValues(t, -30*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "what is past it continues")
 		require.EqualValues(t, 120*u, customerAllowance(t, w.alpha, customer, "weekly").Remaining, "the week counts all of it")
 
 		// Six hours on, a fresh five hours: ninety fit both.
 		at(6 * time.Hour)
-		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "third", 90))
-		walletBalance(t, w.alpha, customer, 700, 300, 1000)
-		// Fifty more: the five hours have ten.
+		settleUsage(t, w.alpha, newStream(), usdTokenUse("third", 90))
+		require.EqualValues(t, 7_000_000, usdWallet().AvailableAmount)
+		// Fifty more: the five hours have ten; forty cost $4.
 		at(6*time.Hour + 15*time.Minute)
-		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "fourth", 50))
-		walletBalance(t, w.alpha, customer, 300, 700, 1000)
-		// Another five hours on, the week is spent: forty are past it.
+		settleUsage(t, w.alpha, newStream(), usdTokenUse("fourth", 50))
+		require.EqualValues(t, 3_000_000, usdWallet().AvailableAmount)
+		// Another five hours on, the week is spent: forty are past it ($4).
 		at(12 * time.Hour)
 		require.EqualValues(t, 100*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
-		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "fifth", 40))
-		require.EqualValues(t, 1100, pendingCredits(t, w.alpha, customer), "the 110 tokens past the allowances")
+		settleUsage(t, w.alpha, newStream(), usdTokenUse("fifth", 40))
+		bal := usdWallet()
+		require.EqualValues(t, 11_000_000, bal.PendingAmount, "the 110 tokens past the allowances ($11)")
+		require.Zero(t, bal.AvailableAmount, "available never goes negative")
+		require.NotNil(t, bal.Receivable)
+		require.EqualValues(t, 1_000_000, bal.Receivable.EstimatedUnbilledDue, "$1 spillover beyond $10 billing credits")
 
-		// The month's posting bills the 110 tokens: the credits pay ten, and
-		// the one credit past them is bought on account at its dollar.
+		// The month's posting bills the 110 tokens: USD billing credits pay $10,
+		// and the $1 remainder posts onto the USD receivable.
 		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		lines := creditUsageLines(t, w.alpha, customer)
-		require.Len(t, lines, 1)
-		require.Equal(t, [3]any{"tokens", 110 * u, int64(1100)}, [3]any{lines[0].meter, lines[0].quantity, lines[0].amount})
-		require.EqualValues(t, 1_000_000, owed(t, w.alpha, customer), "a credit's dollar owed")
-		walletBalance(t, w.alpha, customer, 0, 0, 0)
+		require.EqualValues(t, 1_000_000, owed(t, w.alpha, customer), "dollar remainder owed after billing credits")
+		bal = usdWallet()
+		require.Zero(t, bal.Balance)
+		require.Zero(t, bal.AvailableAmount)
 	})
 
 	t.Run("OR-J24-S204/a-prepaid-customer-is-admitted-free-within-the-allowance-and-refused-once-its-credits-run-out-past-it", func(t *testing.T) {

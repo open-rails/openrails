@@ -1,6 +1,8 @@
 package billing
 
 import (
+	"time"
+
 	"github.com/open-rails/openrails/catalog"
 )
 
@@ -16,17 +18,37 @@ type CustomerSettingsResult struct {
 const MaxCustomerKeyBytes = 255
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
-// its credit lines, low-balance lines and invoice terms. A currency with no
-// credit limit or own low-balance line is omitted. A null InvoiceProfile
-// invoices at net 0, charged automatically. Its billing policy is the
-// merchant's, by its entitlements (MerchantSettings.BillingPolicy); its own
-// credit limit wins over the policy's cap.
+// its usage-billing overrides, credit lines, low-balance and amount-due lines,
+// usage suspension state, abuse-protection allowance overrides, and invoice
+// terms. A currency with no credit limit or own low-balance line is omitted.
+// A null InvoiceProfile invoices at net 0, charged automatically.
 type CustomerSettings struct {
-	UsageBilling    []UsageBillingAccount `json:"usage_billing,omitempty"`
-	CreditLimits    []CreditLimit         `json:"credit_limits"`
-	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
-	AmountDueLines  []AmountDueLine       `json:"amount_due_lines"`
-	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
+	UsageBilling          []UsageBillingAccount       `json:"usage_billing,omitempty"`
+	CreditLimits          []CreditLimit               `json:"credit_limits"`
+	LowBalanceLines       []LowBalanceLine            `json:"low_balance_lines"`
+	AmountDueLines        []AmountDueLine             `json:"amount_due_lines"`
+	InvoiceProfile        *InvoiceProfile             `json:"invoice_profile"`
+	UsageSuspended        bool                        `json:"usage_suspended"`
+	UsageSuspendedAt      *time.Time                  `json:"usage_suspended_at"`
+	UsageSuspensionReason *string                     `json:"usage_suspension_reason"`
+	AllowanceOverrides    []CustomerAllowanceOverride `json:"allowance_overrides"`
+}
+
+// CustomerAllowanceOverride is a per-customer numeric override for an
+// abuse-protection (overage: refuse) allowance, replacing the resolved catalog
+// limit for that customer. Purchased plan allowances (overage: charge) are
+// governed by entitlements, never overrides.
+type CustomerAllowanceOverride struct {
+	Allowance string `json:"allowance"`
+	Amount    int64  `json:"amount,string"`
+}
+
+// AllowanceOverrideInput sets or clears (Inherit: true) a customer's numeric
+// override on an abuse-protection (overage: refuse) allowance.
+type AllowanceOverrideInput struct {
+	Allowance string `json:"allowance"`
+	Amount    int64  `json:"amount,omitempty,string"`
+	Inherit   bool   `json:"inherit,omitempty"`
 }
 
 // AmountDueLine is a customer's own amount-due line in one registry
@@ -95,12 +117,15 @@ type CreditLimit struct {
 // clears it. A write needs the admin route's permission; no recent sign-in
 // is asked for.
 type UpdateCustomerParams struct {
-	Key             catalog.Field[string]         `json:"key,omitzero"`
-	UsageBilling    []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
-	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
-	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
-	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
-	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
+	Key                   catalog.Field[string]         `json:"key,omitzero"`
+	UsageBilling          []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
+	CreditLimits          []CreditLimit                 `json:"credit_limits,omitempty"`
+	LowBalanceLines       []LowBalanceLine              `json:"low_balance_lines,omitempty"`
+	AmountDueLines        []AmountDueLine               `json:"amount_due_lines,omitempty"`
+	InvoiceProfile        catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
+	UsageSuspended        *bool                         `json:"usage_suspended,omitempty"`
+	UsageSuspensionReason *string                       `json:"usage_suspension_reason,omitempty"`
+	AllowanceOverrides    []AllowanceOverrideInput      `json:"allowance_overrides,omitempty"`
 }
 
 // EnsureCustomersParams names 1 to MaxBatchItems customers to make.

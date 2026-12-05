@@ -187,18 +187,6 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if accounts, err = merchants.Of(scoped.catalogDatabase()).PSPScopes(ctx, mid); err != nil {
 			return nil, err
 		}
-		// A unit's list price in a currency is one live pay-any-amount
-		// product: the stored ones this document does not declare, then its
-		// own in key order, archived ones holding none.
-		listPrices, err := storedListPrices(ctx, q, mid.UUID())
-		if err != nil {
-			return nil, err
-		}
-		for k, holder := range listPrices {
-			if _, declared := params.Products[holder]; declared {
-				delete(listPrices, k)
-			}
-		}
 		for _, productKey := range slices.Sorted(maps.Keys(params.Products)) {
 			declared := params.Products[productKey]
 			product, err := scoped.GetProductByKey(ctx, productKey)
@@ -213,13 +201,6 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 				product.CreditGrant = &declared.CreditGrant.Value
 			}
 			credit, err := normalizeCreditGrant(product.CreditGrant)
-			if k, ok := listPriceKey(credit); ok && err == nil && !declared.Archived.Value {
-				if holder, taken := listPrices[k]; taken && holder != productKey {
-					err = listPriceTaken(k, holder)
-				} else {
-					listPrices[k] = productKey
-				}
-			}
 			if isRefusal(err) {
 				out.fail(productKey, "", err)
 				for _, key := range slices.Sorted(maps.Keys(declared.Prices)) {

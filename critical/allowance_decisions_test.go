@@ -360,7 +360,7 @@ func TestAllowanceDecisions(t *testing.T) {
 
 		// The capture is pending on the line and settles in the window.
 		a.capture(t, computeUsage)
-		balance(t, w.alpha, customer, -4000, 4000, 0)
+		balance(t, w.alpha, customer, 0, 4000, 0)
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "d", 1500)), "monthly")
 		require.True(t, admitOne(t, w.alpha, reservation(customer, "e", 1000)).Allowed(), "4000 settled leaves 1000 in the window")
 
@@ -526,7 +526,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		// charged, so what is owed stays owed.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(20_000_000))}}
+			m.UsageBilling.Currencies[0].CreditLimit = 20_000_000
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})

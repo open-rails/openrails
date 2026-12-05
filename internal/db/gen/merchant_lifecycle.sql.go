@@ -83,6 +83,17 @@ func (q *Queries) CountMerchantRowsCheckoutSessions(ctx context.Context, merchan
 	return count, err
 }
 
+const countMerchantRowsCustomerAllowanceOverrides = `-- name: CountMerchantRowsCustomerAllowanceOverrides :one
+SELECT count(*) FROM billing.customer_allowance_overrides WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCustomerAllowanceOverrides(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerAllowanceOverrides, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCustomerBillingContacts = `-- name: CountMerchantRowsCustomerBillingContacts :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL
 `
@@ -253,7 +264,8 @@ func (q *Queries) CountMerchantRowsRailCustomers(ctx context.Context, merchantID
 
 const countMerchantRowsReceivables = `-- name: CountMerchantRowsReceivables :one
 SELECT count(*) FROM billing.receivables WHERE merchant_id = $1
-  AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL)
+  AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL
+       OR usage_collection_threshold IS NOT NULL OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
 `
 
 // The receivables whose settings a purge clears; what they owe stays with
@@ -358,6 +370,15 @@ func (q *Queries) PurgeMerchantRowsCheckoutSessions(ctx context.Context, merchan
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const purgeMerchantRowsCustomerAllowanceOverrides = `-- name: PurgeMerchantRowsCustomerAllowanceOverrides :exec
+DELETE FROM billing.customer_allowance_overrides WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCustomerAllowanceOverrides(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerAllowanceOverrides, merchantID)
+	return err
 }
 
 const purgeMerchantRowsCustomerBillingContacts = `-- name: PurgeMerchantRowsCustomerBillingContacts :exec
@@ -508,8 +529,10 @@ func (q *Queries) PurgeMerchantRowsRailCustomers(ctx context.Context, merchantID
 const purgeMerchantRowsReceivables = `-- name: PurgeMerchantRowsReceivables :exec
 UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL,
     usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_collection_threshold = NULL, delinquency_grace_days = NULL, delinquency_floor = NULL,
     usage_due_at = NULL, due_alert_amount = NULL, updated_at = now()
-WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL)
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL
+       OR usage_collection_threshold IS NOT NULL OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsReceivables(ctx context.Context, merchantID uuid.UUID) error {

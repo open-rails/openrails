@@ -127,9 +127,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND post_due_at IS NOT NULL
 ORDER BY customer_id, currency;
 
 -- name: ListCustomersUsageAccounts :many
--- The customers' usage accounts in every currency: the units whose
--- shortfalls a real currency's line is shared with, and those a customer has
--- a balance line in without a wallet.
+-- The customers' usage accounts in every currency: currencies with recorded or
+-- pending usage even before a wallet or receivable row opens.
 SELECT customer_id, currency FROM billing.usage_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
 ORDER BY customer_id, currency;

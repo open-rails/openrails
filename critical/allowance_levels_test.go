@@ -168,7 +168,7 @@ func TestAllowanceLevels(t *testing.T) {
 		applyAllowances(t, a.alphaRemote, levelsCatalog)
 		for document, refusal := range map[string]string{
 			"schema_version: 1\nmeters:\n  votes: {event_type: vote, aggregation: count}\nallowances:\n  tally: {meter: votes, unit: votes, amount: \"1\"}\n": "unit is gone",
-			"schema_version: 1\nallowances:\n  api-credits: {amount: \"10 USD\", usage_period: {interval: \"1 month\"}}\n":                                    "declare a unit",
+			"schema_version: 1\nallowances:\n  api-credits: {amount: \"10 USD\", usage_period: {interval: \"1 month\"}}\n":                                    "requires a meter",
 		} {
 			_, err := catalog.ParseApplicationYAML([]byte(document))
 			require.ErrorContains(t, err, refusal, document)
@@ -181,7 +181,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "api-credits", billing.SetAllowanceParams{Amount: "10 USD",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}})
-		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
+		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "requires a meter")
 		for _, key := range []string{"tally", "api-credits"} {
 			_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", key)
 			requireCode(t, err, billing.CodeAllowanceNotFound)

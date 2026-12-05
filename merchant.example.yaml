@@ -166,6 +166,8 @@ usage_billing:
       minimum_invoice_amount: 0 USD
       # CollectionThreshold invoices arrears in the currency once they reach it, before the credit limit: nil is the credit limit.
       collection_threshold: 0 USD
+      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days (nil is the default grace window).
+      delinquency_grace_days: 0
       # DelinquencyFloor is the smallest overdue balance in the currency that can make a customer delinquent: nil is one unit of the currency, 0 delinquent once anything is overdue.
       delinquency_floor: 0 USD
 # Profile is what customers see of the merchant: its links, mailbox, logo and statement name.
@@ -194,8 +196,6 @@ reprice_notice_window_days: 0
 provider_refund_access: ""
 # FraudWarningRefund decides what an actionable early fraud warning does: FraudWarningRefundCharge (default) or FraudWarningRecord.
 fraud_warning_refund: ""
-# ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-arrears_grace_days: 0
 # PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 psp_routing:
     # Match is the purchases the rule applies to; empty matches every one.
@@ -256,28 +256,6 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# BillingPolicy sets arrears and collection terms, for every customer and by level; a patch replaces it whole.
-billing_policy:
-  # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
-  outstanding_cap_amount: 0 USD
-  # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
-  collection_threshold_amount: 0 USD
-  # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-  delinquency_grace_days: 0
-  # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
-  delinquency_amount_floor: 0 USD
-  # Levels are the terms of customers holding an entitlement, applied in list order.
-  levels:
-      # Entitlement is the entitlement a matched customer holds.
-    - entitlement: ""
-      # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
-      outstanding_cap_amount: 0 USD
-      # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
-      collection_threshold_amount: 0 USD
-      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-      delinquency_grace_days: 0
-      # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
-      delinquency_amount_floor: 0 USD
 # Currencies are the merchant's own units (MerchantCurrency), at most 32.
 currencies:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

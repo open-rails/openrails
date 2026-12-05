@@ -707,26 +707,30 @@ export type CustomerAllowance = wire.CustomerAllowance
 export type Attribution = Partial<wire.Attribution>
 
 /**
- * What a customer owes in a currency (`amount_due`, never negative) and how
- * its spend is paid (`billing_mode`); null in a merchant's own unit.
+ * What a customer owes in a currency (`amount_due`, never negative), unposted
+ * usage expected to spill into arrears beyond live billing credits
+ * (`estimated_unbilled_due`), and how its spend is paid (`billing_mode`);
+ * null in a merchant's own unit.
  */
 export const receivableSchema = z.object({
   billing_mode: z.string(),
   amount_due: amount,
+  estimated_unbilled_due: amount,
 })
 export type Receivable = z.infer<typeof receivableSchema>
 
 /**
- * A customer's wallet in one currency or unit, as of `as_of`: `balance` is
- * what its grants hold. `pending_amount` is usage and `accrued_amount` what
- * its running charges have charged that the wallet has not taken yet, both
- * already taken off `available_amount`; until `depletes_at` (null with no
- * running charge) show `available_amount - accrual_rate_per_hour x hours since
- * as_of`.
+ * A customer's closed-loop billing credit wallet in one currency or unit, as
+ * of `as_of`: `balance` is what its grants hold; `overdraft_amount` is virtual
+ * unit overrun carried until settled by future grants (always "0" for real
+ * currencies). `pending_amount` is usage and `accrued_amount` what its running
+ * charges have charged that the wallet has not taken yet; `available_amount`
+ * is clamped at >= 0.
  */
 export const walletSchema = z.object({
   currency: z.string(),
   balance: amount,
+  overdraft_amount: amount,
   pending_amount: amount,
   accrued_amount: amount,
   available_amount: amount,

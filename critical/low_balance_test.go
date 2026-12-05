@@ -124,9 +124,15 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
 		require.Equal(t, "800", low[0]["low_balance_amount"])
 
-		// A line is a wallet's: in a unit, never a real currency.
+		// Real-currency wallets hold closed-loop billing credits, so low-balance
+		// lines accept registry currencies too (while unknown currencies fail).
 		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}})
-		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
+		require.NoError(t, err)
+		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "UNKNOWN", Amount: ptr(int64(5))}}})
+		requireCode(t, err, billing.CodeInvalidParam)
+		// Clear EUR back to inherit so subsequent assertions inspect only CREDITS.
+		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR"}}})
+		require.NoError(t, err)
 		// A credit line opens a real currency's account in arrears.
 		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
 		require.NoError(t, err)

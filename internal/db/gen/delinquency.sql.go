@@ -12,6 +12,53 @@ import (
 	"github.com/google/uuid"
 )
 
+const listCustomerDelinquencyOverrides = `-- name: ListCustomerDelinquencyOverrides :many
+SELECT customer_id, currency, delinquency_grace_days, delinquency_floor
+FROM billing.receivables
+WHERE merchant_id = $1::uuid
+  AND ($2::uuid[] IS NULL OR customer_id = ANY($2::uuid[]))
+  AND (delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
+ORDER BY customer_id, currency
+`
+
+type ListCustomerDelinquencyOverridesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerDelinquencyOverridesRow struct {
+	CustomerID           uuid.UUID
+	Currency             string
+	DelinquencyGraceDays *int32
+	DelinquencyFloor     *int64
+}
+
+// Per-customer delinquency grace-day and floor overrides in billing.receivables.
+func (q *Queries) ListCustomerDelinquencyOverrides(ctx context.Context, arg ListCustomerDelinquencyOverridesParams) ([]ListCustomerDelinquencyOverridesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerDelinquencyOverrides, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerDelinquencyOverridesRow
+	for rows.Next() {
+		var i ListCustomerDelinquencyOverridesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomerOverdueUsageInvoices = `-- name: ListCustomerOverdueUsageInvoices :many
 
 SELECT o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint AS due, o.status, o.created_at

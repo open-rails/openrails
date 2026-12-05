@@ -316,7 +316,7 @@ func WriteDownIssued(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	if err != nil {
 		return invoice, err
 	}
-	if err := q.AddUsageUnitsLine(ctx, gen.AddUsageUnitsLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
+	if err := q.AddUsagePriceDropLine(ctx, gen.AddUsagePriceDropLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
 		CustomerID: invoice.CustomerID, Description: description, Source: source, Amount: -amount, Now: now}); err != nil {
 		return after, err
 	}

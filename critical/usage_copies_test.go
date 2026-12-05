@@ -35,7 +35,7 @@ func TestUsageCopies(t *testing.T) {
 		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "one copy of each counts")
 		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
-		balance(t, w.alpha, customer, -4, 4, 0)
+		balance(t, w.alpha, customer, 0, 4, 0)
 		rollUp(t, w)
 		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 	})
@@ -61,7 +61,7 @@ func TestUsageCopies(t *testing.T) {
 		rollUp(t, w)
 		require.EqualValues(t, 4*catalog.Unit, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "each counts in its first copy's window, once")
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw reads agree")
-		balance(t, w.alpha, customer, -4, 4, 0)
+		balance(t, w.alpha, customer, 0, 4, 0)
 	})
 
 	t.Run("OR-J24-S119/an-item-found-stored-is-settled-as-its-copy-says", func(t *testing.T) {

@@ -64,10 +64,12 @@ type viewing struct {
 	usage  *storeUsage
 	defs   []allowances.Definition
 	meters map[string]allowances.Meter
-	builds map[viewKey]*viewBuild
-	order  []viewKey
-	rates  map[viewKey]int64
-	spends map[uuid.UUID]allowances.SpendFunc
+	builds    map[viewKey]*viewBuild
+	order     []viewKey
+	rates     map[viewKey]int64
+	suspended map[uuid.UUID]bool
+	overrides map[uuid.UUID]map[string]int64
+	spends    map[uuid.UUID]allowances.SpendFunc
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -146,6 +148,9 @@ func (v *viewing) answer() error {
 		return err
 	}
 	if err := v.loadRates(keys); err != nil {
+		return err
+	}
+	if err := v.loadCustomerPolicies(keys); err != nil {
 		return err
 	}
 	v.usage.readHolds(ctx, keys)
@@ -255,6 +260,35 @@ func (v *viewing) loadRates(keys []viewKey) error {
 	return nil
 }
 
+// loadCustomerPolicies batches customer usage suspension flags and abuse-limit
+// allowance overrides for every customer requested in this sync.
+func (v *viewing) loadCustomerPolicies(keys []viewKey) error {
+	var customers []uuid.UUID
+	for _, k := range keys {
+		if !slices.Contains(customers, k.customer) {
+			customers = append(customers, k.customer)
+		}
+	}
+	v.suspended = map[uuid.UUID]bool{}
+	v.overrides = map[uuid.UUID]map[string]int64{}
+	if len(customers) == 0 {
+		return nil
+	}
+	susRows, err := v.q.ListCustomersUsageSuspended(v.ctx, gen.ListCustomersUsageSuspendedParams{MerchantID: v.run.merchant, CustomerIds: customers})
+	if err != nil {
+		return err
+	}
+	for _, r := range susRows {
+		v.suspended[r.CustomerID] = true
+	}
+	if len(v.defs) > 0 {
+		if v.overrides, err = allowances.LoadOverrides(v.ctx, v.q, v.run.merchant, customers); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkView refuses a view request no request of its attributes could be
 // decided on: a currency, or a unit the merchant declares.
 func (r *syncRun) checkView(vp billing.ViewParams) error {
@@ -303,6 +337,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
 			Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses,
+			Overrides: v.overrides[k.customer],
 			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
 				return v.usage.chargeStandings(ctx, k.customer)
 			},
@@ -345,9 +380,15 @@ func viewLine(l allowances.Line) billing.ViewAllowance {
 
 // allowanceSet selects the built view's allowances which measure this request.
 func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
-	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency)
-	if err != nil {
-		return nil, err
+	var refusal *billing.Refusal
+	if v.suspended[vp.CustomerID.UUID()] {
+		refusal = &billing.Refusal{DenyCode: billing.DenyUsageSuspended}
+	} else {
+		var err error
+		refusal, err = v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency)
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
 		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}

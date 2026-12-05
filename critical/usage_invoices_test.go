@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -25,7 +24,6 @@ func TestUsageInvoices(t *testing.T) {
 	t.Run("OR-J24-S102/a-grant-lapsing-mid-period-pays-the-usage-before-it-on-the-periods-invoice", lapseOnTheDraft)
 	t.Run("OR-J24-S103", func(t *testing.T) {
 		t.Run("a-running-charge-is-a-line-of-the-periods-invoice", runningChargeLine)
-		t.Run("what-a-unit-forgives-is-on-the-line-it-forgave", forgivenOnTheLine)
 	})
 	t.Run("OR-J24-S104/a-volume-tier-crossed-late-is-a-negative-line-on-the-next-invoice", lateFallLine)
 	t.Run("OR-J26-S82", func(t *testing.T) {
@@ -47,14 +45,13 @@ func periodUsageInvoices(t *testing.T, client *openrails.Client, customer billin
 }
 
 // meteredLine is what a usage invoice's metered line says: its meter, price
-// version, pricing period's start, quantity, amount and forgiveness.
+// version, pricing period's start, quantity and amount.
 type meteredLine struct {
 	meter    string
 	price    billing.PriceID
 	period   time.Time
 	quantity int64
 	amount   int64
-	forgiven int64
 }
 
 func meteredLines(t *testing.T, invoice billing.Invoice) []meteredLine {
@@ -67,7 +64,7 @@ func meteredLines(t *testing.T, invoice billing.Invoice) []meteredLine {
 		require.NotNil(t, l.PriceID, "a metered line names its price version")
 		require.NotNil(t, l.Usage.Quantity)
 		out = append(out, meteredLine{meter: *l.Usage.MeterKey, price: *l.PriceID, period: l.Usage.PeriodStartsAt.UTC(), quantity: *l.Usage.Quantity,
-			amount: l.Amount, forgiven: l.Usage.Forgiven})
+			amount: l.Amount})
 	}
 	return out
 }
@@ -278,30 +275,6 @@ func runningChargeLine(t *testing.T) {
 	running, err := w.alpha.Charges().Get(t.Context(), "evening")
 	require.NoError(t, err)
 	require.Equal(t, charged, running.PostedAmount)
-}
-
-func forgivenOnTheLine(t *testing.T) {
-	a := unitWorld(t, calendarMonthsAtMonthEnd)
-	imageMeter(t, a)
-	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
-	require.NoError(t, err)
-	useImages(t, a, alice, "five", 5)
-	fleet := quietFleet(t, a.world)
-	nextDay(a.world)
-	require.False(t, runPass(t, fleet))
-
-	invoices := periodUsageInvoices(t, a.alpha, alice)
-	require.Len(t, invoices, 1)
-	invoice := invoices[0]
-	require.Equal(t, catalog.Currency("GOLD"), invoice.Currency)
-	lines := meteredLines(t, invoice)
-	require.Len(t, lines, 1)
-	require.Equal(t, [3]any{"images", int64(20), int64(10)}, [3]any{lines[0].meter, lines[0].amount, lines[0].forgiven}, "20 GOLD of images, 10 forgiven")
-	require.EqualValues(t, 10, invoice.Total, "the total is what the balance took")
-	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	require.Equal(t, []int64{-10}, invoiceLegs(t, a.alpha, alice, "GOLD", invoice.ID))
-	unitBalance(t, a.alpha, alice, "GOLD", 0, 0, 0)
 }
 
 func lateFallLine(t *testing.T) {

@@ -147,7 +147,6 @@ export const DIM_NAMES: Record<string, string> = {
   attribution_affiliate: "Affiliate",
   cash_kind: "Cash movement",
   payment_kind: "Payment kind",
-  charge: "Charged or forgiven",
   rate_card: "Usage event",
   card_brand: "Card brand",
   token_type: "Card credential",

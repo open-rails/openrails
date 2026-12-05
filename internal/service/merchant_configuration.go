@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"net/http"
 	"slices"
 	"strings"
@@ -109,7 +108,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		defer unlock()
 	}
-	if params.MerchantSettings != nil && (params.MerchantSettings.UsageBilling != nil || params.MerchantSettings.BillingPolicy != nil) {
+	if params.MerchantSettings != nil && params.MerchantSettings.UsageBilling != nil {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
 			return nil, err
@@ -159,18 +158,11 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 					if err != nil {
 						return err
 					}
-					now := s.now()
-					customers := make([]uuid.UUID, 0, len(accounts))
 					for _, a := range accounts {
-						customers = append(customers, a.CustomerID)
-					}
-					held, err := settings.HeldEntitlements(ctx, q, mid.UUID(), customers, now)
-					if err != nil {
-						return err
-					}
-					for _, a := range accounts {
-						policy := settings.Policy.For(merchantconfig.Holds(held, a.CustomerID))
-						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, a.CreditLimit, cur.CreditLimit)
+						limit := cur.CreditLimit
+						if a.CreditLimit != nil {
+							limit = *a.CreditLimit
+						}
 						minimum := cur.MinimumInvoiceAmount
 						if a.UsageMinimumInvoiceAmount != nil {
 							minimum = *a.UsageMinimumInvoiceAmount
@@ -284,9 +276,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.FraudWarningRefund != nil {
 		current.FraudWarningRefund = patch.FraudWarningRefund
 	}
-	if patch.ArrearsGraceDays != nil {
-		current.ArrearsGraceDays = patch.ArrearsGraceDays
-	}
 	if patch.PSPRouting != nil {
 		current.PSPRouting = patch.PSPRouting
 	}
@@ -304,9 +293,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices
-	}
-	if patch.BillingPolicy != nil {
-		current.BillingPolicy = patch.BillingPolicy
 	}
 	if patch.Currencies != nil {
 		current.Currencies = patch.Currencies

@@ -14,11 +14,6 @@ type MerchantConfiguration struct {
 	// Missing values use money service defaults.
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
 
-	// ArrearsGraceDays is how many days past a usage invoice's due_at a customer keeps
-	// before its debt is delinquent. Nil ⇒ delinquency.DefaultGraceDays; zero
-	// is a valid choice.
-	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
-
 	// RepriceNoticeWindowDays is the minimum advance notice a price migration
 	// must give a subscriber whose cost per unit of time rises; equal or lower
 	// cost is exempt.

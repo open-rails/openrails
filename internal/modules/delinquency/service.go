@@ -191,8 +191,12 @@ func Pass(ctx context.Context, d *db.DB, now time.Time) error {
 		return err
 	}
 	// An onset is a due date in the lookback, or one a grace earlier.
+	windows, err := graces(ctx, d.Gen(ctx), mid.UUID(), s)
+	if err != nil {
+		return err
+	}
 	var lo, hi []time.Time
-	for _, g := range append([]time.Duration{0}, graces(s)...) {
+	for _, g := range append([]time.Duration{0}, windows...) {
 		lo, hi = append(lo, now.Add(-Lookback-g)), append(hi, now.Add(-g))
 	}
 	candidates, err := d.Gen(ctx).ListDelinquencyCandidates(ctx, gen.ListDelinquencyCandidatesParams{MerchantID: mid.UUID(), Lo: lo, Hi: hi})

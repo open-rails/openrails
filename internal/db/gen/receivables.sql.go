@@ -82,6 +82,7 @@ func (q *Queries) ChooseReceivableBillingMode(ctx context.Context, arg ChooseRec
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
@@ -103,6 +104,7 @@ type GetAdmissionCapacityParams struct {
 
 type GetAdmissionCapacityRow struct {
 	Balance     int64
+	Overdraft   int64
 	Queued      bool
 	BillingMode string
 	CreditLimit int64
@@ -119,6 +121,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 	var i GetAdmissionCapacityRow
 	err := row.Scan(
 		&i.Balance,
+		&i.Overdraft,
 		&i.Queued,
 		&i.BillingMode,
 		&i.CreditLimit,
@@ -129,7 +132,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 
 const getReceivable = `-- name: GetReceivable :one
 
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_collection_threshold, delinquency_grace_days, delinquency_floor, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 LIMIT 1
 `
@@ -159,6 +162,9 @@ func (q *Queries) GetReceivable(ctx context.Context, arg GetReceivableParams) (B
 		&i.UsageNextBillAt,
 		&i.UsagePeriodStartsAt,
 		&i.UsageMinimumInvoiceAmount,
+		&i.UsageCollectionThreshold,
+		&i.DelinquencyGraceDays,
+		&i.DelinquencyFloor,
 		&i.UsageDueAt,
 		&i.DueAlertAmount,
 		&i.DueAlertedAt,
@@ -337,6 +343,10 @@ FROM (
     SELECT customer_id, currency FROM billing.receivables
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
       AND (billing_mode IS NOT NULL OR amount_due > 0)
+    UNION ALL
+    SELECT customer_id, currency FROM billing.usage_accounts
+    WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+      AND (opened_at IS NOT NULL OR post_due_at IS NOT NULL)
 ) currencies
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -353,9 +363,8 @@ type ListCustomersBalanceCurrenciesRow struct {
 	Currency   string
 }
 
-// Every currency each customer holds a wallet, owes, or has settings in: at
-// most two rows per customer and registered currency, which bounds
-// row_limit.
+// Every currency each customer holds a wallet, owes, has settings, or has
+// usage in.
 func (q *Queries) ListCustomersBalanceCurrencies(ctx context.Context, arg ListCustomersBalanceCurrenciesParams) ([]ListCustomersBalanceCurrenciesRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersBalanceCurrencies, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
 	if err != nil {
@@ -377,7 +386,7 @@ func (q *Queries) ListCustomersBalanceCurrencies(ctx context.Context, arg ListCu
 }
 
 const listCustomersReceivables = `-- name: ListCustomersReceivables :many
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_collection_threshold, delinquency_grace_days, delinquency_floor, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -410,6 +419,9 @@ func (q *Queries) ListCustomersReceivables(ctx context.Context, arg ListCustomer
 			&i.UsageNextBillAt,
 			&i.UsagePeriodStartsAt,
 			&i.UsageMinimumInvoiceAmount,
+			&i.UsageCollectionThreshold,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
 			&i.UsageDueAt,
 			&i.DueAlertAmount,
 			&i.DueAlertedAt,
@@ -475,7 +487,7 @@ func (q *Queries) ListInheritedDueLineReceivables(ctx context.Context, arg ListI
 const listReceivableDrifts = `-- name: ListReceivableDrifts :many
 SELECT COALESCE(r.customer_id, i.customer_id)::uuid AS customer_id, COALESCE(r.currency, i.currency)::text AS currency,
        COALESCE(r.amount_due, 0)::bigint AS stored, COALESCE(i.due, 0)::bigint AS billed
-FROM (SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables WHERE merchant_id = $1::uuid) r
+FROM (SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_collection_threshold, delinquency_grace_days, delinquency_floor, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables WHERE merchant_id = $1::uuid) r
 FULL JOIN (SELECT customer_id, currency, sum(total - amount_paid) AS due FROM billing.invoices
     WHERE merchant_id = $1::uuid AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible')
     GROUP BY customer_id, currency) i
@@ -519,7 +531,7 @@ func (q *Queries) ListReceivableDrifts(ctx context.Context, merchantID uuid.UUID
 }
 
 const listReceivablesByCustomer = `-- name: ListReceivablesByCustomer :many
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_collection_threshold, delinquency_grace_days, delinquency_floor, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
 WHERE merchant_id = $1 AND customer_id = $2 AND (billing_mode IS NOT NULL OR usage_billing_anchor IS NOT NULL)
 ORDER BY currency
 `
@@ -551,6 +563,9 @@ func (q *Queries) ListReceivablesByCustomer(ctx context.Context, arg ListReceiva
 			&i.UsageNextBillAt,
 			&i.UsagePeriodStartsAt,
 			&i.UsageMinimumInvoiceAmount,
+			&i.UsageCollectionThreshold,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
 			&i.UsageDueAt,
 			&i.DueAlertAmount,
 			&i.DueAlertedAt,
@@ -571,6 +586,7 @@ const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
@@ -594,6 +610,7 @@ type ListViewCapacitiesParams struct {
 type ListViewCapacitiesRow struct {
 	CustomerID  uuid.UUID
 	Balance     int64
+	Overdraft   int64
 	Queued      bool
 	BillingMode string
 	CreditLimit int64
@@ -614,6 +631,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Balance,
+			&i.Overdraft,
 			&i.Queued,
 			&i.BillingMode,
 			&i.CreditLimit,
@@ -630,7 +648,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 }
 
 const lockReceivable = `-- name: LockReceivable :one
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
+SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_collection_threshold, delinquency_grace_days, delinquency_floor, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 FOR NO KEY UPDATE
 `
@@ -657,6 +675,9 @@ func (q *Queries) LockReceivable(ctx context.Context, arg LockReceivableParams) 
 		&i.UsageNextBillAt,
 		&i.UsagePeriodStartsAt,
 		&i.UsageMinimumInvoiceAmount,
+		&i.UsageCollectionThreshold,
+		&i.DelinquencyGraceDays,
+		&i.DelinquencyFloor,
 		&i.UsageDueAt,
 		&i.DueAlertAmount,
 		&i.DueAlertedAt,

@@ -143,7 +143,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		// it answers them stored and the store takes no second copy.
 		resendUsage(t, w.alpha, stream, items...)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		balance(t, w.alpha, customer, -3, 3, 0)
+		balance(t, w.alpha, customer, 0, 3, 0)
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
@@ -190,7 +190,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		require.Equal(t, [3]uint64{3, 3, 3}, counted())
 		together(unitItems(customer, 4, 2))
 		require.Equal(t, [3]uint64{5, 5, 5}, counted())
-		balance(t, w.alpha, customer, -5, 5, 0)
+		balance(t, w.alpha, customer, 0, 5, 0)
 		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 	})
 
@@ -219,13 +219,13 @@ func TestUsageExactlyOnce(t *testing.T) {
 			storedAgo(t, w, stream, 3*time.Hour)
 			rollUp(t, w)
 			holdMerges(t, w)
-			balance(t, w.alpha, customer, -4, 4, 0)
+			balance(t, w.alpha, customer, 0, 4, 0)
 
 			resendUsage(t, w.alpha, stream, items...)
 			require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w), "the resend found the attempt's copies and took none again")
-			balance(t, w.alpha, customer, -4, 4, 0)
+			balance(t, w.alpha, customer, 0, 4, 0)
 			rollUp(t, w)
-			balance(t, w.alpha, customer, -4, 4, 0)
+			balance(t, w.alpha, customer, 0, 4, 0)
 		})
 		t.Run("on-a-new-stream-whose-first-sync-it-was", func(t *testing.T) {
 			w, _ := exactlyOnceWorld(t)
@@ -240,9 +240,9 @@ func TestUsageExactlyOnce(t *testing.T) {
 
 			resendUsage(t, w.alpha, stream, items...)
 			require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the resend found the attempt's copies and took none again")
-			balance(t, w.alpha, customer, -3, 3, 0)
+			balance(t, w.alpha, customer, 0, 3, 0)
 			rollUp(t, w)
-			balance(t, w.alpha, customer, -3, 3, 0)
+			balance(t, w.alpha, customer, 0, 3, 0)
 		})
 	})
 
@@ -270,7 +270,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		// item is billed once.
 		resendUsage(t, w.alpha, stream, outage...)
 		require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w))
-		balance(t, w.alpha, customer, -4, 4, 0)
+		balance(t, w.alpha, customer, 0, 4, 0)
 		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""))
 		fleet := startFleet(t, w)
 		nextMonth(w)

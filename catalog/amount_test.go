@@ -166,15 +166,14 @@ func TestDocumentAmountRefusals(t *testing.T) {
 		{price(`{kind: fixed, currency: USD, fixed: {unit_amount: "9990000"}}`), `unit_amount "9990000" needs a currency: write "9.99 USD"`},
 		{price(`{kind: fixed, currency: EUR, fixed: {amount: 9.99 USD}}`), `"9.99 USD" is in USD, but its price is in EUR`},
 		{price(`{kind: fixed, fixed: {amount: 0 USD, customer_amount: {min_amount: "1000000", max_amount: 5 USD}}}`), `customer_amount.min_amount "1000000" needs a currency: write "1 USD"`},
-		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, amount: \"10000000\"}}\n", `credit_grant: credits are the merchant's own unit, never a currency (USD)`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, amount: \"10000000\"}}\n", `credit_grant.amount "10000000" needs a currency: write "10 USD", with no separate currency`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, amount: 10 CREDITS}}\n", `credit_grant takes its currency from its amount: write amount: "10 CREDITS", with no separate currency`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: GOLD, amount: 10 CREDITS}}\n", `"10 CREDITS" is in CREDITS, but its credit grant is in GOLD`},
-		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 25 USD}}\n", `credit_grant.amount "25 USD": credits are the merchant's own unit, never a currency`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n", `only a from_payment grant takes one`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 GOLD}}\n", `is in a currency, never a merchant's unit`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 0 USD}}\n", `unit_price must be positive`},
-		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n", `credits are the merchant's own unit, never a currency (USD)`},
-		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true}}\n", `a from_payment grant names what one unit costs`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: USD, from_payment: true, unit_price: 1 USD}}\n", `converts 1:1 with the payment and takes no unit_price`},
+		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true}}\n", `a from_payment grant in a merchant unit names what one unit costs`},
 		{"schema_version: 1\nproducts:\n  pack: {display_name: Pack, credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USDC}}\n", `is a stablecoin`},
 	} {
 		_, err := ParseApplicationYAML([]byte(tc.document))
@@ -224,9 +223,9 @@ func TestIntegerFormHintsAndCurrencylessExport(t *testing.T) {
 	require.ErrorContains(t, app.Validate(), `product "api": price "p": a metered price with amounts names its currency: declare the price's currency`)
 }
 
-// A credit pack in a currency, which the API made, writes and decodes as
-// any catalog does; applying it is refused naming the fix.
-func TestCurrencyCreditPackDecodesAndIsRefused(t *testing.T) {
+// Closed-loop real-currency credit packs and 1:1 from_payment top-ups write,
+// decode, and validate cleanly.
+func TestCurrencyCreditPackDecodesAndValidates(t *testing.T) {
 	for _, grant := range []CreditGrantSpec{{Currency: "USD", Amount: ptr(int64(25_000_000))}, {Currency: "USD", FromPayment: true}} {
 		product := ApplyProduct{DisplayName: Value("Pack"), CreditGrant: Value(grant)}
 		raw, err := json.Marshal(product)
@@ -235,8 +234,7 @@ func TestCurrencyCreditPackDecodesAndIsRefused(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &back), string(raw))
 		require.Equal(t, grant, back.CreditGrant.Value)
 		app := Application{SchemaVersion: ApplicationSchemaVersion, Products: map[string]ApplyProduct{"pack": back}}
-		require.ErrorContains(t, app.Validate(), `product "pack": credit_grant`, string(raw))
-		require.ErrorContains(t, app.Validate(), "credits are the merchant's own unit, never a currency", string(raw))
+		require.NoError(t, app.Validate(), string(raw))
 	}
 }
 

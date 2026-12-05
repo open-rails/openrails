@@ -272,6 +272,21 @@ type BillingCustomer struct {
 	DefaultPaymentMethodID *uuid.UUID
 	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
 	CollectionRevokedAt *time.Time
+	// When the merchant suspended the customer's usage admissions; NULL when not suspended.
+	UsageSuspendedAt *time.Time
+	// Optional merchant-supplied reason for suspending the customer's usage admissions.
+	UsageSuspensionReason *string
+}
+
+// Per-customer numeric overrides for abuse-protection (overage: refuse) allowances, replacing the resolved catalog limit for that customer. Purchased plan allowances (overage: charge) are governed by entitlements, never overrides.
+type BillingCustomerAllowanceOverride struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	// The catalog allowance key whose limit is overridden for this customer.
+	AllowanceKey string
+	// The override limit in the allowance's native units (currency micros, unit micros, or meter micro-units).
+	Amount    int64
+	UpdatedAt time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -631,7 +646,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge, chargeback, units:<unit> (a merchant's units bought on account) or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed.
+	// A usage line's kind: metered:<meter>, running_charge, chargeback or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool
@@ -651,8 +666,6 @@ type BillingInvoiceLine struct {
 	Cell *string
 	// The usage a metered line bills, in micro-units (millionths) of its meter's unit: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
 	MeteredQuantity *int64
-	// Of a metered line's amount, what a merchant's unit could not take (negative: forgiveness a fall took back); the invoice's total excludes it.
-	Forgiven        *int64
 	RunningChargeID *uuid.UUID
 }
 
@@ -1318,7 +1331,7 @@ type BillingReceivable struct {
 	AmountDue int64
 	// Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.
 	BillingMode *string
-	// The customer's own arrears credit line, 0 allowing no arrears; NULL follows its billing policy's cap, else the merchant's usage terms.
+	// The customer's own arrears credit line, 0 allowing no arrears; NULL inherits the merchant's per-currency usage_billing terms.
 	CreditLimit *int64
 	// The customer's own monthly UTC anchor of a usage-billed currency's pricing and invoicing; NULL follows the merchant's billing_day as it is when read. Threshold payments never move it.
 	UsageBillingAnchor *time.Time
@@ -1327,6 +1340,12 @@ type BillingReceivable struct {
 	// Start of the usage pricing period its next bill ends: set when the receivable enrolls and when a scheduled bill runs, so a changed billing day moves periods only from the next bill.
 	UsagePeriodStartsAt       *time.Time
 	UsageMinimumInvoiceAmount *int64
+	// The customer's own mid-cycle arrears collection threshold; NULL inherits the merchant's per-currency usage_billing terms.
+	UsageCollectionThreshold *int64
+	// The customer's own delinquency grace window in days (0-3650); NULL inherits the merchant's per-currency usage_billing terms.
+	DelinquencyGraceDays *int32
+	// The customer's own overdue balance floor that triggers delinquency; NULL inherits the merchant's per-currency usage_billing terms.
+	DelinquencyFloor *int64
 	// When the receivable is next checked for billing: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
 	UsageDueAt *time.Time
 	// The customer's own amount-due alert line; NULL inherits the merchant's, and 0 turns it off.
@@ -1516,7 +1535,7 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 }
 
-// A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).
+// A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; prepaid billing credits live in wallets and postpaid debt in receivables.
 type BillingUsageAccount struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -1531,7 +1550,7 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
-// What each write added to a usage invoice line (a posting, failed usage's included, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
+// What each write added to a usage invoice line (a posting or a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
 type BillingUsageLinePosting struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1574,14 +1593,16 @@ type BillingUsageTotal struct {
 	UpdatedAt time.Time
 }
 
-// A customer's wallet in one of the merchant's units, never a real currency (real currency lives only in receivables), read in one row on the admission path: what its grants hold, when it opened and its low-balance alerts. Its first movement opens it.
+// A customer's closed-loop billing credit balance in one ISO currency or merchant-defined unit. ISO-currency billing credits (e.g., USD, EUR) and virtual units are closed-loop prepaid/promotional invoice and usage offsets (deferred revenue) redeemable solely against the issuing merchant's own charges. They are non-withdrawable, non-transferable, and NEVER a custodial cash account or stored-value bank balance. Read in one row on the admission path; its first movement opens it.
 type BillingWallet struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 	// Its grants' remaining amounts: the ending_balance of its latest wallet_transactions row. Moved only by balance.Post with each transaction.
 	Balance int64
-	// When the customer first held the unit, NULL before.
+	// Virtual-unit async usage overrun not yet settled by a future grant; always 0 for registry currencies (which flow to receivables instead).
+	Overdraft int64
+	// When the customer first held the currency or unit, NULL before.
 	OpenedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time
@@ -1591,7 +1612,7 @@ type BillingWallet struct {
 	UpdatedAt         time.Time
 }
 
-// Wallet grants: prepaid money or units added to a customer's wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
+// Closed-loop billing credit grants (bought, given, imported or usage given back), each with its own expiry. ISO-currency billing credits (e.g., USD, EUR) and virtual units are closed-loop prepaid/promotional invoice and usage offsets (deferred revenue) redeemable solely against the issuing merchant's own charges; they are non-withdrawable, non-transferable, and NEVER a custodial cash account or stored-value bank balance. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
 type BillingWalletGrant struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1631,7 +1652,7 @@ type BillingWalletGrant struct {
 	CreatedAt time.Time
 }
 
-// Every change to a customer's wallet, single-entry and append-only: amount moves the wallet's balance and the grant it names, and ending_balance is the wallet's balance after it. Never updated: a reversal is a new row. What a customer owes is not here: it is its usage invoices and their payments (receivables). Retention: permanent, never pruned.
+// Every change to a customer's closed-loop billing credit balance, single-entry and append-only: amount moves the balance and the grant it names, and ending_balance is the balance after it. ISO-currency billing credits and virtual units are non-withdrawable, non-transferable prepaid/promotional invoice offsets (deferred revenue), NEVER a custodial cash or bank account. Never updated: a reversal is a new row. Postpaid debt is not here: it is usage invoices and their payments (receivables). Retention: permanent, never pruned.
 type BillingWalletTransaction struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID

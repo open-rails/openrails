@@ -195,7 +195,7 @@ func (c Customer) Steps(def Definition, versions []Version, h History, from, to 
 	slices.SortFunc(instants, time.Time.Compare)
 	var out []Step
 	for _, at := range slices.CompactFunc(instants, time.Time.Equal) {
-		amount := c.resolve(inForce(def, versions, at), h.entitledAt(at)).Amount
+		amount := c.resolve(inForce(def, versions, at), h.entitledAt(at), nil).Amount
 		if n := len(out); n > 0 && out[n-1].Amount == amount {
 			continue
 		}

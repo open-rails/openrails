@@ -103,8 +103,9 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if err != nil {
 			return fmt.Errorf("load credit funding payment: %w", err)
 		}
-		// A grant is of a merchant's unit its payment bought.
-		if payment.CustomerID != p.CustomerID.UUID() || !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
+		// A grant is of a merchant's unit or a same-currency closed-loop billing
+		// credit bought by a real payment.
+		if payment.CustomerID != p.CustomerID.UUID() || payment.ReversalKind != nil || (!currency.IsUnitCode(p.Currency) && p.Currency != payment.Currency) {
 			return fmt.Errorf("credit funding does not match its charge")
 		}
 		line, err := q.GetInvoiceLine(ctx, gen.GetInvoiceLineParams{MerchantID: mid.UUID(), ID: p.InvoiceLineID})

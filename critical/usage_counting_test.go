@@ -375,7 +375,6 @@ func TestUsageCounting(t *testing.T) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.Currencies = []billing.MerchantCurrency{creditsUnit}
 			m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// CREDITS' list price in USD: a shortfall is bought on account from

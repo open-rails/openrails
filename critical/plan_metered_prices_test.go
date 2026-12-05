@@ -302,7 +302,7 @@ func billedComputeLines(t *testing.T, client *openrails.Client, customer billing
 				out = append(out, l)
 				continue
 			}
-			out[i].quantity, out[i].amount, out[i].forgiven = out[i].quantity+l.quantity, out[i].amount+l.amount, out[i].forgiven+l.forgiven
+			out[i].quantity, out[i].amount = out[i].quantity+l.quantity, out[i].amount+l.amount
 		}
 	}
 	return sortedLines(out)

@@ -17,15 +17,9 @@ display_name: Shop
 currencies: [{code: CREDITS, name: Credits, scale: 2}]
 usage_billing:
   billing_day: 1
-  currencies: [{credit_limit: 100 USD, minimum_invoice_amount: 5 USD, collection_threshold: 20 USD, delinquency_floor: 1 USD}]
+  currencies: [{credit_limit: 100 USD, minimum_invoice_amount: 5 USD, collection_threshold: 20 USD, delinquency_grace_days: 7, delinquency_floor: 1 USD}]
 balance_notices:
   low_amounts: [{amount: 2 USD}, {amount: 1.5 CREDITS}]
-billing_policy:
-  outstanding_cap_amount: 20 USD
-  delinquency_amount_floor: 0.5 USD
-  levels:
-    - {entitlement: builder, outstanding_cap_amount: 50 USD}
-    - {entitlement: enterprise, collection_threshold_amount: 100 USD}
 `
 
 // A merchant document's amounts are written with their currency, which each
@@ -37,15 +31,11 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, err)
 	usage := m.UsageBilling.Currencies[0]
 	require.Equal(t, [4]int64{100_000_000, 5_000_000, 20_000_000, 1_000_000}, [4]int64{usage.CreditLimit, usage.MinimumInvoiceAmount, *usage.CollectionThreshold, *usage.DelinquencyFloor})
+	require.NotNil(t, usage.DelinquencyGraceDays)
+	require.Equal(t, 7, *usage.DelinquencyGraceDays)
 	require.EqualValues(t, "USD", usage.Currency)
 	low := m.BalanceNotices.LowAmounts
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_000_000}, {Currency: "CREDITS", Amount: 150}}, low)
-	policy := m.BillingPolicy
-	require.EqualValues(t, "USD", policy.PolicyCurrency, "a policy names its currency through its amounts, its levels' included")
-	require.EqualValues(t, 20_000_000, *policy.OutstandingCapAmount)
-	require.EqualValues(t, 500_000, *policy.DelinquencyAmountFloor)
-	require.EqualValues(t, 50_000_000, *policy.Levels[0].OutstandingCapAmount)
-	require.EqualValues(t, 100_000_000, *policy.Levels[1].CollectionThresholdAmount)
 
 	raw, err := json.Marshal(m.MerchantSettings)
 	require.NoError(t, err)
@@ -54,11 +44,10 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, WriteMerchantAmounts(tree))
 	written, err := json.Marshal(tree)
 	require.NoError(t, err)
-	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"0.5 USD"`, `"50 USD"`} {
+	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"20 USD"`, `"1 USD"`} {
 		require.Contains(t, string(written), text)
 	}
 	require.NotContains(t, string(written), `"currency"`)
-	require.NotContains(t, string(written), `"policy_currency"`)
 	require.NoError(t, ReadMerchantAmounts(tree))
 	var back billing.MerchantSettings
 	again, err := json.Marshal(tree)
@@ -66,7 +55,6 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, json.Unmarshal(again, &back))
 	require.Equal(t, m.MerchantSettings.UsageBilling, back.UsageBilling)
 	require.Equal(t, m.MerchantSettings.BalanceNotices, back.BalanceNotices)
-	require.Equal(t, m.MerchantSettings.BillingPolicy, back.BillingPolicy)
 }
 
 // The integer form is refused naming the written amount it means, and so is
@@ -74,17 +62,16 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 // unit's scale, are refused.
 func TestMerchantAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: USD, outstanding_cap_amount: 20000000}\n":                                     `billing_policy.outstanding_cap_amount "20000000" needs a currency: write "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: EUR, outstanding_cap_amount: 20 USD}\n":                                       `billing_policy takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}\n":                         `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, levels: [{entitlement: t, outstanding_cap_amount: 5 EUR}]}\n": `billing_policy.levels[0]'s amounts are in EUR, but its policy's are in USD`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                          `billing_policies: removed: one billing_policy replaces them`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                 `billing_policy_bindings: removed: a billing_policy level names the entitlement`,
-		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                       `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                         `billing_policies: removed`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                `billing_policy_bindings: removed`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {delinquency_grace_days: 7}\n":                                                           `billing_policy: removed`,
+		"slug: shop\ndisplay_name: Shop\narrears_grace_days: 7\n":                                                                                 `arrears_grace_days: removed`,
+		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                      `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
 		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n": `"1.5 GOLD": GOLD counts 0 decimal places`,
-		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":   `currencies[0].scale must be a whole number from 0 to 6`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                         `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                           `at most 6 decimal places`,
+		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":  `currencies[0].scale must be a whole number from 0 to 6`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                        `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                          `at most 6 decimal places`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n":    `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
 	} {
 		_, _, err := ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)

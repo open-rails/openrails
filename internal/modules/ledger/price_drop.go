@@ -17,14 +17,16 @@ import (
 // priceDropSource is the line of a price drop moved off the draft.
 const priceDropSource = "price_drop"
 
-// creditBack gives back, in a real currency, what a posting's fall took
-// beyond what the draft had due: the draft keeps a line moving it out, and
-// it comes off the customer's issued invoices still due, newest first, as a
-// dated line on each; what they cannot take is refunded on the payments that
-// paid them, through their rail (an item for staff where none can), never a
-// grant: no wallet holds a real currency. Beyond those, a staff incident.
+// creditBack gives back, in a real currency, what a posting's fall took beyond
+// what the current draft could absorb: the draft keeps a price_drop line moving
+// it out, and it comes off the customer's unpaid issued usage invoices first
+// (newest first), then refunds cash-settled usage payments on their payment
+// rail (cash is refunded as cash, never silently turned into credits), and
+// finally restores up to the customer's net credit-paid usage balance as a
+// closed-loop billing credit grant (usage_reversal). Beyond those, a staff
+// incident is raised.
 func (s *Service) creditBack(ctx context.Context, q *gen.Queries, a *usageAccount, coord Coord, amount int64) error {
-	if err := q.AddUsageUnitsLine(ctx, gen.AddUsageUnitsLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: a.draft.ID, CustomerID: a.customer,
+	if err := q.AddUsagePriceDropLine(ctx, gen.AddUsagePriceDropLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: a.draft.ID, CustomerID: a.customer,
 		Description: "price drop credited to earlier invoices", Source: priceDropSource, Amount: amount, Now: a.now}); err != nil {
 		return err
 	}
@@ -79,13 +81,28 @@ func (s *Service) creditBack(ctx context.Context, q *gen.Queries, a *usageAccoun
 	if left == 0 {
 		return nil
 	}
+	creditSpent, err := q.SumCustomerUsageCreditSpent(ctx, gen.SumCustomerUsageCreditSpentParams{
+		MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency,
+	})
+	if err != nil {
+		return err
+	}
+	if give := min(left, creditSpent); give > 0 {
+		if err := s.creditFall(ctx, q, a, coord, give); err != nil {
+			return err
+		}
+		left -= give
+	}
+	if left == 0 {
+		return nil
+	}
 	raw, err := json.Marshal(map[string]any{"customer_id": a.customer.String(), "currency": a.currency, "invoice_id": a.draft.ID.String(),
 		"posting": coord.SourceID, "amount": strconv.FormatInt(left, 10)})
 	if err != nil {
 		return err
 	}
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.ChargeUnexpected, Subject: incidents.ChargeOverpaid, Severity: incidents.High,
-		Action:   "A usage price drop gave back amount that no invoice was due and no payment can return: credit the customer, and dismiss the item saying how.",
+		Action:   "A usage price drop gave back amount that no invoice was due and no payment or billing credit can return: credit the customer, and dismiss the item saying how.",
 		Evidence: raw}, incidents.Item{Key: coord.SourceID, Body: raw})
 	return err
 }

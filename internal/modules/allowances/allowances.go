@@ -66,14 +66,11 @@ type Definition struct {
 // Restriction reports a rated-spend allowance.
 func (d Definition) Restriction() bool { return d.Meter == catalog.RatedSpendMeter }
 
-// Credit reports a credit allowance: an amount in a declared unit, no meter.
-func (d Definition) Credit() bool { return d.Meter == "" }
-
 // Throttle reports a counter allowance on a named meter, counted in the
 // admission store: a refuse allowance of a day or less. A charge allowance
 // is never one: its excess is money, which a counter cannot price.
 func (d Definition) Throttle() bool {
-	return !d.Restriction() && !d.Credit() && !d.Charge() && IsThrottle(d.UsagePeriod)
+	return !d.Restriction() && !d.Charge() && IsThrottle(d.UsagePeriod)
 }
 
 // Never reports a usage period that never resets.
@@ -202,6 +199,10 @@ type Customer struct {
 	// Entitled is what the customer's levels read, when already read
 	// (LoadEntitled).
 	Entitled *Entitled
+	// Overrides are the customer's per-allowance abuse-limit overrides
+	// (overage: refuse only), keyed by allowance_key, when already read
+	// (LoadOverrides).
+	Overrides map[string]int64
 	// granted are the grants an operation read once for its reads.
 	granted *grants
 	// Balances are the customer's stored allowance grants by meter, when
@@ -289,10 +290,33 @@ func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at ti
 	return out, nil
 }
 
+// LoadOverrides reads, in one statement, per-customer numeric overrides for
+// abuse-protection (overage: refuse) allowances.
+func LoadOverrides(ctx context.Context, q *gen.Queries, merchant uuid.UUID, customers []uuid.UUID) (map[uuid.UUID]map[string]int64, error) {
+	out := make(map[uuid.UUID]map[string]int64, len(customers))
+	for _, c := range customers {
+		out[c] = map[string]int64{}
+	}
+	if len(customers) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListCustomersAllowanceOverrides(ctx, gen.ListCustomersAllowanceOverridesParams{MerchantID: merchant, CustomerIds: customers})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if out[r.CustomerID] == nil {
+			out[r.CustomerID] = map[string]int64{}
+		}
+		out[r.CustomerID][r.AllowanceKey] = r.Amount
+	}
+	return out, nil
+}
+
 // grants is what the customer gets: each allowance at the amount its levels
-// give it (resolved), since when (nil: unknown), and its lines: every
-// allowance on a meter or rated spend, one whose amount is 0 refusing all
-// usage it counts. Credit allowances are no lines: wallets issue them.
+// (or per-customer abuse-limit override) give it (resolved), since when
+// (nil: unknown), and its lines: every allowance on a meter or rated spend,
+// one whose amount is 0 refusing all usage it counts.
 type grants struct {
 	held, lines map[string]bool
 	since       map[string]*time.Time
@@ -317,8 +341,16 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 		read := all[c.CustomerID]
 		e = &read
 	}
+	overrides := c.Overrides
+	if overrides == nil {
+		all, err := LoadOverrides(ctx, c.Q, c.MerchantID, []uuid.UUID{c.CustomerID})
+		if err != nil {
+			return out, err
+		}
+		overrides = all[c.CustomerID]
+	}
 	for _, def := range defs {
-		r := c.resolve(def, *e)
+		r := c.resolve(def, *e, overrides)
 		out.resolved[def.Key] = r
 		if e.Since != nil {
 			since := *e.Since
@@ -327,16 +359,16 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 			}
 			out.since[def.Key] = &since
 		}
-		if !def.Credit() {
-			out.held[def.Key], out.lines[def.Key] = true, true
-		}
+		out.held[def.Key], out.lines[def.Key] = true, true
 	}
 	return out, nil
 }
 
 // resolve is def at the amount its levels give the customer: the last level
-// it qualifies for, else the base. Levels never add up.
-func (c Customer) resolve(def Definition, e Entitled) Definition {
+// it qualifies for, else the base. Levels never add up. For abuse-protection
+// allowances (overage: refuse), a per-customer override replaces Amount;
+// purchased plan allowances (overage: charge) ignore overrides.
+func (c Customer) resolve(def Definition, e Entitled, overrides map[string]int64) Definition {
 	out := def
 	for _, lv := range def.Levels {
 		if lv.Entitlement == "" || !e.Entitlements[lv.Entitlement] {
@@ -348,6 +380,11 @@ func (c Customer) resolve(def Definition, e Entitled) Definition {
 		}
 		if lv.MinRolloverAmount != nil {
 			out.MinRolloverAmount = *lv.MinRolloverAmount
+		}
+	}
+	if !def.Charge() {
+		if amount, ok := overrides[def.Key]; ok {
+			out.Amount = amount
 		}
 	}
 	return out

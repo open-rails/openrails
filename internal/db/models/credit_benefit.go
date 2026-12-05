@@ -44,26 +44,39 @@ func (s *CreditGrantSnapshot) Validate() error {
 }
 
 // AcceptCreditGrant is what a product's credit policy promises for one unit
-// of a price in priceCurrency at priceAmount: an amount of a merchant's unit,
-// which any currency buys as a pack, or which a top-up grants as the payment
-// divided by its unit price (in the price's currency, rounded down), at the
-// unit's scale unitScale. Credit is never a real currency.
+// of a price in priceCurrency at priceAmount: either a closed-loop billing
+// credit in the same ISO registry currency (fixed pack or 1:1 from_payment),
+// or an amount of a merchant's unit (which any real currency buys as a pack,
+// or which a top-up grants as the payment divided by its unit price, rounded
+// down, at unitScale). Credit packs are always bought with real money on a
+// payment rail, never with existing billing credits or merchant units.
 func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64, unitScale int) (*CreditGrantSnapshot, error) {
 	if policy == nil {
 		return nil, nil
 	}
 	code := strings.ToUpper(strings.TrimSpace(string(policy.Currency)))
 	priceCurrency = strings.ToUpper(strings.TrimSpace(priceCurrency))
-	switch {
-	case currency.IsUnitCode(priceCurrency):
+	if currency.IsUnitCode(priceCurrency) {
 		return nil, errors.New("credit is bought with money, never with a merchant's unit")
-	case !currency.IsUnitCode(code):
-		return nil, errors.New("credit is a merchant's unit, never a real currency")
+	}
+	isUnit := currency.IsUnitCode(code)
+	if !isUnit {
+		if _, ok := currency.Lookup(code); !ok {
+			return nil, fmt.Errorf("unknown credit currency %q", code)
+		}
+		if code != priceCurrency {
+			return nil, fmt.Errorf("a %s billing credit product must be priced in %s, not %s", code, code, priceCurrency)
+		}
 	}
 	var amount int64
 	switch {
 	case policy.Amount != nil:
 		amount = *policy.Amount
+	case policy.FromPayment && !isUnit:
+		if policy.UnitPrice != nil {
+			return nil, fmt.Errorf("a %s from_payment billing credit grants 1:1 with the payment and takes no unit_price", code)
+		}
+		amount = priceAmount
 	case policy.FromPayment:
 		unitPrice, unitCurrency, err := policy.UnitPriceAmount()
 		if err != nil {
