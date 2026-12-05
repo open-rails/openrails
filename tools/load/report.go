@@ -31,8 +31,8 @@ func summarize(r *Results) string {
 	p("")
 	plan := r.Plan
 	if r.Worlds["http"] != nil || r.Worlds["embedded"] != nil {
-		p("Workload: %d gate processes per world, each with one gate per merchant and every customer spread over all of them. Hot merchant at %.0f events/s from %d customers (%.1f requests/s each), ramped through %v with its active customers growing at that rate up to %d; %d other merchants at %.0f events/s each from all their customers; requests of %d to %d units at %d micros a unit; tickets open %.0f ms on average, %.0f%% for 2 to 6 s; %d draining customers a merchant funded %d micros at %.0f requests/s.",
-			plan.Processes, plan.Hot.Rate, plan.active(plan.Hot, plan.Hot.Rate), plan.CustomerRate, plan.Ramp, plan.Hot.Customers, len(plan.Normal), firstRate(plan), plan.Units[0], plan.Units[1], plan.UnitPrice, plan.WorkMeanMS, 100*plan.LongShare, plan.DrainCustomers, plan.DrainFunding, plan.DrainRate)
+		p("Workload: %d gate processes per world, each with one gate per merchant and every customer spread over all of them. Hot merchant at %.0f events/s from %d customers (%.1f requests/s each), ramped through %v with its active customers growing at that rate up to %d; %d other merchants at %.0f events/s each from all their customers; requests of %d to %d units at %s a unit; tickets open %.0f ms on average, %.0f%% for 2 to 6 s; %d draining customers a merchant funded %s at %.0f requests/s.",
+			plan.Processes, plan.Hot.Rate, plan.active(plan.Hot, plan.Hot.Rate), plan.CustomerRate, plan.Ramp, plan.Hot.Customers, len(plan.Normal), firstRate(plan), plan.Units[0], plan.Units[1], credits(plan.UnitPrice), plan.WorkMeanMS, 100*plan.LongShare, plan.DrainCustomers, credits(plan.DrainFunding), plan.DrainRate)
 		p("")
 	}
 	if len(r.Errors) > 0 {
@@ -124,7 +124,7 @@ func summarize(r *Results) string {
 			p("### Overshoot")
 			p("")
 			p("%d draining customers, %d drained. Overshoot max %s, median %s (drained); bound max %s; max overshoot/bound %.2f; %d over the bound. %.1f%% of their admissions were decided on the server.",
-				o.Customers, o.Drained, usd(o.Max), usd(o.Median), usd(o.MaxBound), o.MaxRatio, o.Violations, 100*o.ServerShare)
+				o.Customers, o.Drained, credits(o.Max), credits(o.Median), credits(o.MaxBound), o.MaxRatio, o.Violations, 100*o.ServerShare)
 			p("")
 		}
 		if w.TopUps != nil && w.TopUps.N > 0 {
@@ -347,8 +347,6 @@ func okMark(ok bool) string {
 }
 
 func ms(us int64) string { return fmt.Sprintf("%.2f", float64(us)/1000) }
-
-func usd(micros int64) string { return fmt.Sprintf("$%.4f", float64(micros)/1e6) }
 
 func mb(b uint64) string { return fmt.Sprintf("%.1f MB", float64(b)/(1<<20)) }
 
