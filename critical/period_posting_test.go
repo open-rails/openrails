@@ -361,7 +361,7 @@ func invoiceNetsAFall(t *testing.T) {
 	require.True(t, second.Usage.PeriodStartsAt.Equal(november), "%s", second.Usage.PeriodStartsAt)
 	lines := sortedLines(meteredLines(t, second))
 	require.Len(t, lines, 2)
-	require.Equal(t, [2][4]any{{"compute", october, int64(4), int64(-20)}, {"storage", november, int64(10), int64(30)}},
+	require.Equal(t, [2][4]any{{"compute", october, 4 * catalog.Unit, int64(-20)}, {"storage", november, 10 * catalog.Unit, int64(30)}},
 		[2][4]any{{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount}, {lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount}})
 	require.EqualValues(t, 10, second.Total)
 	require.Equal(t, billing.InvoicePaid, second.Status)

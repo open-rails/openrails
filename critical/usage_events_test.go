@@ -450,7 +450,11 @@ products:
 			many[i] = usageInput(customers[i/2], marker+"-"+strconv.Itoa(i), 1)
 			many[i].Properties["note"] = marker
 		}
+		// Its own ids: a copy many sends again would take the stored-copy path.
 		copy(few, many)
+		for i := range few {
+			few[i].ID += "-few"
+		}
 		require.Empty(t, statementsDiff(count(few), count(many)), "ten events of five customers and ten thousand of five thousand run the same statements")
 	})
 

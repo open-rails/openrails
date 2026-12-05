@@ -570,6 +570,6 @@ allowances:
 		same(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
 		require.EqualValues(t, 17*catalog.Unit, replayed.Used, "a replayed refill fills nothing again")
 		require.Zero(t, replayed.Held)
-		require.EqualValues(t, 77, readUsage(t, a.world, a.alpha.MerchantID()).Quantity)
+		require.EqualValues(t, 77*catalog.Unit, readUsage(t, a.world, a.alpha.MerchantID()).Quantity)
 	})
 }

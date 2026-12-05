@@ -943,7 +943,7 @@ func unitLeaseUsage(t *testing.T) {
 	undeclared := item
 	undeclared.Currency, undeclared.ID = "SILVER", "undeclared"
 	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item, undeclared}})
-	require.Equal(t, billing.CodeCurrencyUnsupported, refusedItem(t, out, 2).Error.Code, "a unit the merchant does not declare is refused")
+	require.Equal(t, billing.CodeCurrencyUnsupported, refusedItem(t, out, 1).Error.Code, "a unit the merchant does not declare is refused")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 16, 4, 20)
 }
 

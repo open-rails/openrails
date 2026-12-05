@@ -464,7 +464,7 @@ func TestUsageCounting(t *testing.T) {
 		used := make([]billing.UsageEvent, len(customers))
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
-			used[i] = usageInput(customers[i], "first-use", 1)
+			used[i] = usageInput(customers[i], "first-use-"+strconv.Itoa(i), 1)
 			used[i].Currency = "CREDITS"
 		}
 		settleUsage(t, w.alpha, newStream(), used...)
