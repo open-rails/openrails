@@ -248,6 +248,45 @@ func TestCardGuard(t *testing.T) {
 		require.NotContains(t, string(details), "4111")
 		require.NotContains(t, string(details), "e2e_run_id")
 	})
+	t.Run("OR-J12-S216/a-card-number-in-a-merchant-invoice-is-refused-and-creates-nothing", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) { declareCheckoutPage(t, &w.cfg, &w.deps) })
+		price := hostProduct(t, a.alpha, "pan-invoice")
+		customer := customerOf(a.alice)
+		create := func(remote bool, key string, pay billing.InvoicePayURLParams) error {
+			params := billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &pay}
+			var err error
+			if remote {
+				_, err = a.alphaRemote.Invoices().Create(t.Context(), key, params)
+			} else {
+				_, err = a.alpha.Invoices().Create(t.Context(), key, params)
+			}
+			return err
+		}
+		// Each return URL is on alpha's own site: only the number refuses it.
+		for i, tc := range []struct {
+			param string
+			pay   billing.InvoicePayURLParams
+		}{
+			{"pay_url.success_url", billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?card=4111111111111111"}},
+			{"pay_url.cancel_url", billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done", CancelURL: ptr(alphaSite + "/cart?card=4111-1111-1111-1111")}},
+		} {
+			// Over HTTP and in process alike.
+			for _, remote := range []bool{true, false} {
+				err := create(remote, fmt.Sprintf("pan-invoice-%d-%t", i, remote), tc.pay)
+				var refused *billing.StatusError
+				require.ErrorAs(t, err, &refused, "%s remote=%t", tc.param, remote)
+				require.Equal(t, http.StatusBadRequest, refused.Status)
+				require.Equal(t, billing.CodeInvalidParam, refused.Code)
+				require.Equal(t, ptr(tc.param), refused.Param)
+				require.NotContains(t, refused.Message, "4111", "the refusal never echoes the number")
+			}
+		}
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, invoices.Items, "nothing was created")
+		require.NoError(t, create(true, "pan-free-invoice", billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", CancelURL: ptr(alphaSite + "/cart")}),
+			"the same return URLs without the number are the merchant's own")
+	})
 	t.Run("OR-J38-S36/ccbill-references-import-and-export-unchanged", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
 		product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy-ccbill", DisplayName: "Legacy CCBill", Entitlements: []string{"legacy:member"}})
