@@ -179,6 +179,7 @@ export const zh: BillingUiMessageBundle = {
     add: "添加银行卡",
     addTitle: "添加银行卡",
     addDescription: "卡片信息直接发送给支付处理商，本网站不会接触这些信息。",
+    addDescriptionServer: "卡片信息通过加密连接发送给支付处理商。",
     save: "保存银行卡",
     added: "银行卡已保存。",
     provider: "支付服务商",

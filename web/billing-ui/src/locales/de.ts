@@ -196,6 +196,7 @@ export const de: BillingUiMessageBundle = {
     addTitle: "Karte hinzufügen",
     addDescription:
       "Kartendaten gehen direkt an den Zahlungsdienstleister; diese Seite sieht sie nie.",
+    addDescriptionServer: "Kartendaten werden verschlüsselt an den Zahlungsdienstleister übermittelt.",
     save: "Karte speichern",
     added: "Karte gespeichert.",
     provider: "Zahlungsanbieter",

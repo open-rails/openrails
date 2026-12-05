@@ -189,6 +189,7 @@ export const ko: BillingUiMessageBundle = {
     addTitle: "카드 추가",
     addDescription:
       "카드 정보는 결제 대행사로 바로 전송되며 이 사이트에는 전달되지 않습니다.",
+    addDescriptionServer: "카드 정보는 암호화된 연결을 통해 결제 대행사로 전송됩니다.",
     save: "카드 저장",
     added: "카드를 저장했습니다.",
     provider: "결제 제공업체",

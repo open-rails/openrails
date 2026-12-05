@@ -31,7 +31,12 @@ import type { Translator } from "#orck/i18n/messages"
 import { useCustomerConfig } from "#orck/react/config"
 import { usePaymentMethods } from "#orck/react/hooks"
 import { useScopeProps } from "#orck/scope-props"
-import { canSavePaymentMethod, cardRetryAfter, routedPsps } from "#orck/psp"
+import {
+  canSavePaymentMethod,
+  cardRetryAfter,
+  cardSetupDriver,
+  routedPsps,
+} from "#orck/psp"
 import { visibleDelay } from "#orck/lib/visible"
 import { SavePaymentMethod } from "#orck/save-payment-method"
 import { cardText, RESET } from "./format"
@@ -368,7 +373,11 @@ export function PaymentMethodsPanel({
             <DialogHeader>
               <DialogTitle>{t("paymentMethods.addTitle")}</DialogTitle>
               <DialogDescription>
-                {t("paymentMethods.addDescription")}
+                {t(
+                  cardSetupDriver(psp) === "card"
+                    ? "paymentMethods.addDescriptionServer"
+                    : "paymentMethods.addDescription"
+                )}
               </DialogDescription>
             </DialogHeader>
             {savable.length > 1 ? (

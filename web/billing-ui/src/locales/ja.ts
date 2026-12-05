@@ -192,6 +192,7 @@ export const ja: BillingUiMessageBundle = {
     addTitle: "カードを追加",
     addDescription:
       "カード情報は決済代行会社に直接送信され、このサイトには届きません。",
+    addDescriptionServer: "カード情報は暗号化された接続で決済代行会社に送信されます。",
     save: "カードを保存",
     added: "カードを保存しました。",
     provider: "決済プロバイダー",

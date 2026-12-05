@@ -194,6 +194,7 @@ export const es: BillingUiMessageBundle = {
     addTitle: "Añadir una tarjeta",
     addDescription:
       "Los datos de la tarjeta van directamente al procesador de pagos; este sitio nunca los ve.",
+    addDescriptionServer: "Los datos de la tarjeta se envían de forma segura al procesador de pagos.",
     save: "Guardar tarjeta",
     added: "Tarjeta guardada.",
     provider: "Proveedor de pago",

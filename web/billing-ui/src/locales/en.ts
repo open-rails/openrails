@@ -192,6 +192,7 @@ export const en = {
     addTitle: "Add a card",
     addDescription:
       "Card details go straight to the payment processor; this site never sees them.",
+    addDescriptionServer: "Card details are sent securely to the payment processor.",
     save: "Save card",
     added: "Card saved.",
     provider: "Payment provider",
