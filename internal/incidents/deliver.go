@@ -19,10 +19,10 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// Audience is who incidents are told to: a merchant's operators, or with no
-// merchant the deployment's, through their inbox. No inbox or no operator
+// NoticeAudience is who incidents are told to: a merchant's operators, or with
+// no merchant the deployment's, through their inbox. No inbox or no operator
 // tells no one.
-type Audience interface {
+type NoticeAudience interface {
 	Operators(ctx context.Context, merchant *billing.MerchantID) (Inbox, []string, error)
 }
 
@@ -70,7 +70,7 @@ type notice struct {
 // carries the database's clock at the read, taken under the notice's lock,
 // so the latest read wins whatever order jobs run in. The inbox's refusal
 // cancels the job; any other failure is retried.
-func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string, args NoticeArgs) error {
+func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL string, args NoticeArgs) error {
 	var scope *billing.MerchantID
 	if args.MerchantID != nil {
 		m := billing.MerchantID(*args.MerchantID)

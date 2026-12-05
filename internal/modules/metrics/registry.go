@@ -978,8 +978,9 @@ var families = map[Family]familySpec{
 		Kind: "snapshot",
 		From: `billing.incidents f`,
 		// Open at t: seen by t and unresolved then. An incident that reopened
-		// counts from its first sighting.
-		BaseWhere: `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`,
+		// counts from its first sighting. Deployment/ops-audience incident
+		// types are excluded from merchant-facing incident counts.
+		BaseWhere: merchantIncidentWhere(),
 		DimExprs: map[string]string{
 			"incident_type":  `f.type`,
 			"incident_group": incidentGroup,
@@ -1119,6 +1120,16 @@ var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMi
 	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
 	WHEN f.type IN (` + quoted([]string{incidents.BillingDuplicate, incidents.PullSubscriptionDuplicate}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
+
+// merchantIncidentWhere restricts open-incident counts to merchant-audience
+// incidents open at edge.bucket.
+func merchantIncidentWhere() string {
+	base := `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`
+	if ops := incidents.OpsTypes(); len(ops) > 0 {
+		base += ` AND f.type NOT IN (` + quoted(ops) + `)`
+	}
+	return base
+}
 
 func quoted(values []string) string {
 	out := make([]string, len(values))

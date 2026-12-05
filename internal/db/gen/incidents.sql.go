@@ -1014,22 +1014,24 @@ SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_pers
 WHERE n.merchant_id = $1::uuid
   AND n.state = COALESCE($2::text, 'open')
   AND ($3::text IS NULL OR n.type = $3::text OR (right($3::text, 2) = '.*' AND n.type LIKE left($3::text, -1) || '%'))
-  AND ($4::text IS NULL OR n.severity = $4::text)
-  AND ($5::uuid IS NULL OR n.psp_id = $5::uuid)
-  AND ($6::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= $7::timestamptz)
-  AND (NOT $8::boolean OR (n.state = 'open' AND n.needs_person))
-  AND ($9::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = $9::boolean)
-  AND ($10::int IS NULL
+  AND ($4::text[] IS NULL OR NOT (n.type = ANY($4::text[])))
+  AND ($5::text IS NULL OR n.severity = $5::text)
+  AND ($6::uuid IS NULL OR n.psp_id = $6::uuid)
+  AND ($7::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= $8::timestamptz)
+  AND (NOT $9::boolean OR (n.state = 'open' AND n.needs_person))
+  AND ($10::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = $10::boolean)
+  AND ($11::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)
-          > ($10::int, $11::timestamptz, $12::uuid))
+          > ($11::int, $12::timestamptz, $13::uuid))
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id
-LIMIT $13::int
+LIMIT $14::int
 `
 
 type ListIncidentsParams struct {
 	MerchantID     uuid.UUID
 	State          *string
 	Type           *string
+	ExcludeTypes   []string
 	Severity       *string
 	PspID          *uuid.UUID
 	IncludeSnoozed bool
@@ -1051,6 +1053,7 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 		arg.MerchantID,
 		arg.State,
 		arg.Type,
+		arg.ExcludeTypes,
 		arg.Severity,
 		arg.PspID,
 		arg.IncludeSnoozed,
@@ -1111,17 +1114,19 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 const listIncidentsByIDs = `-- name: ListIncidentsByIDs :many
 SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents n
 WHERE n.id = ANY($1::uuid[]) AND n.merchant_id IS NOT DISTINCT FROM $2::uuid
+  AND ($3::text[] IS NULL OR NOT (n.type = ANY($3::text[])))
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id
 `
 
 type ListIncidentsByIDsParams struct {
-	Ids        []uuid.UUID
-	MerchantID *uuid.UUID
+	Ids          []uuid.UUID
+	MerchantID   *uuid.UUID
+	ExcludeTypes []string
 }
 
 // Named incidents of one scope, open or closed, in the list's order.
 func (q *Queries) ListIncidentsByIDs(ctx context.Context, arg ListIncidentsByIDsParams) ([]BillingIncident, error) {
-	rows, err := q.db.Query(ctx, listIncidentsByIDs, arg.Ids, arg.MerchantID)
+	rows, err := q.db.Query(ctx, listIncidentsByIDs, arg.Ids, arg.MerchantID, arg.ExcludeTypes)
 	if err != nil {
 		return nil, err
 	}

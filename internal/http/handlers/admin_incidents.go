@@ -61,8 +61,15 @@ func incidentScope(r *httprequest.Request, root RootCan, deployment bool) (uuid.
 	return mid.UUID(), true
 }
 
+// callerIsRoot reports whether the request's caller holds the route's root:
+// permission in the root scope.
+func callerIsRoot(r *httprequest.Request, root RootCan) bool {
+	return root != nil && root(r) == nil
+}
+
 // loadIncident reads the {id} incident: the merchant's, else the
-// deployment's when the caller holds root. Another's is not found.
+// deployment's when the caller holds root. Ops-audience incidents are hidden
+// from non-root callers. Another's is not found.
 func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uuid.UUID, bool) {
 	id, ok := pathID(r, billing.ParseIncidentID)
 	if !ok {
@@ -72,10 +79,18 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	if !ok {
 		return gen.BillingIncident{}, uuid.Nil, false
 	}
+	var rootChecked, isRoot bool
+	checkRoot := func() bool {
+		if !rootChecked {
+			rootChecked = true
+			isRoot = callerIsRoot(r, root)
+		}
+		return isRoot
+	}
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
 	row, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID(), MerchantID: &mid})
-	if errors.Is(err, pgx.ErrNoRows) && root(r) == nil {
+	if errors.Is(err, pgx.ErrNoRows) && checkRoot() {
 		mid = uuid.Nil
 		row, err = q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID()})
 	}
@@ -86,6 +101,10 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	if err != nil {
 		r.InternalError("load incident failed", err)
 		return row, mid, false
+	}
+	if incidents.IsOps(row.Type) && !checkRoot() {
+		r.ErrorCode(billing.CodeResourceNotFound, "")
+		return gen.BillingIncident{}, uuid.Nil, false
 	}
 	return row, mid, true
 }
@@ -133,8 +152,12 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		}
 		ctx, now := r.Request.Context(), incidentNow(r)
 		q := r.State.DB.Gen(ctx)
+		var excludeTypes []string
+		if mid != uuid.Nil && !callerIsRoot(r, root) {
+			excludeTypes = incidents.OpsTypes()
+		}
 		if ids != nil {
-			rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{Ids: uuidutil.Of(ids), MerchantID: scopeOf(mid)})
+			rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{Ids: uuidutil.Of(ids), MerchantID: scopeOf(mid), ExcludeTypes: excludeTypes})
 			if err != nil {
 				r.InternalError("list incidents failed", err)
 				return
@@ -171,7 +194,7 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 				IncludeSnoozed: p.IncludeSnoozed, NeedsPerson: p.NeedsPerson, Acknowledged: p.Acknowledged, Now: now,
 				AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
 		} else {
-			params := gen.ListIncidentsParams{MerchantID: mid, State: state, Type: typ, Severity: severity,
+			params := gen.ListIncidentsParams{MerchantID: mid, State: state, Type: typ, ExcludeTypes: excludeTypes, Severity: severity,
 				IncludeSnoozed: p.IncludeSnoozed, NeedsPerson: p.NeedsPerson, Acknowledged: p.Acknowledged, Now: now,
 				AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)}
 			if !p.PSPID.IsZero() {

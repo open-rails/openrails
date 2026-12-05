@@ -46,6 +46,22 @@ func (s Severity) Graver(o Severity) bool { return s.Rank() < o.Rank() }
 // Valid reports a known severity.
 func (s Severity) Valid() bool { return s == Critical || s == High || s == Medium || s == Low }
 
+// Audience is who an incident type is for: a merchant's operators, or the
+// deployment's ops/SRE staff.
+type Audience string
+
+const (
+	// AudienceMerchant: merchant-actionable incidents visible on standard
+	// merchant REST responses.
+	AudienceMerchant Audience = "merchant"
+	// AudienceOps: deployment/SRE/infrastructure incidents gated off standard
+	// merchant REST responses and visible only to root/operator callers.
+	AudienceOps Audience = "ops"
+)
+
+// Valid reports a known audience.
+func (a Audience) Valid() bool { return a == AudienceMerchant || a == AudienceOps }
+
 // Resolver is who resolves an open incident of a type.
 type Resolver string
 
@@ -165,6 +181,7 @@ type Type struct {
 	Name     string
 	Label    string
 	Severity Severity
+	Audience Audience
 	Resolver Resolver
 	// Fix is who acts and what they do.
 	Fix string
@@ -197,8 +214,8 @@ var byName = func() map[string]Type {
 		if _, dup := m[t.Name]; dup {
 			panic("incidents: " + t.Name + " registered twice")
 		}
-		if !t.Severity.Valid() || t.Label == "" || t.Fix == "" || t.Resolver == "" {
-			panic("incidents: " + t.Name + " needs a severity, label, fix and resolver")
+		if !t.Severity.Valid() || !t.Audience.Valid() || t.Label == "" || t.Fix == "" || t.Resolver == "" {
+			panic("incidents: " + t.Name + " needs a severity, audience, label, fix and resolver")
 		}
 		for _, a := range t.Actions {
 			if _, ok := actionSpecs[a]; !ok {
@@ -218,6 +235,23 @@ func Lookup(name string) (Type, bool) {
 
 // Types lists every registered type.
 func Types() []Type { return slices.Clone(registry) }
+
+// OpsTypes lists every registered type whose audience is AudienceOps.
+func OpsTypes() []string {
+	var out []string
+	for _, t := range registry {
+		if t.Audience == AudienceOps {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
+
+// IsOps reports whether name is a registered type with AudienceOps.
+func IsOps(name string) bool {
+	t, ok := byName[name]
+	return ok && t.Audience == AudienceOps
+}
 
 // Holding lists the types that hold work: those a merchant's open incident
 // holds its work for, and those a deployment's holds every merchant's for.

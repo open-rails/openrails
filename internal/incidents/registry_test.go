@@ -20,8 +20,11 @@ func TestRegistryIsComplete(t *testing.T) {
 			t.Errorf("%s registered twice", typ.Name)
 		}
 		seen[typ.Name] = true
-		if typ.Label == "" || typ.Fix == "" || !typ.Severity.Valid() || typ.Resolver == "" {
-			t.Errorf("%s lacks a label, fix, severity or resolver", typ.Name)
+		if typ.Label == "" || typ.Fix == "" || !typ.Severity.Valid() || !typ.Audience.Valid() || typ.Resolver == "" {
+			t.Errorf("%s lacks a label, fix, severity, audience or resolver", typ.Name)
+		}
+		if typ.Audience == AudienceOps && len(typ.Actions) > 0 {
+			t.Errorf("%s has AudienceOps but declares actions %v", typ.Name, typ.Actions)
 		}
 		for _, a := range typ.Actions {
 			spec, ok := Spec(a)
@@ -135,4 +138,33 @@ func isIncident(e ast.Expr) bool {
 		return v.Name == "Incident"
 	}
 	return false
+}
+
+func TestAudienceClassification(t *testing.T) {
+	ops := OpsTypes()
+	if len(ops) == 0 {
+		t.Fatal("OpsTypes returned no ops incident types")
+	}
+	opsSet := make(map[string]bool, len(ops))
+	for _, name := range ops {
+		opsSet[name] = true
+		if !IsOps(name) {
+			t.Errorf("OpsTypes includes %q, but IsOps returned false", name)
+		}
+	}
+	for _, typ := range Types() {
+		wantOps := typ.Audience == AudienceOps
+		if got := IsOps(typ.Name); got != wantOps {
+			t.Errorf("IsOps(%q) = %v, want %v (audience=%q)", typ.Name, got, wantOps, typ.Audience)
+		}
+		if got := opsSet[typ.Name]; got != wantOps {
+			t.Errorf("%q in OpsTypes() = %v, want %v", typ.Name, got, wantOps)
+		}
+	}
+	if IsOps("unknown.type") {
+		t.Error("IsOps returned true for unregistered type")
+	}
+	if Audience("").Valid() || Audience("other").Valid() {
+		t.Error("Audience.Valid accepted invalid value")
+	}
 }

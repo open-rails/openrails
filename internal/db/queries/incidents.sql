@@ -252,6 +252,7 @@ SELECT * FROM billing.incidents n
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND n.state = COALESCE(sqlc.narg(state)::text, 'open')
   AND (sqlc.narg(type)::text IS NULL OR n.type = sqlc.narg(type)::text OR (right(sqlc.narg(type)::text, 2) = '.*' AND n.type LIKE left(sqlc.narg(type)::text, -1) || '%'))
+  AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (n.type = ANY(sqlc.narg(exclude_types)::text[])))
   AND (sqlc.narg(severity)::text IS NULL OR n.severity = sqlc.narg(severity)::text)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR n.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.arg(include_snoozed)::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
@@ -283,6 +284,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- Named incidents of one scope, open or closed, in the list's order.
 SELECT * FROM billing.incidents n
 WHERE n.id = ANY(sqlc.arg(ids)::uuid[]) AND n.merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid
+  AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (n.type = ANY(sqlc.narg(exclude_types)::text[])))
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id;
 
 -- name: TallyIncidentItems :many
