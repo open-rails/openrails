@@ -187,10 +187,11 @@ func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Wi
 // customer's levels gave it at any instant of the window so far, less what
 // it issued before. Windows issue in start order, the usage before each
 // posting first (Book.settleBefore), so a window's grants pay only for usage
-// from its start. Once its account is due, a stamped window that has ended
-// posts its usage at its end, after every window that began before that end
-// issued (another allowance in the unit pays it too), so usage that reached
-// it late draws only what was live in it, never a later window's grant. It
+// from its start. A stamped window that has ended posts its usage at its
+// end (settles), after every window that began before that end issued
+// (another allowance in the unit pays it too), so usage that reached it late
+// draws only what was live in it, never a later window's grant; every
+// posting issues first, so none takes that usage at a later instant. It
 // takes the units lock when a unit's first grant may follow, then the
 // customer's; the event store's stamps are read before either.
 func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) error {
@@ -250,19 +251,13 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if err != nil {
 		return err
 	}
-	// The windows that post at their end: those ended since the account fell
-	// due (a late use makes it due at its window's end).
-	var postFrom *time.Time
-	if queued && !due.After(now) {
-		postFrom = ptr(due.UTC().Add(-AllowanceFoldDelay))
-	}
-	// What each allowance owes: its stamped windows, and the current one.
+	// What each allowance owes: its stamped windows, and the current one;
+	// and the stamped windows that have ended.
 	type owed struct {
 		def    allowances.Definition
 		window allowances.Window
 	}
-	var dues []owed
-	var ends []time.Time
+	var dues, ended []owed
 	for _, d := range b.defs {
 		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], stamps[d.Key])
 		if err != nil {
@@ -274,8 +269,8 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 				continue
 			}
 			dues = append(dues, owed{d, w})
-			if postFrom != nil && w.EndsAt != nil && !w.EndsAt.After(now) && !w.EndsAt.Before(*postFrom) && !slices.ContainsFunc(ends, w.EndsAt.Equal) {
-				ends = append(ends, *w.EndsAt)
+			if w.EndsAt != nil && !w.EndsAt.After(now) {
+				ended = append(ended, owed{d, w})
 			}
 		}
 		if current {
@@ -289,7 +284,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		}
 	}
 	slices.SortStableFunc(dues, func(a, b owed) int { return a.window.StartsAt.Compare(b.window.StartsAt) })
-	slices.SortFunc(ends, time.Time.Compare)
+	slices.SortStableFunc(ended, func(a, b owed) int { return a.window.EndsAt.Compare(*b.window.EndsAt) })
 	// The usage before an instant posts once per issue: before a window's
 	// first grant (its grants pay for none of it), and at a stamped window's
 	// end.
@@ -305,15 +300,37 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		b.grants, err = readCreditGrants(ctx, q, merchantID, []uuid.UUID{customer}, unit, b.from)
 		return err
 	}
+	// An ended window's usage posts at its end, before anything posts it
+	// later: while its grant has credit left (its fold delay, before it
+	// lapses), and once its account fell due by its end (usage reached it
+	// late). Every posting first comes here (Book.ExpireLapsedBy), so none
+	// takes that usage at a later instant, against what is live then.
+	postFrom := now
+	if queued {
+		postFrom = due.UTC().Add(-AllowanceFoldDelay)
+	}
+	settles := func(e owed) bool {
+		if !e.window.EndsAt.Before(postFrom) {
+			return true
+		}
+		for _, g := range inWindow(b.grants[customer][e.def.Key], e.window.StartsAt) {
+			if g.remaining > 0 {
+				return true
+			}
+		}
+		return false
+	}
 	// Windows issue in start order, and a window's usage posts at its end
 	// once every window that began before it has issued, whatever allowance
 	// it is: the unit's allowances pay their windows' usage together.
 	settleThrough := func(at time.Time) error {
-		for len(ends) > 0 && !ends[0].After(at) {
-			if err := settleBefore(ends[0]); err != nil {
-				return err
+		for len(ended) > 0 && !ended[0].window.EndsAt.After(at) {
+			if e := ended[0]; settles(e) {
+				if err := settleBefore(*e.window.EndsAt); err != nil {
+					return err
+				}
 			}
-			ends = ends[1:]
+			ended = ended[1:]
 		}
 		return nil
 	}

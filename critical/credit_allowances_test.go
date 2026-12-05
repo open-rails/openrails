@@ -1092,3 +1092,47 @@ func TestCreditAllowanceSharedUnits(t *testing.T) {
 		booksAudited(t, w)
 	})
 }
+
+// Usage that reaches an ended window late posts at that window's end,
+// whatever posts next: a posting as of now first settles every ended
+// window at its own end.
+func TestCreditAllowanceLateUsage(t *testing.T) {
+	t.Run("OR-J23-S167/a-bill-inside-the-fold-delay-settles-the-ended-weeks-late-call-against-that-weeks-credit", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s160-pack")
+		ownRead(t, w, customer)
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s160-week", 30))
+
+		// A minute into the second week the customer's own read issues it;
+		// the first week's 30 calls post against the first week's grant.
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(time.Minute))
+		ownRead(t, w, customer)
+
+		// A call admitted a minute before the first week ended syncs a
+		// minute later, and the usage is billed at once inside the first
+		// week's fold delay: the call draws the first week's credit, live
+		// when it was made, never the second's.
+		w.clock.advanceTo(second.Add(2 * time.Minute))
+		late := callUse(customer, "s160-late", 10)
+		late.Timestamp, late.AdmittedAt = second.Add(-time.Minute), ptr(second.Add(-time.Minute))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), late)
+		w.clock.advanceTo(second.Add(3 * time.Minute))
+		billNow(t, w, customer, walletUnit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		require.EqualValues(t, 40*credit, issued[0].spent, "the first week's credit pays its late call")
+		requireWeek(t, issued[1], second, 100*credit)
+		require.Zero(t, issued[1].spent, "the second week's credit pays none of the first's usage")
+		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack))
+
+		// The first week lapses with what it left.
+		w.clock.advanceTo(second.Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		require.EqualValues(t, 60*credit, issuedCredits(t, w, customer)[0].expired)
+		booksAudited(t, w)
+	})
+}
