@@ -384,7 +384,7 @@ func subscriptionScanValues(s gen.BillingSubscription) []any {
 		s.RailSubscriptionKey, s.CheckoutSessionID, s.UnverifiedReason, s.ProviderEndedAt, s.ProviderReadAt,
 		s.TermsSource, s.TermsPriceID, s.TermsAmount, s.TermsCurrency, s.TermsCadenceHours,
 		s.TermsCadenceMonths, s.TermsAnchorAt, s.TermsDueAt, s.RailState, s.PendingFromPriceID,
-		s.PendingPriceID, s.PendingQuantity, s.PendingEffectiveAt, s.PendingAt, s.TierChangeReceipt,
+		s.PendingPriceID, s.PendingQuantity, s.PendingEffectiveAt, s.PendingAt, s.TierChangeReceipt, s.CalendarAnchorAt,
 	}
 }
 
