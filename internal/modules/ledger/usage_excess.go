@@ -231,7 +231,8 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 				if err != nil {
 					return nil, err
 				}
-				charging = append(charging, allowances.Charging{Def: d, Anchors: anchors, Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now)})
+				charging = append(charging, allowances.Charging{Def: d, Anchors: anchors, Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now),
+					Declared: allowances.Declared(d, versions[d.Key])})
 			}
 			grid := allowances.ChargeGrid(defs, meter)
 			var state *allowances.ChargeState

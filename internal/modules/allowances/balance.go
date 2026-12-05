@@ -239,10 +239,10 @@ func (w *walk) counted(uses []Use, now time.Time) []Use {
 	return out
 }
 
-// through counts the uses before at, each in its window, and brings the walk
-// to at; it answers the uses left.
+// through counts the uses at or before at, each in its window, and brings
+// the walk to at; it answers the uses left.
 func (w *walk) through(uses []Use, at time.Time) ([]Use, error) {
-	for len(uses) > 0 && uses[0].Start.Before(at) {
+	for len(uses) > 0 && !uses[0].Start.After(at) {
 		u := uses[0]
 		uses = uses[1:]
 		if err := w.to(u.Start); err != nil {
