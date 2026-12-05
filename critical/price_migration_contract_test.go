@@ -424,7 +424,9 @@ func TestPriceMigrationContracts(t *testing.T) {
 		writes := s.stripe.Submitted("/v1/subscription_schedules/" + schedule)
 		require.Len(t, writes, 1)
 		require.Equal(t, key+":phases", writes[0].IdempotencyKey)
-		require.Equal(t, s.phasesForm("price_gold_v2", nil), writes[0].Form, "the new price bills the same three seats from the switch")
+		// The schedule carries its move's key, so a cancel releases only it.
+		move := url.Values{"metadata[openrails_price_migration]": {migration.ID.String() + ":" + s.sub.ID.String()}}
+		require.Equal(t, s.phasesForm("price_gold_v2", move), writes[0].Form, "the new price bills the same three seats from the switch")
 		require.Len(t, s.stripe.Mutations("/v1/subscription_schedules"), 2, "Stripe attached one schedule and wrote its phases once")
 		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		result, err := invoke[*billing.PriceMigration](t.Context(), s.alpha, "GetPriceMigration", migration.ID)
@@ -451,7 +453,8 @@ func TestPriceMigrationContracts(t *testing.T) {
 		}, 20*time.Second, 50*time.Millisecond, "the push writes the schedule's phases")
 		writes := s.stripe.Submitted("/v1/subscription_schedules/" + schedule)
 		require.Len(t, writes, 1)
-		require.Equal(t, s.phasesForm("price_gold_quarterly", url.Values{"phases[1][duration][interval_count]": {"3"}}), writes[0].Form,
+		require.Equal(t, s.phasesForm("price_gold_quarterly", url.Values{"phases[1][duration][interval_count]": {"3"},
+			"metadata[openrails_price_migration]": {migration.ID.String() + ":" + s.sub.ID.String()}}), writes[0].Form,
 			"after the switch the quarterly price bills one quarter, not a month")
 	})
 	t.Run("OR-J19-S24/an-nmi-amount-is-pushed-in-the-last-period-and-the-subscription-moves", func(t *testing.T) {
