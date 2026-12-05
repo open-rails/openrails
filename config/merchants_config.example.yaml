@@ -33,15 +33,12 @@ merchants:
       support_url: https://local-stack.example/support
 
     # These terms bill the merchant's usage and running charges; without them it has none.
+    # Each currency carries its own arrears limit, billing threshold, minimum invoice,
+    # delinquency floor (default one unit), and delinquency grace days (default 14).
     usage_billing:
       billing_day: 13
       currencies:
-        - {credit_limit: 100 USD, minimum_invoice_amount: 1 USD, delinquency_floor: 5 USD}
-    # Arrears delinquency: days past due_at before new spend is refused
-    # and the host is signalled to shut off. Default 14; the amount floor
-    # is each currency's delinquency_floor (default one unit of it). See
-    # docs/client.md.
-    arrears_grace_days: 7
+        - {credit_limit: 100 USD, minimum_invoice_amount: 1 USD, delinquency_floor: 5 USD, delinquency_grace_days: 7}
 
     # Processor routing: ordered rules, FIRST MATCH WINS. `prefer` is
     # both the ranked candidate list and the whitelist: a PSP the winning rule

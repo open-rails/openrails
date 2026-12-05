@@ -691,14 +691,17 @@ export function createMutations(
           currency,
           amount,
           inherit,
+          reason,
         }: {
           customerId: string
           currency: string
           amount: string
           inherit?: boolean
+          reason: string
         }) =>
           updateCustomer(customerId, {
             credit_limits: [{ currency, amount, ...(inherit && { inherit }) }],
+            reason,
           }),
       })
     },

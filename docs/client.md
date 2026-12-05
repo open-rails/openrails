@@ -214,14 +214,14 @@ Never infer access from subscription status. `subscription_canceled` means renew
 |---|---|
 | `Get` | read one: settings, balances (available, accrued, rate and when it runs out), arrears, payment summaries, default card, contact |
 | `Ensure` | make customers not billed yet, so they are listed and read like any other; ensuring one again changes nothing |
-| `Update` | set the customer's key, credit limits, invoice profile, low-balance lines and usage-billing overrides; currency settings merge by currency |
+| `Update` | set the customer's key, its own credit and collection terms, limits and usage suspension, invoice profile and low-balance lines; currency settings merge by currency, limits by key |
 | `Delete` | the account's deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased; its billing stays |
 | `Credit` | fund balances directly ([credits](#credits)) |
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 
-**Trust.** OpenRails earns no trust tier from what a customer paid. A trust system of your own reads each customer's `PaymentSummaries` (per currency, what it paid net of refunds and chargebacks, and when it first paid) and the event log, and sets the customer's own credit limits with `Update`.
+**Trust.** OpenRails earns no trust tier from what a customer paid. A trust system of your own reads each customer's `PaymentSummaries` (per currency, what it paid net of refunds and chargebacks, and when it first paid) and the event log, and sets with `Update` the customer's own credit limits, collection terms (`UsageBilling`'s `CollectionThreshold`, `DelinquencyGraceDays`, `DelinquencyFloor`), limits (`Limits`, on the merchant's [limits](merchant-configuration.md#usage-terms-and-limits)) and `UsageSuspended`, which refuses its usage (`usage_suspended`) and changes nothing else. Each such change needs a `Reason`; `GET /v1/admin/customers/{customer_id}/changes` lists them with who made each. Catalog allowances, what customers buy, take no customer's own amount.
 
 **Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant. Set a customer's key before sending usage by it: usage naming a key no customer holds is refused for good (`customer_not_found`), not held until one does. An account deletion (`Delete`) clears the customer's key with its other personal data; when the erasure is held past its budget, the key stays until the hold clears. A merchant purge clears every customer's key.
 
@@ -232,6 +232,7 @@ if err != nil {
 }
 _, err = shop.Customers().Update(ctx, c.ID, billing.UpdateCustomerParams{
 	CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 75_000_000}}, // $75 of arrears
+	Reason:       "a year of on-time payments",                                 // recorded with who made the change
 })
 return err
 ```
@@ -558,7 +559,7 @@ Usage is never refused for money: the work happened, and admission is the check 
 
 **Resource allowances.** Each catalog allowance names a meter, amount and usage period; grants and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD allowance counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 
-The billing policy is a merchant setting ([merchant configuration](merchant-configuration.md#billing-policy)).
+Credit and collection terms and abuse limits are merchant settings, with each customer's own set from outside ([merchant configuration](merchant-configuration.md#usage-terms-and-limits)).
 
 ## Usage and running charges
 
