@@ -67,7 +67,7 @@ func TestAllowancePhases(t *testing.T) {
 			sundayEvening: shifted(w.clock.Now(), mondays, 139*time.Hour, week),
 			sundayMorning: shifted(w.clock.Now(), mondays, 148*time.Hour, week),
 		}
-		require.NotEqual(t, weeks[sundayEvening], weeks[sundayMorning])
+		require.False(t, weeks[sundayEvening].Equal(weeks[sundayMorning]), "their weeks start apart")
 		for customer, start := range weeks {
 			line := customerAllowance(t, w.alpha, customer, "votes")
 			sameInstant(t, start, *line.WindowStartsAt)

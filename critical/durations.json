@@ -2,7 +2,6 @@
   "meaning": "Seconds each top-level critical test's longest measured pass took. They balance the CI shards and set each test's watchdog limit, three times them and at least 2m. Refresh with go -C tools run ./critical durations -run RUN",
   "seconds": {
     "TestAccountNotificationChannel": 27.8,
-    "TestAllowanceAnchors": 5,
     "TestAllowanceArchive": 2.8,
     "TestAllowanceBounds": 44.4,
     "TestAllowanceChargeHistory": 19.2,

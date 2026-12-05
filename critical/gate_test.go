@@ -371,7 +371,7 @@ func TestGate(t *testing.T) {
 					}
 					if !ticket.Allowed() {
 						if r := ticket.Refusal(); r.DenyCode != billing.DenyAllowanceExhausted || r.Allowance == nil || *r.Allowance != "weekly" {
-							t.Errorf("refusal %+v, want daily allowance_exhausted", r)
+							t.Errorf("refusal %+v, want weekly allowance_exhausted", r)
 						}
 						continue
 					}

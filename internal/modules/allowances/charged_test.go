@@ -92,7 +92,9 @@ func TestExcessLevelsFromWhenHeld(t *testing.T) {
 // holds both.
 func TestExcessCustomerWindows(t *testing.T) {
 	at := monday.Add(17 * time.Hour)
-	uses := func() []ChargeUse { return []ChargeUse{use(at.Add(-2*time.Minute), 60), use(at.Add(2*time.Minute), 60)} }
+	uses := func() []ChargeUse {
+		return []ChargeUse{use(at.Add(-2*time.Minute), 60), use(at.Add(2*time.Minute), 60)}
+	}
 	other := Anchors{Customer: uuid.MustParse("0193a5b2-7c4e-7d1a-9f3b-2c5d6e7f8a90")}
 	require.Zero(t, excessOf(t, []Charging{{Anchors: cal, Def: fiveHours}}, uses(), at.Add(time.Hour)))
 	require.EqualValues(t, 20, excessOf(t, []Charging{{Anchors: other, Def: fiveHours}}, uses(), at.Add(time.Hour)))
