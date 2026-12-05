@@ -211,19 +211,26 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		return terms, fmt.Errorf("prepare renewal product: %w", err)
 	}
 	terms.ProductName = product.DisplayName
-	if product.CreditGrant != nil {
-		if product.CreditGrant.FromPayment {
-			return terms, errors.New("prepare renewal credit: from_payment only applies to one-off deposit prices")
-		}
-		scale, err := ledger.UnitScaleOf(ctx, d.Gen(ctx), sub.MerchantID, string(product.CreditGrant.Currency))
-		if err != nil {
-			return terms, fmt.Errorf("prepare renewal credit scale: %w", err)
-		}
-		if terms.CreditGrant, err = models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount, scale); err != nil {
-			return terms, fmt.Errorf("prepare renewal credit: %w", err)
-		}
+	if terms.CreditGrant, err = priceCredit(ctx, d, sub.MerchantID, product.CreditGrant, price); err != nil {
+		return terms, fmt.Errorf("prepare renewal credit: %w", err)
 	}
 	return terms, terms.Validate()
+}
+
+// priceCredit is what a renewal at price promises under a product's credit
+// policy; nil for none.
+func priceCredit(ctx context.Context, d *db.DB, merchantID uuid.UUID, policy *models.CreditGrant, price *models.Price) (*models.CreditGrantSnapshot, error) {
+	if policy == nil {
+		return nil, nil
+	}
+	if policy.FromPayment {
+		return nil, errors.New("from_payment only applies to one-off deposit prices")
+	}
+	scale, err := ledger.UnitScaleOf(ctx, d.Gen(ctx), merchantID, string(policy.Currency))
+	if err != nil {
+		return nil, fmt.Errorf("scale: %w", err)
+	}
+	return models.AcceptCreditGrant(policy, price.Currency, price.Amount, scale)
 }
 
 // calendarAnchor is what sub's calendar cadence of months counts from: its

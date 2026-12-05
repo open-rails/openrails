@@ -3,14 +3,20 @@
 package critical_test
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
 
@@ -144,5 +150,261 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, 0, 0, 0)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Len(t, provider.effects(t), 3, "cancellation stops future payments without taking away paid credits")
+	booksAudited(t, a.world)
+}
+
+// A renewal's lot reverses, recognises and lapses as a pack does, in a
+// currency or a merchant's unit; a migration that would cut it takes the
+// notice a price rise takes.
+func TestRecurringCreditLots(t *testing.T) {
+	t.Run("OR-J22-S309/recurring-lots-reverse-recognise-and-lapse-and-a-migration-cutting-them-gives-notice", func(t *testing.T) {
+		t.Run("a-chargeback-withdraws-the-renewal-lot-and-a-won-dispute-reissues-none", recurringLotChargeback)
+		t.Run("a-partial-refund-after-spending-withdraws-the-renewal-lot-pro-rata", recurringLotPartialRefund)
+		t.Run("a-gold-lot-renews-releases-at-its-rate-and-lapses-to-breakage", recurringUnitLot)
+		t.Run("a-migration-cutting-credit-waits-out-the-notice-and-a-cut-under-it-is-refused", recurringCreditMigrationNotice)
+	})
+}
+
+// creditPlan is alice on $20 every 30 days, each paid cycle granting a lot
+// of credit, bought with a kept card; the engine renews it.
+type creditPlan struct {
+	a        *authorityWorld
+	p        *providerLedger
+	customer billing.CustomerID
+	product  *billing.Product
+	price    *billing.Price
+	sub      *billing.Subscription
+	payments []billing.PaymentID
+	fleet    *river.Client[pgx.Tx]
+}
+
+func newCreditPlan(t *testing.T, a *authorityWorld, p *providerLedger, credit catalog.CreditGrantSpec) *creditPlan {
+	t.Helper()
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "monthly-credit", DisplayName: "Monthly credit", Ownership: catalog.OwnershipUnique, CreditGrant: &credit,
+	})
+	require.NoError(t, err)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: money("20 USD"), BillingIntervalHours: ptr(720)}})
+	require.NoError(t, err)
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(money("20 USD")), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "credit-plan-purchase"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
+	require.NotNil(t, invoice.Lines[0].SubscriptionID)
+	require.NotNil(t, invoice.Payment.PaymentID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+	return &creditPlan{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID)), product: product, price: price, sub: sub,
+		payments: []billing.PaymentID{*invoice.Payment.PaymentID}}
+}
+
+// renew runs the plan's next renewal onto price and answers its payment.
+func (c *creditPlan) renew(t *testing.T, price billing.PriceID) billing.PaymentID {
+	t.Helper()
+	current, err := c.a.alpha.Subscriptions().Get(t.Context(), c.sub.ID)
+	require.NoError(t, err)
+	if c.fleet == nil {
+		c.fleet = startFleet(t, c.a.world)
+	}
+	renewTo(t, c.a, c.fleet, *current.CurrentPeriodEndsAt, map[billing.SubscriptionID]billing.PriceID{c.sub.ID: price})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), c.a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: c.customer})
+	require.NoError(t, err)
+	for _, payment := range payments.Items {
+		if !slices.Contains(c.payments, payment.ID) {
+			c.payments = append(c.payments, payment.ID)
+			return payment.ID
+		}
+	}
+	t.Fatal("the renewal made no payment")
+	return billing.PaymentID{}
+}
+
+// lot is the wallet grant payment funded.
+func (c *creditPlan) lot(t *testing.T, payment billing.PaymentID) billing.WalletGrant {
+	t.Helper()
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), c.a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: c.customer, SourceID: payment.String()})
+	require.NoError(t, err)
+	for _, grant := range grants.Items {
+		if grant.SourceID != nil && *grant.SourceID == payment.String() {
+			require.Equal(t, billing.WalletFundingRecurring, grant.FundingSource)
+			return grant
+		}
+	}
+	t.Fatalf("no lot for payment %s", payment)
+	return billing.WalletGrant{}
+}
+
+// spend draws alice's grants in currency as every spend does: soonest expiry
+// first.
+func (c *creditPlan) spend(t *testing.T, currency string, amount int64, key string) {
+	t.Helper()
+	w := c.a.world
+	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
+		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, c.customer.UUID(), currency, amount, c.customer.String(), "critical",
+			ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: key})
+		return err
+	}))
+}
+
+// A $20 chargeback of the renewal withdraws its own $25 lot, unspent, so no
+// revenue: its deferral leaves with the cash. Winning the dispute brings the
+// cash back and reissues no credit. The first cycle's lot is untouched.
+func recurringLotChargeback(t *testing.T) {
+	a, p := newPaymentWorld(t)
+	c := newCreditPlan(t, a, p, catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money("25 USD")), ExpiresAfterDays: ptr(90)})
+	renewal := c.renew(t, c.price.ID)
+	first, lot := c.lot(t, c.payments[0]), c.lot(t, renewal)
+	balance(t, a.alpha, c.customer, amount("50 USD"), 0, amount("50 USD"))
+	require.EqualValues(t, amount("40 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "each cycle's $20 waits for its lot to be spent")
+
+	m := &mixedSale{a: a, p: p}
+	charge, intent := m.charge(t, renewal)
+	dispute := stripemock.Object{"id": "dp_recurring_lot", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	m.notice(t, "evt_recurring_lot_dispute", "charge.dispute.created", dispute)
+	read, err := a.alpha.Payments().Get(t.Context(), renewal)
+	require.NoError(t, err)
+	require.Len(t, read.Refunds, 1, "the chargeback is recorded")
+	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
+	require.Equal(t, decUSD(-20_000_000), read.Refunds[0].Amount)
+	require.Equal(t, []int64{-amount("25 USD")}, grantTransactions(t, a.world, lot.ID, "refund"), "the chargeback withdraws the renewal's own lot")
+	require.Empty(t, grantTransactions(t, a.world, first.ID, "refund"), "the first cycle's lot is untouched")
+	balance(t, a.alpha, c.customer, amount("25 USD"), 0, amount("25 USD"))
+	require.Empty(t, revenueIn(t, a.alpha, window(a.world), "USD"), "an unspent lot earned nothing, so nothing is taken back")
+	require.EqualValues(t, amount("20 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the first cycle's $20 is still deferred")
+
+	dispute["status"] = "won"
+	m.notice(t, "evt_recurring_lot_dispute_won", "charge.dispute.closed", dispute)
+	read, err = a.alpha.Payments().Get(t.Context(), renewal)
+	require.NoError(t, err)
+	require.Len(t, read.Refunds, 2, "the won dispute is recorded")
+	require.Equal(t, []int64{-amount("25 USD")}, grantTransactions(t, a.world, lot.ID, "refund"), "the won dispute reissues no credit")
+	balance(t, a.alpha, c.customer, amount("25 USD"), 0, amount("25 USD"))
+	require.Empty(t, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.EqualValues(t, amount("20 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	booksAudited(t, a.world)
+}
+
+// Each $25 lot is worth $20: a credit releases $0.80. $30 spends the first
+// lot, which lapses sooner, and 5 of the renewal's. A $10 refund of the
+// renewal withdraws 12.5 of the renewal lot's 20 unspent and takes deferred
+// money only.
+func recurringLotPartialRefund(t *testing.T) {
+	a, p := newPaymentWorld(t)
+	c := newCreditPlan(t, a, p, catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money("25 USD")), ExpiresAfterDays: ptr(90)})
+	renewal := c.renew(t, c.price.ID)
+	first, lot := c.lot(t, c.payments[0]), c.lot(t, renewal)
+	c.spend(t, "USD", amount("30 USD"), "thirty")
+	balance(t, a.alpha, c.customer, amount("20 USD"), 0, amount("20 USD"))
+	require.Equal(t, map[string]int64{"usage_revenue": amount("24 USD")}, revenueIn(t, a.alpha, window(a.world), "USD"), "the first lot's $20 and 5 credits of the renewal's")
+	require.EqualValues(t, amount("16 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+
+	refund, err := a.alpha.Payments().Refund(t.Context(), "renewal-half-back", renewal, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Half back"})
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refund.Status)
+	require.Equal(t, decUSD(-10_000_000), refund.Amount)
+	require.Equal(t, []int64{-amount("12.5 USD")}, grantTransactions(t, a.world, lot.ID, "refund"), "half its price withdraws half its credit, all unspent")
+	require.Empty(t, grantTransactions(t, a.world, first.ID, "refund"), "another cycle's lot is not this refund's")
+	balance(t, a.alpha, c.customer, amount("7.5 USD"), 0, amount("7.5 USD"))
+	require.Equal(t, map[string]int64{"usage_revenue": amount("24 USD")}, revenueIn(t, a.alpha, window(a.world), "USD"), "the refund took deferred money only")
+	require.EqualValues(t, amount("6 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "7.5 credits left are worth $6")
+	booksAudited(t, a.world)
+}
+
+// 100 GOLD (whole coins) each $20 cycle: a coin is worth $0.20. 150 spend
+// the first lot and half the renewal's; canceled, the renewal's 50 left lapse
+// as breakage and no third cycle is charged.
+func recurringUnitLot(t *testing.T) {
+	s, p := unitPaymentWorld(t)
+	a := s.a
+	c := newCreditPlan(t, a, p, catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(decIn(100, "GOLD")), ExpiresAfterDays: ptr(45)})
+	balanceIn(t, a.alpha, c.customer, "GOLD", 100, 0, 100)
+	renewal := c.renew(t, c.price.ID)
+	lot := c.lot(t, renewal)
+	require.Equal(t, decIn(100, "GOLD"), lot.Amount)
+	require.Equal(t, money("20 USD"), lot.PaidAmount)
+	sameInstant(t, lot.EffectiveAt.AddDate(0, 0, 45), *lot.ExpiresAt)
+	balanceIn(t, a.alpha, c.customer, "GOLD", 200, 0, 200)
+	require.EqualValues(t, amount("40 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+
+	c.spend(t, "GOLD", 150, "gold-150")
+	balanceIn(t, a.alpha, c.customer, "GOLD", 50, 0, 50)
+	require.Equal(t, map[string]int64{"usage_revenue": amount("30 USD")}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.EqualValues(t, amount("10 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+c.sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	a.clock.advanceTo(*lot.ExpiresAt)
+	runRegistered(t, c.fleet, "openrails.billing_pass", 1)
+	balanceIn(t, a.alpha, c.customer, "GOLD", 0, 0, 0)
+	require.Equal(t, []int64{-50}, grantTransactions(t, a.world, lot.ID, "expire"))
+	require.Equal(t, map[string]int64{"usage_revenue": amount("30 USD"), "breakage_revenue": amount("10 USD")}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.Equal(t, []int64{2000, 2000}, effectAmounts(t, p), "canceled, it charges no third cycle")
+	booksAudited(t, a.world)
+}
+
+// Alice accepted $25 of credit for 90 days. A migration to $18 needs no
+// notice while the credit stays or grows; once the credit is cut it waits out
+// the notice window, so her first renewal keeps her terms and the second
+// moves. While it is live the credit may grow, never shrink.
+func recurringCreditMigrationNotice(t *testing.T) {
+	a, p := newPaymentWorld(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.RepriceNoticeWindowDays = ptr(30)
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	c := newCreditPlan(t, a, p, catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money("25 USD")), ExpiresAfterDays: ptr(90)})
+	lower, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: c.product.ID, Key: "monthly-lower", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: money("18 USD"), BillingIntervalHours: ptr(720)}})
+	require.NoError(t, err)
+	credit := func(written string, days int) error {
+		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", c.product.ID, billing.UpdateProductParams{
+			CreditGrant: catalog.Value(catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money(written)), ExpiresAfterDays: ptr(days)}),
+		})
+		return err
+	}
+	params := billing.CreatePriceMigrationParams{FromPriceID: c.price.ID, ToPriceID: lower.ID}
+	notice := func() bool {
+		preview, err := a.alpha.Catalog().PreviewMigration(t.Context(), params)
+		require.NoError(t, err)
+		require.Equal(t, 1, preview.Scheduled)
+		return preview.NoticeEndsAt != nil
+	}
+	require.False(t, notice(), "a lower price with the credit she accepted needs no notice")
+	require.NoError(t, credit("30 USD", 120))
+	require.False(t, notice(), "more credit needs none")
+	for _, cut := range []struct {
+		written string
+		days    int
+		what    string
+	}{{"20 USD", 120, "a smaller amount"}, {"30 USD", 60, "a shorter expiry"}, {"10 USD", 30, "both"}} {
+		require.NoError(t, credit(cut.written, cut.days))
+		require.True(t, notice(), "%s than she accepted is a cut", cut.what)
+	}
+
+	// An hour in, the window ends an hour past the first renewal.
+	a.clock.Advance(time.Hour)
+	migration, err := a.alpha.Catalog().Migrate(t.Context(), params)
+	require.NoError(t, err)
+	require.Equal(t, 1, migration.Scheduled)
+	first, second := *c.sub.CurrentPeriodEndsAt, c.sub.CurrentPeriodEndsAt.Add(720*time.Hour)
+	require.NotNil(t, migration.NoticeEndsAt, "a lower price that cuts credit takes the notice a rise takes")
+	require.True(t, migration.NoticeEndsAt.After(first) && migration.NoticeEndsAt.Before(second), "%s", migration.NoticeEndsAt)
+	refusal := requireCode(t, credit("5 USD", 30), billing.CodeResourceConflict)
+	require.Contains(t, refusal.Message, "price migration", "its notice was decided on the credit as it stood")
+	require.NoError(t, credit("12 USD", 30), "more credit needs no new notice")
+
+	kept := c.lot(t, c.renew(t, c.price.ID))
+	require.Equal(t, money("25 USD"), kept.Amount, "inside the window the renewal keeps what she accepted")
+	require.Equal(t, money("20 USD"), kept.PaidAmount)
+	sameInstant(t, kept.EffectiveAt.AddDate(0, 0, 90), *kept.ExpiresAt)
+	moved := c.lot(t, c.renew(t, lower.ID))
+	require.Equal(t, money("12 USD"), moved.Amount, "the move takes the credit as it stands")
+	require.Equal(t, money("18 USD"), moved.PaidAmount)
+	sameInstant(t, moved.EffectiveAt.AddDate(0, 0, 30), *moved.ExpiresAt)
+	require.Equal(t, []int64{2000, 2000, 1800}, effectAmounts(t, p))
 	booksAudited(t, a.world)
 }

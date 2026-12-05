@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -271,6 +272,9 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 					return nil, apperr.Invalidf("a product with recurring prices cannot change between service credit and access; create a new product")
 				}
 			}
+		}
+		if err := subscriptions.RefuseMigrationCreditCut(ctx, s.catalogDatabase(), id.UUID(), current.CreditGrant, credit); err != nil {
+			return nil, err
 		}
 	}
 	if !req.DeferCreditPriceValidation && (req.SetCreditGrant || req.Archived != nil && !*req.Archived) {
