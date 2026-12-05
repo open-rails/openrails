@@ -55,7 +55,7 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 	}
 	var options []billing.PaymentOption
 	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products())
+		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -526,15 +526,19 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		}
 		view.Payment.NextAction = action
 	}
-	lines, err := s.checkoutFrozenQuote(ctx, session)
-	if err != nil {
-		return nil, err
-	}
-	options, err := s.invoiceOptions(ctx, session.CustomerID, actor, lines.prices, lines.products)
-	if err != nil {
-		return nil, err
-	}
 	if view.Payment.Status != billing.PaymentIntentProcessing {
+		lines, err := s.checkoutFrozenQuote(ctx, session)
+		if err != nil {
+			return nil, err
+		}
+		failed, err := s.rt.Collector.CheckoutFailedAttempts(ctx, session.ID)
+		if err != nil {
+			return nil, err
+		}
+		options, err := s.invoiceOptions(ctx, session.CustomerID, actor, lines.prices, lines.products, failed)
+		if err != nil {
+			return nil, err
+		}
 		view.PaymentOptions = append(view.PaymentOptions, options...)
 	}
 	return &view, nil

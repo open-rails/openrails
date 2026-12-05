@@ -152,3 +152,10 @@ SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.provider_int
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
   AND status = 'failed_terminal'
 GROUP BY psp_id;
+
+-- name: CountCheckoutSessionFailedCollectionsByPSP :many
+-- A checkout session's failed collections, by the PSP each went through.
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+  AND status = 'failed_terminal'
+GROUP BY psp_id;

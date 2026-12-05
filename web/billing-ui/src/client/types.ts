@@ -424,6 +424,8 @@ export const invoiceSchema = z.object({
           .transform((v) => v ?? 0),
         /** What the customer must add before the PSP takes the invoice. */
         requires: z.array(z.string()).optional(),
+        /** Marks a revealed fallback option configured in merchant checkout.fallbacks. */
+        fallback: z.boolean().optional(),
       })
     )
     .nullish()

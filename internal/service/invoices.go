@@ -516,7 +516,8 @@ func (s *Service) viewOf(ctx context.Context, rt *invoiceRuntime, actor InvoiceA
 }
 
 // openInvoiceOptions are what can pay an open invoice, each with the invoice's
-// failed attempts through it; none for any other invoice.
+// failed attempts through it and merchant checkout.fallbacks applied; none for
+// any other invoice.
 func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invoice, actor *InvoiceActor) ([]billing.PaymentOption, error) {
 	var options []billing.PaymentOption
 	var err error
@@ -530,10 +531,15 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 	case invoice.Origin == string(billing.InvoiceOriginUsage):
 		options, err = s.usageOptions(ctx, invoice)
 	default:
-		var quote frozenLines
-		if quote, err = s.frozenQuote(ctx, invoice); err == nil {
-			options, err = s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products)
+		quote, qerr := s.frozenQuote(ctx, invoice)
+		if qerr != nil {
+			return nil, qerr
 		}
+		failed, ferr := s.rt.Collector.FailedAttempts(ctx, invoice.ID)
+		if ferr != nil {
+			return nil, ferr
+		}
+		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed)
 	}
 	if err != nil || len(options) == 0 {
 		return options, err
@@ -580,9 +586,10 @@ func (s *Service) frozenLine(ctx context.Context, out *frozenLines, priceID, pro
 	return nil
 }
 
-// invoiceOptions are the PSPs that sell the lines. For customer, the customer
+// invoiceOptions are the PSPs that sell the lines, filtered by the merchant's
+// checkout.fallbacks using failed attempts per PSP. For customer, the customer
 // reading them, a CCBill option names what its page still needs (identify).
-func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor *InvoiceActor, prices []*models.Price, products []*models.Product) ([]billing.PaymentOption, error) {
+func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor *InvoiceActor, prices []*models.Price, products []*models.Product, failed map[uuid.UUID]int) ([]billing.PaymentOption, error) {
 	if page, ok := paymentpage.FromContext(ctx); ok && !page.SavedPaymentMethods {
 		customer = uuid.Nil
 	}
@@ -591,12 +598,20 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 		return nil, err
 	}
 	out := make([]billing.PaymentOption, 0, len(options))
+	keyOf := make(map[uuid.UUID]string, len(options))
 	for _, o := range options {
 		var saved []billing.PaymentMethodID
 		for _, id := range o.SavedPaymentMethodIDs {
 			saved = append(saved, billing.PaymentMethodID(id))
 		}
-		option := billing.PaymentOption{PSPID: billing.PSPID(o.PSPID), Rail: billing.Rail(o.Rail), Accepts: o.Accepts(), SavedPaymentMethodIDs: saved}
+		keyOf[o.PSPID] = o.PSPKey
+		option := billing.PaymentOption{
+			PSPID:                 billing.PSPID(o.PSPID),
+			Rail:                  billing.Rail(o.Rail),
+			Accepts:               o.Accepts(),
+			SavedPaymentMethodIDs: saved,
+			FailedAttempts:        failed[o.PSPID],
+		}
 		if actor != nil && o.Rail == string(models.RailCCBill) {
 			// A hint only: paying checks again, so a directory outage
 			// leaves the option without it rather than failing the read.
@@ -609,7 +624,11 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 		}
 		out = append(out, option)
 	}
-	return out, nil
+	fallbacks, err := s.rt.Collector.CheckoutFallbacks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return checkout.FilterFallbackOptions(fallbacks, out, keyOf), nil
 }
 
 // invoiceCustomerAllowed refuses every customer of a merchant whose provider

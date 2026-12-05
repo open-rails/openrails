@@ -93,10 +93,7 @@ test("OR-HOSTED-01: only the expected origin frame and invoice can complete", as
   expect(response.status()).toBe(200)
   const src = new URL((await locator.getAttribute("src")) ?? "")
   expect(src.search).toBe("")
-  const params = new URLSearchParams(src.hash.split("&").slice(1).join("&"))
-  expect(JSON.parse(params.get("fallbacks") ?? "null")).toEqual({
-    ccbill: { for: ["stripe"], afterFailures: 2 },
-  })
+  expect(src.hash).toMatch(/^#pus_[^&]+$/)
   await page.evaluate(
     ({ attacker, sibling }) => {
       for (const [id, url] of [

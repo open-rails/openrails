@@ -1480,6 +1480,9 @@ pkg openrails/billing, type CheckoutFacts struct, Language *string `json:"langua
 pkg openrails/billing, type CheckoutFacts struct, OpenedAt *time.Time `json:"opened_at"`
 pkg openrails/billing, type CheckoutFacts struct, PurchaseNumber int `json:"purchase_number"`
 pkg openrails/billing, type CheckoutFacts struct, SubmittedAt *time.Time `json:"submitted_at"`
+pkg openrails/billing, type CheckoutFallback struct
+pkg openrails/billing, type CheckoutFallback struct, AfterFailures int `json:"after_failures"`
+pkg openrails/billing, type CheckoutFallback struct, For []string `json:"for"`
 pkg openrails/billing, type CheckoutPayURLParams struct
 pkg openrails/billing, type CheckoutPayURLParams struct, CancelURL *string `json:"cancel_url,omitempty"`
 pkg openrails/billing, type CheckoutPayURLParams struct, Embedded bool `json:"embedded,omitempty"`
@@ -2512,6 +2515,7 @@ pkg openrails/billing, type Merchant struct, UpdatedAt time.Time `json:"updated_
 pkg openrails/billing, type MerchantCheckoutSettings struct
 pkg openrails/billing, type MerchantCheckoutSettings struct, BillingFields *BillingFieldSettings `json:"billing_fields,omitempty"`
 pkg openrails/billing, type MerchantCheckoutSettings struct, EmbedOrigins []string `json:"embed_origins,omitempty"`
+pkg openrails/billing, type MerchantCheckoutSettings struct, Fallbacks map[string]CheckoutFallback `json:"fallbacks,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type MerchantConfigurationState struct, RefusedRevision *int64 `json:"refused_revision"`
@@ -3157,6 +3161,7 @@ pkg openrails/billing, type PaymentMethodSubscription struct, ID SubscriptionID 
 pkg openrails/billing, type PaymentOption struct
 pkg openrails/billing, type PaymentOption struct, Accepts []string `json:"accepts"`
 pkg openrails/billing, type PaymentOption struct, FailedAttempts int `json:"failed_attempts"`
+pkg openrails/billing, type PaymentOption struct, Fallback bool `json:"fallback,omitempty"`
 pkg openrails/billing, type PaymentOption struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type PaymentOption struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type PaymentOption struct, Requires []string `json:"requires,omitempty"`

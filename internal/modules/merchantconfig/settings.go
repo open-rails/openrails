@@ -188,6 +188,9 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		if cfg.BillingFields, err = NormalizeBillingFields(in.Checkout.BillingFields); err != nil {
 			return Settings{}, err
 		}
+		if cfg.CheckoutFallbacks, err = NormalizeCheckoutFallbacks(in.Checkout.Fallbacks); err != nil {
+			return Settings{}, err
+		}
 	}
 	if in.BalanceNotices != nil {
 		notices, err := NormalizeBalanceNotices(*in.BalanceNotices, units)

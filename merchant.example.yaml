@@ -238,6 +238,13 @@ checkout:
     country: ""
     # PostalCode is auto (default: asked for, and required, in the US only), required, optional or hidden.
     postal_code: ""
+  # Fallbacks keeps a backup PSP out of payment_options until the PSPs it stands in for are not offered or have failed AfterFailures times combined on the payable.
+  fallbacks:
+    <key>:
+      # For names the primary PSP keys this fallback stands in for (e.g. ["mobius"]).
+      for: []
+      # AfterFailures is the combined failed attempts on the payable through For that reveal this fallback (1 to 100).
+      after_failures: 0
 # BalanceNotices are the default low-balance lines of the merchant's customers; a patch replaces it whole.
 balance_notices:
   # LowAmounts are low-balance lines per currency; none for a currency not listed.

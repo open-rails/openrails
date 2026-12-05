@@ -6,7 +6,6 @@ import {
   PAYMENT_RESIZE_MESSAGE,
   InvoicePayment,
   createBillingClient,
-  type PaymentFallbacks,
 } from "@openrails/billing-ui"
 import { isBillingError, type CheckoutSession, type CustomerConfig, type Invoice, type PublicConfig } from "@openrails/billing-ui/client"
 
@@ -39,9 +38,7 @@ const tellFrame = (origins: string[], message: Record<string, unknown>) => {
   for (const origin of origins) window.parent.postMessage(message, origin)
 }
 
-// fallbacks are the checkout's, from the pay URL's fragment: applied as on
-// the merchant's own page.
-export function App({ payableId, secret, fallbacks }: { payableId: string; secret: string | null; fallbacks?: PaymentFallbacks }) {
+export function App({ payableId, secret }: { payableId: string; secret: string | null }) {
   const config = useRef<PublicConfig | null>(null)
   // billing-ui's client: every call carries the secret, and a pay the server
   // challenges is resent with the customer's captcha token.
@@ -118,7 +115,6 @@ export function App({ payableId, secret, fallbacks }: { payableId: string; secre
     savedPaymentMethods: payable.saved_payment_methods,
     serverCardEntry: false,
     wallets: true,
-    fallbacks,
     onSettled: done,
   }
   return (

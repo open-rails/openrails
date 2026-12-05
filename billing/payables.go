@@ -152,4 +152,8 @@ type PaymentOption struct {
 	// payment: "verified_email" and "username" for a CCBill page. Omitted when
 	// nothing is missing, and on the merchant's reads.
 	Requires []string `json:"requires,omitempty"`
+	// Fallback marks an option governed by the merchant's checkout.fallbacks
+	// rules that has been revealed because its primary PSPs hit their failure
+	// threshold or are unavailable.
+	Fallback bool `json:"fallback,omitempty"`
 }

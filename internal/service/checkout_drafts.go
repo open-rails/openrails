@@ -76,7 +76,7 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 	}
 	var options []billing.PaymentOption
 	if actor != nil && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		if options, err = s.invoiceOptions(ctx, draft.CustomerID, actor, quote.Prices(), quote.Products()); err != nil {
+		if options, err = s.invoiceOptions(ctx, draft.CustomerID, actor, quote.Prices(), quote.Products(), nil); err != nil {
 			return nil, err
 		}
 	}

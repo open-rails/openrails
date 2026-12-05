@@ -17290,6 +17290,24 @@
           "attribution"
         ]
       },
+      "CheckoutFallback": {
+        "type": "object",
+        "properties": {
+          "for": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "after_failures": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "for",
+          "after_failures"
+        ]
+      },
       "CheckoutPayURLParams": {
         "type": "object",
         "properties": {
@@ -22597,6 +22615,12 @@
           },
           "billing_fields": {
             "$ref": "#/components/schemas/BillingFieldSettings"
+          },
+          "fallbacks": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CheckoutFallback"
+            }
           }
         }
       },
@@ -25525,6 +25549,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "fallback": {
+            "type": "boolean"
           }
         },
         "required": [

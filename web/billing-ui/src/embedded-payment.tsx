@@ -3,11 +3,9 @@
 // iframe the checkout origin allows only on the merchant's registered origins.
 // The framed page reports its height and the invoice's completion, and only
 // messages from the pay URL's origin and this iframe are heard. Fulfil
-// on invoice.paid, never on the completion message. Fallbacks reach the
-// framed page in the URL fragment, never through the server.
+// on invoice.paid, never on the completion message.
 import * as React from "react"
 
-import { withPaymentFallbacks, type PaymentFallbacks } from "./fallbacks"
 import { useMessages } from "./i18n/context"
 
 /** The framed page's message when a payment has been accepted. */
@@ -27,8 +25,6 @@ export interface EmbeddedPaymentProps {
    * invoice's success_url, if it has one.
    */
   onComplete?: (completion: EmbeddedPaymentCompletion) => void
-  /** As InvoicePayment's: the framed page keeps these PSPs back the same way. */
-  fallbacks?: PaymentFallbacks
   /** Called once when the pay page never loads (no message from the frame). */
   onLoadFailure?: () => void
   title?: string
@@ -45,7 +41,6 @@ export function EmbeddedPayment(props: EmbeddedPaymentProps) {
 function PaymentFrame({
   url,
   onComplete,
-  fallbacks,
   onLoadFailure,
   title,
   className,
@@ -171,7 +166,7 @@ function PaymentFrame({
       <iframe
         key={attempt}
         ref={frame}
-        src={withPaymentFallbacks(url, fallbacks)}
+        src={url}
         title={resolvedTitle}
         className={className}
         scrolling="no"

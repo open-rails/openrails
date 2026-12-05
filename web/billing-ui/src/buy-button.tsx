@@ -10,7 +10,6 @@ import type {
   FixedPrice,
   Attribution,
 } from "#orck/client/types"
-import type { PaymentFallbacks } from "#orck/fallbacks"
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
 import { priceLabel } from "#orck/lib/price-label"
@@ -36,8 +35,6 @@ export interface BuyButtonProps {
   amount?: string
   /** Where a redirect PSP (Stripe's hosted page) returns the buyer: one of the app's return origins. */
   returnUrl?: string
-  /** Payment providers kept back until others fail on the checkout. */
-  fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
   /**
@@ -71,7 +68,6 @@ export function BuyButton({
   label,
   amount,
   returnUrl,
-  fallbacks,
   attribution,
   onPaid,
   onSignInRequired,
@@ -147,7 +143,6 @@ export function BuyButton({
           sessionId={paying.sessionId}
           session={paying.session}
           returnUrl={returnUrl}
-          fallbacks={fallbacks}
           appearance={appearance}
           onSettled={paid}
         />
@@ -157,7 +152,6 @@ export function BuyButton({
           open
           onOpenChange={close}
           url={paying.url}
-          fallbacks={fallbacks}
           appearance={appearance}
           // Confirm checkout completion with OpenRails.
           onComplete={() =>

@@ -715,6 +715,86 @@ try {
     )
   }
 
+  // Client-side fallback helpers are removed: fallback rules are evaluated server-side.
+  assert.equal("readPaymentFragment" in mainEntry, false)
+  assert.equal("withPaymentFallbacks" in mainEntry, false)
+
+  // EmbeddedPayment keeps the pay URL fragment untouched (#pus_... only).
+  const payUrl = "https://pay.example.test/pay/cs_00000000-0000-0000-0000-000000000001#pus_secret123"
+  const embeddedHtml = renderInProvider(
+    React.createElement(mainEntry.EmbeddedPayment, { url: payUrl })
+  )
+  assert.ok(
+    embeddedHtml.includes(`src="${payUrl}"`),
+    "EmbeddedPayment must pass pay URL through unchanged without &fallbacks="
+  )
+
+  // ProductList renders every live fixed price provided by the host (relying on billing.BuyerPrices).
+  const productListHtml = renderInProvider(
+    React.createElement(mainEntry.ProductList, {
+      products: [
+        {
+          id: "prod_1",
+          key: "pro",
+          display_name: "Pro",
+          archived: false,
+          prices: [
+            {
+              id: "pro:monthly:v1",
+              key: "monthly",
+              kind: "fixed",
+              currency: "USD",
+              archived: false,
+              fixed: {
+                unit_amount: "10.00",
+                billing_interval_hours: 720,
+                access_duration_hours: 720,
+              },
+            },
+            {
+              id: "pro:ccbill:v1",
+              key: "ccbill",
+              kind: "fixed",
+              currency: "USD",
+              archived: false,
+              fixed: {
+                unit_amount: "10.00",
+                billing_interval_hours: 720,
+                access_duration_hours: 720,
+              },
+              provider: {
+                psp: "ccbill",
+                psp_id: "psp_ccbill",
+                rail: "ccbill",
+                access_duration_default: false,
+                ids: {},
+              },
+            },
+            {
+              id: "pro:deposit:v1",
+              key: "deposit",
+              kind: "fixed",
+              currency: "USD",
+              archived: false,
+              fixed: {
+                unit_amount: "0",
+                customer_amount: { min: "5.00", max: "100.00" },
+              },
+            },
+          ],
+        },
+      ],
+      onPaid: () => {},
+      onSignInRequired: () => {},
+    })
+  )
+  const buttonMatches = productListHtml.match(/<button\b/g) ?? []
+  assert.equal(
+    buttonMatches.length,
+    2,
+    "ProductList must render every live non-deposit fixed price without hardcoded CCBill dedup"
+  )
+
   console.log(
     "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation, PCI defaults and client routes passed."
   )
