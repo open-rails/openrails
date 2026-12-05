@@ -36,12 +36,11 @@ Does not apply: this system calls no payment provider.
 Does not apply: facts are written by the systems that agree with providers; this one only records them.
 
 ### 3. Exact money
-Amounts stay integers: `hostevents.Fact.Amount` is an `int64`, `billing.BalanceHostEvent` fields marshal `,string`, and `eventlog.PublicData` turns money fields into decimal strings before a fact is stored. Every money host event carries its currency; nothing here converts or sums across currencies.
+Amounts stay exact: internally `hostevents.Fact.Amount` is an `int64` native-unit amount, formatted to an exact major-unit `catalog.Decimal` string (`"9.99"`) when stored in the public event log; `billing.BalanceHostEvent` and the other typed host event payloads carry `catalog.Decimal` fields. Every money host event carries its currency; nothing here converts or sums across currencies.
 
 Checks:
-- `eventlog.PublicData` lists `amount`, `available_amount`, `owed_amount` and the other money keys it stringifies.
-- `hostevents.Record` refuses a money event type without its currency, and any other with one.
-- `BalanceHostEvent` money fields all carry the `,string` tag.
+- `hostevents.Record` formats `Fact.Amount` with the currency's scale before storing the public payload, and refuses a money event type without its currency, and any other with one.
+- `BalanceHostEvent` money fields all use `catalog.Decimal`.
 
 ### 4. Access control and tenant isolation
 `GET /v1/app/events` checks `needEvents`. `eventlog.List` refuses a merchant other than the context's, every per-merchant query names `merchant_id`, and a cursor binds its merchant. `eventlog.Append` refuses a fact whose merchant differs from the context's scoped merchant.

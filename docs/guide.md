@@ -117,8 +117,9 @@ Point the PSP's webhooks at `/billing/v1/webhooks/{rail}/{account_id}` on your
 server. Starting OpenRails never changes the catalog.
 
 **4. Apply a catalog.** Products grant entitlements, plain strings your app gives
-meaning to; prices are their terms. Amounts are written `4.99 USD` and stored as
-native units (micros for USD).
+meaning to; prices are their terms. Amounts are written `4.99 USD` in catalog
+documents, carried on the API as major-unit decimal strings (`"4.99"`), and
+stored internally as integer native units (micros for USD).
 
 ```yaml guide:catalog
 schema_version: 1 # the file format

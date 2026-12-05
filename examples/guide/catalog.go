@@ -22,7 +22,7 @@ func SellPosts(ctx context.Context, shop *openrails.Client, posts []Post) (*bill
 			Prices: map[string]catalog.ApplyPrice{"usd": { // the price key; the id becomes post-<slug>:usd:v1
 				Kind:            catalog.PriceFixed,
 				Currency:        catalog.Value(catalog.Currency("USD")),
-				ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(int64(4_990_000))}, // $4.99 in USD micros
+				ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(catalog.Decimal("4.99"))}, // $4.99
 			}},
 		}
 	}

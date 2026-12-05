@@ -2,7 +2,7 @@
 
 `*openrails.Client` is one merchant's billing, the same type in every path: in process from an embedded engine, over HTTP from a standalone server or the hosted platform. Its operations are grouped by task, each a short method on a group the handle hands out (`shop.Subscriptions().Cancel(ctx, id, params)`). Each operation names the route that serves it and runs that route's checks in both paths: in process it then calls OpenRails' service directly, with no JSON and no HTTP; remote it sends the route. A route with no operation is [HTTP-only](#http-only-operations). Running the engine is [embedded.md](embedded.md); running a server is [standalone.md](standalone.md); the HTTP API without Go is [without the Go client](#without-the-go-client).
 
-Import `github.com/open-rails/openrails` and its types from `github.com/open-rails/openrails/billing` and `/catalog`. Every operation takes `ctx` first, then typed ids (`billing.CustomerID`, `billing.PriceID`, …), a params struct, and a positional `idempotencyKey` where it moves money or grants something. Amounts are `int64` native units: micros for USD (`4_990_000` is $4.99), each currency's scale in `catalog.Currencies()` (`Currency.Units()` for one). Lists are `iter.Seq2[T, error]` that read page by page, stopping at the first error.
+Import `github.com/open-rails/openrails` and its types from `github.com/open-rails/openrails/billing` and `/catalog`. Every operation takes `ctx` first, then typed ids (`billing.CustomerID`, `billing.PriceID`, …), a params struct, and a positional `idempotencyKey` where it moves money or grants something. Amounts and meter quantities are exact major-unit base-10 decimal strings (`catalog.Decimal`, e.g. `"4.99"`, `"10"`, `"0.25"`); each currency's maximum decimal precision is in `catalog.Currencies()` (`Currency.Units()` for one), and meter quantities allow up to 6 decimal places (`catalog.UnitScale`). Lists are `iter.Seq2[T, error]` that read page by page, stopping at the first error.
 
 ## Handles
 
@@ -123,7 +123,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 The database is the catalog. Each merchant's catalog has one writer, its `catalog_source` control: `file` (the default), where an operator applies **documents** (`Apply`, [the guide's example](guide.md#a-minimal-integration)) and the catalog routes refuse writes (`409 catalog_managed_by_file`), or `dashboard`, where the console and HTTP **edit** it and applying a document is refused (`409 catalog_managed_by_dashboard`). `Merchant().UpdateControls` or `openrails merchant catalog file|dashboard` switches it; the catalog stays as it is. Starting OpenRails never applies one.
 
 
-Products, prices, meters and allowances are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `default_entitlements` grants keys to every customer, product or not; none of them names an allowance, whose amount every customer gets and whose levels raise it ([allowances](#allowances-and-the-gate)); `required_entitlements` must already be held to buy, to change a subscription into the product and to record a payment of an invoice for it, held when the customer paid (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself, and a metered price on a plan prices its holders' usage ([usage](#usage-and-running-charges)); `credit_grant` makes a product top up a balance. Every amount a document carries is written in major units with its currency, as `9.99 USD` or `0.001 USD`, a merchant's unit to six places (`1.5 CREDITS`), exactly: more places than the currency counts, a currency other than its price's, or the integer form (`unit_amount: "1000"`, refused with the `"0.001 USD"` it means) is refused. A fixed price's `amount` is `9.99 USD`; a metered price's rate card writes `unit_amount`, `maximum_amount`, `flat_amount` and a package's `amount` the same way, and names its currency unless it is `dynamic`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`. A quantity a document carries is a bare decimal in its meter's unit, to six places, never with a currency (`"0.5"`, `1000`), beside amounts that always name theirs: `tiers: [{up_to: "1.5", unit_amount: "1 USD"}, {unit_amount: "0.50 USD"}]`. The quantities are a metered price's tiers' `up_to`, a package's `package_size` and `free_units`, and a meter allowance's `amount`, levels and rollover amounts (a rated-spend allowance's are amounts, `"5 USD"`). The API and the Go client carry them, and every reported quantity, as micro-units (`catalog.Unit` to the unit; `"500000"` is 0.5), as they carry amounts in native units.
+Products, prices, meters and allowances are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `default_entitlements` grants keys to every customer, product or not; none of them names an allowance, whose amount every customer gets and whose levels raise it ([allowances](#allowances-and-the-gate)); `required_entitlements` must already be held to buy, to change a subscription into the product and to record a payment of an invoice for it, held when the customer paid (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself, and a metered price on a plan prices its holders' usage ([usage](#usage-and-running-charges)); `credit_grant` makes a product top up a balance. Every amount a document carries is written in major units with its currency, as `9.99 USD` or `0.001 USD`, a merchant's unit to six places (`1.5 CREDITS`), exactly: more places than the currency counts, a currency other than its price's, or the integer form (`unit_amount: "1000"`, refused with the `"0.001 USD"` it means) is refused. A fixed price's `amount` is `9.99 USD`; a metered price's rate card writes `unit_amount`, `maximum_amount`, `flat_amount` and a package's `amount` the same way, and names its currency unless it is `dynamic`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`. A quantity a document carries is a bare decimal in its meter's unit, to six places, never with a currency (`"0.5"`, `1000`), beside amounts that always name theirs: `tiers: [{up_to: "1.5", unit_amount: "1 USD"}, {unit_amount: "0.50 USD"}]`. The quantities are a metered price's tiers' `up_to`, a package's `package_size` and `free_units`, and a meter allowance's `amount`, levels and rollover amounts (a rated-spend allowance's are amounts, `"5 USD"`). The API and the Go client carry both amounts and meter quantities as exact major-unit decimal strings (`catalog.Decimal`, e.g. `"0.5"` for half a unit, `"9.99"` for $9.99), stored internally as integer micro-units.
 
 ```go guide:catalog-apply
 products, err := catalog.ReadFile(path)
@@ -155,7 +155,7 @@ for _, post := range posts {
 		Prices: map[string]catalog.ApplyPrice{"usd": { // the price key; the id becomes post-<slug>:usd:v1
 			Kind:            catalog.PriceFixed,
 			Currency:        catalog.Value(catalog.Currency("USD")),
-			ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(int64(4_990_000))}, // $4.99 in USD micros
+			ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(catalog.Decimal("4.99"))}, // $4.99
 		}},
 	}
 }
@@ -229,7 +229,7 @@ if err != nil {
 	return err
 }
 _, err = shop.Customers().Update(ctx, c.ID, billing.UpdateCustomerParams{
-	CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 75_000_000}}, // $75 of arrears
+	CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: "75"}}, // $75 of arrears
 })
 return err
 ```
@@ -416,7 +416,7 @@ A bought grant's price is deferred revenue, recognised at the grant's rate (paid
 _, err := shop.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{
 	CustomerID: customer,
 	Currency:   "USD",
-	Amount:     5_000_000, // $5
+	Amount:     "5", // $5
 	Source:     "support", // with SourceID, the grant's identity: a retry grants nothing again
 	SourceID:   ticket,
 }})
@@ -469,7 +469,7 @@ if err != nil {
 }
 for _, line := range lines { // the customer's line on the meter, after this vote
 	if line.Meter == "translation-votes" {
-		showVotesLeft(line.Remaining/catalog.Unit, line.ResetsAt) // lines count micro-units: whole votes
+		showVotesLeft(line.Remaining, line.ResetsAt) // whole votes remaining
 	}
 }
 return nil
@@ -615,8 +615,8 @@ _, err := shop.Charges().Start(ctx, billing.StartRunningChargeParams{
 	Reference:     "machine-" + machine, // the identity: a retry with the same terms answers the same charge
 	CustomerID:    customer,
 	Currency:      "USD",
-	RatePerHour:   1_200_000, // $1.20 an hour, accrued per second
-	MinimumAmount: 1_200_000, // refused (402) unless an hour is covered
+	RatePerHour:   "1.2", // $1.20 an hour, accrued per second
+	MinimumAmount: "1.2", // refused (402) unless an hour is covered
 })
 if err != nil {
 	return nil, err
@@ -786,7 +786,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/entitlements/check" \
 - **Merchant binding.** A request acts on the merchant its credential is bound to; nothing in the request selects one. Answers carry `OpenRails-Bound-Merchant`; send `OpenRails-Expected-Merchant: <uuid>` to refuse any other before the operation (`412 merchant_mismatch`).
 - **Bodies.** JSON with only declared fields: an unknown field is `400 unknown_field`, a malformed query `400 invalid_query`, a body over 1 MiB `413 request_body_too_large`.
 - **Lists** are `{"data": [...], "next_cursor": "..."}`; pass the cursor back as `?cursor=`, `null` on the last page. `?limit=` 1–500.
-- **Money** is a decimal string of the currency's native units named `amount` beside a `currency` (`{"amount": "9990000", "currency": "USD"}`); a numeric amount is refused. Parse with `BigInt` or an exact decimal. `GET /v1/config`'s `currencies` gives each scale; a merchant's own units are in `GET /v1/me/config`'s `currencies`.
+- **Money and quantities** are exact major-unit base-10 decimal strings (`{"amount": "9.99", "currency": "USD"}`, `"0.25"` for a quarter meter unit); a JSON number, scientific notation, or non-zero digits past the currency's scale is refused. Format with no trailing zeros (`"10"`, `"9.99"`, `"0.0001"`, `"0"`). `GET /v1/config`'s `currencies` gives each currency's decimal precision; a merchant's own units are in `GET /v1/me/config`'s `currencies`, and meter quantities allow up to 6 decimal places.
 - **Ids** are prefixed text accepted only in their own spelling (`prod_`, `sub_`, `pay_`, `pm_`, `in_`, `psp_`, `pin_`, `ust_`, …); customers and merchants are UUIDs; a price id is URL-encoded as a path segment.
 - **Times** are RFC 3339 UTC; absent values are `null`, empty lists `[]`. `DELETE` answers `204`.
 - **Idempotency.** Routes marked `Idempotency-Key` in routes.md read the header.

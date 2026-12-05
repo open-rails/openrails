@@ -13,7 +13,7 @@ func Goodwill(ctx context.Context, shop *openrails.Client, customer billing.Cust
 	_, err := shop.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{
 		CustomerID: customer,
 		Currency:   "USD",
-		Amount:     5_000_000, // $5
+		Amount:     "5", // $5
 		Source:     "support", // with SourceID, the grant's identity: a retry grants nothing again
 		SourceID:   ticket,
 	}})
