@@ -186,9 +186,12 @@ func MessageID(mid billing.MerchantID, position int64) string {
 	return "msg_" + strings.ReplaceAll(mid.UUID().String(), "-", "") + "_" + strconv.FormatInt(position, 10)
 }
 
-// NewClient is the notices' HTTP client: a 15-second timeout, no redirects.
+// NewClient is the notices' HTTP client: a 15-second timeout, SSRF-guarded by
+// config.EndpointPolicy (no proxy, post-DNS IP check), and no redirects.
 func NewClient() *http.Client {
-	return &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := config.EndpointPolicy.Client(15 * time.Second)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
 }
 
 func post(ctx context.Context, client *http.Client, dest billing.EventNoticesConfig, mid billing.MerchantID, position int64, now time.Time) error {

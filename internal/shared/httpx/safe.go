@@ -126,16 +126,16 @@ func (p Policy) validateParsed(u *url.URL) error {
 // maxRedirects bounds redirect chains; each hop is re-validated.
 const maxRedirects = 5
 
-// Client returns an http.Client that can only reach addresses this policy
-// allows. Enforcement is at the dialer (post-DNS, per connection) so DNS
-// rebinding between retries cannot slip past, and CheckRedirect re-validates
-// every hop. Environment proxies are deliberately ignored: the socket peer
-// would be the proxy, whose DNS/network view this dialer cannot validate.
-func (p Policy) Client(timeout time.Duration) *http.Client {
+// Dialer returns a net.Dialer whose Control hook enforces this policy on
+// every resolved destination IP post-DNS.
+func (p Policy) Dialer(timeout, keepAlive time.Duration) *net.Dialer {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	if keepAlive <= 0 {
+		keepAlive = 30 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: keepAlive}
 	dialer.Control = func(_, address string, _ syscall.RawConn) error {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
@@ -146,6 +146,19 @@ func (p Policy) Client(timeout time.Duration) *http.Client {
 		}
 		return nil
 	}
+	return dialer
+}
+
+// Client returns an http.Client that can only reach addresses this policy
+// allows. Enforcement is at the dialer (post-DNS, per connection) so DNS
+// rebinding between retries cannot slip past, and CheckRedirect re-validates
+// every hop. Environment proxies are deliberately ignored: the socket peer
+// would be the proxy, whose DNS/network view this dialer cannot validate.
+func (p Policy) Client(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dialer := p.Dialer(timeout, 30*time.Second)
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{

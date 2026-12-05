@@ -288,6 +288,46 @@ func TestCardCustody(t *testing.T) {
 		journal.money(t, 1, 2300)
 	})
 
+	t.Run("OR-J28-S30/a-basis-theory-delivery-dated-before-its-replay-record-is-kept-applies-nothing", func(t *testing.T) {
+		a, _, vendor := custodyWorld(t)
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP("owned"))
+		require.NoError(t, err)
+		setNewPayments(t, a, psp.ID, true)
+		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
+		var token string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT rail_method_ref FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&token))
+		// deleted delivers the vault's signed report that the token is gone,
+		// dated at.
+		deleted := func(id string, at time.Time) {
+			t.Helper()
+			body, err := json.Marshal(map[string]any{"id": id, "tenant_id": merchantBTTenant, "type": "token.deleted", "delivered_at": at.UTC(), "data": map[string]any{"token": map[string]any{"id": token}}})
+			require.NoError(t, err)
+			status, raw := a.request(t, http.MethodPost, "/v1/webhooks/basis_theory/"+merchantBTTenant, "", json.RawMessage(body), map[string]string{"BT-SIGNATURE": vendor.sign(t, body), "BT-SIGNATURE-VERSION": "v1"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		current := func() billing.PaymentMethod {
+			t.Helper()
+			cards, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", card.CustomerID, billing.PaymentMethodListParams{})
+			require.NoError(t, err)
+			require.Len(t, cards.Items, 1)
+			return cards.Items[0]
+		}
+		// The signature covers no time, and the event id is long forgotten: a
+		// delivery dated before its replay record would be kept is a replay,
+		// acknowledged unapplied, and a person is told.
+		deleted("evt-token-gone-replayed", a.clock.Now().Add(-91*24*time.Hour))
+		require.Equal(t, billing.PaymentMethodActive, current().Status, "the replay removes nothing")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, webhooks.CardGone, ""))
+		refused := incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, "")
+		require.Len(t, refused, 1)
+		require.Equal(t, "basis_theory:evt-token-gone-replayed", refused[0].ItemKey)
+		// A delivery of its own time applies.
+		deleted("evt-token-gone", a.clock.Now().Add(-time.Hour))
+		require.Equal(t, billing.PaymentMethodRemoved, current().Status)
+		require.Len(t, incidentsOf(t, a.alpha, incidents.CardMissing, webhooks.CardGone, ""), 1)
+	})
+
 	t.Run("OR-J12-S93/billing-details-round-trip-through-the-customer-edit", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})

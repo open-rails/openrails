@@ -35,6 +35,38 @@ func TestPaymentPageMismatch(t *testing.T) {
 		require.False(t, form.Has("line_items[1][quantity]"), "one line, the bill's total")
 		require.Equal(t, "false", form.Get("adaptive_pricing[enabled]"), "Stripe may not price it in the customer's currency: the ledger takes no FX")
 	})
+	t.Run("OR-J08-S114/a-stripe-page-names-the-customers-stripe-customer-minted-once-and-reused", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		_, price := publicSale(t, a, "page-customer", 9_990_000, nil)
+		// page opens a bill's Stripe page and answers the session it asked for.
+		page := func(key string) stripemock.Call {
+			t.Helper()
+			bill := billFor(t, a, key, price.ID)
+			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
+				billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			sent := p.core.Submitted("/v1/checkout/sessions")
+			require.NotEmpty(t, sent)
+			return sent[len(sent)-1]
+		}
+		// Alice has no Stripe customer yet: her first page mints one, by her id.
+		first := page("page-customer-first").Form
+		minted := p.core.Submitted("/v1/customers")
+		require.Len(t, minted, 1)
+		require.Equal(t, a.alice.ID, minted[0].Form.Get("metadata[app_user_id]"))
+		customer := first.Get("customer")
+		require.True(t, strings.HasPrefix(customer, "cus_"), "the page names her Stripe customer: %v", first)
+		require.False(t, first.Has("customer_email"), "a page naming its customer sends no email of its own")
+		var mapped string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT remote_customer_ref FROM "+pgx.Identifier{a.schema, "psp_customers"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2", a.alpha.MerchantID().UUID(), customerOf(a.alice).UUID()).Scan(&mapped))
+		require.Equal(t, customer, mapped, "the customer is kept as hers")
+		// Her next page reuses it and mints nothing.
+		second := page("page-customer-second").Form
+		require.Equal(t, customer, second.Get("customer"))
+		require.False(t, second.Has("customer_email"))
+		require.Len(t, p.core.Submitted("/v1/customers"), 1)
+	})
 	t.Run("OR-J08-S100/a-stripe-page-paid-another-amount-or-currency-is-recorded-unpaid-and-refunded-on-approval", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		passlessFleet(t, a.world)

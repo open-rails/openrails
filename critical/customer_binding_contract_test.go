@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
@@ -389,4 +392,113 @@ func TestCustomerBindingContracts(t *testing.T) {
 		same(t, subscription.CurrentPeriodEndsAt, canceled.CurrentPeriodEndsAt)
 		require.Len(t, provider.effects(t), 1)
 	})
+	t.Run("OR-J01-S70/an-oauth-token-without-the-self-scope-is-no-customer-even-bound-to-no-merchant", func(t *testing.T) {
+		const console, resource = "critical-console", "https://critical.invalid"
+		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
+			c.Resource = authkit.ResourceConfig{ID: resource}
+			// The deployment's own client, no group's: its tokens are bound to
+			// no merchant, so alpha's declared issuer names their customer.
+			c.AuthorizationServer = authkit.AuthorizationServerConfig{
+				Clients:   []authkit.OAuthClientConfig{{ID: console, Name: "Console", GrantTypes: []authkit.OAuthGrantType{authkit.GrantTokenExchange}, Resources: []string{resource}}},
+				Resources: []authkit.ResourceServerConfig{{ID: resource, Scopes: []string{billing.ScopeMerchant, billing.ScopeSelf}}},
+			}
+		})
+		mapped := billing.CustomerID(uuid.New())
+		_, err := a.alpha.Customers().Update(t.Context(), mapped, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (openrails.CustomerBinding, error) {
+			actor, err := a.auth.ResolveTenantActor(r.Context(), v)
+			if err != nil {
+				return openrails.CustomerBinding{}, err
+			}
+			if actor.AccountID != a.alice.ID {
+				return openrails.CustomerBinding{}, billing.ErrNotFound
+			}
+			return openrails.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: mapped}, nil
+		}})
+		require.NoError(t, err)
+		mux := http.NewServeMux()
+		for _, route := range routes {
+			mux.Handle(route.Method+" "+route.Path, route.Handler)
+		}
+		host := httptest.NewServer(mux)
+		defer host.Close()
+		held, ok := sessionKeys.Load(confirmation(a.aliceToken))
+		require.True(t, ok)
+		browser := held.(*authtest.DPoPKey)
+		alice := customerOf(a.alice)
+
+		// The console's token for alice, exchanged from her own sign-in, acts
+		// as staff: neither the customer routes nor a host's mapping take it.
+		staff := exchangeToken(t, a.auth, browser, console, a.aliceToken, resource, billing.ScopeMerchant)
+		status, raw := presentResource(t, browser, a.server.URL, resource, http.MethodGet, "/v1/me", staff)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
+		_, err = a.alpha.Customers().Get(t.Context(), alice)
+		require.ErrorIs(t, err, billing.ErrNotFound, "the refused token admitted no customer")
+		status, raw = presentResource(t, browser, host.URL, resource, http.MethodGet, "/mapped/invoices", staff)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
+
+		// One granted openrails:self is her customer on both.
+		self := exchangeToken(t, a.auth, browser, console, a.aliceToken, resource, billing.ScopeSelf)
+		status, raw = presentResource(t, browser, a.server.URL, resource, http.MethodGet, "/v1/me", self)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		_, err = a.alpha.Customers().Get(t.Context(), alice)
+		require.NoError(t, err)
+		status, raw = presentResource(t, browser, host.URL, resource, http.MethodGet, "/mapped/invoices", self)
+		require.Equal(t, http.StatusOK, status, string(raw))
+	})
+}
+
+// exchangeToken trades subject, a sign-in's access token bound to key, for
+// client's access token to resource with scopes (RFC 8693) at ak's token
+// endpoint, proving key: the token stays bound to it.
+func exchangeToken(t *testing.T, ak *authkit.Client, key *authtest.DPoPKey, client, subject, resource string, scopes ...string) string {
+	t.Helper()
+	server := httptest.NewServer(ak.Handler())
+	defer server.Close()
+	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {client}, "subject_token": {subject},
+		"subject_token_type": {"urn:ietf:params:oauth:token-type:access_token"}, "resource": {resource}, "scope": {strings.Join(scopes, " ")}}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+iam.OAuthTokenPath, strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// A proof names the issuer's token endpoint, wherever it is served.
+	request.Header.Set("DPoP", key.Proof(t, http.MethodPost, authtest.Issuer+iam.OAuthTokenPath, "", ""))
+	response, err := server.Client().Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
+	var tokens struct {
+		AccessToken string `json:"access_token"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &tokens))
+	require.Equal(t, key.Thumbprint(), confirmation(tokens.AccessToken))
+	return tokens.AccessToken
+}
+
+// presentResource sends token, an access token for resource bound to key, to
+// base+path as its client does: with a proof naming resource's origin, and
+// once more with the nonce the resource server asks for (RFC 9449 §9).
+func presentResource(t *testing.T, key *authtest.DPoPKey, base, resource, method, path, token string) (int, []byte) {
+	t.Helper()
+	nonce := ""
+	for attempt := 0; ; attempt++ {
+		request, err := http.NewRequestWithContext(t.Context(), method, base+path, nil)
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "DPoP "+token)
+		request.Header.Set("DPoP", key.Proof(t, method, resource+path, token, nonce))
+		response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		require.NoError(t, err)
+		if next := response.Header.Get("DPoP-Nonce"); attempt == 0 && response.StatusCode == http.StatusUnauthorized && next != "" {
+			nonce = next
+			continue
+		}
+		return response.StatusCode, raw
+	}
 }

@@ -69,7 +69,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 			return
 		}
 		if route, limited := IncidentActionRoutes[action]; limited {
-			if err := staff(r, route, 1); err != nil {
+			if err := staff(r, route, incidentActionWeight(req)); err != nil {
 				refuseStaffCan(r, err)
 				return
 			}
@@ -103,6 +103,16 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 // running their effect.
 var IncidentActionRoutes = map[incidents.Action]string{
 	incidents.ActionGrantAccess: "POST /v1/admin/product-access",
+}
+
+// incidentActionWeight is how many operations an incident action spends
+// against its route's rate limit: one per named item (clamped to
+// billing.MaxBatchItems), or one when items is omitted.
+func incidentActionWeight(req billing.IncidentActionParams) int64 {
+	if len(req.Items) == 0 {
+		return 1
+	}
+	return int64(min(len(req.Items), billing.MaxBatchItems))
 }
 
 // actionDone is what an action did to one item: its execution, and the

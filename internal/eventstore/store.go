@@ -245,9 +245,95 @@ func Required(what string) error {
 	return apperr.New(http.StatusConflict, billing.CodeEventStoreRequired, what+" needs the event store: the deployment has no ClickHouse (Deps.ClickHouse)")
 }
 
-// resolve names the store's database in a statement.
+// resolve names the store's database in a statement without modifying quoted
+// string literals, quoted identifiers, or SQL comments.
 func (s *Store) resolve(stmt string) string {
-	return strings.ReplaceAll(stmt, databaseToken, "`"+s.database+"`")
+	if !strings.Contains(stmt, databaseToken) {
+		return stmt
+	}
+	replacement := "`" + s.database + "`"
+	var b strings.Builder
+	b.Grow(len(stmt))
+	for i := 0; i < len(stmt); {
+		switch stmt[i] {
+		case '\'':
+			start := i
+			i++
+			for i < len(stmt) {
+				if stmt[i] == '\\' && i+1 < len(stmt) {
+					i += 2
+					continue
+				}
+				if stmt[i] == '\'' {
+					i++
+					if i < len(stmt) && stmt[i] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			b.WriteString(stmt[start:i])
+		case '"', '`':
+			quote := stmt[i]
+			start := i
+			i++
+			for i < len(stmt) {
+				if stmt[i] == '\\' && i+1 < len(stmt) {
+					i += 2
+					continue
+				}
+				if stmt[i] == quote {
+					i++
+					if i < len(stmt) && stmt[i] == quote {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			b.WriteString(stmt[start:i])
+		case '-':
+			if i+1 < len(stmt) && stmt[i+1] == '-' {
+				start := i
+				for i < len(stmt) && stmt[i] != '\n' {
+					i++
+				}
+				b.WriteString(stmt[start:i])
+				continue
+			}
+			b.WriteByte(stmt[i])
+			i++
+		case '/':
+			if i+1 < len(stmt) && stmt[i+1] == '*' {
+				start := i
+				i += 2
+				for i+1 < len(stmt) && !(stmt[i] == '*' && stmt[i+1] == '/') {
+					i++
+				}
+				if i+1 < len(stmt) {
+					i += 2
+				} else {
+					i = len(stmt)
+				}
+				b.WriteString(stmt[start:i])
+				continue
+			}
+			b.WriteByte(stmt[i])
+			i++
+		default:
+			if strings.HasPrefix(stmt[i:], databaseToken) {
+				b.WriteString(replacement)
+				i += len(databaseToken)
+				continue
+			}
+			b.WriteByte(stmt[i])
+			i++
+		}
+	}
+	return b.String()
 }
 
 // exec runs a statement. Racing replicas both create: the loser of IF NOT
