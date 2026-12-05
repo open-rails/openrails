@@ -11,13 +11,15 @@ import (
 // A credit allowance (an amount in a declared unit, no meter) issues a
 // customer a wallet grant for each window of its usage period the customer
 // uses: a read or spend of the unit's wallet, or usage priced in the unit
-// (stamped in its window, CreditKey). The grant is free, effective at the
-// window's start and expiring at its end, and holds the largest amount the
-// customer's levels gave it at any instant of the window so far
-// (CreditLevel), plus what the window before carried over (Terms.Carry). A
-// raise inside the window issues the difference as a second grant. A window
-// nobody used issues nothing. The ledger writes the grants; this file places
-// their windows and amounts.
+// (stamped in its window, CreditKey, by Stamp: a first-use window's
+// bucket). Its windows lie on the calendar or open at a first use, never
+// following a customer's subscription or pricing period, which move. The
+// grant is free, effective at the window's start and expiring at its end,
+// and holds the largest amount the customer's levels gave it at any instant
+// of the window so far (CreditLevel), plus what the window before carried
+// over (Terms.Carry). A raise inside the window issues the difference as a
+// second grant. A window nobody used issues nothing. The ledger writes the
+// grants; this file places their windows and amounts.
 
 // CreditKey is where usage priced in credit allowance d's unit is stamped.
 func CreditKey(d Definition) string { return eventstore.CreditPrefix + d.Key }
@@ -48,20 +50,6 @@ func CreditWindow(d Definition, anchors Anchors, last *Window, at time.Time) (Wi
 		return span(useBucket(d, at), d.width()), nil
 	}
 	return Locate(d.UsagePeriod, onGrid(d.UsagePeriod, anchors), at)
-}
-
-// CreditStamp is where usage priced in credit allowance d's unit at at is
-// stamped: Stamp's bucket, ending where the window at falls in ends under
-// anchors (a first-use window opened at the bucket), so the posting due
-// then issues it.
-func CreditStamp(d Definition, anchors Anchors, at time.Time) (Window, error) {
-	w, err := Stamp(d, anchors, at)
-	if err != nil || !moves(d.UsagePeriod) {
-		return w, err
-	}
-	placed, err := Locate(d.UsagePeriod, onGrid(d.UsagePeriod, anchors), at)
-	w.EndsAt = placed.EndsAt
-	return w, err
 }
 
 // CreditUsed are the windows of credit allowance d its stamps (their starts)

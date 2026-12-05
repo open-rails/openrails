@@ -586,15 +586,12 @@ func (s *Service) unissuedUse(ctx context.Context, q *gen.Queries, customers []u
 }
 
 // creditSpan bounds a credit allowance's window: its usage period's length,
-// a billing period's at most a month.
+// a calendar month's at most 31 days.
 func creditSpan(d allowances.Definition) time.Duration {
-	switch p := d.UsagePeriod; {
-	case p.Seconds() > 0:
-		return time.Duration(p.Seconds()) * time.Second
-	case p.Months() > 0:
+	if p := d.UsagePeriod; p.Months() > 0 {
 		return time.Duration(p.Months()) * 31 * 24 * time.Hour
 	}
-	return 31 * 24 * time.Hour
+	return time.Duration(d.UsagePeriod.Seconds()) * time.Second
 }
 
 // creditDue is when the account next falls due for a window of a credit

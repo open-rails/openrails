@@ -152,6 +152,8 @@ func validateAllowance(d allowances.Definition) error {
 		return apperr.Invalidf("allowance %q: rated spend resets by the clock or subscription, not at first use", d.Key).WithParam("usage_period")
 	case d.Credit() && (period.Rolling() || period.Rate()):
 		return apperr.Invalidf("allowance %q: credit resets in fixed windows, never rolling or rate", d.Key).WithParam("usage_period")
+	case d.Credit() && (period.BillingPeriod() || period.Anchor == catalogwire.AnchorSubscription):
+		return apperr.Invalidf("allowance %q: credit issues once per window, and a window that follows the customer's subscription or pricing period moves with it and would issue again: anchor it to the calendar or first_use", d.Key).WithParam("usage_period")
 	case rollover && !d.Balanced() && !d.Credit():
 		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day, or anchored to a subscription or first use, or credit", d.Key).WithParam("max_rollover_amount")
 	case d.MinRolloverAmount > d.MaxRolloverAmount:

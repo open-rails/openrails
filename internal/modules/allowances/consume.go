@@ -124,15 +124,11 @@ func LoadUses(ctx context.Context, store UsageStore, stored map[uuid.UUID]map[st
 	return out, nil
 }
 
-// Stamp is the window usage admitted at Now counts toward def in: for a
-// credit allowance, CreditStamp's.
+// Stamp is the window usage admitted at Now counts toward def in.
 func (c Customer) Stamp(ctx context.Context, defs []Definition, def Definition) (Window, error) {
 	anchors, err := c.anchors(ctx, def, defs)
 	if err != nil {
 		return Window{}, err
-	}
-	if def.Credit() {
-		return CreditStamp(def, anchors, c.Now)
 	}
 	return Stamp(def, anchors, c.Now)
 }
