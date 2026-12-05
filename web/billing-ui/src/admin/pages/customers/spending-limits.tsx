@@ -40,7 +40,8 @@ import {
 import type { Customer } from "#orck/client/generated/wire"
 
 // SpendingLimits is what a customer may run up unpaid and spend, per
-// currency: its credit limit and what it paid. It shows only where those
+// currency: its credit limit and what it paid, its own limits and usage
+// suspension, and who changed them and why. It shows only where those
 // matter: a merchant selling usage or credit, or a customer holding a limit.
 export function SpendingLimits({ customer }: { customer: Customer }) {
   const { adminQueries, adminMutations, queryKeys, toast, toastApiError } =
@@ -55,15 +56,26 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
     enabled: config,
   })
   const setLimit = useMutation(adminMutations.setCreditLimit())
+  const { data: changes } = useQuery(adminQueries.customerChanges(customer.id))
   const [currency, setCurrency] = React.useState("")
   const [amount, setAmount] = React.useState("")
+  const [reason, setReason] = React.useState("")
 
   const limits = customer.settings.credit_limits
   const usage = (configuration?.usage_billing?.currencies ?? []).map((c) =>
     c.currency.toUpperCase()
   )
   const held = limits.some((l) => BigInt(l.amount) > 0n)
-  if (!sells?.credit && !sells?.usage && usage.length === 0 && !held)
+  const suspension = customer.settings.usage_suspension
+  const ownLimits = customer.settings.limits
+  if (
+    !sells?.credit &&
+    !sells?.usage &&
+    usage.length === 0 &&
+    !held &&
+    !suspension &&
+    ownLimits.length === 0
+  )
     return null
   const currencies = [
     ...new Set([
@@ -75,7 +87,11 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
   const chosen = currency || currencies[0] || "USD"
   const scale = currencyScale(chosen)
   const parsed = scale === undefined ? null : amountFromInput(amount, scale)
-  const valid = amount !== "" && parsed !== null && !parsed.startsWith("-")
+  const valid =
+    amount !== "" &&
+    parsed !== null &&
+    !parsed.startsWith("-") &&
+    reason.trim() !== ""
 
   // A limit of the customer's own; without one the merchant's default
   // applies.
@@ -95,11 +111,13 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
         currency: chosen,
         amount,
         inherit,
+        reason: reason.trim(),
       })
       await queryClient.invalidateQueries({
         queryKey: queryKeys.customer(customer.id),
       })
       setAmount("")
+      setReason("")
       toast.success(
         text(
           inherit ? "Credit limit back to the default" : "Credit limit updated"
@@ -125,6 +143,35 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
             }
           />
         </p>
+        {suspension && (
+          <p className="text-sm" data-section="usage-suspension">
+            <span className="font-medium">
+              <AdminMessage id={"Usage suspended"} />
+            </span>{" "}
+            {formatDay(suspension.suspended_at)}: {suspension.reason}
+          </p>
+        )}
+        {ownLimits.length > 0 && (
+          <Table data-section="own-limits">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                {["Limit", "Own amount"].map((h) => (
+                  <TableHead key={h} className="text-muted-foreground">
+                    {text(h)}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {ownLimits.map((l) => (
+                <TableRow key={l.key}>
+                  <TableCell className="font-medium">{l.key}</TableCell>
+                  <TableCell className="tabular-nums">{l.amount}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
         {currencies.length > 0 && (
           <Table>
             <TableHeader>
@@ -209,6 +256,13 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
             />
+            <Input
+              className="w-56"
+              placeholder={text("Why")}
+              aria-label={text("Why the limit changes")}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
             <Button
               type="submit"
               variant="outline"
@@ -220,7 +274,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               <Button
                 type="button"
                 variant="ghost"
-                disabled={setLimit.isPending}
+                disabled={setLimit.isPending || reason.trim() === ""}
                 onClick={() => void save({ amount: "0", inherit: true })}
               >
                 <AdminMessage id={"Use the default"} />
@@ -230,6 +284,36 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               <AdminMessage id={"0 turns credit off."} />
             </span>
           </form>
+        )}
+        {(changes?.data.length ?? 0) > 0 && (
+          <Table data-section="customer-changes">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                {["When", "Who", "Why", "What"].map((h) => (
+                  <TableHead key={h} className="text-muted-foreground">
+                    {text(h)}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {changes?.data.map((c) => (
+                <TableRow key={c.id}>
+                  <TableCell className="tabular-nums">
+                    {formatDay(c.occurred_at)}
+                  </TableCell>
+                  <TableCell>{c.actor}</TableCell>
+                  <TableCell>{c.reason ?? "—"}</TableCell>
+                  <TableCell className="text-xs">
+                    {Object.keys(
+                      (c.changes as { fields?: Record<string, unknown> } | null)
+                        ?.fields ?? {}
+                    ).join(", ")}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>

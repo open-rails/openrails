@@ -22,11 +22,16 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// allowanceReader reads product allowances from the same connection as the
-// allowance grants, and the event store's usage of them.
+// allowanceReader reads product allowances and the merchant's limits from
+// the same connection as the allowance grants, and the event store's usage
+// of them.
 func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
 	l := s.ledgerService().WithDatabase(database)
-	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
+	settings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return allowances.Customer{}, err
+	}
+	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID, MerchantLimits: settings.LimitDefinitions(),
 		Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
@@ -154,6 +159,7 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		// A retry answers the current standing without refilling again.
 		prior, err := q.GetAllowanceRefill(ctx, gen.GetAllowanceRefillParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), SourceID: sourceID})
 		switch {
@@ -238,6 +244,10 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	if err != nil {
 		return nil, false, err
 	}
+	settings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 	usage := allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}
 	customer := p.CustomerID.UUID()
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -251,6 +261,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, settings.LimitDefinitions())
 		counted := map[string]bool{}
 		for _, def := range defs {
 			if !def.Restriction() {
@@ -315,6 +326,15 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			return err
 		}
 		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Allowances: []billing.CustomerAllowance{}}
+		// A customer whose usage is suspended takes nothing.
+		suspended, err := q.ListCustomersUsageSuspension(ctx, gen.ListCustomersUsageSuspensionParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}})
+		if err != nil {
+			return err
+		}
+		if len(suspended) > 0 {
+			out.Refusal = &billing.Refusal{DenyCode: billing.DenyUsageSuspended}
+			return nil
+		}
 		if len(units) == 0 {
 			return nil
 		}
@@ -378,6 +398,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		var taken []allowances.Taken
 		for _, r := range rows {
 			taken = append(taken, allowances.Taken{Key: r.AllowanceKey, Meter: r.MeterKey, Units: -r.Units, At: r.CreatedAt.UTC()})
@@ -411,6 +432,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		lines, err := meterLines(ctx, reader, defs, units)
 		if err == nil {
 			out.Allowances = lines

@@ -73,6 +73,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getCatalogDocument,
     listUnits,
     getCustomer,
+    listCustomerChanges,
     getMerchantConfiguration,
     getMerchantControls,
     getPayment,
@@ -166,6 +167,15 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: queryKeys.customer(id),
         queryFn: ({ signal }) => getCustomer(id, signal),
         enabled: Boolean(id),
+      }),
+    // The latest changes of the customer's own terms, limits and usage
+    // suspension.
+    customerChanges: (id: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.customer(id), "changes"],
+        queryFn: ({ signal }) => listCustomerChanges(id, { limit: 20 }, signal),
+        enabled: Boolean(id),
+        meta: { errorAction: "Load customer changes" },
       }),
     // One page of each of a customer's lists, for the customer page.
     customerSubscriptions: (id: string, limit: number, cursor: string) =>

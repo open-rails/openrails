@@ -98,6 +98,7 @@ export function UsageBillingTab() {
                   "Minimum invoice",
                   "Invoiced at",
                   "Delinquent from",
+                  "Grace days",
                   "",
                 ].map((h, i) => (
                   <TableHead key={i} className="text-muted-foreground">
@@ -127,6 +128,9 @@ export function UsageBillingTab() {
                       {c.delinquency_floor != null
                         ? formatSummaryAmount(c.delinquency_floor, code)
                         : text("One unit")}
+                    </TableCell>
+                    <TableCell className="tabular-nums">
+                      {c.delinquency_grace_days ?? 14}
                     </TableCell>
                     <TableCell className="text-right">
                       {edits && (

@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -150,7 +149,7 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		if err := customPlans(ctx, gq); err != nil {
 			return err
 		}
-		granted, err := merchantconfig.GrantedKeys(ctx, gq, mid.UUID(), keys, q.Prefix, before)
+		granted, err := gq.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...), LowKey: q.Prefix, BeforeKey: before})
 		if err != nil {
 			return err
 		}
@@ -329,7 +328,7 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 			}
 		}
 		// A granted key has no scheduled end.
-		granted, err := merchantconfig.GrantedKeys(ctx, q, mid.UUID(), keys, "", "")
+		granted, err := q.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...)})
 		for _, key := range granted {
 			out.Entitlements[key] = true
 		}

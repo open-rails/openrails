@@ -175,7 +175,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.Equal(t, "items[0].currency", *refusal.Param, "a unit the merchant does not declare is an unknown currency")
 		_, err = invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GEMS"})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
-		_, err = a.alphaRemote.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "GOLD", Amount: 100}}})
+		_, err = a.alphaRemote.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "GOLD", Amount: 100}}})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
 		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 400, Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err, "a declared unit is granted")

@@ -44,3 +44,18 @@ JOIN billing.invoices o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.sta
   AND o.due_at > w.lo AND o.due_at <= w.hi
 WHERE o.origin = 'usage' AND o.amount_paid < o.total
 ORDER BY o.customer_id, o.currency;
+
+-- name: ListCustomerDelinquencyTerms :many
+-- The named customers' own delinquency grace and floor, by currency.
+SELECT customer_id, currency, delinquency_grace_days, delinquency_floor
+FROM billing.receivables
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND (delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
+ORDER BY customer_id, currency;
+
+-- name: ListDelinquencyGraceDays :many
+-- Every grace a customer of the merchant has of its own.
+SELECT DISTINCT delinquency_grace_days::int AS grace_days
+FROM billing.receivables
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND delinquency_grace_days IS NOT NULL
+ORDER BY 1;

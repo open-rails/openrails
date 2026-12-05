@@ -57,11 +57,7 @@ func delinquencyRefusal(t *testing.T, a *authorityWorld, customer billing.Custom
 
 func TestDelinquency(t *testing.T) {
 	t.Run("OR-J26-S67/grace-at-the-due-date-and-delinquent-at-the-grace-end-are-read-at-once-and-told-once-at-their-instants", func(t *testing.T) {
-		a, _, customer := usageBillingWorld(t, true, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.ArrearsGraceDays = ptr(2)
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		a, _, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.DelinquencyGraceDays = ptr(2) }))
 		oneUsage(t, a.alpha, usageInput(customer, "owed-through-grace", 3))
 		a.clock.Advance(time.Second)
 		fleet := quietFleet(t, a.world)
@@ -103,11 +99,7 @@ func TestDelinquency(t *testing.T) {
 	t.Run("OR-J26-S68", func(t *testing.T) {
 		for _, disposition := range []string{"paid", "waived", "uncollectible"} {
 			t.Run(disposition, func(t *testing.T) {
-				a, p, customer := usageBillingWorld(t, true, func(w *world) {
-					m := cfgMerchant(w.cfg, "alpha")
-					m.ArrearsGraceDays = ptr(2)
-					setCfgMerchant(&w.cfg, "alpha", m)
-				})
+				a, p, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.DelinquencyGraceDays = ptr(2) }))
 				oneUsage(t, a.alpha, usageInput(customer, "settled-in-grace", 3))
 				a.clock.Advance(time.Second)
 				fleet := quietFleet(t, a.world)

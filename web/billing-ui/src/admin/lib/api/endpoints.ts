@@ -19,6 +19,7 @@ import type {
   IncidentActionResult,
   IncidentItem,
   ListPage,
+  LogEntry,
   MerchantConfigurationState,
   MerchantCurrency,
   MerchantControls,
@@ -274,6 +275,18 @@ export function createEndpoints(client: AdminClient) {
   ) =>
     api<ListPage<RawProductAccessGrant>>("/admin/product-access", {
       query: { customer_id: customerId, ...page },
+      signal,
+    })
+
+  // listCustomerChanges pages who changed the customer's own terms, limits
+  // and usage suspension, and why, newest first.
+  const listCustomerChanges = (
+    customerId: string,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<LogEntry>>(`/admin/customers/${customerId}/changes`, {
+      query: { ...page },
       signal,
     })
 
@@ -787,6 +800,7 @@ export function createEndpoints(client: AdminClient) {
     listCustomers,
     listSharedCards,
     getCustomer,
+    listCustomerChanges,
     listCustomerEntitlements,
     listCustomerProductAccess,
     listCustomerPaymentMethods,

@@ -146,7 +146,10 @@ type UsageIntake struct {
 	stamped  []stampedItem
 	// grants are what the batch's customers' levels read, read at once.
 	grants map[uuid.UUID]allowances.Entitled
-	now    time.Time
+	// ownLimits are the batch's customers' own amounts on the merchant's
+	// limits, read at once.
+	ownLimits map[uuid.UUID]map[string]int64
+	now       time.Time
 	// anchors are the batch's accounts' period anchors, read once.
 	anchors map[account]periodAnchor
 	// subscriptions are the batch's customers' subscriptions anchoring
@@ -233,6 +236,11 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	if err != nil {
 		return nil, err
 	}
+	limits, err := s.MerchantLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defs = slices.Concat(defs, limits)
 	var meters map[string]allowances.Meter
 	if len(defs) > 0 {
 		if meters, err = allowances.Meters(ctx, q, merchantID); err != nil {
@@ -245,6 +253,11 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	if len(defs) > 0 && len(customers) > 0 {
 		if b.grants, err = allowances.LoadEntitled(ctx, q, merchantID, now, customers); err != nil {
 			return nil, err
+		}
+		if len(limits) > 0 {
+			if b.ownLimits, err = allowances.LoadOwnLimits(ctx, q, merchantID, customers); err != nil {
+				return nil, err
+			}
 		}
 		if allowances.SubscriptionAnchored(defs) {
 			if b.subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
@@ -290,7 +303,7 @@ func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at 
 		entitled = &e
 	}
 	return allowances.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Entitled: entitled, Subscriptions: b.subscriptions[customer],
+		Entitled: entitled, OwnLimits: b.ownLimits[customer], Subscriptions: b.subscriptions[customer],
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			if a, ok := b.anchors[account{customer, unit}]; ok {
 				return a.period(at)

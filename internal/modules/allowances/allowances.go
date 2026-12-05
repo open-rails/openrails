@@ -202,6 +202,12 @@ type Customer struct {
 	// Entitled is what the customer's levels read, when already read
 	// (LoadEntitled).
 	Entitled *Entitled
+	// MerchantLimits are the merchant's limits (LimitDefinition), which
+	// List reads beside the catalog's allowances.
+	MerchantLimits []Definition
+	// OwnLimits are the customer's own amounts on the merchant's limits,
+	// when already read (LoadOwnLimits).
+	OwnLimits map[string]int64
 	// granted are the grants an operation read once for its reads.
 	granted *grants
 	// Balances are the customer's stored allowance grants by meter, when
@@ -317,8 +323,21 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 		read := all[c.CustomerID]
 		e = &read
 	}
+	own := c.OwnLimits
+	if own == nil && slices.ContainsFunc(defs, func(d Definition) bool { _, ok := d.MerchantLimit(); return ok }) {
+		all, err := LoadOwnLimits(ctx, c.Q, c.MerchantID, []uuid.UUID{c.CustomerID})
+		if err != nil {
+			return out, err
+		}
+		own = all[c.CustomerID]
+	}
 	for _, def := range defs {
 		r := c.resolve(def, *e)
+		if key, ok := def.MerchantLimit(); ok {
+			if amount, set := own[key]; set {
+				r.Amount = amount
+			}
+		}
 		out.resolved[def.Key] = r
 		if e.Since != nil {
 			since := *e.Since
@@ -455,7 +474,7 @@ func (c Customer) List(ctx context.Context) ([]billing.CustomerAllowance, error)
 	if err != nil {
 		return nil, err
 	}
-	return c.Lines(ctx, defs)
+	return c.Lines(ctx, slices.Concat(defs, c.MerchantLimits))
 }
 
 // Lines is the customer's standing on each of its lines among defs.

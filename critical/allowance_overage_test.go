@@ -73,13 +73,8 @@ func overageMonday(w *world) time.Time {
 	return day.Add(9 * time.Hour)
 }
 
-// owingPolicy caps at $5 what alpha's customers may owe where usage terms
-// let them owe at all.
-func owingPolicy(w *world) {
-	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("5 USD"))}}
-	setCfgMerchant(&w.cfg, "alpha", m)
-}
+// owingPolicy caps at $5 what alpha's customers may owe in dollars.
+var owingPolicy = usdTerms(func(c *billing.UsageBillingCurrency) { c.CreditLimit = amount("5 USD") })
 
 // proCustomer holds Pro, with credits in its wallet (native hundredths of a
 // credit).

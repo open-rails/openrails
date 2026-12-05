@@ -1609,8 +1609,16 @@ test("console-customer-page-shows-spending-limits-where-credit-is-sold", async (
   await expect(usd).toContainText("None")
   await expect(usd).toContainText("$20.00")
   await panel.getByLabel("New credit limit").fill("25")
+  // A credit limit is a trust term: its change records why.
+  await expect(
+    panel.getByRole("button", { name: "Set credit limit" })
+  ).toBeDisabled()
+  await panel.getByLabel("Why the limit changes").fill("pays reliably")
   await panel.getByRole("button", { name: "Set credit limit" }).click()
   await expect(usd).toContainText("$25.00")
+  await expect(panel.locator('[data-section="customer-changes"]')).toContainText(
+    "pays reliably"
+  )
   // A merchant selling credit has a Usage billing settings tab: its default
   // credit limits.
   await open(page, "/settings?tab=usage")

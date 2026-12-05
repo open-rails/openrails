@@ -97,7 +97,7 @@ export type AllowanceSet = {
   allowances: string[]
   spend_rates: Record<string, number> | null
   credit_line: string
-  balance_deny_code: "allowance_exhausted" | "allowance_not_granted" | "delinquent_unpaid_invoice" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
+  balance_deny_code: "allowance_exhausted" | "allowance_not_granted" | "delinquent_unpaid_invoice" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached" | "usage_suspended"
   refusal: Refusal | null
 }
 
@@ -240,23 +240,6 @@ export type BillingImportResult = {
   skipped: string[]
   blocked: string[]
   reasons: Record<string, string> | null
-}
-
-export type BillingPolicy = {
-  outstanding_cap_amount?: string
-  collection_threshold_amount?: string
-  delinquency_grace_days?: number
-  delinquency_amount_floor?: string
-  levels?: BillingPolicyLevel[]
-  policy_currency?: string
-}
-
-export type BillingPolicyLevel = {
-  entitlement?: string
-  outstanding_cap_amount?: string
-  collection_threshold_amount?: string
-  delinquency_grace_days?: number
-  delinquency_amount_floor?: string
 }
 
 export type CancelProviderIntentsParams = {
@@ -755,6 +738,17 @@ export type CustomerEntitlement = {
   quantity: number | null
 }
 
+export type CustomerLimit = {
+  key: string
+  amount: string
+}
+
+export type CustomerLimitUpdate = {
+  key?: string
+  amount?: string
+  inherit?: boolean
+}
+
 export type CustomerPaymentSummary = {
   currency: string
   net_paid_amount: string
@@ -764,6 +758,8 @@ export type CustomerPaymentSummary = {
 export type CustomerSettings = {
   usage_billing?: UsageBillingAccount[]
   credit_limits: CreditLimit[]
+  limits: CustomerLimit[]
+  usage_suspension: UsageSuspension | null
   low_balance_lines: LowBalanceLine[]
   amount_due_lines: AmountDueLine[]
   invoice_profile: InvoiceProfile | null
@@ -1301,6 +1297,17 @@ export type InvoiceUsage = {
   delinquent: boolean
 }
 
+export type Limit = {
+  meter: string
+  amount: string
+  usage_period: LimitPeriod
+}
+
+export type LimitPeriod = {
+  interval: string
+  kind?: "fixed" | "rate" | "rolling"
+}
+
 export type LineParams = {
   price_id?: string
   quantity?: number
@@ -1325,7 +1332,7 @@ export type LogEntry = {
   occurred_at: string
   actor: "file" | "system" | "vault"
   source: "api" | "catalog_apply" | "cli" | "console" | "customer" | "job" | "provider_read" | "reload" | "webhook"
-  object_type: "allowance" | "controls" | "custodian" | "grant" | "merchant" | "messages" | "meter" | "price" | "product" | "psp"
+  object_type: "allowance" | "controls" | "custodian" | "customer" | "grant" | "merchant" | "messages" | "meter" | "price" | "product" | "psp"
   object_id: string
   action: "archive" | "create" | "delete" | "key_add" | "key_remove" | "key_rename" | "move" | "unarchive" | "update"
   changes: unknown | null
@@ -1399,15 +1406,14 @@ export type MerchantConfigurationState = {
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
   fraud_warning_refund?: "record" | "refund"
-  arrears_grace_days?: number
   psp_routing?: PSPRoutingRule[]
   dunning_policy?: DunningPolicy
   resumed_attempts_per_day?: number
   checkout?: MerchantCheckoutSettings
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
-  billing_policy?: BillingPolicy
   currencies?: MerchantCurrency[]
+  limits?: Record<string, Limit>
 }
 
 export type MerchantControls = {
@@ -2323,7 +2329,7 @@ export type RefundPaymentParams = {
 }
 
 export type Refusal = {
-  deny_code: "allowance_exhausted" | "allowance_not_granted" | "delinquent_unpaid_invoice" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
+  deny_code: "allowance_exhausted" | "allowance_not_granted" | "delinquent_unpaid_invoice" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached" | "usage_suspended"
   allowance: string | null
   resets_at: string | null
   retry_after_seconds: number | null
@@ -2798,6 +2804,9 @@ export type UpdateCustomerParams = {
   key?: string | null
   usage_billing?: UsageBillingAccountUpdate[]
   credit_limits?: CreditLimit[]
+  limits?: CustomerLimitUpdate[]
+  usage_suspended?: boolean
+  reason?: string
   low_balance_lines?: LowBalanceLine[]
   amount_due_lines?: AmountDueLine[]
   invoice_profile?: InvoiceProfile | null
@@ -2812,15 +2821,14 @@ export type UpdateMerchantConfigurationParams = {
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
   fraud_warning_refund?: "record" | "refund"
-  arrears_grace_days?: number
   psp_routing?: PSPRoutingRule[]
   dunning_policy?: DunningPolicy
   resumed_attempts_per_day?: number
   checkout?: MerchantCheckoutSettings
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
-  billing_policy?: BillingPolicy
   currencies?: MerchantCurrency[]
+  limits?: Record<string, Limit>
 }
 
 export type UpdateMerchantControlsParams = {
@@ -2890,12 +2898,18 @@ export type UsageBillingAccount = {
   billing_anchor: string | null
   next_bill_at: string | null
   minimum_invoice_amount: string | null
+  collection_threshold: string | null
+  delinquency_grace_days: number | null
+  delinquency_floor: string | null
 }
 
 export type UsageBillingAccountUpdate = {
   currency?: string
   billing_anchor?: string | null
   minimum_invoice_amount?: string | null
+  collection_threshold?: string | null
+  delinquency_grace_days?: number | null
+  delinquency_floor?: string | null
 }
 
 export type UsageBillingCurrency = {
@@ -2903,6 +2917,7 @@ export type UsageBillingCurrency = {
   credit_limit: string
   minimum_invoice_amount: string
   collection_threshold: string | null
+  delinquency_grace_days: number | null
   delinquency_floor: string | null
 }
 
@@ -2979,6 +2994,11 @@ export type UsageSeries = {
 export type UsageStream = {
   id: string
   expires_at: string
+}
+
+export type UsageSuspension = {
+  suspended_at: string
+  reason: string
 }
 
 export type View = {

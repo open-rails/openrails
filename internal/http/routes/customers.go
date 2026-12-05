@@ -17,10 +17,16 @@ var customersRoutes = []Route{
 		Doc: "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its " +
 			"balance and payment summary.",
 		Responses: []Reply{{200, billing.Customer{}}}, Errors: withCustomer("customer_not_found", "service_unavailable"), Handler: h(handlers.GetCustomer)},
+	{Method: GET, Path: "/v1/admin/customers/{customer_id}/changes", Group: Admin, Auth: AuthMerchant, Name: "ListCustomerChanges", Level: LevelRead,
+		Doc: "ListCustomerChanges lists the changes of one customer's own credit and collection terms, limits and usage " +
+			"suspension, newest first: who made each, why, and each field before and after.",
+		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.LogEntry]{}}},
+		Errors: withCustomer("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListCustomerChanges)},
 	{Method: PATCH, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "UpdateCustomer", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Doc: "UpdateCustomer changes one customer's key and settings, only the fields params names, and returns its ID, " +
-			"key and saved settings; a customer not billed yet is created. Its authority is the route's permission; no " +
-			"recent sign-in is asked for.",
+			"key and saved settings; a customer not billed yet is created. A change of a credit limit, collection term, " +
+			"limit or the usage suspension needs a reason, which its changes record with who made it. Its authority is the " +
+			"route's permission; no recent sign-in is asked for.",
 		Request: billing.UpdateCustomerParams{}, Responses: []Reply{{200, billing.CustomerSettingsResult{}}},
 		Errors: withCustomer("currency_unsupported", "customer_key_taken", "invalid_param", billing.CodeAllowanceNotFound, "service_unavailable"), Handler: h(handlers.UpdateCustomer)},
 	{Method: POST, Path: "/v1/admin/customers", Group: Admin, Auth: AuthMerchant, Name: "EnsureCustomers", Level: LevelUpdate,

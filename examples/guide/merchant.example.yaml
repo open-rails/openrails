@@ -35,12 +35,15 @@ psps:
     environment: devnet # mainnet | devnet | testnet
     treasury: 9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu # where every payment lands
 # guide:end
-# guide:billing-policy
-billing_policy:
-  outstanding_cap_amount: 0 USD # a new customer owes nothing
-  levels: # in list order, a later level winning field by field
-    - {entitlement: pro, outstanding_cap_amount: 500 USD, collection_threshold_amount: 100 USD}
-    - {entitlement: enterprise, outstanding_cap_amount: 100000 USD, delinquency_grace_days: 30}
+# guide:usage-terms
+usage_billing:
+  billing_day: 1
+  currencies:
+    - {credit_limit: 50 USD, collection_threshold: 20 USD, delinquency_grace_days: 7} # every customer's, unless its own
+limits: # every customer's, unless a trust system sets its own
+  calls-per-minute: {meter: api-calls, amount: "100", usage_period: {interval: "1 minute"}}
+  calls-per-hour: {meter: api-calls, amount: "1000", usage_period: {interval: "1 hour"}}
+  daily-spend: {meter: rated-spend, amount: "50 USD", usage_period: {interval: "1 day", kind: rolling}}
 # guide:end
 # guide:messages
 messages:

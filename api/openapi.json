@@ -6973,7 +6973,7 @@
           "admin"
         ],
         "operationId": "UpdateCustomer",
-        "description": "UpdateCustomer changes one customer's key and settings, only the fields params names, and returns its ID, key and saved settings; a customer not billed yet is created. Its authority is the route's permission; no recent sign-in is asked for.",
+        "description": "UpdateCustomer changes one customer's key and settings, only the fields params names, and returns its ID, key and saved settings; a customer not billed yet is created. A change of a credit limit, collection term, limit or the usage suspension needs a reason, which its changes record with who made it. Its authority is the route's permission; no recent sign-in is asked for.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7098,6 +7098,103 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
+        ]
+      }
+    },
+    "/v1/admin/customers/{customer_id}/changes": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCustomerChanges",
+        "description": "ListCustomerChanges lists the changes of one customer's own credit and collection terms, limits and usage suspension, newest first: who made each, why, and each field before and after.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LogEntry"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_customer_id",
+          "invalid_param",
+          "invalid_query",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
         ]
       }
     },
@@ -12515,6 +12612,7 @@
                 "allowance",
                 "controls",
                 "custodian",
+                "customer",
                 "grant",
                 "merchant",
                 "messages",
@@ -15629,7 +15727,8 @@
               "delinquent_unpaid_invoice",
               "insufficient_balance",
               "insufficient_credit",
-              "outstanding_cap_reached"
+              "outstanding_cap_reached",
+              "usage_suspended"
             ]
           },
           "refusal": {
@@ -16590,58 +16689,6 @@
           "blocked",
           "reasons"
         ]
-      },
-      "BillingPolicy": {
-        "type": "object",
-        "properties": {
-          "outstanding_cap_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "collection_threshold_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "delinquency_grace_days": {
-            "type": "integer"
-          },
-          "delinquency_amount_floor": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "levels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicyLevel"
-            }
-          },
-          "policy_currency": {
-            "type": "string"
-          }
-        }
-      },
-      "BillingPolicyLevel": {
-        "type": "object",
-        "properties": {
-          "entitlement": {
-            "type": "string"
-          },
-          "outstanding_cap_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "collection_threshold_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "delinquency_grace_days": {
-            "type": "integer"
-          },
-          "delinquency_amount_floor": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
       },
       "CancelProviderIntentsParams": {
         "type": "object",
@@ -18838,6 +18885,35 @@
           "quantity"
         ]
       },
+      "CustomerLimit": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "amount"
+        ]
+      },
+      "CustomerLimitUpdate": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "inherit": {
+            "type": "boolean"
+          }
+        }
+      },
       "CustomerPaymentSummary": {
         "type": "object",
         "properties": {
@@ -18881,6 +18957,22 @@
               "$ref": "#/components/schemas/CreditLimit"
             }
           },
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerLimit"
+            }
+          },
+          "usage_suspension": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsageSuspension"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "low_balance_lines": {
             "type": "array",
             "items": {
@@ -18906,6 +18998,8 @@
         },
         "required": [
           "credit_limits",
+          "limits",
+          "usage_suspension",
           "low_balance_lines",
           "amount_due_lines",
           "invoice_profile"
@@ -21955,6 +22049,44 @@
           "delinquent"
         ]
       },
+      "Limit": {
+        "type": "object",
+        "properties": {
+          "meter": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "usage_period": {
+            "$ref": "#/components/schemas/LimitPeriod"
+          }
+        },
+        "required": [
+          "meter",
+          "amount",
+          "usage_period"
+        ]
+      },
+      "LimitPeriod": {
+        "type": "object",
+        "properties": {
+          "interval": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "rate",
+              "rolling"
+            ]
+          }
+        },
+        "required": [
+          "interval"
+        ]
+      },
       "LineParams": {
         "type": "object",
         "properties": {
@@ -22068,6 +22200,7 @@
               "allowance",
               "controls",
               "custodian",
+              "customer",
               "grant",
               "merchant",
               "messages",
@@ -22523,9 +22656,6 @@
               "refund"
             ]
           },
-          "arrears_grace_days": {
-            "type": "integer"
-          },
           "psp_routing": {
             "type": "array",
             "items": {
@@ -22547,13 +22677,16 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "billing_policy": {
-            "$ref": "#/components/schemas/BillingPolicy"
-          },
           "currencies": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MerchantCurrency"
+            }
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Limit"
             }
           }
         },
@@ -27424,7 +27557,8 @@
               "delinquent_unpaid_invoice",
               "insufficient_balance",
               "insufficient_credit",
-              "outstanding_cap_reached"
+              "outstanding_cap_reached",
+              "usage_suspended"
             ]
           },
           "allowance": {
@@ -29674,6 +29808,18 @@
               "$ref": "#/components/schemas/CreditLimit"
             }
           },
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerLimitUpdate"
+            }
+          },
+          "usage_suspended": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
           "low_balance_lines": {
             "type": "array",
             "items": {
@@ -29741,9 +29887,6 @@
               "refund"
             ]
           },
-          "arrears_grace_days": {
-            "type": "integer"
-          },
           "psp_routing": {
             "type": "array",
             "items": {
@@ -29765,13 +29908,16 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "billing_policy": {
-            "$ref": "#/components/schemas/BillingPolicy"
-          },
           "currencies": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MerchantCurrency"
+            }
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Limit"
             }
           }
         }
@@ -30139,13 +30285,48 @@
                 "type": "null"
               }
             ]
+          },
+          "collection_threshold": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_grace_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_floor": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "currency",
           "billing_anchor",
           "next_bill_at",
-          "minimum_invoice_amount"
+          "minimum_invoice_amount",
+          "collection_threshold",
+          "delinquency_grace_days",
+          "delinquency_floor"
         ]
       },
       "UsageBillingAccountUpdate": {
@@ -30166,6 +30347,36 @@
             ]
           },
           "minimum_invoice_amount": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collection_threshold": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_grace_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delinquency_floor": {
             "oneOf": [
               {
                 "type": "string"
@@ -30202,6 +30413,16 @@
               }
             ]
           },
+          "delinquency_grace_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "delinquency_floor": {
             "oneOf": [
               {
@@ -30219,6 +30440,7 @@
           "credit_limit",
           "minimum_invoice_amount",
           "collection_threshold",
+          "delinquency_grace_days",
           "delinquency_floor"
         ]
       },
@@ -30509,6 +30731,22 @@
         "required": [
           "id",
           "expires_at"
+        ]
+      },
+      "UsageSuspension": {
+        "type": "object",
+        "properties": {
+          "suspended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "suspended_at",
+          "reason"
         ]
       },
       "View": {

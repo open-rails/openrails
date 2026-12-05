@@ -272,6 +272,20 @@ type BillingCustomer struct {
 	DefaultPaymentMethodID *uuid.UUID
 	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
 	CollectionRevokedAt *time.Time
+	// Since when the customer's usage is refused (usage_suspended); NULL admits it. It refuses usage only.
+	UsageSuspendedAt *time.Time
+	// Why the customer's usage is suspended, as the change named it.
+	UsageSuspensionReason *string
+}
+
+// A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
+type BillingCustomerLimit struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	Amount     int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -1318,7 +1332,7 @@ type BillingReceivable struct {
 	AmountDue int64
 	// Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.
 	BillingMode *string
-	// The customer's own arrears credit line, 0 allowing no arrears; NULL follows its billing policy's cap, else the merchant's usage terms.
+	// The customer's own arrears credit line, 0 allowing no arrears; NULL is the merchant's usage_billing credit_limit in the currency.
 	CreditLimit *int64
 	// The customer's own monthly UTC anchor of a usage-billed currency's pricing and invoicing; NULL follows the merchant's billing_day as it is when read. Threshold payments never move it.
 	UsageBillingAnchor *time.Time
@@ -1335,6 +1349,12 @@ type BillingReceivable struct {
 	DueAlertedAt *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	// The customer's own collection threshold: its arrears are invoiced once they reach it; NULL is the merchant's in the currency.
+	UsageCollectionThreshold *int64
+	// The customer's own delinquency grace, in days; NULL is the merchant's in the currency.
+	DelinquencyGraceDays *int32
+	// The customer's own delinquency floor: the least overdue balance that makes it delinquent; NULL is the merchant's in the currency.
+	DelinquencyFloor *int64
 }
 
 // The processes running OpenRails on this database, each reporting what it shares with the others; a process deletes its row when it stops, and a row unseen for 10 minutes is deleted.
