@@ -1256,6 +1256,40 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
 		booksAudited(t, w)
 	})
+
+	t.Run("OR-J23-S180/a-late-call-of-a-week-without-a-level-is-paid-at-that-weeks-end-never-by-the-next-weeks-grant", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := creditCustomer()
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s180-pack")
+
+		// No level in the first week. A minute into the second the customer
+		// buys Pro and a minute later its own read issues the week; a minute
+		// after that, a call admitted an hour before the first week ended
+		// syncs. It falls due at the first week's end, past already.
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(time.Minute))
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		w.clock.advanceTo(second.Add(2 * time.Minute))
+		ownRead(t, w, customer)
+		w.clock.advanceTo(second.Add(3 * time.Minute))
+		late := callUse(customer, "s180-late", 10)
+		late.Timestamp, late.AdmittedAt = second.Add(-time.Hour), ptr(second.Add(-time.Hour))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), late)
+		sameInstant(t, second.Add(ledger.AllowanceFoldDelay), *creditsDueAt(t, w, customer), "due at the first week's end")
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), callUse(customer, "s180-second", 20))
+
+		// The second week's posting: the pack paid the late call at the first
+		// week's end; the second week's credit pays only its own calls.
+		w.clock.advanceTo(second.AddDate(0, 0, 7).Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 1, "the first week, without a level, issued nothing")
+		requireWeek(t, issued[0], second, 100*credit)
+		require.EqualValues(t, 20*credit, issued[0].spent, "the second week's credit pays none of the first's call")
+		require.EqualValues(t, 40*credit, packLeft(t, w, customer, pack))
+		booksAudited(t, w)
+	})
 }
 
 // creditsDueAt is when the customer's CREDITS usage is next posted; nil while

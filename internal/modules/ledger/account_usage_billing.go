@@ -367,11 +367,8 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		svc := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now)
-		if _, err := svc.walletGrants(q, mid.UUID()).ExpireLapsedBy(ctx, customer, currency, now); err != nil {
-			return err
-		}
 		// The periods that ended are billed whichever job runs first.
-		a, err := svc.lockUsage(ctx, q, mid.UUID(), customer, currency)
+		a, err := svc.lockIssued(ctx, q, mid.UUID(), customer, currency)
 		if err != nil {
 			return err
 		}
