@@ -6,7 +6,7 @@ import type { UsageSeries } from "#orck/client/types"
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
 import type { MessageKey } from "#orck/i18n/messages"
-import { amountUnits } from "#orck/lib/money"
+import { addDecimals, isZeroDecimal, negateDecimal } from "#orck/lib/money"
 import { useCurrencyScales } from "#orck/react/config"
 import { useUsageSeries } from "#orck/react/hooks"
 import { useUiSettings } from "#orck/scope-context"
@@ -83,7 +83,6 @@ function points(
   series: UsageSeries,
   interval: UsageInterval,
   zone: string,
-  decimals: number | undefined,
   locale: string | undefined
 ): UsagePoint[] {
   let format: Intl.DateTimeFormat
@@ -96,18 +95,17 @@ function points(
     format = new Intl.DateTimeFormat(locale, labelFormats[interval])
   }
   return series.buckets.map((b) => {
-    let units = -(amountUnits(b.discount) ?? 0n)
+    let amount = negateDecimal(b.discount) ?? "0"
     let requests = 0
     for (const r of b.rows) {
-      units += amountUnits(r.amount) ?? 0n
+      amount = addDecimals(amount, r.amount) ?? amount
       requests += r.event_count
     }
-    const scale = 10 ** (decimals ?? 0)
     return {
       startsAt: b.starts_at,
       label: format.format(new Date(b.starts_at)),
-      value: Number(units) / scale,
-      amount: units.toString(),
+      value: Number(amount),
+      amount,
       requests,
     }
   })
@@ -145,20 +143,20 @@ export function UsagePanel({
     to: now.toISOString(),
   })
   const zoneList = React.useMemo(() => zones(zone), [zone])
-  const decimals = scales[currency.toUpperCase()]
   const data = React.useMemo(
     () =>
-      state.series
-        ? points(state.series, interval, zone, decimals, locale)
-        : [],
-    [state.series, interval, zone, decimals, locale]
+      state.series ? points(state.series, interval, zone, locale) : [],
+    [state.series, interval, zone, locale]
   )
   const money = (amount: string) =>
     formatMoney(amount, currency, scales, locale) ?? amount
-  const total = data.reduce((sum, p) => sum + BigInt(p.amount), 0n)
+  const total = data.reduce(
+    (sum, p) => addDecimals(sum, p.amount) ?? sum,
+    "0"
+  )
   const discount = (state.series?.buckets ?? []).reduce(
-    (sum, b) => sum + (amountUnits(b.discount) ?? 0n),
-    0n
+    (sum, b) => addDecimals(sum, b.discount) ?? sum,
+    "0"
   )
 
   let body: React.ReactNode
@@ -179,14 +177,14 @@ export function UsagePanel({
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
           <span className="text-muted-foreground">{t("usage.total")}</span>
           <span data-testid="usage-total" className="font-medium tabular-nums">
-            {money(total.toString())}
+            {money(total)}
           </span>
-          {discount !== 0n ? (
+          {!isZeroDecimal(discount) ? (
             <span
               data-testid="usage-discount"
               className="text-xs text-muted-foreground tabular-nums"
             >
-              {t("usage.discount")} {money((-discount).toString())}
+              {t("usage.discount")} {money(negateDecimal(discount) ?? discount)}
             </span>
           ) : null}
         </div>

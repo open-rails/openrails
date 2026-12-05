@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -364,7 +365,8 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		}
 		notices, opts := customerNotices(effects, d.RemoteGone), subscriptions.EffectOptions{}
 		if d.Kind == TransitionRenew && d.RenewalBill != nil && d.RenewalBill.Total > 0 {
-			opts.Notice.Amount, opts.Notice.Currency = &d.RenewalBill.Total, catalog.Currency(d.RenewalBill.Currency)
+			amt := moneyutil.FormatWire(d.RenewalBill.Total, d.RenewalBill.Currency)
+			opts.Notice.Amount, opts.Notice.Currency = &amt, catalog.Currency(d.RenewalBill.Currency)
 		}
 		if to != nil {
 			opts.Notice.DowngradeApplied, opts.Notice.NewProduct = true, to.DisplayName

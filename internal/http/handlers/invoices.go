@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/http/middleware"
@@ -166,7 +167,7 @@ func PayMyInvoice(r *httprequest.Request) {
 func readPaymentRequest(r *httprequest.Request) (billing.PayParams, bool) {
 	var input struct {
 		billing.PayParams
-		ExpectedTotal *int64 `json:"expected_total,string"`
+		ExpectedTotal *catalog.Decimal `json:"expected_total"`
 	}
 	if !r.BindJSON(&input) || refuseCardNumber(r, input) {
 		return billing.PayParams{}, false

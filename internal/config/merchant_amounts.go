@@ -92,7 +92,11 @@ func readAmounts(tree map[string]any) error {
 			if err != nil {
 				return err
 			}
-			entry[key] = strconv.FormatInt(native, 10)
+			scale, isUnit := units[code]
+			if !isUnit {
+				scale, _ = catalog.AmountScale(amount.Currency)
+			}
+			entry[key] = string(catalog.FormatDecimal(native, scale))
 		}
 		if named && declared == "" {
 			if !zero {
@@ -131,18 +135,19 @@ func WriteMerchantAmounts(tree map[string]any) error {
 			}
 			wrote = true
 			field := at + "." + key
-			native, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64)
+			scale, isUnit := units[code]
+			if !isUnit {
+				var err error
+				scale, err = catalog.AmountScale(catalog.Currency(code))
+				if err != nil {
+					return fmt.Errorf("%s: %w", field, err)
+				}
+			}
+			native, err := catalog.Decimal(strings.TrimSpace(fmt.Sprint(value))).ParseInt64(scale)
 			if err != nil {
 				return fmt.Errorf("%s: %w", field, err)
 			}
-			if scale, unit := units[code]; unit {
-				factor := int64(math.Pow10(catalog.UnitScale - scale))
-				if native > math.MaxInt64/factor || native < math.MinInt64/factor {
-					return fmt.Errorf("%s: %d %s is past what a document writes", field, native, code)
-				}
-				native *= factor
-			}
-			entry[key] = catalog.Amount{Value: native, Currency: catalog.Currency(code)}.String()
+			entry[key] = catalog.FormatDecimal(native, scale).String() + " " + code
 		}
 		if !wrote && zero {
 			entry[amounts[0]] = catalog.Amount{Currency: catalog.Currency(code)}.String()

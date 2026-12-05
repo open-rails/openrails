@@ -34,10 +34,10 @@ func buyNMIEngine(t *testing.T, a *authorityWorld, p *nmiJournal, token, key, la
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 	require.NoError(t, err)
 	card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
@@ -216,7 +216,7 @@ func TestForecast(t *testing.T) {
 		for _, sub := range []*billing.Subscription{renewal, retry} {
 			charge := forecastItem(t, f, billing.ForecastCharge, sub.ID)
 			require.NotNil(t, charge.Amount)
-			require.EqualValues(t, 10_000_000, *charge.Amount)
+			require.Equal(t, decUSD(10_000_000), *charge.Amount)
 			require.Equal(t, catalog.Currency("USD"), *charge.Currency)
 			require.NotNil(t, charge.PaymentMethod)
 			require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly, billing.BlockerRebillsHeld}, charge.Blockers)
@@ -239,7 +239,7 @@ func TestForecast(t *testing.T) {
 		}
 		require.NotNil(t, charged)
 		require.Equal(t, 2, charged.Count)
-		require.EqualValues(t, 20_000_000, *charged.Amount)
+		require.Equal(t, decUSD(20_000_000), *charged.Amount)
 
 		// Released, the passes do exactly that.
 		known := merchantIntents(t, a)

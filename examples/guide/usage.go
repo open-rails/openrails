@@ -18,8 +18,8 @@ func RentMachine(ctx context.Context, shop *openrails.Client, customer billing.C
 		Reference:     "machine-" + machine, // the identity: a retry with the same terms answers the same charge
 		CustomerID:    customer,
 		Currency:      "USD",
-		RatePerHour:   1_200_000, // $1.20 an hour, accrued per second
-		MinimumAmount: 1_200_000, // refused (402) unless an hour is covered
+		RatePerHour:   "1.2", // $1.20 an hour, accrued per second
+		MinimumAmount: "1.2", // refused (402) unless an hour is covered
 	})
 	if err != nil {
 		return nil, err
@@ -69,7 +69,7 @@ func ReportCalls(ctx context.Context, shop *openrails.Client, customerKey string
 // CastVote spends one of the customer's weekly votes exactly (the
 // catalog-allowances.yaml allowance), and gives it back if the vote fails.
 func CastVote(ctx context.Context, gate *openrails.Gate, requestID string, customer billing.CustomerID, gallery string,
-	castVote func(context.Context, billing.CustomerID, string) error, showVotesLeft func(int64, *time.Time)) error {
+	castVote func(context.Context, billing.CustomerID, string) error, showVotesLeft func(catalog.Decimal, *time.Time)) error {
 	// guide:allowance-consume
 	vote, err := gate.Admit(ctx, billing.AdmitParams{
 		RequestID:  requestID, // a retry with it answers the same vote
@@ -96,7 +96,7 @@ func CastVote(ctx context.Context, gate *openrails.Gate, requestID string, custo
 	}
 	for _, line := range lines { // the customer's line on the meter, after this vote
 		if line.Meter == "translation-votes" {
-			showVotesLeft(line.Remaining/catalog.Unit, line.ResetsAt) // lines count micro-units: whole votes
+			showVotesLeft(line.Remaining, line.ResetsAt) // whole votes remaining
 		}
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/helpers/message"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -68,7 +69,7 @@ func (d *draft) act(label, url string) {
 
 // data adds what f names, keyed for a host's template, as data fields the
 // direct senders do not show: each key a shown field has not set.
-func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
+func (d *draft) data(f fact, amount func(*catalog.Decimal) string, product, to string) {
 	n, p := f.Data, f.Profile
 	id := func(zero bool, s string) string {
 		if zero {
@@ -134,14 +135,17 @@ func or(vs ...string) string {
 // sender's.
 func compose(f fact) message.Message {
 	d, p := f.Data, f.Profile
-	amount := func(v *int64) string {
+	amount := func(v *catalog.Decimal) string {
 		if v == nil || d.Currency == "" {
 			return ""
 		}
 		if u, ok := f.Units.Unit(string(d.Currency)); ok {
-			return moneyutil.FormatUnits(*v, u)
+			return moneyutil.FormatDecimalDisplay(*v, u)
 		}
-		return moneyutil.FormatAmount(*v, string(d.Currency))
+		if cur, ok := moneyutil.LookupCurrency(string(d.Currency)); ok {
+			return moneyutil.FormatDecimalDisplay(*v, cur)
+		}
+		return string(*v) + " " + string(d.Currency)
 	}
 	product := or(d.ProductName, f.ProductName)
 	to := or(d.ToProductName, d.NewProduct)

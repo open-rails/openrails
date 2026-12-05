@@ -14,8 +14,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -78,7 +80,11 @@ func (s *Service) PricesInForce(ctx context.Context, q *gen.Queries, customers [
 			return nil, err
 		}
 	}
-	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now); err != nil {
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if out.pricing, err = loadUsagePricing(ctx, q, reg, mid.UUID(), types, customers, now, now); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -109,7 +115,7 @@ func (p *PricesInForce) Cards(customer uuid.UUID, eventType, currency string) (c
 }
 
 // loadVersions reads the terms of price versions.
-func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) (priceVersions, error) {
+func loadVersions(ctx context.Context, q *gen.Queries, reg currency.Registry, merchantID uuid.UUID, ids []uuid.UUID) (priceVersions, error) {
 	out := priceVersions{}
 	slices.SortFunc(ids, compareUUID)
 	ids = slices.Compact(ids)
@@ -128,6 +134,9 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		card := ratingCard{Version: r.ID, PriceID: billing.PriceID(r.PublicID), MeterKey: r.MeterKey, Price: terms.Pricing}
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
+			if u, ok := reg.Lookup(*r.Currency); ok {
+				card.Scale = u.Decimals
+			}
 		}
 		out[r.ID] = versionCard{card: card, price: priceChain{r.ProductID, r.Key}, order: r.CreatedAt}
 	}

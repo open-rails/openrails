@@ -68,8 +68,8 @@ func TestAllowanceAnchors(t *testing.T) {
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "after-the-month", 50))
 		w.clock.advanceTo(second.AddDate(0, 0, 4))
 		line := customerAllowance(t, w.alpha, customer, "monthly")
-		require.EqualValues(t, 50*catalog.Unit, line.Used, "the usage counts in the window its instant falls in")
-		require.EqualValues(t, 50*catalog.Unit, line.Remaining)
+		require.Equal(t, decQty(50*catalog.Unit), line.Used, "the usage counts in the window its instant falls in")
+		require.Equal(t, decQty(50*catalog.Unit), line.Remaining)
 		same(t, ptr(second), line.WindowStartsAt)
 		same(t, ptr(first.AddDate(0, 1, 19).Add(8*time.Hour)), line.ResetsAt, "the renewal at 13:47, floored to the grid")
 	})
@@ -103,7 +103,7 @@ func TestAllowanceAnchors(t *testing.T) {
 		w.clock.advanceTo(first.AddDate(0, 0, 14))
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "before-the-renewal", 30))
 		w.clock.advanceTo(first.AddDate(0, 0, 15))
-		require.EqualValues(t, 31*catalog.Unit, customerAllowance(t, w.alpha, customer, "monthly").Used, "the spend and the thirty")
+		require.Equal(t, decQty(31*catalog.Unit), customerAllowance(t, w.alpha, customer, "monthly").Used, "the spend and the thirty")
 
 		// Forty units after the stored window ended count in the calendar
 		// month's rest, from that end.
@@ -111,8 +111,8 @@ func TestAllowanceAnchors(t *testing.T) {
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "after-the-renewal", 40))
 		w.clock.advanceTo(second.AddDate(0, 0, 5))
 		line := customerAllowance(t, w.alpha, customer, "monthly")
-		require.EqualValues(t, 40*catalog.Unit, line.Used, "the usage counts in the window its instant falls in")
-		require.EqualValues(t, 60*catalog.Unit, line.Remaining)
+		require.Equal(t, decQty(40*catalog.Unit), line.Used, "the usage counts in the window its instant falls in")
+		require.Equal(t, decQty(60*catalog.Unit), line.Remaining)
 		same(t, ptr(renewal), line.WindowStartsAt)
 		same(t, ptr(second.AddDate(0, 1, 0)), line.ResetsAt)
 	})

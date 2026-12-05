@@ -52,12 +52,90 @@ type custView struct {
 	used    time.Time
 }
 
+// parsedAllowanceSet holds a synced AllowanceSet with its CreditLine parsed to
+// internal native units for hot-path admission decisions.
+type parsedAllowanceSet struct {
+	billing.AllowanceSet
+	creditLine int64
+}
+
+func parseAllowanceSet(s billing.AllowanceSet, unitScales map[string]int) parsedAllowanceSet {
+	var creditLine int64
+	if s.CreditLine != "" {
+		if v, err := s.CreditLine.ParseInt64(gateUnitScale(unitScales, string(s.Currency))); err == nil {
+			creditLine = v
+		}
+	}
+	return parsedAllowanceSet{AllowanceSet: s, creditLine: creditLine}
+}
+
+type parsedViewWindow struct {
+	StartsAt  *time.Time
+	EndsAt    *time.Time
+	Remaining int64
+}
+
+type parsedViewAllowance struct {
+	Allowance      string
+	Meter          string
+	Unit           string
+	Scale          int
+	Capacity       int64
+	Used           int64
+	Held           int64
+	Remaining      int64
+	DrainPerHour   int64
+	WindowStartsAt *time.Time
+	WindowEndsAt   *time.Time
+	ResetsAt       *time.Time
+	UsagePeriod    *catalog.UsagePeriod
+	Overage        catalog.Overage
+	Overrun        catalog.Overrun
+	Next           *parsedViewWindow
+}
+
+func parseViewAllowance(a billing.ViewAllowance, unitScales map[string]int) parsedViewAllowance {
+	scale := gateUnitScale(unitScales, a.Unit)
+	parse := func(d catalog.Decimal) int64 {
+		if d == "" {
+			return 0
+		}
+		v, _ := d.ParseInt64(scale)
+		return v
+	}
+	out := parsedViewAllowance{
+		Allowance:      a.Allowance,
+		Meter:          a.Meter,
+		Unit:           a.Unit,
+		Scale:          scale,
+		Capacity:       parse(a.Capacity),
+		Used:           parse(a.Used),
+		Held:           parse(a.Held),
+		Remaining:      parse(a.Remaining),
+		DrainPerHour:   parse(a.DrainPerHour),
+		WindowStartsAt: a.WindowStartsAt,
+		WindowEndsAt:   a.WindowEndsAt,
+		ResetsAt:       a.ResetsAt,
+		UsagePeriod:    a.UsagePeriod,
+		Overage:        a.Overage,
+		Overrun:        a.Overrun,
+	}
+	if a.Next != nil {
+		out.Next = &parsedViewWindow{
+			StartsAt:  a.Next.StartsAt,
+			EndsAt:    a.Next.EndsAt,
+			Remaining: parse(a.Next.Remaining),
+		}
+	}
+	return out
+}
+
 // lineState is the last answer for one allowance and what the gate has held in
 // its windows. The key, unit and meter are immutable so pricing uses them
 // outside the customer's lock.
 type lineState struct {
 	key, unit, meter string
-	line             billing.ViewAllowance
+	line             parsedViewAllowance
 	// asOf is when the sync that answered the line was sent, by the gate's
 	// clock.
 	asOf time.Time
@@ -91,10 +169,11 @@ type take struct {
 	span            *span
 	cost            int64
 	allowance, unit string
+	scale           int
 }
 
 func takeOf(l *lineState, s *span, cost int64) take {
-	return take{line: l, span: s, cost: cost, allowance: l.key, unit: l.unit}
+	return take{line: l, span: s, cost: cost, allowance: l.key, unit: l.unit, scale: l.line.Scale}
 }
 
 func newCustomerViews() *customerViews {
@@ -182,10 +261,10 @@ func drained(perHour int64, d time.Duration) int64 {
 // share is this gate's part of what was left for every gate's new requests
 // when the view was answered. The balance includes its credit line and
 // accounts for charges since the answer.
-func (l *lineState) share(s *span, set billing.AllowanceSet, now time.Time, gates int) int64 {
+func (l *lineState) share(s *span, set parsedAllowanceSet, now time.Time, gates int) int64 {
 	pool := s.avail
 	if l.key == catalog.BalanceAllowance {
-		pool = satAdd(pool, set.CreditLine)
+		pool = satAdd(pool, set.creditLine)
 		pool = satAdd(pool, -drained(l.line.DrainPerHour, now.Sub(l.asOf)))
 	}
 	return max(pool, 0) / int64(max(gates, 1))
@@ -260,7 +339,7 @@ func included(lines []*lineState, spans []*span, now time.Time) free {
 // intervals. Offline, an allowance fits only within the gate's share of it, of a
 // view answered about when the outage began. A stale view decides one
 // request (probe) and holds the rest for a sync.
-func (v *custView) decide(set billing.AllowanceSet, price pricer, now time.Time, down outage) decision {
+func (v *custView) decide(set parsedAllowanceSet, price pricer, now time.Time, down outage) decision {
 	offline := down.on()
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -297,7 +376,7 @@ func (v *custView) decide(set billing.AllowanceSet, price pricer, now time.Time,
 		if l.charges() {
 			continue
 		}
-		r := l.room(s, now, set.CreditLine)
+		r := l.room(s, now, set.creditLine)
 		if awp && r <= 0 || !awp && r < c {
 			if out.verdict != verdictRefuse {
 				out = decision{verdict: verdictRefuse, refusal: refusalOf(set, l, s, now)}
@@ -337,7 +416,7 @@ func (v *custView) decide(set billing.AllowanceSet, price pricer, now time.Time,
 // refusalOf is the refusal an allowance answers: the affordability code for
 // balance, allowance_not_granted for one that gives the customer none, or
 // allowance_exhausted with the resource allowance and its reset.
-func refusalOf(set billing.AllowanceSet, l *lineState, s *span, now time.Time) *billing.Refusal {
+func refusalOf(set parsedAllowanceSet, l *lineState, s *span, now time.Time) *billing.Refusal {
 	if l.key == catalog.BalanceAllowance {
 		return &billing.Refusal{DenyCode: set.BalanceDenyCode}
 	}
@@ -371,13 +450,14 @@ func ceilSeconds(d time.Duration) int64 {
 // gate's clock. A line keeps its window (and what the gate has in it) while
 // the answer names the same one; a tile or session the gate already moved
 // into becomes the answered window.
-func (v *custView) apply(view billing.View, sent time.Time) {
+func (v *custView) apply(view billing.View, sent time.Time, unitScales map[string]int) {
 	v.probing = false
 	if v.used.IsZero() {
 		v.used = sent
 	}
 	v.visible = v.visible[:0]
-	for _, nl := range view.Allowances {
+	for _, raw := range view.Allowances {
+		nl := parseViewAllowance(raw, unitScales)
 		key := quotaKey{allowance: nl.Allowance, unit: nl.Unit, meter: nl.Meter}
 		var l *lineState
 		if nl.Allowance == catalog.BalanceAllowance {
@@ -473,8 +553,8 @@ func (v *custView) display() []billing.CustomerAllowance {
 			resets = l.line.ResetsAt
 		}
 		out = append(out, billing.CustomerAllowance{CustomerID: v.key.customer, Allowance: l.line.Allowance, Meter: l.line.Meter, Unit: l.line.Unit,
-			Capacity: l.line.Capacity, Used: satAdd(satAdd(l.line.Capacity, -held), -remaining), Held: held,
-			Remaining: remaining, WindowStartsAt: l.line.WindowStartsAt, ResetsAt: resets})
+			Capacity: catalog.FormatDecimal(l.line.Capacity, l.line.Scale), Used: catalog.FormatDecimal(satAdd(satAdd(l.line.Capacity, -held), -remaining), l.line.Scale), Held: catalog.FormatDecimal(held, l.line.Scale),
+			Remaining: catalog.FormatDecimal(remaining, l.line.Scale), WindowStartsAt: l.line.WindowStartsAt, ResetsAt: resets})
 	}
 	return out
 }

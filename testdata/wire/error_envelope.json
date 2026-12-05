@@ -7,7 +7,7 @@
     "param": "amount",
     "metadata": {
       "attempt": 2,
-      "committed_amount": "9223372036854775807",
+      "committed_amount": "9223372036854.775807",
       "detail": null
     }
   }

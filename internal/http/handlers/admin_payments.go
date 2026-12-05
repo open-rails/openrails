@@ -176,7 +176,7 @@ func RecordExternalPayment(r *httprequest.Request) {
 	case req.InvoiceID.IsZero():
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invoice_id required").WithParam("invoice_id"))
 		return
-	case req.Amount <= 0:
+	case !req.Amount.Valid() || req.Amount.Sign() <= 0:
 		r.APIError(api.Coded(billing.CodeInvalidParam, "amount must be positive").WithParam("amount"))
 		return
 	case req.TransactionID == "" || len(req.TransactionID) > 255 || cardguard.ContainsPAN(req.TransactionID):

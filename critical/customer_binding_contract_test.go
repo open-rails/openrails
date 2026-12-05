@@ -134,9 +134,9 @@ func TestCustomerBindingContracts(t *testing.T) {
 		otherCustomer := billing.CustomerID(uuid.New())
 		otherInvoice, err := a.alpha.Invoices().Create(t.Context(), "other-customer-invoice", billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		payment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "mapped-owned-receipt"})
+		payment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "mapped-owned-receipt"})
 		require.NoError(t, err)
-		foreignPayment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: otherInvoice.ID, Amount: 10_000_000, TransactionID: "mapped-foreign-receipt"})
+		foreignPayment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: otherInvoice.ID, Amount: decUSD(10_000_000), TransactionID: "mapped-foreign-receipt"})
 		require.NoError(t, err)
 		for _, view := range []string{"config", "payments", "entitlements"} {
 			path := "/account/links/" + link + "/me/" + view
@@ -255,7 +255,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.NoError(t, err)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "mapped-membership", DisplayName: "Mapped membership"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
@@ -280,7 +280,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		path := "/mapped/invoices/" + invoice.ID.String()
 		status, raw := a.request(t, http.MethodGet, path, stale, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		payment := billing.PayParams{Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "auth"})}, ExpectedTotal: 10_000_000, Reusable: ptr(true)}
+		payment := billing.PayParams{Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "auth"})}, ExpectedTotal: decUSD(10_000_000), Reusable: ptr(true)}
 		status, raw = a.request(t, http.MethodPost, path+"/pay", stale, payment, map[string]string{"Idempotency-Key": "mapped-pay"})
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		require.Contains(t, string(raw), "step_up_required")

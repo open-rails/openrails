@@ -40,6 +40,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Forecaster computes forecasts.
@@ -148,7 +149,11 @@ func (f *Forecaster) Forecast(ctx context.Context, at time.Time) (billing.Foreca
 // currency, with their amount.
 func totals(items []billing.ForecastItem) []billing.ForecastTotal {
 	counts := map[billing.ForecastCategory]int{}
-	charged := map[catalog.Currency]*billing.ForecastTotal{}
+	type totalAccum struct {
+		count  int
+		amount int64
+	}
+	charged := map[catalog.Currency]*totalAccum{}
 	for _, it := range items {
 		if it.Held != nil {
 			continue
@@ -156,12 +161,13 @@ func totals(items []billing.ForecastItem) []billing.ForecastTotal {
 		if it.Category == billing.ForecastCharge && it.Currency != nil && it.Amount != nil {
 			t := charged[*it.Currency]
 			if t == nil {
-				currency, zero := *it.Currency, int64(0)
-				t = &billing.ForecastTotal{Category: billing.ForecastCharge, Currency: &currency, Amount: &zero}
-				charged[currency] = t
+				t = &totalAccum{}
+				charged[*it.Currency] = t
 			}
-			t.Count++
-			*t.Amount += *it.Amount
+			t.count++
+			if n, err := moneyutil.ParseWire(string(*it.Currency), *it.Amount); err == nil {
+				t.amount += n
+			}
 			continue
 		}
 		counts[it.Category]++
@@ -173,7 +179,9 @@ func totals(items []billing.ForecastItem) []billing.ForecastTotal {
 	}
 	slices.Sort(currencies)
 	for _, c := range currencies {
-		out = append(out, *charged[c])
+		cur := c
+		amt := moneyutil.FormatWire(charged[c].amount, string(c))
+		out = append(out, billing.ForecastTotal{Category: billing.ForecastCharge, Count: charged[c].count, Currency: &cur, Amount: &amt})
 	}
 	for _, c := range billing.ForecastCategories() {
 		if n := counts[c]; n > 0 {
@@ -404,7 +412,7 @@ func (r *run) usage(ctx context.Context) error {
 					return err
 				}
 				customer := billing.CustomerID(row.CustomerID)
-				currency, amount := catalog.Currency(quote.Currency), quote.Amount
+				currency, amount := catalog.Currency(quote.Currency), moneyutil.FormatWire(quote.Amount, quote.Currency)
 				kind, reason := "usage_collection", "scheduled collection of usage invoice "
 				if row.Origin == string(billing.InvoiceOriginMerchant) {
 					kind, reason = "invoice_collection", "scheduled collection of invoice "
@@ -507,7 +515,7 @@ func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent, item
 // charge is a quoted charge of sub.
 func (r *run) charge(ctx context.Context, d *db.DB, sub *models.Subscription, kind, reason string, at time.Time, quote subscriptions.RenewalQuote) {
 	item := r.item(billing.ForecastCharge, kind, reason, at, sub)
-	amount, currency := quote.Terms.Amount, catalog.Currency(quote.Terms.Currency)
+	amount, currency := moneyutil.FormatWire(quote.Terms.Amount, quote.Terms.Currency), catalog.Currency(quote.Terms.Currency)
 	psp, rail := billing.PSPID(quote.PSPID), billing.Rail(quote.Rail)
 	item.Amount, item.Currency, item.PSPID, item.Rail = &amount, &currency, &psp, &rail
 	item.PaymentMethod = r.method(ctx, d, quote.PaymentMethodID)

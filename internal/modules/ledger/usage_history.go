@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -127,7 +128,11 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 	if err != nil {
 		return err
 	}
-	versions, err := loadVersions(ctx, s.db.Gen(ctx), mid.UUID(), ids)
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return err
+	}
+	versions, err := loadVersions(ctx, s.db.Gen(ctx), reg, mid.UUID(), ids)
 	if err != nil {
 		return err
 	}

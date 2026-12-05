@@ -104,8 +104,9 @@ func BillingSupported(aggregation catalog.Aggregation) bool {
 	}
 }
 
-// ValidateRatePrice normalizes and validates one charge-model price.
-func ValidateRatePrice(where string, price *catalog.RatePrice) error {
+// ValidateRatePrice normalizes and validates one charge-model price at the
+// price currency's decimal scale.
+func ValidateRatePrice(where string, price *catalog.RatePrice, scale int) error {
 	if price == nil {
 		return fmt.Errorf("%s: price is required", where)
 	}
@@ -140,17 +141,33 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 		if _, ok := validRoundModes[price.PerUnit.Round]; !ok {
 			return fmt.Errorf("%s: round must be up, down or half_up, got %q", where, price.PerUnit.Round)
 		}
-		if price.PerUnit.MaximumAmount < 0 {
-			return fmt.Errorf("%s: maximum_amount must be >= 0", where)
+		if price.PerUnit.MaximumAmount != "" {
+			maxAmt, err := price.PerUnit.MaximumAmount.ParseInt64(scale)
+			if err != nil {
+				return fmt.Errorf("%s: maximum_amount: %w", where, err)
+			}
+			if maxAmt < 0 {
+				return fmt.Errorf("%s: maximum_amount must be >= 0", where)
+			}
+			price.PerUnit.MaximumAmount = catalog.FormatDecimal(maxAmt, scale)
 		}
-		if price.PerUnit.Matrix == nil && price.PerUnit.UnitAmount < 0 {
-			return fmt.Errorf("%s: per_unit unit_amount must be >= 0", where)
+		if price.PerUnit.Matrix == nil {
+			if price.PerUnit.UnitAmount != "" {
+				unitAmt, err := price.PerUnit.UnitAmount.ParseInt64(scale)
+				if err != nil {
+					return fmt.Errorf("%s: per_unit unit_amount: %w", where, err)
+				}
+				if unitAmt < 0 {
+					return fmt.Errorf("%s: per_unit unit_amount must be >= 0", where)
+				}
+				price.PerUnit.UnitAmount = catalog.FormatDecimal(unitAmt, scale)
+			}
 		}
 		if price.PerUnit.DivideBy < 0 || price.PerUnit.DivideBy > maxDivideBy {
 			return fmt.Errorf("%s: divide_by must be from 0 to %d", where, maxDivideBy)
 		}
 		if price.PerUnit.Matrix != nil {
-			if err := validateMatrix(where, price.PerUnit.Matrix); err != nil {
+			if err := validateMatrix(where, price.PerUnit.Matrix, scale); err != nil {
 				return err
 			}
 		}
@@ -168,21 +185,38 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 				price.Tiered.Mode,
 			)
 		}
-		if err := validateTiers(where, price.Tiered.Tiers); err != nil {
+		if err := validateTiers(where, price.Tiered.Tiers, scale); err != nil {
 			return err
 		}
 	case catalog.ModelPackage:
 		if price.Package == nil {
 			return fmt.Errorf("%s: model package requires package block", where)
 		}
-		if price.Package.PackageSize <= 0 {
+		pkgSize, err := parseOptQty(price.Package.PackageSize)
+		if err != nil {
+			return fmt.Errorf("%s: package_size: %w", where, err)
+		}
+		if pkgSize <= 0 {
 			return fmt.Errorf("%s: package_size must be > 0", where)
 		}
-		if price.Package.Amount <= 0 {
+		price.Package.PackageSize = catalog.FormatQuantity(pkgSize)
+		pkgAmt, err := parseOptMoney(price.Package.Amount, scale)
+		if err != nil {
+			return fmt.Errorf("%s: package amount: %w", where, err)
+		}
+		if pkgAmt <= 0 {
 			return fmt.Errorf("%s: package amount must be > 0", where)
 		}
-		if price.Package.FreeUnits < 0 {
-			return fmt.Errorf("%s: free_units must be >= 0", where)
+		price.Package.Amount = catalog.FormatDecimal(pkgAmt, scale)
+		if price.Package.FreeUnits != "" {
+			freeUnits, err := price.Package.FreeUnits.ParseQuantity()
+			if err != nil {
+				return fmt.Errorf("%s: free_units: %w", where, err)
+			}
+			if freeUnits < 0 {
+				return fmt.Errorf("%s: free_units must be >= 0", where)
+			}
+			price.Package.FreeUnits = catalog.FormatQuantity(freeUnits)
 		}
 	default:
 		return fmt.Errorf("%s: model must be one of per_unit/tiered/package/dynamic, got %q", where, price.Model)
@@ -195,15 +229,19 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 // volume band reached later reprices the period: a unit amount that rose
 // with quantity, or a flat amount, would cost one unit more than any band's
 // unit amount.
-func ValidateUsagePrice(where string, price *catalog.RatePrice) error {
-	if err := ValidateRatePrice(where, price); err != nil {
+func ValidateUsagePrice(where string, price *catalog.RatePrice, scale int) error {
+	if err := ValidateRatePrice(where, price, scale); err != nil {
 		return err
 	}
 	if price.Model == catalog.ModelTiered && price.Tiered.Mode == catalog.TierModeVolume {
+		var prevUnit int64
 		for i, t := range price.Tiered.Tiers {
-			if t.FlatAmount != 0 || i > 0 && t.UnitAmount > price.Tiered.Tiers[i-1].UnitAmount {
+			flatAmt, _ := parseOptMoney(t.FlatAmount, scale)
+			unitAmt, _ := parseOptMoney(t.UnitAmount, scale)
+			if flatAmt != 0 || i > 0 && unitAmt > prevUnit {
 				return fmt.Errorf("%s: a metered volume price's unit amounts never rise with quantity, and it has no flat amounts", where)
 			}
+			prevUnit = unitAmt
 		}
 	}
 	return nil
@@ -283,15 +321,32 @@ func ValidateDimensions(
 // fit an int64.
 const maxDivideBy = int64(^uint64(0)>>1) / catalog.Unit
 
-func validateTiers(where string, tiers []catalog.RateTier) error {
+func validateTiers(where string, tiers []catalog.RateTier, scale int) error {
 	if len(tiers) == 0 {
 		return fmt.Errorf("%s: tiered price requires tiers", where)
 	}
 	var previous int64
 	for i := range tiers {
 		tier := &tiers[i]
-		if tier.UnitAmount < 0 || tier.FlatAmount < 0 {
-			return fmt.Errorf("%s: tier #%d amounts must be >= 0", where, i+1)
+		if tier.UnitAmount != "" {
+			u, err := tier.UnitAmount.ParseInt64(scale)
+			if err != nil {
+				return fmt.Errorf("%s: tier #%d unit_amount: %w", where, i+1, err)
+			}
+			if u < 0 {
+				return fmt.Errorf("%s: tier #%d amounts must be >= 0", where, i+1)
+			}
+			tier.UnitAmount = catalog.FormatDecimal(u, scale)
+		}
+		if tier.FlatAmount != "" {
+			f, err := tier.FlatAmount.ParseInt64(scale)
+			if err != nil {
+				return fmt.Errorf("%s: tier #%d flat_amount: %w", where, i+1, err)
+			}
+			if f < 0 {
+				return fmt.Errorf("%s: tier #%d amounts must be >= 0", where, i+1)
+			}
+			tier.FlatAmount = catalog.FormatDecimal(f, scale)
 		}
 		last := i == len(tiers)-1
 		switch {
@@ -300,21 +355,27 @@ func validateTiers(where string, tiers []catalog.RateTier) error {
 		case tier.UpTo != nil && last:
 			return fmt.Errorf("%s: the last tier must be unbounded (omit up_to)", where)
 		case tier.UpTo != nil:
-			if *tier.UpTo <= previous {
+			upTo, err := tier.UpTo.ParseQuantity()
+			if err != nil {
+				return fmt.Errorf("%s: tier #%d up_to: %w", where, i+1, err)
+			}
+			if upTo <= previous {
 				return fmt.Errorf(
 					"%s: tier up_to values must strictly ascend (got %s after %s)",
 					where,
-					catalog.FormatQuantity(*tier.UpTo),
+					catalog.FormatQuantity(upTo),
 					catalog.FormatQuantity(previous),
 				)
 			}
-			previous = *tier.UpTo
+			canon := catalog.FormatQuantity(upTo)
+			tier.UpTo = &canon
+			previous = upTo
 		}
 	}
 	return nil
 }
 
-func validateMatrix(where string, matrix *catalog.Matrix) error {
+func validateMatrix(where string, matrix *catalog.Matrix, scale int) error {
 	matrix.Dimension = strings.TrimSpace(matrix.Dimension)
 	if matrix.Dimension == "" {
 		return fmt.Errorf("%s: matrix requires a dimension", where)
@@ -323,9 +384,25 @@ func validateMatrix(where string, matrix *catalog.Matrix) error {
 		return fmt.Errorf("%s: matrix requires at least one cell", where)
 	}
 	for key, cell := range matrix.Cells {
-		if cell.UnitAmount < 0 || cell.MaximumAmount < 0 {
+		unitAmt, err := parseOptMoney(cell.UnitAmount, scale)
+		if err != nil {
+			return fmt.Errorf("%s: matrix cell %q unit_amount: %w", where, key, err)
+		}
+		if unitAmt < 0 {
 			return fmt.Errorf("%s: matrix cell %q amounts must be >= 0", where, key)
 		}
+		cell.UnitAmount = catalog.FormatDecimal(unitAmt, scale)
+		if cell.MaximumAmount != "" {
+			maxAmt, err := cell.MaximumAmount.ParseInt64(scale)
+			if err != nil {
+				return fmt.Errorf("%s: matrix cell %q maximum_amount: %w", where, key, err)
+			}
+			if maxAmt < 0 {
+				return fmt.Errorf("%s: matrix cell %q amounts must be >= 0", where, key)
+			}
+			cell.MaximumAmount = catalog.FormatDecimal(maxAmt, scale)
+		}
+		matrix.Cells[key] = cell
 	}
 	return nil
 }

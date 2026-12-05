@@ -44,7 +44,7 @@ type PSPFreshness struct {
 type PSPAwaiting struct {
 	Currency      catalog.Currency `json:"currency"`
 	Subscriptions int64            `json:"subscriptions"`
-	MRR           int64            `json:"mrr,string"`
+	MRR           catalog.Decimal  `json:"mrr"`
 }
 
 // PSPKnownThrough is one PSP's known-through, as every metrics read reports

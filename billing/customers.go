@@ -36,7 +36,7 @@ type Customer struct {
 // chargebacks.
 type CustomerPaymentSummary struct {
 	Currency      catalog.Currency `json:"currency"`
-	NetPaidAmount int64            `json:"net_paid_amount,string"`
+	NetPaidAmount catalog.Decimal  `json:"net_paid_amount"`
 	FirstPaidAt   *time.Time       `json:"first_paid_at"`
 }
 

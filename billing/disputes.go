@@ -171,7 +171,7 @@ type Dispute struct {
 	ReasonCode     string `json:"reason_code"`
 	ProviderReason string `json:"provider_reason"`
 	// Amount is null when the report named no currency it could be matched in.
-	Amount   *int64            `json:"amount,string"`
+	Amount   *catalog.Decimal  `json:"amount"`
 	Currency *catalog.Currency `json:"currency"`
 	// DisputedAt is when the case opened (a fraud warning was reported) at the
 	// provider; ChargebackAt when it became a chargeback, the date the network
@@ -244,10 +244,10 @@ type DisputeThreshold struct {
 	// MinCount is the month's least count; MinAmount the least amount in USD
 	// native units (the amount basis); MinPriorSales the previous month's
 	// least settled sales.
-	MinCount      int64  `json:"min_count,string"`
-	MinAmount     int64  `json:"min_amount,string"`
-	MinPriorSales int64  `json:"min_prior_sales,string"`
-	Source        string `json:"source"`
+	MinCount      int64           `json:"min_count,string"`
+	MinAmount     catalog.Decimal `json:"min_amount"`
+	MinPriorSales int64           `json:"min_prior_sales,string"`
+	Source        string          `json:"source"`
 }
 
 // DisputeStanding is one PSP's standing in one program for a month.
@@ -260,14 +260,14 @@ type DisputeStanding struct {
 	// Count is what the program counts so far: chargebacks, plus fraud
 	// warnings for VAMP, or the USD amount of fraud chargebacks for EFM.
 	// Denominator is the sales (or USD amount) it divides by.
-	Count       int64 `json:"count,string"`
-	Denominator int64 `json:"denominator,string"`
+	Count       catalog.Decimal `json:"count"`
+	Denominator catalog.Decimal `json:"denominator"`
 	// Ratio is the month so far; ProjectedRatio and ProjectedCount the whole
 	// month, from the month so far (the last 30 days before its 7th day).
-	Ratio          float64      `json:"ratio"`
-	ProjectedRatio float64      `json:"projected_ratio"`
-	ProjectedCount int64        `json:"projected_count,string"`
-	Level          DisputeLevel `json:"level"`
+	Ratio          float64         `json:"ratio"`
+	ProjectedRatio float64         `json:"projected_ratio"`
+	ProjectedCount catalog.Decimal `json:"projected_count"`
+	Level          DisputeLevel    `json:"level"`
 	// Thresholds are the program's levels in force in the month.
 	Thresholds []DisputeThreshold `json:"thresholds"`
 	// FraudReportsVisible is false where the rail passes on no issuer fraud

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
@@ -47,18 +46,13 @@ func (f Field[T]) validateField() error {
 	return nil
 }
 
-// MarshalJSON writes the value, or null for an omitted or null field. An int64
-// is money and travels as a decimal string.
+// MarshalJSON writes the value, or null for an omitted or null field.
 func (f Field[T]) MarshalJSON() ([]byte, error) {
 	if err := f.validateField(); err != nil {
 		return nil, err
 	}
 	if !f.Set || f.Null {
 		return []byte("null"), nil
-	}
-	// All int64 declaration fields are money; keep SDK JSON precision exact.
-	if v, ok := any(f.Value).(int64); ok {
-		return json.Marshal(strconv.FormatInt(v, 10))
 	}
 	return json.Marshal(f.Value)
 }
@@ -69,20 +63,6 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 	*f = Field[T]{Set: true}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		f.Null = true
-		return nil
-	}
-	if value, ok := any(&f.Value).(*int64); ok {
-		text := string(raw)
-		if len(raw) > 0 && raw[0] == '"' {
-			if err := json.Unmarshal(raw, &text); err != nil {
-				return err
-			}
-		}
-		parsed, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			return fmt.Errorf("money must be an exact int64: %w", err)
-		}
-		*value = parsed
 		return nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -212,7 +192,7 @@ type ApplyPrice struct {
 
 // ApplyFixedPrice declares checkout or renewal terms.
 type ApplyFixedPrice struct {
-	UnitAmount            Field[int64]          `json:"unit_amount,omitzero"`
+	UnitAmount            Field[Decimal]        `json:"unit_amount,omitzero"`
 	AccessDurationHours   Field[int]            `json:"access_duration_hours,omitzero"`
 	BillingIntervalHours  Field[int]            `json:"billing_interval_hours,omitzero"`
 	BillingIntervalMonths Field[int]            `json:"billing_interval_months,omitzero"`
@@ -339,8 +319,13 @@ func (a Application) Validate() error {
 					return fmt.Errorf("price %q: %w", priceKey, err)
 				}
 			}
-			if price.UnitAmount.Set && price.UnitAmount.Value < 0 {
-				return fmt.Errorf("price %q: money cannot be negative", priceKey)
+			if price.UnitAmount.Set {
+				if !price.UnitAmount.Value.Valid() {
+					return fmt.Errorf("price %q: invalid unit_amount %q", priceKey, price.UnitAmount.Value)
+				}
+				if price.UnitAmount.Value.Sign() < 0 {
+					return fmt.Errorf("price %q: money cannot be negative", priceKey)
+				}
 			}
 			if err := syntax.ValidateSellVia(price.SellVia.Value, SellViaCard, SellViaSolana); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)

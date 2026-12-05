@@ -499,7 +499,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("ConsumptionID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
 	p.add("meter", "translation-votes", "compute")
 	p.add("allowance", "votes")
-	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: walletUnit, RatePerHour: 3600})
+	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: walletUnit, RatePerHour: decCredits(3600)})
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")
 
@@ -519,7 +519,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	a.setLimits(func(*destructive.Limits) {})
 	p.add("IncidentID", onlyTrip(t, a.alpha).ID.String())
 
-	p.add("IncidentID", raiseRecommendation(t, a, "isolation:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate)).String())
+	p.add("IncidentID", raiseRecommendation(t, a, "isolation:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), "", billing.RefundDuplicate)).String())
 	p.add("action", string(incidents.ActionRefundCharge))
 	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
 	require.NoError(t, err)
@@ -583,7 +583,7 @@ func TestIsolationSweeps(t *testing.T) {
 			map[string]string{"Idempotency-Key": "alice-open"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		draft := setDraftLine(t, a, a.aliceToken, extra.ID, nil)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/"+walletUnit, a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/"+walletUnit, a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(decCredits(5_000_000))})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		mine := party{}
@@ -648,7 +648,7 @@ func TestIsolationSweeps(t *testing.T) {
 		t.Cleanup(func() { _ = held.Release(context.Background()) })
 		gateFlush(t, g)
 		deadline := time.Now().Add(15 * time.Second)
-		for customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held != 200 {
+		for customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held != decCredits(200) {
 			require.True(t, time.Now().Before(deadline), "alpha's balance line shows the gate's hold")
 			time.Sleep(200 * time.Millisecond)
 		}
@@ -656,28 +656,28 @@ func TestIsolationSweeps(t *testing.T) {
 		// Balances, the balance's allowance line and its holds.
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		walletBalance(t, w.beta, customer, 4300, 700, 5000)
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: decCredits(1000), Used: decCredits(300), Held: decCredits(200), Remaining: decCredits(500)},
 			customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance))
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: 5000, Used: 700, Remaining: 4300},
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: decCredits(5000), Used: decCredits(700), Held: decCredits(0), Remaining: decCredits(4300)},
 			customerAllowance(t, w.beta, customer, catalog.BalanceAllowance), "alpha's hold is not beta's")
 		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
-		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Used)
-		require.EqualValues(t, 0, voteLine(t, w.beta, customer).Used)
+		require.Equal(t, decQty(catalog.Unit), voteLine(t, w.alpha, customer).Used)
+		require.Equal(t, decQty(0), voteLine(t, w.beta, customer).Used)
 		vote(t, w.beta, customer, "beta-vote")
-		require.EqualValues(t, catalog.Unit, voteLine(t, w.beta, customer).Used)
-		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Used)
+		require.Equal(t, decQty(catalog.Unit), voteLine(t, w.beta, customer).Used)
+		require.Equal(t, decQty(catalog.Unit), voteLine(t, w.alpha, customer).Used)
 		// Usage reads, series and the metrics' customer filter.
 		window := [2]time.Time{w.clock.Now().Add(-time.Hour), w.clock.Now().Add(time.Hour)}
 		for client, amount := range map[*openrails.Client]int64{w.alpha: 300, w.beta: 700} {
 			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
-			require.Equal(t, amount, computed(report.Rows), "usage report")
+			require.Equal(t, amount, computed(t, report.Rows), "usage report")
 			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour,
 				GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
 			var total int64
 			for _, bucket := range series.Buckets {
-				total += computed(bucket.Rows)
+				total += computed(t, bucket.Rows)
 			}
 			require.Equal(t, amount, total, "usage series")
 			require.Equal(t, amount, usageChargedOn(t, client, customer, w.clock.Now()), "usage_charged filtered to the customer")
@@ -692,11 +692,12 @@ func TestIsolationSweeps(t *testing.T) {
 }
 
 // computed is the amount of a usage report's compute rows.
-func computed(rows []billing.UsageRow) int64 {
+func computed(t *testing.T, rows []billing.UsageRow) int64 {
+	t.Helper()
 	var total int64
 	for _, row := range rows {
 		if row.Key == "compute" {
-			total += row.Amount
+			total += parseCredits(t, row.Amount)
 		}
 	}
 	return total
@@ -716,10 +717,9 @@ func usageChargedOn(t *testing.T, client *openrails.Client, customer billing.Cus
 	}
 	var out int64
 	for _, row := range result.Rows {
-		var n int64
-		_, err := fmt.Sscan(fmt.Sprint(row[columns["usage_charged"]]), &n)
-		require.NoError(t, err)
-		out += n
+		if cell := row[columns["usage_charged"]]; cell != nil {
+			out += parseCredits(t, catalog.Decimal(fmt.Sprint(cell)))
+		}
 	}
 	return out
 }

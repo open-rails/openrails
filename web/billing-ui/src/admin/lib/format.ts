@@ -1,35 +1,50 @@
 import type { CardDetails, CustomerContact } from "#orck/client/generated/wire"
 import { cardBrandLabel } from "#orck/lib/card-brands"
 import { OPENRAILS_CURRENCY_SCALES as currencyUnits } from "#orck/client/generated/currencies"
+import {
+  absDecimal,
+  addDecimals,
+  compareDecimals,
+  decimalToScaled,
+  formatScaled,
+  intlFormatsDecimalStringsExactly,
+  isAmount,
+  isNegativeDecimal,
+  isPositiveDecimal,
+  isUnitDecimals,
+  isZeroDecimal,
+  negateDecimal,
+  parseAmount,
+  subDecimals,
+} from "#orck/lib/money"
 
-// Money is an integer count of native units. A JSON number is exact only as a
-// safe integer; exact int64 amounts arrive as decimal strings.
+export {
+  absDecimal,
+  addDecimals,
+  compareDecimals,
+  intlFormatsDecimalStringsExactly,
+  isAmount,
+  isNegativeDecimal,
+  isPositiveDecimal,
+  isZeroDecimal,
+  negateDecimal,
+  parseAmount,
+  subDecimals,
+}
+
+// Money on the wire is an exact major-unit base-10 decimal string ("9.99",
+// "10", "0.0001"). Chart axes may also pass a finite major-unit JS number.
 export type MoneyAmount = number | string
 
 const INT64_MIN = -(1n << 63n)
 const INT64_MAX = (1n << 63n) - 1n
 
-// Intl.NumberFormat formats a decimal string exactly only since ECMA-402 2023
-// (Chrome/Edge 106, Firefox 116, Safari 15.4); older engines coerce it through
-// Number. Probed once with 2^53 + 1, which a Number cannot hold.
-export const intlFormatsDecimalStringsExactly: boolean = (() => {
-  try {
-    return (
-      new Intl.NumberFormat("en", { useGrouping: false }).format(
-        "9007199254740993" as `${number}`
-      ) === "9007199254740993"
-    )
-  } catch {
-    return false
-  }
-})()
-
-// Below 10^15 native units a Number-coerced decimal still rounds back to the
+// Below 10^15 scaled units a Number-coerced decimal still rounds back to the
 // exact digits at every registry scale; from 10^15 the coerced value can differ
 // in the last digit, so a legacy engine refuses instead of misformatting.
 const LEGACY_EXACT_UNITS = 10n ** 15n
 
-// currencyScale is the engine registry's native decimals (generated from
+// currencyScale is the engine registry's decimal precision (generated from
 // billing.Currencies).
 export function currencyScale(currency: string): number | undefined {
   const code = currency.trim().toUpperCase()
@@ -40,69 +55,59 @@ export function currencyScale(currency: string): number | undefined {
 
 export const supportedCurrencies = Object.keys(currencyUnits)
 
-function validDecimals(decimals: number): boolean {
-  return Number.isInteger(decimals) && decimals >= 0 && decimals <= 18
-}
-
-function exactUnits(amount: MoneyAmount): bigint | null {
-  if (typeof amount === "number")
-    return Number.isSafeInteger(amount) ? BigInt(amount) : null
-  if (!/^-?\d{1,19}$/.test(amount)) return null
-  const value = BigInt(amount)
-  return value < INT64_MIN || value > INT64_MAX ? null : value
-}
-
-// unitsToDecimal renders native units as an exact major-unit decimal, or null
-// when the amount is not an exact int64.
-export function unitsToDecimal(
+function formatNumberOrDecimal(
   amount: MoneyAmount,
-  decimals: number
-): string | null {
-  const value = exactUnits(amount)
-  if (value === null || !validDecimals(decimals)) return null
-  return decimalFromUnits(value, decimals)
-}
-
-function decimalFromUnits(value: bigint, decimals: number): string {
-  const absolute = value < 0n ? -value : value
-  const scale = 10n ** BigInt(decimals)
-  const fraction = (absolute % scale)
-    .toString()
-    .padStart(decimals, "0")
-    .replace(/0+$/, "")
-  return `${value < 0n ? "-" : ""}${absolute / scale}${fraction ? `.${fraction}` : ""}`
-}
-
-// formatUnits formats native units at an explicit scale without passing
-// through a JS number; an engine without exact decimal-string Intl refuses
-// the amounts it cannot hold.
-export function formatUnits(
-  amount: MoneyAmount,
-  currency: string,
   decimals: number,
-  // digits rounds the display to fewer decimals than the units carry.
-  digits = decimals
+  format: (value: number | `${number}`) => string,
+  refuse: (reason: "range" | "browser") => string
 ): string {
-  const units = exactUnits(amount)
-  if (units === null || !validDecimals(decimals))
-    return `${currency} amount exceeds the exact display range`
+  if (!isUnitDecimals(decimals)) return refuse("range")
+  if (typeof amount === "number") {
+    if (!Number.isFinite(amount) || Math.abs(amount) >= 1e15)
+      return refuse("range")
+    return format(amount)
+  }
+  const units = decimalToScaled(amount, decimals)
+  if (units === null) return refuse("range")
   if (
     !intlFormatsDecimalStringsExactly &&
     (units >= LEGACY_EXACT_UNITS || units <= -LEGACY_EXACT_UNITS)
   )
-    return `${currency} amount exceeds this browser's exact display range`
-  const decimal = decimalFromUnits(units, decimals) as `${number}`
+    return refuse("browser")
+  return format(formatScaled(units, decimals) as `${number}`)
+}
+
+// formatUnits formats a major-unit decimal amount at an explicit scale without
+// passing wire strings through a JS number; an engine without exact
+// decimal-string Intl refuses amounts it cannot hold.
+export function formatUnits(
+  amount: MoneyAmount,
+  currency: string,
+  decimals: number,
+  // digits rounds the display to fewer decimals than the scale carries.
+  digits = decimals
+): string {
   const code = currency.trim().toUpperCase()
-  if (/^[A-Z]{3}$/.test(code))
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency: code,
-      maximumFractionDigits: digits,
-    }).format(decimal)
-  const number = new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: digits,
-  }).format(decimal)
-  return `${number} ${currency}`
+  return formatNumberOrDecimal(
+    amount,
+    decimals,
+    (value) => {
+      if (/^[A-Z]{3}$/.test(code))
+        return new Intl.NumberFormat(undefined, {
+          style: "currency",
+          currency: code,
+          maximumFractionDigits: digits,
+        }).format(value)
+      const number = new Intl.NumberFormat(undefined, {
+        maximumFractionDigits: digits,
+      }).format(value)
+      return `${number} ${currency}`
+    },
+    (reason) =>
+      reason === "browser"
+        ? `${currency} amount exceeds this browser's exact display range`
+        : `${currency} amount exceeds the exact display range`
+  )
 }
 
 // MerchantUnits are the merchant's own units by code: each one's scale and
@@ -131,14 +136,21 @@ export function formatSummaryAmount(
 ): string {
   const unit = units[currency.trim().toUpperCase()]
   if (unit) {
-    const value = exactUnits(amount)
-    if (value === null || !validDecimals(unit.scale))
-      return `${currency} amount exceeds the exact display range`
-    const number = new Intl.NumberFormat(undefined, {
-      minimumFractionDigits: unit.scale,
-      maximumFractionDigits: unit.scale,
-    }).format(decimalFromUnits(value, unit.scale) as `${number}`)
-    return `${number} ${unit.name}`
+    return formatNumberOrDecimal(
+      amount,
+      unit.scale,
+      (value) => {
+        const number = new Intl.NumberFormat(undefined, {
+          minimumFractionDigits: unit.scale,
+          maximumFractionDigits: unit.scale,
+        }).format(value)
+        return `${number} ${unit.name}`
+      },
+      (reason) =>
+        reason === "browser"
+          ? `${currency} amount exceeds this browser's exact display range`
+          : `${currency} amount exceeds the exact display range`
+    )
   }
   const scale = currencyScale(currency)
   if (scale === undefined) return formatNativeAmount(amount, currency)
@@ -152,7 +164,8 @@ export function formatSummaryAmount(
   return formatUnits(amount, currency, scale, Math.min(digits, scale))
 }
 
-// formatNativeAmount formats an amount at its currency's registered scale.
+// formatNativeAmount formats a major-unit decimal amount at its currency's
+// registered scale.
 export function formatNativeAmount(
   amount: MoneyAmount,
   currency: string
@@ -210,12 +223,14 @@ export function formatBalanceAmount(
     : formatNativeAmount(amount, balance.currency)
 }
 
-// Canonical monetary wire input: an exact signed int64 decimal string.
+// amountFromInput validates a major-unit user input at decimals scale and
+// returns its canonical major-unit decimal string ("10.50" -> "10.5",
+// ".25" -> "0.25", "-0" -> "0"), or null if invalid or out of int64 range.
 export function amountFromInput(
   major: string,
   decimals: number
 ): string | null {
-  if (!validDecimals(decimals)) return null
+  if (!isUnitDecimals(decimals)) return null
   const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(major.trim())
   if (!match || (!match[2] && !match[3]) || (match[3]?.length ?? 0) > decimals)
     return null
@@ -224,11 +239,11 @@ export function amountFromInput(
     BigInt((match[3] || "").padEnd(decimals, "0") || "0")
   const signed = match[1] === "-" ? -value : value
   if (signed < INT64_MIN || signed > INT64_MAX) return null
-  return signed.toString()
+  return formatScaled(signed, decimals)
 }
 
-// nativeAmountFromInput converts a major-unit input to exact native units at
-// the currency's registered scale, as the int64 decimal string money wires use.
+// nativeAmountFromInput validates a major-unit input at the currency's
+// registered scale, returning the canonical major-unit decimal wire string.
 export function nativeAmountFromInput(
   major: string,
   currency: string
@@ -237,45 +252,54 @@ export function nativeAmountFromInput(
   return scale === undefined ? null : amountFromInput(major, scale)
 }
 
-// nativeAmountToInput prefills an editable major-unit amount. A JSON number
-// beyond the safe-integer range has already lost digits, so it is refused
-// before any BigInt or string conversion and the field starts empty: an empty
-// input never passes nativeAmountFromInput, so a rounded value is never saved.
+// nativeAmountToInput prefills an editable major-unit amount. A value outside
+// the currency's exact range returns "" so an invalid value is never saved.
 export function nativeAmountToInput(
   amount: MoneyAmount | undefined,
   currency: string
 ): string {
   const scale = currencyScale(currency)
   if (amount === undefined || scale === undefined) return ""
-  if (typeof amount === "number" && !Number.isSafeInteger(amount)) return ""
-  return unitsToDecimal(amount, scale) ?? ""
+  if (typeof amount === "number") {
+    if (!Number.isSafeInteger(amount)) return ""
+    return parseAmount(String(amount), scale) ?? ""
+  }
+  return parseAmount(amount, scale) ?? ""
 }
 
-// A quantity counts micro-units, millionths of its meter's unit, on the wire
-// as an int64 decimal string; people read and write it in the unit.
+// A quantity is an exact decimal in its meter's unit, with at most 6 decimal
+// places (matching catalog.UnitScale).
 export const QUANTITY_SCALE = 6
 
-// quantityFromInput reads a non-negative decimal in the meter's unit as
-// micro-units, or null.
+// quantityFromInput reads a non-negative decimal in the meter's unit,
+// returning its canonical wire decimal string, or null.
 export function quantityFromInput(units: string): string | null {
-  const micro = amountFromInput(units, QUANTITY_SCALE)
-  return micro === null || micro.startsWith("-") ? null : micro
+  const parsed = amountFromInput(units, QUANTITY_SCALE)
+  return parsed === null || isNegativeDecimal(parsed) ? null : parsed
 }
 
 // quantityToInput prefills an editable quantity in the meter's unit.
-export function quantityToInput(micro?: MoneyAmount | null): string {
-  if (micro === undefined || micro === null) return ""
-  return unitsToDecimal(micro, QUANTITY_SCALE) ?? ""
+export function quantityToInput(quantity?: MoneyAmount | null): string {
+  if (quantity === undefined || quantity === null) return ""
+  if (typeof quantity === "number") {
+    if (!Number.isSafeInteger(quantity)) return ""
+    return parseAmount(String(quantity), QUANTITY_SCALE) ?? ""
+  }
+  return parseAmount(quantity, QUANTITY_SCALE) ?? ""
 }
 
-// formatQuantity shows micro-units in the meter's unit.
-export function formatQuantity(micro?: MoneyAmount | null): string {
-  if (micro === undefined || micro === null) return "—"
-  const decimal = unitsToDecimal(micro, QUANTITY_SCALE)
-  if (decimal === null) return "quantity exceeds the exact display range"
-  return new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: QUANTITY_SCALE,
-  }).format(decimal as `${number}`)
+// formatQuantity displays a quantity in the meter's unit.
+export function formatQuantity(quantity?: MoneyAmount | null): string {
+  if (quantity === undefined || quantity === null) return "—"
+  return formatNumberOrDecimal(
+    quantity,
+    QUANTITY_SCALE,
+    (value) =>
+      new Intl.NumberFormat(undefined, {
+        maximumFractionDigits: QUANTITY_SCALE,
+      }).format(value),
+    () => "quantity exceeds the exact display range"
+  )
 }
 
 export function formatDate(iso?: string | null): string {
@@ -381,7 +405,7 @@ export function totalSpent(customer: {
   payment_summaries: { currency: string; net_paid_amount: string }[]
 }): { currency: string; amount: string }[] {
   return customer.payment_summaries
-    .filter((s) => BigInt(s.net_paid_amount) !== 0n)
+    .filter((s) => !isZeroDecimal(s.net_paid_amount))
     .map((s) => ({ currency: s.currency, amount: s.net_paid_amount }))
 }
 

@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -97,7 +97,7 @@ func (s *Service) creditBack(ctx context.Context, q *gen.Queries, a *usageAccoun
 		return nil
 	}
 	raw, err := json.Marshal(map[string]any{"customer_id": a.customer.String(), "currency": a.currency, "invoice_id": a.draft.ID.String(),
-		"posting": coord.SourceID, "amount": strconv.FormatInt(left, 10)})
+		"posting": coord.SourceID, "amount": string(moneyutil.FormatWire(left, a.currency))})
 	if err != nil {
 		return err
 	}

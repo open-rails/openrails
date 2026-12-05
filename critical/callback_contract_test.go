@@ -116,7 +116,7 @@ func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.
 	require.NotNil(t, invoice.Payment.PaymentID)
 	payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 	require.NoError(t, err)
-	require.EqualValues(t, 30_000_000, payment.Amount)
+	require.Equal(t, decUSD(30_000_000), payment.Amount)
 	require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
@@ -364,7 +364,7 @@ func TestCallbackContracts(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})

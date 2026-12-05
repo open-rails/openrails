@@ -15265,7 +15265,7 @@
           },
           "estimated_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "usage": {
             "$ref": "#/components/schemas/UsageEstimate"
@@ -15422,7 +15422,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "billing_interval_hours": {
             "oneOf": [
@@ -15596,7 +15596,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "inherit": {
             "type": "boolean"
@@ -15633,7 +15633,7 @@
           },
           "credit_line": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "balance_deny_code": {
             "type": "string",
@@ -15678,7 +15678,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -16361,7 +16361,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -17265,7 +17265,7 @@
           },
           "total": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "lines": {
             "type": "array",
@@ -17417,11 +17417,11 @@
           },
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "billing_interval_hours": {
             "oneOf": [
@@ -17542,7 +17542,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -17649,7 +17649,8 @@
               {
                 "type": "object",
                 "additionalProperties": {
-                  "type": "integer"
+                  "type": "string",
+                  "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
                 }
               },
               {
@@ -17720,7 +17721,7 @@
           },
           "expected_total": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "pay_url": {
             "$ref": "#/components/schemas/CheckoutPayURLParams"
@@ -17771,7 +17772,7 @@
           },
           "expected_total": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "payment": {
             "$ref": "#/components/schemas/PaymentParams"
@@ -18124,7 +18125,7 @@
           },
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "billing_interval_hours": {
             "type": "integer"
@@ -18236,7 +18237,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "source_id": {
             "type": "string"
@@ -18307,7 +18308,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "from_payment": {
             "type": "boolean"
@@ -18334,7 +18335,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -18564,19 +18565,19 @@
           },
           "capacity": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "used": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "held": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "remaining": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "window_starts_at": {
             "oneOf": [
@@ -18622,7 +18623,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -18635,11 +18636,11 @@
         "properties": {
           "min_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "max_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -18825,7 +18826,7 @@
           },
           "net_paid_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "first_paid_at": {
             "oneOf": [
@@ -19529,7 +19530,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -19675,11 +19676,11 @@
           },
           "count": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "denominator": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "ratio": {
             "type": "number"
@@ -19689,7 +19690,7 @@
           },
           "projected_count": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "level": {
             "type": "string",
@@ -19750,7 +19751,7 @@
           },
           "min_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "min_prior_sales": {
             "type": "string",
@@ -19927,7 +19928,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "source": {
             "type": "string",
@@ -20434,7 +20435,7 @@
         "properties": {
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "customer_amount": {
             "$ref": "#/components/schemas/CustomerAmount"
@@ -20625,7 +20626,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -20783,7 +20784,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -21379,7 +21380,7 @@
           },
           "total": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "lines": {
             "type": "array",
@@ -21597,11 +21598,11 @@
           },
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "ownership": {
             "oneOf": [
@@ -21724,7 +21725,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -21884,11 +21885,11 @@
           },
           "amount_paid": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount_due": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "collection_method": {
             "type": "string",
@@ -21975,7 +21976,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         }
       },
@@ -22166,7 +22167,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -22410,11 +22411,11 @@
         "properties": {
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "maximum_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -23585,7 +23586,7 @@
           },
           "mrr": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -24527,15 +24528,15 @@
         "properties": {
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "package_size": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "free_units": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         }
       },
@@ -24577,7 +24578,7 @@
           },
           "expected_total": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "reusable": {
             "type": "boolean"
@@ -24614,11 +24615,11 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount_refunded": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -24933,7 +24934,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -25569,7 +25570,7 @@
         "properties": {
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "divide_by": {
             "type": "integer"
@@ -25584,7 +25585,7 @@
           },
           "maximum_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "matrix": {
             "$ref": "#/components/schemas/Matrix"
@@ -25636,7 +25637,7 @@
           },
           "total": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "lines": {
             "type": "array",
@@ -25682,11 +25683,11 @@
           },
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "ownership": {
             "type": "string",
@@ -25913,15 +25914,15 @@
           },
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "divide_by": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "package_size": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -27276,7 +27277,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -27285,11 +27286,11 @@
           },
           "unit_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "flat_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -27349,11 +27350,11 @@
           },
           "amount_due": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "estimated_unbilled_due": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -27370,7 +27371,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "transaction_id": {
             "type": "string"
@@ -27400,7 +27401,7 @@
         "properties": {
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "full": {
             "type": "boolean"
@@ -27514,7 +27515,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -27672,7 +27673,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -27707,7 +27708,7 @@
           },
           "rate_per_hour": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "state": {
             "type": "string",
@@ -27733,11 +27734,11 @@
           },
           "charged_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "posted_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "as_of": {
             "type": "string",
@@ -27745,7 +27746,7 @@
           },
           "overdraft_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "resource": {
             "oneOf": [
@@ -27854,7 +27855,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "effective_at": {
             "type": "string",
@@ -28040,7 +28041,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         }
       },
@@ -28051,7 +28052,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -28195,7 +28196,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -28361,7 +28362,7 @@
           },
           "rate_per_hour": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "started_at": {
             "type": "string",
@@ -28369,11 +28370,11 @@
           },
           "minimum_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "overdraft_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "resource": {
             "type": "string"
@@ -28827,11 +28828,11 @@
           },
           "amount_due_now": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "next_charge_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "next_charge_date": {
             "type": "string",
@@ -28900,11 +28901,11 @@
           },
           "amount_due_now": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "next_charge_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "next_charge_date": {
             "type": "string",
@@ -29042,7 +29043,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -29153,7 +29154,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -29438,7 +29439,7 @@
         "properties": {
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -29484,7 +29485,7 @@
         "properties": {
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -29511,7 +29512,7 @@
           },
           "monthly_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "source": {
             "type": "string",
@@ -29600,6 +29601,12 @@
           },
           "gates": {
             "type": "integer"
+          },
+          "unit_scales": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
           }
         },
         "required": [
@@ -29653,7 +29660,7 @@
         "properties": {
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "currency": {
             "type": "string"
@@ -30097,7 +30104,7 @@
           },
           "discount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "next_cursor": {
             "oneOf": [
@@ -30154,7 +30161,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30165,7 +30172,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30186,7 +30193,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30224,7 +30231,8 @@
           "minimum_invoice_amount": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30234,7 +30242,8 @@
           "collection_threshold": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30254,7 +30263,8 @@
           "delinquency_floor": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30271,17 +30281,17 @@
           },
           "credit_limit": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "minimum_invoice_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "collection_threshold": {
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30295,7 +30305,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30344,7 +30354,7 @@
           },
           "discount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -30358,7 +30368,7 @@
         "properties": {
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "event_type": {
             "type": "string"
@@ -30403,7 +30413,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "admitted_at": {
             "type": "string",
@@ -30455,7 +30465,7 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         }
       },
@@ -30507,13 +30517,13 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "quantity": {
             "oneOf": [
               {
                 "type": "string",
-                "description": "A number as a decimal string."
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
               },
               {
                 "type": "null"
@@ -30665,19 +30675,19 @@
           },
           "capacity": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "used": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "held": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "remaining": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "window_starts_at": {
             "oneOf": [
@@ -30724,7 +30734,7 @@
           },
           "drain_per_hour": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -30989,7 +30999,7 @@
           },
           "remaining": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -31019,27 +31029,27 @@
           },
           "balance": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "overdraft_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "pending_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "accrued_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "available_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "accrual_rate_per_hour": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "as_of": {
             "type": "string",
@@ -31096,23 +31106,23 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "spent_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "remaining_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "expired_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "refunded_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "priority": {
             "type": "integer"
@@ -31139,7 +31149,7 @@
           },
           "paid_amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "paid_currency": {
             "oneOf": [
@@ -31251,11 +31261,11 @@
           },
           "amount": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "ending_balance": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "wallet_grant_id": {
             "type": "string"

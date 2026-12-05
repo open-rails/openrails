@@ -67,7 +67,7 @@ type CheckoutSession struct {
 	// customer saw (ExpectedRevision).
 	Revision            int64                 `json:"revision"`
 	Currency            catalog.Currency      `json:"currency"`
-	Total               int64                 `json:"total,string"`
+	Total               catalog.Decimal       `json:"total"`
 	Lines               []CheckoutSessionLine `json:"lines"`
 	Payment             PaymentState          `json:"payment"`
 	PaymentOptions      []PaymentOption       `json:"payment_options"`
@@ -91,23 +91,23 @@ type CheckoutSession struct {
 // CheckoutSessionLine freezes one set of catalog terms for the purchase. A
 // draft's line is priced now, and Refusal says why it cannot be bought.
 type CheckoutSessionLine struct {
-	PriceID               PriceID      `json:"price_id"`
-	ProductID             ProductID    `json:"product_id"`
-	Description           string       `json:"description"`
-	Quantity              *int         `json:"quantity"`
-	UnitAmount            int64        `json:"unit_amount,string"`
-	Amount                int64        `json:"amount,string"`
-	BillingIntervalHours  *int         `json:"billing_interval_hours"`
-	BillingIntervalMonths *int         `json:"billing_interval_months"`
-	AccessDurationHours   *int         `json:"access_duration_hours"`
-	Refusal               *LineRefusal `json:"refusal"`
+	PriceID               PriceID         `json:"price_id"`
+	ProductID             ProductID       `json:"product_id"`
+	Description           string          `json:"description"`
+	Quantity              *int            `json:"quantity"`
+	UnitAmount            catalog.Decimal `json:"unit_amount"`
+	Amount                catalog.Decimal `json:"amount"`
+	BillingIntervalHours  *int            `json:"billing_interval_hours"`
+	BillingIntervalMonths *int            `json:"billing_interval_months"`
+	AccessDurationHours   *int            `json:"access_duration_hours"`
+	Refusal               *LineRefusal    `json:"refusal"`
 }
 
 // CreateCheckoutSessionParams prepares a merchant's checkout for a customer.
 type CreateCheckoutSessionParams struct {
 	CustomerID    CustomerID            `json:"customer_id"`
 	Lines         []LineParams          `json:"lines"`
-	ExpectedTotal *int64                `json:"expected_total,string,omitempty"`
+	ExpectedTotal *catalog.Decimal      `json:"expected_total,omitempty"`
 	PayURL        *CheckoutPayURLParams `json:"pay_url,omitempty"`
 	Attribution   *Attribution          `json:"attribution,omitempty"`
 }
@@ -130,7 +130,7 @@ type CreateMyCheckoutSessionParams struct {
 	Lines            []LineParams            `json:"lines,omitempty"`
 	DraftID          CheckoutSessionID       `json:"draft_id,omitzero"`
 	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
-	ExpectedTotal    *int64                  `json:"expected_total,string,omitempty"`
+	ExpectedTotal    *catalog.Decimal        `json:"expected_total,omitempty"`
 	Payment          *PaymentParams          `json:"payment,omitempty"`
 	Reusable         *bool                   `json:"reusable,omitempty"`
 	KeepDefault      bool                    `json:"keep_default,omitempty"`
@@ -158,8 +158,8 @@ type PreviewMyCheckoutSessionParams struct {
 // removes the line. Amount is the customer's choice on a price that takes
 // one. A price of a product already in the draft replaces that product's line.
 type SetDraftLineParams struct {
-	Quantity *int   `json:"quantity,omitempty"`
-	Amount   *int64 `json:"amount,omitempty,string"`
+	Quantity *int             `json:"quantity,omitempty"`
+	Amount   *catalog.Decimal `json:"amount,omitempty"`
 }
 
 // MyCheckoutPayURLParams asks POST /v1/me/checkout-sessions for the

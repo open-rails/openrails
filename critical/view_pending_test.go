@@ -46,7 +46,7 @@ func TestViewPending(t *testing.T) {
 		require.Equal(t, first.Remaining, again.Remaining)
 		// What the replica's syncs commit counts at once.
 		settleUsage(t, w.alpha, stream, walletInput(customer, "two", 3))
-		require.Equal(t, first.Remaining-300, balanceView(t, w, observer, customer).Remaining, "a view counts the usage the replica committed")
+		require.Equal(t, parseCredits(t, first.Remaining)-300, parseCredits(t, balanceView(t, w, observer, customer).Remaining), "a view counts the usage the replica committed")
 	})
 
 	t.Run("OR-J24-S125/a-replica-reads-again-an-account-its-views-left-alone", func(t *testing.T) {
@@ -66,6 +66,6 @@ func TestViewPending(t *testing.T) {
 		first := view(clients[0])
 		settleUsage(t, clients[1], newStream(), walletInput(customer, "elsewhere", 3))
 		time.Sleep(3 * time.Second)
-		require.Equal(t, first.Remaining-300, view(clients[0]).Remaining, "a replica answers from no read older than a few seconds")
+		require.Equal(t, parseCredits(t, first.Remaining)-300, parseCredits(t, view(clients[0]).Remaining), "a replica answers from no read older than a few seconds")
 	})
 }

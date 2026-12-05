@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // DunningViews reads the dunning of each subscription past_due or
@@ -99,7 +100,8 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	if price != nil && price.ID == sub.PriceID {
 		if amount, err := SeatAmount(price.Amount, sub.Quantity); err == nil {
 			currency := catalogwire.Currency(price.Currency)
-			out.Amount, out.Currency = &amount, &currency
+			dec := moneyutil.FormatWire(amount, price.Currency)
+			out.Amount, out.Currency = &dec, &currency
 		}
 	}
 	if !ok || OwnerOf(sub) == lifecycle.Provider {

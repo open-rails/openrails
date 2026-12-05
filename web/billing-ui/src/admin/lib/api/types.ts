@@ -1,6 +1,6 @@
 // Types mirror the Go handlers' JSON shapes exactly (see internal/http/handlers).
-// Money is native units at the currency registry scale; exact wires send int64
-// decimal strings (docs/client.md#without-the-go-client).
+// Money is an exact major-unit decimal string at the currency registry scale
+// (docs/client.md#without-the-go-client).
 
 import type { Subscription } from "#orck/client/generated/wire"
 

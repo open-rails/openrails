@@ -116,7 +116,7 @@ func TestMerchantHost(t *testing.T) {
 		require.Equal(t, billing.UnusedMerchantRefusedUsed, deletion.Refusal)
 		before, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 10_000_000, before.UnitAmount)
+		require.Equal(t, decUSD(10_000_000), before.UnitAmount)
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": beta.ID, "ID": alpha.ID.String()}, &deletion)
 		require.Equal(t, billing.UnusedMerchantRefusedGroupMismatch, deletion.Refusal)
 		var deleted billing.Merchant
@@ -858,7 +858,7 @@ products:
 		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
 		require.Error(t, err, "%s", raw)
 		require.Contains(t, string(raw), "Take a fresh purge inventory")
-		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
+		require.Equal(t, decUSD(10_000_000), oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
 		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode)
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))

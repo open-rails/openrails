@@ -160,7 +160,7 @@ usage_billing:
   billing_day: 0
   # Currencies are the currencies usage is billed in, each with its credit.
   currencies:
-      # CreditLimit is the unpaid usage a customer may run up, in the currency's units.
+      # CreditLimit is the unpaid usage a customer may run up, in the currency's major units.
     - credit_limit: 0 USD
       # MinimumInvoiceAmount is the smallest usage invoice invoiced.
       minimum_invoice_amount: 0 USD

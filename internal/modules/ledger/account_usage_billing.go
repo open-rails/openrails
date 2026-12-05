@@ -62,7 +62,7 @@ func (UsageInvoiceArgs) InsertOpts() river.InsertOpts {
 // usageBillingConfig is the merchant's usage_billing terms and its terms in
 // currency: none without terms, or on a handle with no merchant
 // configuration bound.
-func (s *Service) usageBillingConfig(ctx context.Context, currency string) (*billing.UsageBillingSettings, *billing.UsageBillingCurrency, error) {
+func (s *Service) usageBillingConfig(ctx context.Context, currency string) (*models.UsageBillingConfiguration, *models.UsageBillingCurrencyConfiguration, error) {
 	cfg, _, err := merchantconfig.NewStore(s.db).Get(ctx)
 	if errors.Is(err, merchantconfig.ErrNoSettings) {
 		return nil, nil, nil
@@ -93,7 +93,7 @@ func NextUsageBillingDate(now, anchor time.Time) time.Time {
 
 // usageAnchor is the monthly anchor an account's usage bills on: the
 // customer's own, else the merchant's billing day as it is now.
-func usageAnchor(row gen.BillingReceivable, cfg *billing.UsageBillingSettings) time.Time {
+func usageAnchor(row gen.BillingReceivable, cfg *models.UsageBillingConfiguration) time.Time {
 	if row.UsageBillingAnchor != nil {
 		return *row.UsageBillingAnchor
 	}
@@ -114,13 +114,13 @@ type usageSchedule struct {
 	prior func() (start, end *time.Time, err error)
 }
 
-func scheduleOf(row gen.BillingReceivable, cfg *billing.UsageBillingSettings) usageSchedule {
+func scheduleOf(row gen.BillingReceivable, cfg *models.UsageBillingConfiguration) usageSchedule {
 	return usageSchedule{anchor: usageAnchor(row, cfg), startsAt: row.UsagePeriodStartsAt, nextBillAt: row.UsageNextBillAt}
 }
 
 // usageScheduleOf is row's schedule, reading through q the period its usage
 // recorded before the current one when a date needs it.
-func usageScheduleOf(ctx context.Context, q *gen.Queries, row gen.BillingReceivable, cfg *billing.UsageBillingSettings) usageSchedule {
+func usageScheduleOf(ctx context.Context, q *gen.Queries, row gen.BillingReceivable, cfg *models.UsageBillingConfiguration) usageSchedule {
 	u := scheduleOf(row, cfg)
 	if u.startsAt == nil {
 		return u
@@ -171,7 +171,7 @@ func (u usageSchedule) period(at time.Time) (time.Time, time.Time, error) {
 	return start, end, nil
 }
 
-func (s *Service) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, cfg *billing.UsageBillingSettings) (gen.BillingReceivable, error) {
+func (s *Service) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, cfg *models.UsageBillingConfiguration) (gen.BillingReceivable, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return gen.BillingReceivable{}, err
@@ -200,7 +200,7 @@ func (s *Service) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries,
 // creditLimit is the arrears credit line a customer has in row's currency:
 // its own credit limit when it has one, else the merchant's per-currency
 // usage_billing default (none without one).
-func creditLimit(row gen.BillingReceivable, cfg *billing.UsageBillingCurrency) int64 {
+func creditLimit(row gen.BillingReceivable, cfg *models.UsageBillingCurrencyConfiguration) int64 {
 	if row.CreditLimit != nil {
 		return *row.CreditLimit
 	}
@@ -210,7 +210,7 @@ func creditLimit(row gen.BillingReceivable, cfg *billing.UsageBillingCurrency) i
 	return 0
 }
 
-func usageMinimumInvoice(row gen.BillingReceivable, cfg *billing.UsageBillingCurrency) int64 {
+func usageMinimumInvoice(row gen.BillingReceivable, cfg *models.UsageBillingCurrencyConfiguration) int64 {
 	if row.UsageMinimumInvoiceAmount != nil {
 		return *row.UsageMinimumInvoiceAmount
 	}
@@ -220,7 +220,7 @@ func usageMinimumInvoice(row gen.BillingReceivable, cfg *billing.UsageBillingCur
 	return cfg.MinimumInvoiceAmount
 }
 
-func usageCollectionThreshold(row gen.BillingReceivable, limit int64, cfg *billing.UsageBillingCurrency) int64 {
+func usageCollectionThreshold(row gen.BillingReceivable, limit int64, cfg *models.UsageBillingCurrencyConfiguration) int64 {
 	if row.UsageCollectionThreshold != nil {
 		if *row.UsageCollectionThreshold > 0 && *row.UsageCollectionThreshold < limit {
 			return *row.UsageCollectionThreshold
@@ -643,7 +643,7 @@ type usageTerms struct{ creditLimit, minimum, threshold int64 }
 // resolveUsageTerms resolves the customer's arrears credit limit, minimum
 // invoice, and collection threshold from its receivable overrides and the
 // merchant's per-currency usage_billing defaults.
-func resolveUsageTerms(row gen.BillingReceivable, cur *billing.UsageBillingCurrency) usageTerms {
+func resolveUsageTerms(row gen.BillingReceivable, cur *models.UsageBillingCurrencyConfiguration) usageTerms {
 	limit := creditLimit(row, cur)
 	return usageTerms{
 		creditLimit: limit,

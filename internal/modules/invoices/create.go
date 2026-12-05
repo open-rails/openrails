@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -59,7 +62,7 @@ type CreateInput struct {
 type LineKey struct {
 	Price    uuid.UUID
 	Quantity *int
-	Amount   *int64
+	Amount   *catalog.Decimal
 }
 
 // LinesDigest names a set of lines, in any order.
@@ -71,7 +74,7 @@ func LinesDigest(lines []LineKey) []byte {
 			quantity = strconv.Itoa(*l.Quantity)
 		}
 		if l.Amount != nil {
-			amount = strconv.FormatInt(*l.Amount, 10)
+			amount = string(*l.Amount)
 		}
 		keys[i] = l.Price.String() + "|" + quantity + "|" + amount
 	}
@@ -332,10 +335,40 @@ func (s *Service) attachLines(ctx context.Context, q *gen.Queries, merchantID uu
 		byInvoice[l.InvoiceID] = append(byInvoice[l.InvoiceID], l)
 	}
 	out := make([]*Invoice, len(rows))
+	var reg currency.Registry
+	for _, r := range rows {
+		if currency.IsUnitCode(r.Currency) {
+			reg, err = loadUnitRegistry(ctx, q, merchantID)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	for i, r := range rows {
-		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs}
+		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs, Reg: reg}
 	}
 	return out, nil
+}
+
+func loadUnitRegistry(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (currency.Registry, error) {
+	config := db.MerchantConfigOf(q)
+	if config == nil {
+		return currency.Registry{}, nil
+	}
+	declared, err := config.StoredCurrencies(ctx, billing.MerchantID(merchantID))
+	if err != nil {
+		return currency.Registry{}, fmt.Errorf("read merchant units: %w", err)
+	}
+	units := make([]currency.Units, 0, len(declared))
+	for _, c := range declared {
+		u, err := currency.Unit(string(c.Code), c.Name, c.Symbol, c.Scale)
+		if err != nil {
+			return currency.Registry{}, err
+		}
+		units = append(units, u)
+	}
+	return currency.NewRegistry(units)
 }
 
 func (s *Service) load(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID, lock bool) (*Invoice, error) {

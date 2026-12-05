@@ -11,11 +11,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 const (
@@ -164,15 +166,21 @@ func (s *Service) standings(ctx context.Context, mid billing.MerchantID, only *u
 			}
 			w := disputerules.WindowFor(month, evaluatedAt, days(rows, p.ID, program.Network))
 			st := program.Evaluate(w)
+			formatBasis := func(v int64) catalog.Decimal {
+				if program.Basis == disputerules.FraudAmount {
+					return moneyutil.FormatWire(v, "USD")
+				}
+				return catalog.FormatDecimal(v, 0)
+			}
 			standing := billing.DisputeStanding{PSPID: billing.PSPID(p.ID), Rail: rail, Program: program.ID, Month: month,
-				Count: st.Count, Denominator: st.Denominator, Ratio: st.Ratio, ProjectedRatio: st.Projected, ProjectedCount: st.ProjectedCount,
+				Count: formatBasis(st.Count), Denominator: formatBasis(st.Denominator), Ratio: st.Ratio, ProjectedRatio: st.Projected, ProjectedCount: formatBasis(st.ProjectedCount),
 				Level: st.Level, Thresholds: []billing.DisputeThreshold{}, FraudReportsVisible: rail == billing.RailStripe}
 			for _, id := range reported {
 				standing.DisputesReported = standing.DisputesReported || id == p.ID
 			}
 			for _, l := range program.InForce(month) {
 				standing.Thresholds = append(standing.Thresholds, billing.DisputeThreshold{Level: l.Level, Ratio: float64(l.RatioBPS) / 10_000,
-					MinCount: l.MinCount, MinAmount: l.MinAmountUSD, MinPriorSales: l.MinPriorSales, Source: l.Source})
+					MinCount: l.MinCount, MinAmount: moneyutil.FormatWire(l.MinAmountUSD, "USD"), MinPriorSales: l.MinPriorSales, Source: l.Source})
 			}
 			out = append(out, standing)
 		}

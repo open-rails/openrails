@@ -8,9 +8,9 @@ package recommend
 import (
 	"bytes"
 	"encoding/json"
-	"strconv"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // The incident actions a recommendation names (incidents.Action). Params are
@@ -103,12 +103,12 @@ func FromEvidence(evidence map[string]any) (Recommendation, bool) {
 	return rec, true
 }
 
-// RefundChargeRec refunds payment for why: amount of it (native units), or
-// all of it when amount is zero.
-func RefundChargeRec(payment billing.PaymentID, amount int64, why billing.RefundReason) Recommendation {
+// RefundChargeRec refunds payment for why: amount of it (major currency units),
+// or all of it when amount is empty or zero.
+func RefundChargeRec(payment billing.PaymentID, amount catalog.Decimal, why billing.RefundReason) Recommendation {
 	params := map[string]any{"refund_payment_id": payment.String(), "refund_reason": string(why)}
-	if amount > 0 {
-		params["amount"] = strconv.FormatInt(amount, 10)
+	if amount != "" && !amount.IsZero() {
+		params["amount"] = string(amount)
 	}
 	return Recommendation{Action: ActionRefundCharge, Params: params}
 }

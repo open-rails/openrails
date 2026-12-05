@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -31,9 +32,9 @@ const FreezeFailpointKind = "checkout_freeze"
 
 // draftLine is one stored line of a draft.
 type draftLine struct {
-	PriceID  uuid.UUID `json:"price_id"`
-	Quantity *int      `json:"quantity,omitempty"`
-	Amount   *int64    `json:"amount,omitempty,string"`
+	PriceID  uuid.UUID        `json:"price_id"`
+	Quantity *int             `json:"quantity,omitempty"`
+	Amount   *catalog.Decimal `json:"amount,omitempty"`
 }
 
 // draftParams are a draft's stored lines as a request names them.
@@ -83,7 +84,7 @@ func (s *Service) Draft(ctx context.Context, customer uuid.UUID) (*Session, erro
 // SetDraftLine puts price in the customer's draft, starting one when they
 // have none: quantity 0 removes its line, and a price of a product already in
 // the draft takes that line's place. It returns the draft's id.
-func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *int64) (uuid.UUID, error) {
+func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *catalog.Decimal) (uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return uuid.Nil, err
@@ -94,6 +95,8 @@ func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, q
 		return uuid.Nil, apperr.Invalidf("quantity is 0 (remove the line) or more").WithParam("quantity")
 	case remove && amount != nil:
 		return uuid.Nil, apperr.Invalidf("quantity 0 removes the line; send no amount").WithParam("amount")
+	case amount != nil && !amount.Valid():
+		return uuid.Nil, apperr.Invalidf("amount must be a valid decimal").WithParam("amount")
 	}
 	var id uuid.UUID
 	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -11,9 +11,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -21,7 +24,7 @@ var ErrWalletGrantNotFound = errors.New("wallet_grant_not_found")
 
 // walletGrantFromRow reads a grant's state from its columns, in
 // billing.WalletGrantState's order.
-func walletGrantFromRow(row gen.GetWalletGrantRow, now time.Time) billing.WalletGrant {
+func walletGrantFromRow(reg currency.Registry, row gen.GetWalletGrantRow, now time.Time) billing.WalletGrant {
 	state := billing.WalletGrantActive
 	switch {
 	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
@@ -36,14 +39,18 @@ func walletGrantFromRow(row gen.GetWalletGrantRow, now time.Time) billing.Wallet
 		state = billing.WalletGrantScheduled
 	}
 	var paidCurrency *catalog.Currency
+	paidAmount := catalog.Decimal("0")
 	if row.PaidCurrency != nil {
 		c := catalog.Currency(*row.PaidCurrency)
 		paidCurrency = &c
+		paidAmount = moneyutil.FormatWireIn(reg, row.PaidAmount, *row.PaidCurrency)
+	} else if row.PaidAmount != 0 {
+		paidAmount = moneyutil.FormatWireIn(reg, row.PaidAmount, row.Currency)
 	}
 	return billing.WalletGrant{ID: billing.WalletGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Currency),
-		Amount: row.Amount, SpentAmount: row.Spent, RemainingAmount: row.Remaining,
-		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, Priority: int(row.Priority), State: state,
-		FundingSource: billing.WalletFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
+		Amount: moneyutil.FormatWireIn(reg, row.Amount, row.Currency), SpentAmount: moneyutil.FormatWireIn(reg, row.Spent, row.Currency), RemainingAmount: moneyutil.FormatWireIn(reg, row.Remaining, row.Currency),
+		ExpiredAmount: moneyutil.FormatWireIn(reg, row.Expired, row.Currency), RefundedAmount: moneyutil.FormatWireIn(reg, row.Refunded, row.Currency), Priority: int(row.Priority), State: state,
+		FundingSource: billing.WalletFundingSource(row.FundingSource), PaidAmount: paidAmount, PaidCurrency: paidCurrency,
 		SourceID: sourceRef(FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
 		EffectiveAt: row.EffectiveAt, ExpiresAt: row.ExpiresAt, VoidedAt: row.VoidedAt, CreatedAt: row.CreatedAt}
 }
@@ -57,6 +64,10 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 	if err != nil {
 		return billing.ListPage[billing.WalletGrant]{}, err
 	}
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return billing.ListPage[billing.WalletGrant]{}, err
+	}
 	if params.IDs != nil {
 		rows, err := s.db.Gen(ctx).ListWalletGrantsByIDs(ctx, gen.ListWalletGrantsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(params.IDs)})
 		if err != nil {
@@ -64,7 +75,7 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 		}
 		var page billing.ListPage[billing.WalletGrant]
 		for _, row := range rows {
-			page.Items = append(page.Items, walletGrantFromRow(gen.GetWalletGrantRow(row), s.now()))
+			page.Items = append(page.Items, walletGrantFromRow(reg, gen.GetWalletGrantRow(row), s.now()))
 		}
 		return page, nil
 	}
@@ -95,7 +106,7 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 	now := s.now()
 	grants := make([]billing.WalletGrant, 0, len(rows))
 	for _, row := range rows {
-		grants = append(grants, walletGrantFromRow(gen.GetWalletGrantRow(row), now))
+		grants = append(grants, walletGrantFromRow(reg, gen.GetWalletGrantRow(row), now))
 	}
 	return pagination.Cut(grants, limit, func(g billing.WalletGrant) any {
 		return pagination.TimeID{At: g.CreatedAt, ID: g.ID.UUID()}
@@ -108,6 +119,10 @@ func (s *Service) GetWalletGrant(ctx context.Context, grantID uuid.UUID) (*billi
 	if err != nil {
 		return nil, err
 	}
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
 	row, err := s.db.Gen(ctx).GetWalletGrant(ctx, gen.GetWalletGrantParams{MerchantID: mid.UUID(), ID: grantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrWalletGrantNotFound
@@ -115,7 +130,7 @@ func (s *Service) GetWalletGrant(ctx context.Context, grantID uuid.UUID) (*billi
 	if err != nil {
 		return nil, err
 	}
-	grant := walletGrantFromRow(row, s.now())
+	grant := walletGrantFromRow(reg, row, s.now())
 	return &grant, nil
 }
 

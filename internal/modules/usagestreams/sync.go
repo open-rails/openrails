@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +34,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -46,6 +46,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -107,42 +108,61 @@ var (
 
 // validate refuses a sync whose shape is wrong before anything is read. A
 // view request or event is refused alone, never the sync.
-func validate(p billing.SyncUsageParams) error {
+func validateAndParseHolds(reg currency.Registry, p billing.SyncUsageParams) ([]admissionstate.Hold, error) {
 	switch {
 	case p.StreamID.IsZero():
-		return invalid("stream_id", "stream_id is required")
+		return nil, invalid("stream_id", "stream_id is required")
 	case p.StreamID.UUID().Version() != 7:
-		return invalid("stream_id", "stream_id must be a UUIDv7")
+		return nil, invalid("stream_id", "stream_id must be a UUIDv7")
 	case len(p.Events) > billing.MaxUsageEvents:
-		return invalid("events", "a sync carries at most %d events", billing.MaxUsageEvents)
+		return nil, invalid("events", "a sync carries at most %d events", billing.MaxUsageEvents)
 	case len(p.Holds) > billing.MaxSyncHolds:
-		return invalid("holds", "a sync carries at most %d usage holds", billing.MaxSyncHolds)
+		return nil, invalid("holds", "a sync carries at most %d usage holds", billing.MaxSyncHolds)
 	case len(p.Views) > billing.MaxSyncViews:
-		return invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
+		return nil, invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
 	}
+	holds := make([]admissionstate.Hold, 0, len(p.Holds))
 	for i, h := range p.Holds {
 		switch {
 		case h.CustomerID.IsZero():
-			return invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
+			return nil, invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
 		case h.Allowance == catalog.BalanceAllowance && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
-			return invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
+			return nil, invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
 		case !allowanceKeyPattern.MatchString(h.Allowance):
-			return invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key or a spend window")
+			return nil, invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key or a spend window")
 		case !unitPattern.MatchString(h.Unit):
-			return invalid(fmt.Sprintf("holds[%d].unit", i), "unit must be a unit or currency code")
-		case h.Amount < 0:
-			return invalid(fmt.Sprintf("holds[%d].amount", i), "amount must be nonnegative")
+			return nil, invalid(fmt.Sprintf("holds[%d].unit", i), "unit must be a unit or currency code")
+		case !h.Amount.Valid():
+			return nil, invalid(fmt.Sprintf("holds[%d].amount", i), "amount must be a valid decimal")
+		case h.Amount.Sign() < 0:
+			return nil, invalid(fmt.Sprintf("holds[%d].amount", i), "amount must be nonnegative")
+		}
+		amt, err := moneyutil.ParseUnitWire(reg, h.Unit, h.Amount)
+		if err != nil {
+			if strings.Contains(err.Error(), "overflows") {
+				amt = admissionstate.MaxAmount
+			} else {
+				return nil, invalid(fmt.Sprintf("holds[%d].amount", i), "amount: %v", err)
+			}
+		}
+		amt = min(amt, admissionstate.MaxAmount)
+		if amt > 0 {
+			holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Allowance: h.Allowance, Unit: h.Unit, Amount: amt})
 		}
 	}
-	return nil
+	return holds, nil
 }
 
 // Sync is one sync of a stream.
 func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.SyncUsageResult, error) {
-	if err := validate(p); err != nil {
+	reg, err := merchantconfig.NewStore(s.DB).Registry(ctx)
+	if err != nil {
 		return nil, err
 	}
-	p.Holds = clampHolds(p.Holds)
+	parsedHolds, err := validateAndParseHolds(reg, p)
+	if err != nil {
+		return nil, err
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -163,7 +183,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 			return err
 		}
 		now := s.Now()
-		run = &syncRun{intake: s.newIntake(ctx, q, tx, mid.UUID(), now, b, p.StreamID.UUID(), FailpointKind), p: p, began: began}
+		run = &syncRun{intake: s.newIntake(ctx, q, tx, mid.UUID(), now, b, p.StreamID.UUID(), FailpointKind), p: p, parsedHolds: parsedHolds, reg: reg, began: began}
 		var err error
 		if out, err = run.sync(); err != nil {
 			return err
@@ -208,7 +228,9 @@ func setLockTimeout(ctx context.Context, q *gen.Queries, d time.Duration) error 
 // syncRun is one sync's transaction: its intake, and its stream.
 type syncRun struct {
 	*intake
-	p billing.SyncUsageParams
+	p           billing.SyncUsageParams
+	parsedHolds []admissionstate.Hold
+	reg         currency.Registry
 	// began is the sync's start by the real clock.
 	began time.Time
 
@@ -328,9 +350,9 @@ func (r *syncRun) replaceHolds(ctx context.Context) {
 	}
 	var holds []admissionstate.Hold
 	if !r.closed {
-		for _, h := range r.p.Holds {
-			if h.Amount > 0 && (r.Allows == nil || r.Allows(h.CustomerID)) {
-				holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Allowance: h.Allowance, Unit: h.Unit, Amount: h.Amount})
+		for _, h := range r.parsedHolds {
+			if h.Amount > 0 && (r.Allows == nil || r.Allows(billing.CustomerID(h.Customer))) {
+				holds = append(holds, h)
 			}
 		}
 	}
@@ -485,16 +507,3 @@ func subSat(a, b int64) int64 {
 }
 
 const maxInt64 = int64(^uint64(0) >> 1)
-
-// clampHolds caps each usage hold, on the balance too, at the most the
-// admission store counts (admissionstate.MaxAmount). A
-// hold is short, each sync replaces it and it only makes allowances stricter, so
-// an absurd one (open tickets of absurd estimates) holds the most rather than
-// failing the sync, which would leave the gate's every customer unsettled.
-func clampHolds(holds []billing.UsageHold) []billing.UsageHold {
-	out := slices.Clone(holds)
-	for i := range out {
-		out[i].Amount = min(out[i].Amount, admissionstate.MaxAmount)
-	}
-	return out
-}

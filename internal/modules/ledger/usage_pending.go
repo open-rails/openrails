@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -334,7 +335,11 @@ func (s *Service) pendingUsage(ctx context.Context, q *gen.Queries, merchantID u
 	for _, u := range usage {
 		ids = append(ids, u.versionIDs()...)
 	}
-	versions, err := loadVersions(ctx, q, merchantID, ids)
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := loadVersions(ctx, q, reg, merchantID, ids)
 	if err != nil {
 		return nil, err
 	}

@@ -69,10 +69,10 @@ type StartRunningChargeParams struct {
 	Reference       string           `json:"reference"`
 	CustomerID      CustomerID       `json:"customer_id"`
 	Currency        catalog.Currency `json:"currency"`
-	RatePerHour     int64            `json:"rate_per_hour,string"`
+	RatePerHour     catalog.Decimal  `json:"rate_per_hour"`
 	StartedAt       *time.Time       `json:"started_at,omitempty"`
-	MinimumAmount   int64            `json:"minimum_amount,omitempty,string"`
-	OverdraftAmount int64            `json:"overdraft_amount,omitempty,string"`
+	MinimumAmount   catalog.Decimal  `json:"minimum_amount,omitempty"`
+	OverdraftAmount catalog.Decimal  `json:"overdraft_amount,omitempty"`
 	Resource        string           `json:"resource,omitempty"`
 }
 
@@ -94,14 +94,14 @@ type RunningCharge struct {
 	Reference       string             `json:"reference"`
 	CustomerID      CustomerID         `json:"customer_id"`
 	Currency        catalog.Currency   `json:"currency"`
-	RatePerHour     int64              `json:"rate_per_hour,string"`
+	RatePerHour     catalog.Decimal    `json:"rate_per_hour"`
 	State           RunningChargeState `json:"state"`
 	StartedAt       time.Time          `json:"started_at"`
 	StoppedAt       *time.Time         `json:"stopped_at"`
-	ChargedAmount   int64              `json:"charged_amount,string"`
-	PostedAmount    int64              `json:"posted_amount,string"`
+	ChargedAmount   catalog.Decimal    `json:"charged_amount"`
+	PostedAmount    catalog.Decimal    `json:"posted_amount"`
 	AsOf            time.Time          `json:"as_of"`
-	OverdraftAmount int64              `json:"overdraft_amount,string"`
+	OverdraftAmount catalog.Decimal    `json:"overdraft_amount"`
 	Resource        *string            `json:"resource"`
 	CreatedAt       time.Time          `json:"created_at"`
 	UpdatedAt       time.Time          `json:"updated_at"`

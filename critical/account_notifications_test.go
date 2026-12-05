@@ -465,11 +465,11 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 			var err error
 			switch disposition {
 			case "partial-then-paid":
-				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-part-one"})
+				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "bank-part-one"})
 				require.NoError(t, err)
 				noticesDelivered(t, a.world)
 				require.Len(t, accountNotices(t, inbox, a.alice.ID), 1, "partial payment leaves an unresolved amount")
-				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 20_000_000, TransactionID: "bank-part-two"})
+				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(20_000_000), TransactionID: "bank-part-two"})
 			case "waived":
 				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			case "uncollectible":
@@ -480,7 +480,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 			after := oneUsageInvoice(t, a, customer)
 			if disposition == "uncollectible" {
 				require.Equal(t, billing.InvoiceUncollectible, after.Status)
-				require.EqualValues(t, 30_000_000, after.Usage.AmountDue)
+				require.Equal(t, decUSD(30_000_000), after.Usage.AmountDue)
 				require.Len(t, accountNotices(t, inbox, a.alice.ID), 1, "stopped collection does not erase debt")
 			} else {
 				expected := billing.InvoicePaid
@@ -488,7 +488,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 					expected = billing.InvoiceVoid
 				}
 				require.Equal(t, expected, after.Status)
-				require.Zero(t, after.Usage.AmountDue)
+				require.Equal(t, decUSD(0), after.Usage.AmountDue)
 				_, err = inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, item.ID)
 				require.ErrorIs(t, err, uinotify.ErrNotFound, "settled or waived debt must retire the request")
 			}

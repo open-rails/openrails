@@ -14,6 +14,7 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -21,7 +22,7 @@ import (
 )
 
 // meteredTerms validates and canonicalizes a price before it names a version.
-func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, error) {
+func meteredTerms(reg currency.Registry, req billing.CreatePriceParams) (*catalogwire.MeteredPrice, error) {
 	if req.FixedPriceTerms != nil || req.Metered == nil {
 		return nil, apperr.Invalidf("a metered price requires metered terms")
 	}
@@ -47,7 +48,15 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 	if req.Currency == "" && terms.Pricing.Model != catalogwire.ModelDynamic {
 		return nil, apperr.Invalidf("a metered price with amounts names its currency; only a dynamic price charges each usage in its own").WithParam("currency")
 	}
-	if err := catalogrules.ValidateUsagePrice("metered price", &terms.Pricing); err != nil {
+	scale := 0
+	if req.Currency != "" {
+		if u, ok := reg.Lookup(string(req.Currency)); ok {
+			scale = u.Decimals
+		} else if currency.IsUnitCode(string(req.Currency)) {
+			scale = catalogwire.UnitScale
+		}
+	}
+	if err := catalogrules.ValidateUsagePrice("metered price", &terms.Pricing, scale); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}
 	if err := catalogrules.ValidateFilter("metered price", &terms.Filter); err != nil {
@@ -62,10 +71,10 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 	return &terms, nil
 }
 
-func catalogMeteredPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, chain []billing.Price, byID map[string]billing.Price) (*billing.Price, billing.CreatePriceParams, error) {
+func catalogMeteredPriceRequest(reg currency.Registry, product *billing.Product, key string, decl catalogwire.ApplyPrice, chain []billing.Price, byID map[string]billing.Price) (*billing.Price, billing.CreatePriceParams, error) {
 	req := billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceMetered,
 		Currency: catalogwire.Currency(ledger.NormalizeCurrency(string(decl.Currency.Value))), Metered: decl.Metered, Archived: decl.Archived.Value}
-	terms, err := meteredTerms(req)
+	terms, err := meteredTerms(reg, req)
 	if err != nil {
 		return nil, req, err
 	}

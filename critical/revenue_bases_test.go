@@ -55,7 +55,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	m.notice(t, "evt_bases_won", "charge.dispute.closed", m.p.core.ChargeDispute("dp_bases", m.charge, "won", "fraudulent"))
 	require.False(t, runPass(t, fleet))
 	a.clock.Advance(2 * 24 * time.Hour)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.False(t, runPass(t, fleet))

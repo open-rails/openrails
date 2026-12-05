@@ -77,7 +77,7 @@ func quotaTaken(t *testing.T, w *world) int64 {
 // the store's usage it is derived from.
 func quotaUsed(t *testing.T, w *world, customer billing.CustomerID) int64 {
 	t.Helper()
-	return customerAllowance(t, w.alpha, customer, "compute-quota").Used
+	return parseQty(t, customerAllowance(t, w.alpha, customer, "compute-quota").Used)
 }
 
 // storeRows are a query's rows, every column as text.
@@ -150,7 +150,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		dollars(t, w.alpha, customer, 0, 3)
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 1)
-		require.EqualValues(t, 3, invoices[0].Total)
+		require.Equal(t, decUSD(3), invoices[0].Total)
 		postDays(t, fleet)
 		require.EqualValues(t, 3, owed(t, w.alpha, customer), "and once")
 	})
@@ -355,7 +355,7 @@ func TestUsageRefusedItems(t *testing.T) {
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 			require.NoError(t, err)
 			require.Len(t, report.Rows, 1, what)
-			require.Equal(t, [3]any{"app", int64(1), int64(200)}, [3]any{report.Rows[0].Key, report.Rows[0].EventCount, report.Rows[0].Amount}, what)
+			require.Equal(t, [3]any{"app", int64(1), decCredits(200)}, [3]any{report.Rows[0].Key, report.Rows[0].EventCount, report.Rows[0].Amount}, what)
 		}
 		counted("from the raw events")
 		// Their window rolled up, the rollups count them nowhere either.

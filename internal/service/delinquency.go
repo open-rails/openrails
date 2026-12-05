@@ -19,7 +19,7 @@ func (s *Service) delinquencyService() *delinquency.Service {
 
 // overdue is a usage invoice still owed past its due date.
 func overdue(o *billing.Invoice, now time.Time) bool {
-	return o.Usage != nil && o.Status == billing.InvoiceOpen && o.Usage.AmountDue > 0 && o.Usage.DueAt.Before(now)
+	return o.Usage != nil && o.Status == billing.InvoiceOpen && o.Usage.AmountDue.Sign() > 0 && o.Usage.DueAt.Before(now)
 }
 
 // markDelinquent marks each overdue usage invoice whose customer is delinquent

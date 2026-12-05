@@ -223,7 +223,7 @@ func grantExpired(t *testing.T, client *openrails.Client, id billing.WalletGrant
 	t.Helper()
 	g, err := invoke[*billing.WalletGrant](t.Context(), client, "GetWalletGrant", id)
 	require.NoError(t, err)
-	return g.ExpiredAmount
+	return parseDec(t, g.ExpiredAmount, decScale(t, client, string(g.Currency)))
 }
 
 // suspendHeld declares the built-in schedule with held renewals suspended at
@@ -334,12 +334,12 @@ func TestBillingPass(t *testing.T) {
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		midnight := nextHour(w.clock.Now()).Truncate(24 * time.Hour).Add(24 * time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
-			return lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining
+			return parseCredits(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		}
 		w.clock.advanceTo(midnight.Add(-time.Second))
 		require.Zero(t, grantExpired(t, w.alpha, grants[0].ID))
@@ -387,7 +387,7 @@ func TestBillingPass(t *testing.T) {
 		invoice := openPurchase(t, a, price.ID, 1)
 		expires := invoice.ExpiresAt
 		a.clock.advanceTo(expires.Add(time.Minute))
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "past-expiry"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "past-expiry"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`, "past its expiry an invoice is not payable, pass or no pass")
 		a.clock.advanceTo(nextHour(expires))
@@ -471,7 +471,7 @@ func TestBillingPass(t *testing.T) {
 		// rescue window: a run going while the clock moves is not taken for a
 		// crashed one.
 		a.clock.Advance(5 * time.Minute)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *alice.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *alice.PriceID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -563,7 +563,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := billing.CustomerID(uuid.New())
 		lapse := due.Add(-30 * time.Minute)
-		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
+		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		_, price := publicSale(t, a, "expires-before-the-renewal", 9_990_000, nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
@@ -592,7 +592,7 @@ func TestBillingPass(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().Add(time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		var progress func(context.Context) error
 		for _, probe := range w.engine.Probes() {

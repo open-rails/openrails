@@ -112,11 +112,11 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "moved-refund", DisplayName: "Refunded pass", Entitlements: []string{"moved:refund"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "moved-refund", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "moved-refund", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
 		require.NoError(t, err)
 		invoice := publicPurchase(t, a, p, price.ID, 1, 30_000_000, "moved-refund")
 		charge := *invoice.Payment.PaymentID
-		partial, err := a.alpha.Payments().Refund(t.Context(), "moved-partial", charge, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial refund"})
+		partial, err := a.alpha.Payments().Refund(t.Context(), "moved-partial", charge, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, partial.Status)
 		read, err := a.alpha.Payments().Get(t.Context(), charge)
@@ -127,7 +127,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		read, err = a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, read.Status, "its reversals make it refunded")
-		require.EqualValues(t, 30_000_000, read.AmountRefunded)
+		require.Equal(t, decUSD(30_000_000), read.AmountRefunded)
 		for status, want := range map[billing.PaymentStatus]int{billing.PaymentRefunded: 1, billing.PaymentSucceeded: 2, billing.PaymentPartiallyRefunded: 0} {
 			listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: invoice.CustomerID, Status: status})
 			require.NoError(t, err)
@@ -177,17 +177,17 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		one := first.Payment.PaymentID.UUID()
 		// A refund, a replayed refund and money the merchant took by hand move
 		// nothing at a rail the feed has not reported.
-		_, err := nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: 200_000, Reason: "Partial refund"})
+		_, err := nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(200_000), Reason: "Partial refund"})
 		require.NoError(t, err)
-		_, err = nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: 200_000, Reason: "Partial refund"})
+		_, err = nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(200_000), Reason: "Partial refund"})
 		require.NoError(t, err)
 		extra, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "moved-bill", DisplayName: "Bill", Entitlements: []string{"moved:bill"}})
 		require.NoError(t, err)
-		billed, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "moved-bill", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 900_000}})
+		billed, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "moved-bill", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(900_000)}})
 		require.NoError(t, err)
 		bill, err := nmi.alphaRemote.Invoices().Create(t.Context(), "moved-feed-bill", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: billed.ID}}})
 		require.NoError(t, err)
-		manual, err := invoke[*billing.Payment](t.Context(), nmi.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: bill.ID, Amount: 900_000, TransactionID: "wire-1"})
+		manual, err := invoke[*billing.Payment](t.Context(), nmi.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: bill.ID, Amount: decUSD(900_000), TransactionID: "wire-1"})
 		require.NoError(t, err)
 		require.Equal(t, billing.ChannelManual, manual.Channel)
 		_, second := movedBuy(t, nmi, journal, movedPrice(t, nmi, "moved-feed-2", nil), good, "moved-feed-2")
@@ -210,7 +210,7 @@ func movedPrice(t *testing.T, a *authorityWorld, key string, hours *int) billing
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000, BillingIntervalHours: hours, AccessDurationHours: hours}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(700_000), BillingIntervalHours: hours, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return price.ID
 }

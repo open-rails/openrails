@@ -15,6 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // priceWrite is one price version to store: its terms, the id they take, and
@@ -142,7 +144,18 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 				Key: key, CreatedAt: now, UpdatedAt: now,
 			}
 			if fixed := req.FixedPriceTerms; fixed != nil {
-				price.Amount, price.CustomerAmount, price.Quantity = fixed.UnitAmount, fixed.CustomerAmount, fixed.Quantity
+				var unitAmount int64
+				if fixed.UnitAmount != "" {
+					reg, err := s.currencyRegistry(ctx)
+					if err != nil {
+						return err
+					}
+					unitAmount, err = moneyutil.ParseWireIn(reg, string(req.Currency), fixed.UnitAmount)
+					if err != nil {
+						return apperr.Invalidf("unit_amount: %v", err).WithParam("unit_amount")
+					}
+				}
+				price.Amount, price.CustomerAmount, price.Quantity = unitAmount, fixed.CustomerAmount, fixed.Quantity
 				price.AccessDurationHours, price.BillingIntervalHours = fixed.AccessDurationHours, fixed.BillingIntervalHours
 				price.SellVia = fixed.SellVia
 			}

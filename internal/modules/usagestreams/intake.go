@@ -18,12 +18,14 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -33,6 +35,7 @@ import (
 type batch struct {
 	events []billing.UsageEvent
 	early  map[int]error
+	reg    currency.Registry
 }
 
 // prepare reads what a batch's transaction needs first, each in one read:
@@ -45,7 +48,11 @@ type batch struct {
 // be forgotten (stream, zero for the events route) opens none ahead: its
 // sync opens what it takes, if it takes any.
 func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, stream uuid.UUID, events []billing.UsageEvent) (*batch, error) {
-	b := &batch{events: slices.Clone(events), early: map[int]error{}}
+	reg, err := merchantconfig.NewStore(s.DB).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b := &batch{events: slices.Clone(events), early: map[int]error{}, reg: reg}
 	for i := range b.events {
 		if b.events[i].ID == "" {
 			b.events[i].ID = uuid.Must(uuid.NewV7()).String()
@@ -162,7 +169,7 @@ func (s Syncer) openAccounts(ctx context.Context, merchant uuid.UUID, b *batch) 
 		return nil
 	}
 	now := s.Now()
-	check := &intake{Syncer: s}
+	check := &intake{Syncer: s, b: b}
 	units := s.Ledger.UsageCurrencies()
 	var items []ledger.UsageItem
 	for i, u := range b.events {
@@ -475,7 +482,24 @@ func (r *intake) usageItem(u billing.UsageEvent) (ledger.UsageItem, error) {
 	if err := r.checkEvent(u); err != nil {
 		return ledger.UsageItem{}, err
 	}
+	var amount *int64
+	if u.Amount != nil {
+		code := ledger.NormalizeCurrency(string(u.Currency))
+		var reg currency.Registry
+		if r.b != nil {
+			reg = r.b.reg
+		}
+		if cur, ok := reg.Lookup(code); ok {
+			parsed, err := u.Amount.ParseInt64(cur.Decimals)
+			if err != nil {
+				return ledger.UsageItem{}, invalid("amount", "amount: %v", err)
+			}
+			amount = &parsed
+		} else if !u.Amount.Valid() {
+			return ledger.UsageItem{}, invalid("amount", "amount: invalid decimal %q", *u.Amount)
+		}
+	}
 	return ledger.UsageItem{Customer: u.CustomerID, Invoker: u.Invoker,
-		Currency: string(u.Currency), EventType: u.EventType, Properties: u.Properties, Amount: u.Amount,
+		Currency: string(u.Currency), EventType: u.EventType, Properties: u.Properties, Amount: amount,
 		OccurredAt: u.Timestamp, AdmittedAt: u.AdmittedAt, Source: u.Source, ID: u.ID}, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // LogChanged keeps what one payment's write changed: old is the row before it
@@ -32,7 +33,7 @@ func LogChanged(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPa
 	if p := updated; old == nil && p != nil && p.ReversalKind == nil && p.Amount > 0 && p.Channel == "rail" {
 		data, err := json.Marshal(billing.PaymentSettledEvent{PaymentID: billing.PaymentID(p.ID), CustomerID: billing.CustomerID(p.CustomerID),
 			InvoiceID: (*billing.InvoiceID)(p.InvoiceID), SubscriptionID: (*billing.SubscriptionID)(p.SubscriptionID),
-			CheckoutSessionID: (*billing.CheckoutSessionID)(p.CheckoutSessionID), Amount: p.Amount, Currency: catalog.Currency(p.Currency)})
+			CheckoutSessionID: (*billing.CheckoutSessionID)(p.CheckoutSessionID), Amount: moneyutil.FormatWire(p.Amount, p.Currency), Currency: catalog.Currency(p.Currency)})
 		if err != nil {
 			return err
 		}

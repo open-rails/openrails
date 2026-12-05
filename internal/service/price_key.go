@@ -66,12 +66,16 @@ func (s *Service) ListPriceHistory(ctx context.Context, id billing.PriceID, page
 		return billing.ListPage[billing.PriceKeyMovement]{}, err
 	}
 	out := billing.ListPage[billing.PriceKeyMovement]{Items: make([]billing.PriceKeyMovement, 0, len(movements.Items)), Next: movements.Next}
+	reg, err := s.priceRegistryFor(ctx, price.Currency)
+	if err != nil {
+		return billing.ListPage[billing.PriceKeyMovement]{}, err
+	}
 	for _, m := range movements.Items {
 		p, err := prices.GetByID(ctx, m.PriceID)
 		if err != nil {
 			return billing.ListPage[billing.PriceKeyMovement]{}, fmt.Errorf("resolve price %s for key %q movement: %w", m.PriceID, price.Key, err)
 		}
-		out.Items = append(out.Items, billing.PriceKeyMovement{EffectiveAt: m.EffectiveAt, Archived: m.Archived, Price: *priceToCatalogPrice(p)})
+		out.Items = append(out.Items, billing.PriceKeyMovement{EffectiveAt: m.EffectiveAt, Archived: m.Archived, Price: *priceToCatalogPriceIn(reg, p)})
 	}
 	return out, nil
 }

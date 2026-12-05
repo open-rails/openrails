@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 type subscriptionHistoryCursor struct {
@@ -106,7 +107,7 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 		out.Kind = "payment_attempt"
 		out.Attempt = &billing.SubscriptionHistoryAttempt{
 			ID: billing.PaymentAttemptID(row.ID), Kind: row.Kind, Outcome: billing.AttemptOutcome(row.Category), Reason: row.Reason,
-			Action: row.Action, Source: row.Origin, ObservedVia: row.ObservedVia, Amount: row.Amount, Currency: catalog.Currency(row.Currency),
+			Action: row.Action, Source: row.Origin, ObservedVia: row.ObservedVia, Amount: moneyutil.FormatWire(row.Amount, row.Currency), Currency: catalog.Currency(row.Currency),
 		}
 		out.Attempt.DeclineCause = billing.DeclineCause(row.DeclineCause)
 		if row.PspID != nil {

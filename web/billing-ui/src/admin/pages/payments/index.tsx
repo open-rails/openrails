@@ -47,8 +47,8 @@ import {
   formatCard,
   formatDate,
   formatNativeAmount,
+  parseAmount,
   railLabel,
-  unitsToDecimal,
 } from "#orck/admin/lib/format"
 
 // Tabs: the charges by outcome, then the money that came back.
@@ -94,7 +94,7 @@ const toneClass: Record<string, string> = {
 // represented exactly aborts the export rather than writing a wrong figure.
 function csvAmount(amount: string, currency: string): string {
   const scale = currencyScale(currency)
-  const decimal = scale === undefined ? null : unitsToDecimal(amount, scale)
+  const decimal = scale === undefined ? null : parseAmount(amount, scale)
   if (decimal === null)
     throw new Error(`${currency} amount ${amount} cannot be exported exactly`)
   return decimal

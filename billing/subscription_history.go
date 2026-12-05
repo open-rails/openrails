@@ -65,7 +65,7 @@ type SubscriptionHistoryAttempt struct {
 	Action          string            `json:"action,omitempty"`
 	Source          string            `json:"source"`
 	ObservedVia     string            `json:"observed_via"`
-	Amount          int64             `json:"amount,string"`
+	Amount          catalog.Decimal   `json:"amount"`
 	Currency        catalog.Currency  `json:"currency"`
 	PSPID           PSPID             `json:"psp_id"`
 	InvoiceID       *InvoiceID        `json:"invoice_id,omitempty"`

@@ -4,10 +4,10 @@
     "currencies": [
       {
         "currency": "USD",
-        "credit_limit": "9223372036854775807",
-        "collection_threshold": "10000",
-        "minimum_invoice_amount": "100",
-        "delinquency_floor": "500",
+        "credit_limit": "9223372036854.775807",
+        "collection_threshold": "0.01",
+        "minimum_invoice_amount": "0.0001",
+        "delinquency_floor": "0.0005",
         "delinquency_grace_days": 30
       }
     ]

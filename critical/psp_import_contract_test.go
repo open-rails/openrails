@@ -494,7 +494,7 @@ func TestPSPImport(t *testing.T) {
 		reads := iw.nmi.Reads()["v5:plans/{id}"]
 		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, price.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), price.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), price.Currency)
 		require.Equal(t, 720, *price.BillingIntervalHours)
 		require.False(t, price.Archived)
@@ -556,7 +556,7 @@ func TestPSPImport(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Equal(t, 3, iw.stripe.Reads("/v1/prices/"), "each mapping reads its price by id")
-		require.EqualValues(t, 14_990_000, prices["old"].UnitAmount)
+		require.Equal(t, decUSD(14_990_000), prices["old"].UnitAmount)
 		require.True(t, prices["old"].Provider.Retired)
 		require.False(t, prices["pro"].Provider.Retired)
 
@@ -608,7 +608,7 @@ func TestPSPImport(t *testing.T) {
 		ccbillPrice := func(product, key, psp, rbo string, amount int64, archived bool, hours int, oneOff bool) *billing.Price {
 			t.Helper()
 			price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: product, Key: key, PSP: psp, FlexID: flex, RecurringBillingOptionID: rbo,
-				UnitAmount: &amount, Currency: "USD", BillingIntervalHours: new(hours), Archived: archived, OneOff: oneOff})
+				UnitAmount: ptr(decUSD(amount)), Currency: "USD", BillingIntervalHours: new(hours), Archived: archived, OneOff: oneOff})
 			require.NoError(t, err)
 			return price
 		}
@@ -717,7 +717,7 @@ func TestPSPImport(t *testing.T) {
 		price := func(key, rbo, currency string) *billing.Price {
 			t.Helper()
 			p, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "premium", Key: key, PSP: "ccbill",
-				FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: rbo, UnitAmount: new(int64(23_000_000)), Currency: catalog.Currency(currency), BillingIntervalHours: new(720)})
+				FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: rbo, UnitAmount: ptr(decIn(23_000_000, catalog.Currency(currency))), Currency: catalog.Currency(currency), BillingIntervalHours: new(720)})
 			require.NoError(t, err)
 			return p
 		}
@@ -966,7 +966,7 @@ func TestPSPImport(t *testing.T) {
 			{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold", Archived: true},
 			{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic", Archived: true},
 			{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023",
-				UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
+				UnitAmount: ptr(decUSD(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
 		} {
 			price, err := invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", p)
 			require.NoError(t, err)
@@ -1324,7 +1324,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "declared terms")
 		gold := price("nmi-gold")
-		require.EqualValues(t, 20_000_000, gold.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), gold.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), gold.Currency)
 		require.Equal(t, 720, *gold.BillingIntervalHours)
 		require.Equal(t, "gold", gold.Provider.IDs["plan_id"])
@@ -1349,7 +1349,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, "nmi-silver", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "12.00")
 		silver := price("nmi-silver")
-		require.EqualValues(t, 10_000_000, silver.UnitAmount)
+		require.Equal(t, decUSD(10_000_000), silver.UnitAmount)
 		require.Equal(t, gold.ID, price("nmi-gold").ID, "confirmed terms keep the declared price")
 		require.Empty(t, iw.nmi.Unexpected())
 	})
@@ -1399,17 +1399,17 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, err)
 		silverPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: goldProduct.ID, Key: "nmi-silver", PSP: "nmi", PlanID: "silver", Archived: true})
 		require.NoError(t, err)
-		require.EqualValues(t, 12_000_000, silverPrice.UnitAmount)
+		require.Equal(t, decUSD(12_000_000), silverPrice.UnitAmount)
 		goldPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: goldProduct.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, goldPrice.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), goldPrice.UnitAmount)
 		require.False(t, goldPrice.Provider.Retired)
 		// The plan NMI deleted maps on its subscription's terms, retired.
 		legacyProduct, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy", DisplayName: "Legacy", Entitlements: []string{"member:legacy"}})
 		require.NoError(t, err)
 		legacyPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "nmi-legacy", PSP: "nmi", PlanID: "legacy", Archived: true})
 		require.NoError(t, err, "a plan gone from the gateway still maps")
-		require.EqualValues(t, 15_000_000, legacyPrice.UnitAmount)
+		require.Equal(t, decUSD(15_000_000), legacyPrice.UnitAmount)
 		require.Equal(t, 720, *legacyPrice.BillingIntervalHours)
 		require.False(t, legacyPrice.Provider.Retired, "NMI's lone not-found is no evidence: a plausible pull decides")
 		// One neither NMI nor a staged subscription knows is refused.
@@ -1462,7 +1462,7 @@ func TestPSPImport(t *testing.T) {
 		reads = map[string]int{"price": iw.stripe.Reads("/v1/prices/price_inline")}
 		inlinePrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "stripe-inline", PSP: "stripe", PriceID: "price_inline", Archived: true})
 		require.NoError(t, err)
-		require.EqualValues(t, 15_000_000, inlinePrice.UnitAmount)
+		require.Equal(t, decUSD(15_000_000), inlinePrice.UnitAmount)
 		require.Equal(t, reads["price"]+1, iw.stripe.Reads("/v1/prices/price_inline"))
 		require.Empty(t, iw.nmi.Unexpected())
 	})
@@ -1618,10 +1618,10 @@ func TestPSPImport(t *testing.T) {
 		require.Contains(t, receipt.Warnings[0].Message, "keeps its terms")
 		kept := price("nmi-gold")
 		require.Equal(t, gold.ID, kept.ID)
-		require.EqualValues(t, 20_000_000, kept.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), kept.UnitAmount)
 		require.False(t, kept.Provider.Retired, "NMI's lone not-found is no evidence")
 		require.Nil(t, iw.retiredAt(t, "gold"))
-		require.EqualValues(t, 10_000_000, price("nmi-silver").UnitAmount)
+		require.Equal(t, decUSD(10_000_000), price("nmi-silver").UnitAmount)
 
 		// A pull whose roster is plausible finds it gone.
 		iw.nmiMember(t, iw.alice.Email, "silver", "10.00", start)

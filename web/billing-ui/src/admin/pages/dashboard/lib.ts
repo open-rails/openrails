@@ -7,7 +7,14 @@ import type {
   MetricsRange,
   MetricsResult,
 } from "#orck/admin/lib/api/metrics"
-import { formatSummaryAmount, type MerchantUnits } from "#orck/admin/lib/format"
+import {
+  absDecimal,
+  formatSummaryAmount,
+  isAmount,
+  isZeroDecimal,
+  subDecimals,
+  type MerchantUnits,
+} from "#orck/admin/lib/format"
 
 // formatMeasure renders one measure cell by its column unit.
 export function formatMeasure(
@@ -17,9 +24,9 @@ export function formatMeasure(
   units?: MerchantUnits
 ): string {
   if (value === null || value === undefined) return "—"
-  // "money" cells are exact decimal strings of native units at the
-  // currency's scale: the registry's, or a merchant unit's (units); a tile
-  // or chart shows a fiat amount to the cent.
+  // "money" cells are exact major-unit decimal strings at the currency's
+  // scale (the registry's, or a merchant unit's in units); a tile or chart
+  // shows a fiat amount to the cent.
   if (unit === "money") return formatSummaryAmount(value, currency ?? "", units)
   const n = typeof value === "number" ? value : Number(value)
   if (!Number.isFinite(n)) return String(value)
@@ -259,6 +266,10 @@ export interface StatChange {
   share: number | null
   // before is the value compared with.
   before: number
+  // exactAmount and exactBefore carry exact major-unit decimals when both
+  // inputs are exact decimals, avoiding float rounding in money displays.
+  exactAmount?: string
+  exactBefore?: string
 }
 
 // statChange is a figure's change from its comparison row: defined only for
@@ -295,23 +306,32 @@ export function changeOf(
   const now = Number(cur)
   const before = Number(prev)
   if (!Number.isFinite(now) || !Number.isFinite(before)) return null
+  const curStr = typeof cur === "string" ? cur : String(cur)
+  const prevStr = typeof prev === "string" ? prev : String(prev)
+  const exactAmount =
+    isAmount(curStr) && isAmount(prevStr)
+      ? (subDecimals(curStr, prevStr) ?? undefined)
+      : undefined
   return {
     amount: now - before,
     share: before !== 0 ? (now - before) / Math.abs(before) : null,
     before,
+    exactAmount,
+    exactBefore: isAmount(prevStr) ? prevStr : undefined,
   }
 }
 
 // moved reports a change that shows: a ratio's points, anything else's
-// share or, against zero, its amount, rounding to something.
+// share or, against zero, its amount.
 export function moved(change: StatChange, unit?: string): boolean {
   if (unit === "ratio") return Math.round(change.amount * 1000) !== 0
   if (change.share !== null) return Math.round(change.share * 1000) !== 0
+  if (unit === "money")
+    return change.exactAmount !== undefined
+      ? !isZeroDecimal(change.exactAmount)
+      : change.amount !== 0
   return Math.round(change.amount) !== 0
 }
-
-const roundedMoney = (n: number, currency?: string, units?: MerchantUnits) =>
-  formatMeasure(String(Math.round(n)), "money", currency, units)
 
 // changeAmount says how far a change moved, signed: a count's percentage
 // ("+165.0%"), money's amount ("+$1,761"), a ratio's points ("+1.0 pp").
@@ -325,8 +345,13 @@ export function changeAmount(
   const sign = change.amount > 0 ? "+" : "−"
   if (unit === "ratio")
     return `${sign}${(Math.abs(change.amount) * 100).toFixed(1)} pp`
-  if (unit === "money")
-    return `${sign}${roundedMoney(Math.abs(change.amount), currency, units)}`
+  if (unit === "money") {
+    const mag =
+      change.exactAmount !== undefined
+        ? (absDecimal(change.exactAmount) ?? Math.abs(change.amount))
+        : Math.abs(change.amount)
+    return `${sign}${formatMeasure(mag, "money", currency, units)}`
+  }
   if (change.share === null)
     return `${sign}${Math.abs(change.amount).toLocaleString()}`
   return `${sign}${(Math.abs(change.share) * 100).toFixed(1)}%`
@@ -343,7 +368,12 @@ export function changeLine(
 ): string {
   const from =
     unit === "money"
-      ? roundedMoney(change.before, currency, units)
+      ? formatMeasure(
+          change.exactBefore ?? change.before,
+          "money",
+          currency,
+          units
+        )
       : formatMeasure(change.before, unit, currency, units)
   return `${changeAmount(change, unit, currency, units)} from ${from}`
 }

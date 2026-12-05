@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -40,7 +41,7 @@ func QueuePurchaseReceipt(ctx context.Context, d *db.DB, r PurchaseReceipt) erro
 	if r.PaymentID == uuid.Nil || r.Items == "" {
 		return fmt.Errorf("a receipt needs its payment and what was bought")
 	}
-	amount := r.Amount
+	amount := moneyutil.FormatWire(r.Amount, r.Currency)
 	n := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(r.PaymentID, string(models.NotificationOneOffPurchaseCompleted)),
 		CustomerID: r.CustomerID, EventType: models.NotificationOneOffPurchaseCompleted, CreatedAt: r.PaidAt.UTC(),
@@ -73,7 +74,7 @@ func QueuePaymentAuthenticationRequired(ctx context.Context, d *db.DB, r Authent
 	if r.AttemptID == uuid.Nil || r.InvoiceID == uuid.Nil {
 		return fmt.Errorf("an authentication notice needs its attempt and invoice")
 	}
-	amount := r.Amount
+	amount := moneyutil.FormatWire(r.Amount, r.Currency)
 	n := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(r.AttemptID, string(models.NotificationPaymentAuthenticationRequired)),
 		CustomerID: r.CustomerID, EventType: models.NotificationPaymentAuthenticationRequired, CreatedAt: r.At.UTC(),

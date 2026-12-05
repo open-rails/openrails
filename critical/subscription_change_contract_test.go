@@ -27,7 +27,7 @@ func upgradePrice(t *testing.T, a *authorityWorld, sub *billing.Subscription) *b
 	require.NoError(t, err)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "higher-membership", DisplayName: "Higher membership", TierGroup: ptr("membership-level"), TierRank: 2, Entitlements: []string{"membership:higher"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	require.NoError(t, err)
 	return price
 }
@@ -97,8 +97,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		preview, err := invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", sub.ID, params)
 		require.NoError(t, err)
 		require.Equal(t, "period_end", preview.Effective)
-		require.EqualValues(t, 0, preview.AmountDueNow)
-		require.EqualValues(t, 20_000_000, preview.NextChargeAmount)
+		require.Equal(t, decUSD(0), preview.AmountDueNow)
+		require.Equal(t, decUSD(20_000_000), preview.NextChargeAmount)
 		same(t, sub.CurrentPeriodEndsAt, preview.NextChargeDate)
 		// Staff are offered the plan with the staff change's own preview.
 		options, err := invoke[*billing.ListPage[billing.SubscriptionChangeOption]](t.Context(), a.alpha, "ListSubscriptionChangeOptions", sub.ID)
@@ -137,7 +137,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, cycles.Items, 1)
-		require.EqualValues(t, 20_000_000, cycles.Items[0].Amount)
+		require.Equal(t, decUSD(20_000_000), cycles.Items[0].Amount)
 	})
 	t.Run("OR-J18-S02/unsupported-seats-and-retired-preview-target-refuse-without-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
@@ -173,8 +173,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		var preview billing.SubscriptionChangePreview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		require.Equal(t, "now", preview.Effective)
-		require.EqualValues(t, 15_000_000, preview.AmountDueNow)
-		require.EqualValues(t, 20_000_000, preview.NextChargeAmount)
+		require.Equal(t, decUSD(15_000_000), preview.AmountDueNow)
+		require.Equal(t, decUSD(20_000_000), preview.NextChargeAmount)
 		p.core.SetDecline("4242", "auth")
 		status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, body, map[string]string{"Idempotency-Key": "challenged-upgrade"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -231,9 +231,9 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		w, provider := newPaymentWorld(t)
 		seats, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+		seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
-		invoice := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true),
+		invoice := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(decUSD(30_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw = w.request(t, http.MethodPost, "/v1/me/checkout-sessions", w.aliceToken, invoice, map[string]string{"Idempotency-Key": "team-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -292,7 +292,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, err)
 		higher, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-higher", DisplayName: "Higher NMI membership", TierGroup: ptr("nmi-level"), TierRank: 2, Entitlements: []string{"nmi:higher"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: higher.ID, Key: "nmi-higher-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: higher.ID, Key: "nmi-higher-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.Advance(6 * 24 * time.Hour)
@@ -386,7 +386,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.Payments().Refund(t.Context(), "goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Goodwill"})
+		_, err = a.alpha.Payments().Refund(t.Context(), "goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Goodwill"})
 		require.NoError(t, err)
 		kept, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -399,7 +399,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var preview billing.SubscriptionChangePreview
 		require.NoError(t, json.Unmarshal(raw, &preview))
-		require.EqualValues(t, 18_000_000, preview.AmountDueNow)
+		require.Equal(t, decUSD(18_000_000), preview.AmountDueNow)
 		status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, body, map[string]string{"Idempotency-Key": "upgrade-after-refund"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var changed billing.SubscriptionChange
@@ -426,7 +426,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 2)
-		_, err = a.alpha.Payments().Refund(t.Context(), "renewal-goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Goodwill"})
+		_, err = a.alpha.Payments().Refund(t.Context(), "renewal-goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Goodwill"})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(1)})
 		require.NoError(t, err)
@@ -442,6 +442,6 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		var preview billing.SubscriptionChangePreview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		require.Equal(t, "now", preview.Effective)
-		require.EqualValues(t, 8_000_000, preview.AmountDueNow)
+		require.Equal(t, decUSD(8_000_000), preview.AmountDueNow)
 	})
 }

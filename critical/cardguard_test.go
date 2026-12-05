@@ -93,10 +93,10 @@ func TestCardGuard(t *testing.T) {
 		psp := psps.Items[0].ID
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "firewalled", DisplayName: "Firewalled"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
 		checkout := func(payment billing.PaymentParams, reusable *bool) billing.CreateMyCheckoutSessionParams {
-			return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
+			return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &payment, Reusable: reusable}
 		}
 		const pan = "4111 1111 1111 1111"
 		holding := func(field, value string) *billing.BillingDetails {
@@ -173,7 +173,7 @@ func TestCardGuard(t *testing.T) {
 
 			// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
 			// address and a long numeric order id hold no card either.
-			FixedPriceTerms{UnitAmount: 10_000_000}})
+			FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
 
 		const phone, solana, invoiceRef = "+4915112345678", "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T", "1234567890123456789"
@@ -226,10 +226,10 @@ func TestCardGuard(t *testing.T) {
 		invoice := readCheckout(t, raw)
 		pay := "/v1/me/checkout-sessions/" + invoice.ID.String() + "/pay"
 		token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
-		refused(http.MethodPost, pay, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: &billing.BillingDetails{Phone: ptr("4111111111111111")}}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, "payment.billing_details.phone", map[string]string{"Idempotency-Key": "firewall-pay-refused"})
-		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: legit}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "firewall-pay"})
+		refused(http.MethodPost, pay, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: &billing.BillingDetails{Phone: ptr("4111111111111111")}}, ExpectedTotal: decUSD(10_000_000), Reusable: ptr(false)}, "payment.billing_details.phone", map[string]string{"Idempotency-Key": "firewall-pay-refused"})
+		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: token, BillingDetails: legit}, ExpectedTotal: decUSD(10_000_000), Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "firewall-pay"})
 		require.Equal(t, http.StatusOK, status, "legitimate billing details pay: %s", raw)
-		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{ReturnURL: alphaSite + "/return?invoice=" + invoiceRef}, ExpectedTotal: 10_000_000}, map[string]string{"Idempotency-Key": "firewall-pay-return"})
+		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayParams{Payment: billing.PaymentParams{ReturnURL: alphaSite + "/return?invoice=" + invoiceRef}, ExpectedTotal: decUSD(10_000_000)}, map[string]string{"Idempotency-Key": "firewall-pay-return"})
 		passed(status, raw)
 
 		// A card number as an unknown field's name is not echoed, and a test
@@ -252,7 +252,7 @@ func TestCardGuard(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
 		product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy-ccbill", DisplayName: "Legacy CCBill", Entitlements: []string{"legacy:member"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
+		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(decUSD(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(iw.alice.ID))
 		ended := iw.clock.Now().Add(-30 * 24 * time.Hour)

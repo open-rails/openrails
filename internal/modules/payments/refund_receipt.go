@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -50,7 +51,7 @@ func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *models.
 		return err
 	}
 	q := s.db.Gen(ctx)
-	amount := -refund.Amount
+	amount := moneyutil.FormatWire(-refund.Amount, refund.Currency)
 	data := billing.NotificationData{
 		Amount: &amount, Currency: catalog.Currency(refund.Currency), Rail: billing.Rail(refund.Rail),
 		PaymentID: billing.PaymentID(refund.ID), RefundedPaymentID: billing.PaymentID(*refund.RefundedPaymentID),

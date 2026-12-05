@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Known-through per PSP: the instant through which OpenRails' record of a
@@ -174,7 +175,7 @@ func PSPFreshness(ctx context.Context, q *gen.Queries, mid uuid.UUID, psp *uuid.
 		f.Awaiting = []billing.PSPAwaiting{}
 		for _, a := range awaiting {
 			if a.PspID == row.PspID {
-				f.Awaiting = append(f.Awaiting, billing.PSPAwaiting{Currency: catalog.Currency(a.Currency), Subscriptions: a.Subscriptions, MRR: a.Mrr})
+				f.Awaiting = append(f.Awaiting, billing.PSPAwaiting{Currency: catalog.Currency(a.Currency), Subscriptions: a.Subscriptions, MRR: moneyutil.FormatWire(a.Mrr, a.Currency)})
 			}
 		}
 		out[row.PspID] = f

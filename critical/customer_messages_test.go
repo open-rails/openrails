@@ -287,7 +287,7 @@ func TestEventLog(t *testing.T) {
 		publicPurchase(t, a, p, price.ID, 1, 10_000_000, "typed-paid")
 		declined := billFor(t, a, "typed-declined", price.ID)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+declined.ID.String()+"/pay", a.aliceToken,
-			billing.PayParams{ExpectedTotal: 10_000_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}},
+			billing.PayParams{ExpectedTotal: decUSD(10_000_000), Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}},
 			map[string]string{"Idempotency-Key": "typed-declined"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		_, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", declined.ID)
@@ -392,7 +392,7 @@ func TestCustomerMessages(t *testing.T) {
 		alice := customerOf(a.alice)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "receipt-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: messageSale(t, a)})
 		require.NoError(t, err)
-		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "receipt-bank-transfer"}
+		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "receipt-bank-transfer"}
 		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)
 		require.NoError(t, err)
 		replay, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)
@@ -557,7 +557,7 @@ func TestCustomerMessages(t *testing.T) {
 		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
 		require.Len(t, renewed, 1)
 		require.NotNil(t, renewed[0].Amount, "the renewal NMI's read found names what it charged")
-		require.EqualValues(t, 10_000_000, *renewed[0].Amount)
+		require.Equal(t, decUSD(10_000_000), *renewed[0].Amount)
 		same(t, catalog.Currency("USD"), renewed[0].Currency)
 	})
 	t.Run("OR-J39-S69/a-provider-read-renewal-that-applies-a-scheduled-downgrade-names-the-new-tier", func(t *testing.T) {
@@ -567,7 +567,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lite", DisplayName: "NMI lite", TierGroup: ptr("nmi-level"), TierRank: 1, Entitlements: []string{"nmi:lite"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "nmi-lite-downgrade"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -742,7 +742,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S10/a-scheduled-price-change-sends-its-notice", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 		require.NoError(t, err)
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: *sub.CurrentPeriodEndsAt, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
@@ -763,7 +763,7 @@ func TestCustomerMessages(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := paidCheckoutInvoice(t, a, raw)
 			require.NotNil(t, invoice.Payment.PaymentID)
-			params := billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"}
+			params := billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer asked"}
 			first, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, first.Status)
@@ -1002,7 +1002,7 @@ func TestCustomerMessages(t *testing.T) {
 		p.mu.Lock()
 		p.lostRefundResponse = true
 		p.mu.Unlock()
-		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer asked"})
 		p.mu.Lock()
 		p.lostRefundResponse = false
 		p.mu.Unlock()
@@ -1018,7 +1018,7 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
-			return err == nil && read.AmountRefunded == 10_000_000
+			return err == nil && read.AmountRefunded == decUSD(10_000_000)
 		}, 30*time.Second, 20*time.Millisecond, "recovery completes the staff refund")
 		liveMoney(t, a.world)
 		held.send(t, fleet)
@@ -1174,7 +1174,7 @@ func paidExternally(t *testing.T, a *authorityWorld, customer billing.CustomerID
 	t.Helper()
 	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines})
 	require.NoError(t, err)
-	_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-" + key})
+	_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "bank-" + key})
 	require.NoError(t, err)
 }
 

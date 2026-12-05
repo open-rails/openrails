@@ -304,11 +304,15 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 	if prior := byKey[key]; len(prior) > 0 && prior[0].Provider != nil {
 		return nil, apperr.Invalidf("price key %q of product %q is a provider price: declare it under provider_prices", key, product.Key)
 	}
-	current, request, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	reg, err := s.priceRegistryFor(ctx, string(decl.Currency.Value))
 	if err != nil {
 		return nil, err
 	}
-	if err := validateCatalogPriceTerms(request); err != nil {
+	current, request, err := catalogApplicationPriceRequest(reg, product, key, decl, byKey, byID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCatalogPriceTerms(reg, &request); err != nil {
 		return nil, err
 	}
 	if request.Metered != nil {

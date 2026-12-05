@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // DuplicateSubject is the record of a duplicate pair: both subscriptions,
@@ -89,7 +89,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		left := c.Amount - c.Returned
 		canRefund := left > 0 && (models.DerefStr(c.Rail) != string(models.RailCCBill) || ccbillOne && c.Returned == 0)
 		listed = append(listed, map[string]any{
-			"payment_id": billing.PaymentID(c.ID).String(), "amount": strconv.FormatInt(c.Amount, 10), "returned": strconv.FormatInt(c.Returned, 10),
+			"payment_id": billing.PaymentID(c.ID).String(), "amount": string(moneyutil.FormatWire(c.Amount, c.Currency)), "returned": string(moneyutil.FormatWire(c.Returned, c.Currency)),
 			"currency": c.Currency, "purchased_at": c.OccurredAt.UTC().Format(time.RFC3339), "transaction_id": c.TransactionID, "refundable": canRefund,
 		})
 		totals[c.Currency] += c.Amount
@@ -127,16 +127,16 @@ func duplicateLeg(s gen.ConDuplicateSubscriptionsRow) map[string]any {
 		leg["last_charge_at"] = s.LastChargeAt.UTC().Format(time.RFC3339)
 	}
 	if s.ProviderAmount != nil {
-		leg["amount"] = strconv.FormatInt(*s.ProviderAmount, 10)
+		leg["amount"] = string(moneyutil.FormatWire(*s.ProviderAmount, models.DerefStr(s.ProviderCurrency)))
 	}
 	return leg
 }
 
-// amounts spells per-currency totals as decimal strings of micros.
+// amounts spells per-currency totals as major-unit decimal strings.
 func amounts(byCurrency map[string]int64) map[string]string {
 	out := make(map[string]string, len(byCurrency))
 	for c, n := range byCurrency {
-		out[c] = strconv.FormatInt(n, 10)
+		out[c] = string(moneyutil.FormatWire(n, c))
 	}
 	return out
 }

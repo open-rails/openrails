@@ -1,5 +1,5 @@
 import type { WalletGrantInput } from "#orck/admin/lib/api/credit-types"
-import { amountFromInput } from "#orck/admin/lib/format"
+import { amountFromInput, isPositiveDecimal } from "#orck/admin/lib/format"
 
 export function walletGrantInput(
   input: {
@@ -13,7 +13,7 @@ export function walletGrantInput(
   now = Date.now()
 ): WalletGrantInput {
   const amount = amountFromInput(input.amount, input.decimals)
-  if (amount === null || BigInt(amount) <= 0n)
+  if (amount === null || !isPositiveDecimal(amount))
     throw new Error(
       `Enter a positive amount with at most ${input.decimals} decimal places, within the supported range.`
     )

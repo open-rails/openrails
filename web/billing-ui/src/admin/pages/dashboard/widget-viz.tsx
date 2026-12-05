@@ -55,6 +55,7 @@ import { cn } from "#orck/admin/lib/utils"
 import { Tabs, TabsList, TabsTrigger } from "#orck/admin/components/ui/tabs"
 import { useAdminServices } from "#orck/admin/context"
 import { useMerchantConfig } from "#orck/admin/lib/capabilities"
+import { addDecimals } from "#orck/admin/lib/format"
 
 import {
   changeAmount,
@@ -1416,11 +1417,25 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
     data: nets.length
       ? data.map((row) => {
           const out = { ...row }
-          for (const n of nets)
+          for (const n of nets) {
             out[n.key] = n.parts.reduce(
               (sum, s) => sum + Number(row[s.key] ?? 0),
               0
             )
+            if (n.unit === "money") {
+              let exactSum: string | null = "0"
+              for (const s of n.parts) {
+                const raw = row[exactKey(s.key)]
+                if (typeof raw === "string") {
+                  exactSum =
+                    exactSum !== null ? addDecimals(exactSum, raw) : null
+                } else if (raw !== 0) {
+                  exactSum = null
+                }
+              }
+              if (exactSum !== null) out[exactKey(n.key)] = exactSum
+            }
+          }
           return out
         })
       : data,

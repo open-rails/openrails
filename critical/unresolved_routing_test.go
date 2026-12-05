@@ -101,7 +101,7 @@ func TestUnresolvedRouting(t *testing.T) {
 			{"replacement", billing.PaymentParams{PSPID: &primaryID, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			{"alternate", *control.Payment},
 		} {
-			pay := billing.PayParams{ExpectedTotal: 30_000_000, Payment: change.method}
+			pay := billing.PayParams{ExpectedTotal: decUSD(30_000_000), Payment: change.method}
 			if change.method.Token != "" {
 				pay.Reusable = ptr(true)
 			}
@@ -139,7 +139,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		require.NotNil(t, invoice.Payment.PaymentID)
 		payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 		require.Equal(t, primaryID, *payment.PSPID)
 		require.Len(t, p.effects(t), 1)
 		require.Len(t, alternate.effects(t), 1)

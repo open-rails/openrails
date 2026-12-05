@@ -546,7 +546,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		require.Len(t, f.Awaiting, 1)
 		require.Equal(t, "USD", string(f.Awaiting[0].Currency))
 		require.EqualValues(t, 2, f.Awaiting[0].Subscriptions, "both renewals came due unseen")
-		require.Positive(t, f.Awaiting[0].MRR)
+		require.Positive(t, parseUSD(t, f.Awaiting[0].MRR))
 		require.Empty(t, atRiskMRR(t, a.alpha, riskWindow(b.asOf, now.Add(time.Second))))
 
 		// Cash and payments after the known-through are missing, never zero.
@@ -575,10 +575,10 @@ func TestKnownThroughMetrics(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status)
 			require.NotNil(t, sub.MRR)
-			require.Positive(t, sub.MRR.Amount)
-			carried += sub.MRR.Amount
+			require.Positive(t, parseUSD(t, sub.MRR.Amount))
+			carried += parseUSD(t, sub.MRR.Amount)
 		}
-		require.Equal(t, carried, f.Awaiting[0].MRR)
+		require.Equal(t, decUSD(carried), f.Awaiting[0].MRR)
 
 		// The rebill due in the gap is left out of every rebill count.
 		rebills := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"rebills"}, Range: window})

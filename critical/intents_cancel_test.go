@@ -230,7 +230,7 @@ func TestIntentsCancel(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		schedule := *sub.RailSubscriptionID
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "j43-s19-weekly", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 15_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(15_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)

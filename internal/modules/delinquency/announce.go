@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -62,11 +63,11 @@ func (t transition) data() ([]byte, error) {
 	payload := map[string]any{
 		"to_state":         t.to.State.String(),
 		"currency":         t.Currency,
-		"overdue_amount":   t.to.OverdueAmount,
+		"overdue_amount":   string(moneyutil.FormatWire(t.to.OverdueAmount, t.Currency)),
 		"overdue_invoices": t.to.OverdueInvoices,
 	}
 	if !t.unread {
-		payload["from_state"], payload["grace_days"], payload["amount_floor"] = t.from.State.String(), t.policy.GraceDays, t.policy.AmountFloor
+		payload["from_state"], payload["grace_days"], payload["amount_floor"] = t.from.State.String(), t.policy.GraceDays, string(moneyutil.FormatWire(t.policy.AmountFloor, t.Currency))
 	}
 	if t.to.State != StateCurrent {
 		payload["overdue_started_at"] = t.to.OverdueStartedAt.UTC().Format(time.RFC3339)
@@ -106,7 +107,7 @@ func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transit
 	if !ok {
 		return nil
 	}
-	overdue := t.to.OverdueAmount
+	overdue := moneyutil.FormatWire(t.to.OverdueAmount, t.Currency)
 	fact := billing.NotificationData{Currency: catalog.Currency(t.Currency), OverdueAmount: &overdue, OverdueInvoices: t.to.OverdueInvoices,
 		FromState: t.from.State.String(), ToState: t.to.State.String()}
 	if t.to.State != StateCurrent {
@@ -154,7 +155,7 @@ func notifyOverdue(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, a 
 		if !o.Open || !o.DueAt.Before(at) || !o.DueAt.After(at.Add(-Lookback)) {
 			continue
 		}
-		due, dueAt := o.Due, o.DueAt.UTC()
+		due, dueAt := moneyutil.FormatWire(o.Due, a.Currency), o.DueAt.UTC()
 		data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(o.ID), AmountDue: &due, Currency: catalog.Currency(a.Currency), DueAt: &dueAt})
 		if err != nil {
 			return err

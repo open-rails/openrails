@@ -214,44 +214,95 @@ func mulDivRound(a *big.Int, b int64, d *big.Int, mode catalog.Round) (int64, er
 	return q.Int64(), nil
 }
 
-// Of normalizes a RatePrice into its ChargeModel. For a matrix price use
-// ForCell.
-func Of(rp catalog.RatePrice) ChargeModel {
+func parseOptMoney(d catalog.Decimal, scale int) (int64, error) {
+	if d == "" {
+		return 0, nil
+	}
+	return d.ParseInt64(scale)
+}
+
+func parseOptQty(d catalog.Decimal) (int64, error) {
+	if d == "" {
+		return 0, nil
+	}
+	return d.ParseQuantity()
+}
+
+// Of normalizes a RatePrice into its internal int64 ChargeModel at the
+// price currency's scale. For a matrix price use ForCell.
+func Of(rp catalog.RatePrice, scale int) (ChargeModel, error) {
 	cm := ChargeModel{Kind: rp.Model}
 	if rp.PerUnit != nil {
-		cm.UnitAmount = rp.PerUnit.UnitAmount
+		var err error
+		if cm.UnitAmount, err = parseOptMoney(rp.PerUnit.UnitAmount, scale); err != nil {
+			return ChargeModel{}, fmt.Errorf("per_unit.unit_amount: %w", err)
+		}
 		cm.DivideBy = rp.PerUnit.DivideBy
 		cm.Round = rp.PerUnit.Round
-		cm.MaximumAmount = rp.PerUnit.MaximumAmount
+		if cm.MaximumAmount, err = parseOptMoney(rp.PerUnit.MaximumAmount, scale); err != nil {
+			return ChargeModel{}, fmt.Errorf("per_unit.maximum_amount: %w", err)
+		}
 	}
 	if rp.Tiered != nil {
 		cm.Mode = rp.Tiered.Mode
-		for _, t := range rp.Tiered.Tiers {
-			cm.Tiers = append(cm.Tiers, ChargeTier{UpTo: t.UpTo, UnitAmount: t.UnitAmount, FlatAmount: t.FlatAmount})
+		for i, t := range rp.Tiered.Tiers {
+			var upTo *int64
+			if t.UpTo != nil {
+				v, err := t.UpTo.ParseQuantity()
+				if err != nil {
+					return ChargeModel{}, fmt.Errorf("tiered.tiers[%d].up_to: %w", i, err)
+				}
+				upTo = &v
+			}
+			unitAmt, err := parseOptMoney(t.UnitAmount, scale)
+			if err != nil {
+				return ChargeModel{}, fmt.Errorf("tiered.tiers[%d].unit_amount: %w", i, err)
+			}
+			flatAmt, err := parseOptMoney(t.FlatAmount, scale)
+			if err != nil {
+				return ChargeModel{}, fmt.Errorf("tiered.tiers[%d].flat_amount: %w", i, err)
+			}
+			cm.Tiers = append(cm.Tiers, ChargeTier{UpTo: upTo, UnitAmount: unitAmt, FlatAmount: flatAmt})
 		}
 	}
 	if rp.Package != nil {
-		cm.PackageSize = rp.Package.PackageSize
-		cm.PackageAmount = rp.Package.Amount
-		cm.FreeUnits = rp.Package.FreeUnits
+		var err error
+		if cm.PackageSize, err = parseOptQty(rp.Package.PackageSize); err != nil {
+			return ChargeModel{}, fmt.Errorf("package.package_size: %w", err)
+		}
+		if cm.PackageAmount, err = parseOptMoney(rp.Package.Amount, scale); err != nil {
+			return ChargeModel{}, fmt.Errorf("package.amount: %w", err)
+		}
+		if cm.FreeUnits, err = parseOptQty(rp.Package.FreeUnits); err != nil {
+			return ChargeModel{}, fmt.Errorf("package.free_units: %w", err)
+		}
 	}
-	return cm
+	return cm, nil
 }
 
 // ForCell is the per-unit ChargeModel of one matrix cell: the cell's
 // unit_amount with the price's divisor and rounding, and the cell's cap or else
 // the price's. It is false when the price is not a matrix or has no such cell.
-func ForCell(rp catalog.RatePrice, dimValue string) (ChargeModel, bool) {
+func ForCell(rp catalog.RatePrice, dimValue string, scale int) (ChargeModel, bool, error) {
 	if rp.PerUnit == nil || rp.PerUnit.Matrix == nil {
-		return ChargeModel{}, false
+		return ChargeModel{}, false, nil
 	}
 	cell, ok := rp.PerUnit.Matrix.Cells[dimValue]
 	if !ok {
-		return ChargeModel{}, false
+		return ChargeModel{}, false, nil
 	}
-	maxAmt := cell.MaximumAmount
+	unitAmt, err := parseOptMoney(cell.UnitAmount, scale)
+	if err != nil {
+		return ChargeModel{}, false, fmt.Errorf("matrix.cells[%q].unit_amount: %w", dimValue, err)
+	}
+	maxAmt, err := parseOptMoney(cell.MaximumAmount, scale)
+	if err != nil {
+		return ChargeModel{}, false, fmt.Errorf("matrix.cells[%q].maximum_amount: %w", dimValue, err)
+	}
 	if maxAmt == 0 {
-		maxAmt = rp.PerUnit.MaximumAmount
+		if maxAmt, err = parseOptMoney(rp.PerUnit.MaximumAmount, scale); err != nil {
+			return ChargeModel{}, false, fmt.Errorf("per_unit.maximum_amount: %w", err)
+		}
 	}
-	return ChargeModel{Kind: catalog.ModelPerUnit, UnitAmount: cell.UnitAmount, DivideBy: rp.PerUnit.DivideBy, Round: rp.PerUnit.Round, MaximumAmount: maxAmt}, true
+	return ChargeModel{Kind: catalog.ModelPerUnit, UnitAmount: unitAmt, DivideBy: rp.PerUnit.DivideBy, Round: rp.PerUnit.Round, MaximumAmount: maxAmt}, true, nil
 }

@@ -168,7 +168,7 @@ func TestCustomerDirectory(t *testing.T) {
 			user(fmt.Sprintf("%sp%02d", prefix, i))
 		}
 		buyer := billing.CustomerID(uuid.MustParse(user(prefix + "buyer").ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: buyer, Currency: walletUnit, Amount: 1000, Source: "host", SourceID: "searched-customer"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: buyer, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "searched-customer"}})
 		require.NoError(t, err)
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{Search: prefix, PageRequest: billing.PageRequest{Limit: 10}})
@@ -325,7 +325,7 @@ func TestCustomerDirectory(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
 		// Beta's staff make a customer of Alice, who never signed in there.
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(5_000_000)}}}
 		_, err := w.beta.Customers().Update(t.Context(), alice, settings)
 		require.NoError(t, err)
 		made, err := w.beta.Customers().Get(t.Context(), alice)
@@ -420,7 +420,7 @@ func TestCustomerDirectory(t *testing.T) {
 		carol := billing.CustomerID(uuid.New()) // the merchant's customer, in no directory
 		tag := uuid.NewString()[:8]
 		for _, id := range []billing.CustomerID{alice, carol} {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
@@ -473,7 +473,7 @@ func TestCustomerDirectory(t *testing.T) {
 		// Both merchants make a customer of Alice, who signed in at neither;
 		// beta declares her contact, in words her account's hold none of.
 		record := "beta-own-record-" + uuid.NewString()[:8]
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(5_000_000)}}}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			_, err := client.Customers().Update(t.Context(), alice, settings)
 			require.NoError(t, err)

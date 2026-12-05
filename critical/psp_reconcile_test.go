@@ -354,7 +354,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.Equal(t, []string{other.SourceID}, res.Imported)
 		require.Equal(t, before, state(false))
 		// One refused source must not roll back a subscription or another comp.
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "recurring-comp", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(1_000_000)), Currency: "USD", BillingIntervalHours: ptr(24 * 30)})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "recurring-comp", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(decUSD(1_000_000)), Currency: "USD", BillingIntervalHours: ptr(24 * 30)})
 		require.NoError(t, err)
 		valid = decl
 		valid.SourceID = "a-valid-comp"

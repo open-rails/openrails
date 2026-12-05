@@ -40,7 +40,7 @@ func TestPublicLifecycle(t *testing.T) {
 		billed, err := a.alphaRemote.Invoices().Get(t.Context(), usage)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"metered:compute": 30_000_000}, usageLines(billed), "the usage invoice still bills its owed")
-		owedIsReceivable(t, a, customer, billed.Total)
+		owedIsReceivable(t, a, customer, parseUSD(t, billed.Total))
 		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", created.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)

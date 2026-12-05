@@ -64,6 +64,8 @@ import {
   formatDay,
   formatMonthly,
   formatNativeAmount,
+  isPositiveDecimal,
+  isZeroDecimal,
   railLabel,
   unitScales,
 } from "#orck/admin/lib/format"
@@ -196,7 +198,7 @@ export function CustomerDetailPage() {
             (b) =>
               sells?.credit ||
               [b.balance, b.pending_amount, b.receivable?.amount_due ?? "0"].some(
-                (a) => BigInt(a) !== 0n
+                (a) => !isZeroDecimal(a)
               )
           )
           .map((b) => (
@@ -224,7 +226,7 @@ export function CustomerDetailPage() {
 
       <SpendingLimits customer={customer} />
 
-      {customer.wallets.some((b) => BigInt(b.receivable?.amount_due ?? "0") > 0n) && (
+      {customer.wallets.some((b) => isPositiveDecimal(b.receivable?.amount_due ?? "0")) && (
         <p className="text-sm">
           <Link
             className="underline-offset-2 hover:underline"

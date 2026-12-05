@@ -208,7 +208,7 @@ func TestServerOperations(t *testing.T) {
 		price := hostProduct(t, w.alpha, "wallet-pass")
 		invoice, err := w.alpha.Invoices().Create(t.Context(), "wallet-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		pay, err := json.Marshal(billing.PayParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
+		pay, err := json.Marshal(billing.PayParams{ExpectedTotal: decUSD(10_000_000), Reusable: ptr(true),
 			Payment: billing.PaymentParams{Token: gateway.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}})
 		require.NoError(t, err)
 		status, _, body := w.exchange(t, http.MethodPost, "/__mapped/alpha/me/invoices/"+invoice.ID.String()+"/pay", w.AliceToken, pay,
@@ -223,13 +223,13 @@ func TestServerOperations(t *testing.T) {
 		require.Equal(t, invoice.ID, *receipt.InvoiceID)
 		require.Equal(t, customer, receipt.CustomerID)
 		require.Equal(t, psp.ID, receipt.PSPID)
-		require.EqualValues(t, 10_000_000, receipt.Amount)
+		require.Equal(t, decUSD(10_000_000), receipt.Amount)
 		require.NotNil(t, receipt.PaymentID)
 		readCustomer, err := w.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Len(t, readCustomer.PaymentSummaries, 1)
 		require.Equal(t, catalog.Currency("USD"), readCustomer.PaymentSummaries[0].Currency)
-		require.EqualValues(t, 10_000_000, readCustomer.PaymentSummaries[0].NetPaidAmount)
+		require.Equal(t, decUSD(10_000_000), readCustomer.PaymentSummaries[0].NetPaidAmount)
 		require.NotNil(t, readCustomer.PaymentSummaries[0].FirstPaidAt)
 		overHTTP, err := invoke[*billing.Collection](t.Context(), w.alpha, "GetInvoiceCollection", "wallet-pay", invoice.ID)
 		require.NoError(t, err)

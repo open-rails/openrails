@@ -86,12 +86,12 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	light, heavy, lapsing := s.customers[:plan.PostingCustomers], s.customers[plan.PostingCustomers], s.customers[plan.PostingCustomers+1]
-	if err := grantAll(ctx, c, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 100_000_000_000, Source: "load", SourceID: "heavy"}}); err != nil {
+	if err := grantAll(ctx, c, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: usdDecimal(100_000_000_000), Source: "load", SourceID: "heavy"}}); err != nil {
 		r.fail("heavy funding: %v", err)
 		return r
 	}
 	lapseAt := clock.Now().Add(time.Hour)
-	grants, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
+	grants, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: usdDecimal(5_000_000), Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
 	if err != nil {
 		r.fail("lapsing grant: %v", err)
 		return r
@@ -151,14 +151,14 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	clock.Advance(time.Minute)
 	for i, cu := range light[:min(5, len(light))] {
 		start := time.Now()
-		if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: cu, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
+		if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: cu, Currency: "USD", Amount: usdDecimal(1_000_000), Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
 			r.fail("top-up: %v", err)
 			continue
 		}
 		r.TopUpLight.Add(time.Since(start))
 	}
 	start = time.Now()
-	if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: "top-up-heavy"}}); err != nil {
+	if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: usdDecimal(1_000_000), Source: "load", SourceID: "top-up-heavy"}}); err != nil {
 		r.fail("heavy top-up: %v", err)
 	}
 	r.TopUpHeavyMS = float64(time.Since(start).Microseconds()) / 1000
@@ -193,9 +193,17 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	if grant, err := walletGrant(ctx, c, grants[0].ID); err != nil {
 		r.fail("lapsed grant: %v", err)
 	} else {
-		want := min(3*1000*plan.UnitPrice, grant.Amount)
-		r.check("grant-expiry-charges-usage-before-lapse", grant.SpentAmount == want && grant.ExpiredAmount == grant.Amount-want,
-			"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", grant.Amount, grant.SpentAmount, want, grant.ExpiredAmount, grant.RemainingAmount)
+		amount, err1 := usdMicros(grant.Amount)
+		spent, err2 := usdMicros(grant.SpentAmount)
+		expired, err3 := usdMicros(grant.ExpiredAmount)
+		remaining, err4 := usdMicros(grant.RemainingAmount)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			r.fail("lapsed grant amounts: %v %v %v %v", err1, err2, err3, err4)
+		} else {
+			want := min(3*1000*plan.UnitPrice, amount)
+			r.check("grant-expiry-charges-usage-before-lapse", spent == want && expired == amount-want,
+				"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", amount, spent, want, expired, remaining)
+		}
 	}
 
 	// The month's last day ends: every customer's usage posts in one pass.

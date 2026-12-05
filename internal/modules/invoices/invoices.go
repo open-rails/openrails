@@ -20,6 +20,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -27,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -115,6 +117,7 @@ type Invoice struct {
 	gen.BillingInvoice
 	Lines           []gen.BillingInvoiceLine
 	PriceReferences map[uuid.UUID]billing.PriceID
+	Reg             currency.Registry
 }
 
 // Payable reports an engine-collected invoice available to pay.
@@ -163,7 +166,7 @@ func (o *Invoice) Items() string { return payments.InvoiceItems(o.Lines) }
 func (o *Invoice) View(nextAction *billing.NextAction, options []billing.PaymentOption) billing.Invoice {
 	out := billing.Invoice{
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
-		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency), Total: o.Total,
+		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency), Total: moneyutil.FormatWireIn(o.Reg, o.Total, o.Currency),
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner), CollectionMethod: billing.InvoiceCollectionMethod(o.CollectionMethod),
 		Lines: make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
@@ -184,7 +187,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		out.Renewal = &billing.InvoiceRenewal{SubscriptionID: billing.SubscriptionID(*o.SubscriptionID), PeriodStartsAt: *o.PeriodStartsAt, PeriodEndsAt: *o.PeriodEndsAt, DueAt: *o.DueAt}
 	}
 	if o.Origin == string(billing.InvoiceOriginUsage) {
-		out.Usage = usageView(o.BillingInvoice)
+		out.Usage = usageView(o.Reg, o.BillingInvoice)
 	}
 	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.AwaitsCustomer() {
 		out.Payment.NextAction = nextAction
@@ -212,7 +215,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		out.Payment.PaymentID = &id
 	}
 	for _, l := range o.Lines {
-		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: l.UnitAmount, Amount: l.Amount,
+		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: moneyutil.FormatWireIn(o.Reg, l.UnitAmount, o.Currency), Amount: moneyutil.FormatWireIn(o.Reg, l.Amount, o.Currency),
 			BillingIntervalHours: intPtr(l.BillingIntervalHours), BillingIntervalMonths: intPtr(l.BillingIntervalMonths), AccessDurationHours: intPtr(l.AccessDurationHours), Source: l.Source}
 		if l.ProductID != nil && l.Ownership != nil {
 			product, ownership := billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)
@@ -241,14 +244,14 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	return out
 }
 
-func usageView(o gen.BillingInvoice) *billing.InvoiceUsage {
-	out := &billing.InvoiceUsage{AmountPaid: usage.Paid(o), AmountDue: usage.Due(o), NextCollectionAttemptAt: o.NextCollectionAttemptAt,
+func usageView(reg currency.Registry, o gen.BillingInvoice) *billing.InvoiceUsage {
+	out := &billing.InvoiceUsage{AmountPaid: moneyutil.FormatWireIn(reg, usage.Paid(o), o.Currency), AmountDue: moneyutil.FormatWireIn(reg, usage.Due(o), o.Currency), NextCollectionAttemptAt: o.NextCollectionAttemptAt,
 		PONumber: o.PoNumber, Memo: o.Memo, Tax: map[string]any{}, BillingContacts: []billing.InvoiceContact{}}
 	if o.PeriodStartsAt != nil && o.PeriodEndsAt != nil && o.DueAt != nil {
 		out.PeriodStartsAt, out.PeriodEndsAt, out.DueAt = *o.PeriodStartsAt, *o.PeriodEndsAt, *o.DueAt
 	}
 	if o.Status == string(billing.InvoiceVoid) {
-		out.AmountDue = 0
+		out.AmountDue = "0"
 	}
 	out.CollectionMethod = billing.InvoiceCollectionMethod(o.CollectionMethod)
 	if len(o.Tax) > 0 {
@@ -265,7 +268,12 @@ func usageLine(l gen.BillingInvoiceLine) *billing.InvoiceLineUsage {
 	if l.PeriodStartsAt == nil || l.PeriodEndsAt == nil {
 		return nil
 	}
-	out := &billing.InvoiceLineUsage{Cell: l.Cell, Quantity: l.MeteredQuantity, PeriodStartsAt: l.PeriodStartsAt.UTC(), PeriodEndsAt: l.PeriodEndsAt.UTC()}
+	var qty *catalog.Decimal
+	if l.MeteredQuantity != nil {
+		d := catalog.FormatQuantity(*l.MeteredQuantity)
+		qty = &d
+	}
+	out := &billing.InvoiceLineUsage{Cell: l.Cell, Quantity: qty, PeriodStartsAt: l.PeriodStartsAt.UTC(), PeriodEndsAt: l.PeriodEndsAt.UTC()}
 	if l.Source != nil {
 		if meter, ok := strings.CutPrefix(*l.Source, "metered:"); ok {
 			out.MeterKey = &meter

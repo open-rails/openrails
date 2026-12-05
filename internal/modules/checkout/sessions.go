@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -55,7 +57,7 @@ type CreateInput struct {
 	Lines         []billing.LineParams
 	Draft         uuid.UUID
 	DraftRevision int64
-	ExpectedTotal *int64
+	ExpectedTotal *catalog.Decimal
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
 	Digest        []byte
@@ -71,6 +73,7 @@ type Session struct {
 	Lines           []gen.BillingCheckoutSessionLine
 	DraftLines      []billing.LineParams
 	priceReferences map[uuid.UUID]billing.PriceID
+	Reg             currency.Registry
 }
 
 // IsDraft is a session its customer still edits.
@@ -151,8 +154,18 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			})
 			switch {
 			case err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)):
-				if in.ExpectedTotal != nil && *in.ExpectedTotal != models.DerefInt64(prior.Total) {
-					return invoices.ErrTotalChanged
+				if in.ExpectedTotal != nil {
+					cur := models.DerefStr(prior.Currency)
+					var reg currency.Registry
+					if currency.IsUnitCode(cur) {
+						if reg, err = loadCheckoutUnits(ctx, q, merchantID); err != nil {
+							return err
+						}
+					}
+					want, perr := moneyutil.ParseWireIn(reg, cur, *in.ExpectedTotal)
+					if perr != nil || want != models.DerefInt64(prior.Total) {
+						return invoices.ErrTotalChanged
+					}
 				}
 				id, found = prior.ID, true
 				return attach(prior, true)
@@ -179,8 +192,11 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if i := quote.Refused(); i >= 0 {
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
 		}
-		if in.ExpectedTotal != nil && *in.ExpectedTotal != quote.Total {
-			return invoices.ErrTotalChanged
+		if in.ExpectedTotal != nil {
+			want, perr := moneyutil.ParseWireIn(quote.Reg, quote.Currency, *in.ExpectedTotal)
+			if perr != nil || want != quote.Total {
+				return invoices.ErrTotalChanged
+			}
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
 		paidNow := quote.Total == 0 || unit
@@ -342,7 +358,34 @@ func (s *Service) session(ctx context.Context, q *gen.Queries, row gen.BillingCh
 	if err != nil {
 		return nil, err
 	}
-	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, priceReferences: refs}, nil
+	var reg currency.Registry
+	if row.Currency != nil && currency.IsUnitCode(*row.Currency) {
+		reg, err = loadCheckoutUnits(ctx, q, row.MerchantID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, priceReferences: refs, Reg: reg}, nil
+}
+
+func loadCheckoutUnits(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (currency.Registry, error) {
+	config := db.MerchantConfigOf(q)
+	if config == nil {
+		return currency.Registry{}, nil
+	}
+	declared, err := config.StoredCurrencies(ctx, billing.MerchantID(merchantID))
+	if err != nil {
+		return currency.Registry{}, err
+	}
+	units := make([]currency.Units, 0, len(declared))
+	for _, c := range declared {
+		u, err := currency.Unit(string(c.Code), c.Name, c.Symbol, c.Scale)
+		if err != nil {
+			return currency.Registry{}, err
+		}
+		units = append(units, u)
+	}
+	return currency.NewRegistry(units)
 }
 
 func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSession {
@@ -412,9 +455,19 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	if err != nil {
 		return page, err
 	}
+	var reg currency.Registry
+	for _, row := range cut.Items {
+		if row.Currency != nil && currency.IsUnitCode(*row.Currency) {
+			reg, err = loadCheckoutUnits(ctx, q, mid.UUID())
+			if err != nil {
+				return page, err
+			}
+			break
+		}
+	}
 	page.Next = cut.Next
 	for _, row := range cut.Items {
-		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], priceReferences: refs}
+		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], priceReferences: refs, Reg: reg}
 		view := s.View()
 		if staff {
 			view.Facts = s.Facts()
@@ -560,10 +613,11 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 
 // View builds the customer-facing checkout. A completion names its paid bill.
 func (s *Session) View() billing.CheckoutSession {
+	cur := models.DerefStr(s.Currency)
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
-		Currency: catalog.Currency(models.DerefStr(s.Currency)), Total: models.DerefInt64(s.Total),
+		Currency: catalog.Currency(cur), Total: moneyutil.FormatWireIn(s.Reg, models.DerefInt64(s.Total), cur),
 		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
@@ -594,7 +648,7 @@ func (s *Session) View() billing.CheckoutSession {
 	for _, line := range s.Lines {
 		out.Lines = append(out.Lines, billing.CheckoutSessionLine{
 			PriceID: s.priceReferences[line.PriceID], ProductID: billing.ProductID(line.ProductID),
-			Description: line.Description, Quantity: asInt(line.Quantity), UnitAmount: line.UnitAmount, Amount: line.Amount,
+			Description: line.Description, Quantity: asInt(line.Quantity), UnitAmount: moneyutil.FormatWireIn(s.Reg, line.UnitAmount, cur), Amount: moneyutil.FormatWireIn(s.Reg, line.Amount, cur),
 			BillingIntervalHours: asInt(line.BillingIntervalHours), BillingIntervalMonths: asInt(line.BillingIntervalMonths),
 			AccessDurationHours: asInt(line.AccessDurationHours),
 		})

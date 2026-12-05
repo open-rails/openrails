@@ -26,7 +26,7 @@ import {
 } from "#orck/admin/lib/capabilities"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
-import { formatDate, formatNativeAmount } from "#orck/admin/lib/format"
+import { formatDate, formatNativeAmount, isAmount } from "#orck/admin/lib/format"
 import { Link, useParams } from "#orck/admin/router"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import type {
@@ -760,7 +760,7 @@ function Field({
     return <Body value={entries} inherited={inherited} />
   }
   const text = String(value)
-  if (currency && /(^|_)amount$/.test(name) && /^-?\d+$/.test(text))
+  if (currency && /(^|_)amount$/.test(name) && isAmount(text))
     return formatNativeAmount(text, currency)
   if (name.endsWith("_at")) return formatDate(text)
   const to = recordPath(name, text)

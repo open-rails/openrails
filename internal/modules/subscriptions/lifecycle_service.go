@@ -619,7 +619,8 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			amount = 0
 		}
 		if amount > 0 {
-			data.Amount, data.Currency = &amount, catalogwire.Currency(currency)
+			dec := moneyutil.FormatWire(amount, currency)
+			data.Amount, data.Currency = &dec, catalogwire.Currency(currency)
 		}
 		notification := &models.NotificationEvent{
 			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"),

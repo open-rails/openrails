@@ -6,14 +6,17 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -115,8 +118,12 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 	if f.Currency != nil {
 		payload["currency"] = *f.Currency
 	}
-	if f.Amount != nil {
-		payload["amount"] = strconv.FormatInt(*f.Amount, 10)
+	if f.Amount != nil && f.Currency != nil {
+		amt, err := FormatAmount(ctx, q, f.MerchantID, *f.Amount, *f.Currency)
+		if err != nil {
+			return eventlog.Event{}, err
+		}
+		payload["amount"] = string(amt)
 	}
 	switch f.SubjectType {
 	case "customer":
@@ -152,4 +159,33 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 		MerchantID: f.MerchantID, ID: ID(f.DedupeKey), Source: "host", Type: f.EventType, OccurredAt: f.OccurredAt,
 		SubjectType: f.SubjectType, SubjectID: eventlog.SubjectID(f.SubjectType, f.SubjectID.String()), Data: data,
 	}, nil
+}
+
+// FormatAmount formats a native amount in code as a major-unit decimal,
+// consulting the merchant's unit registry when code is a merchant unit.
+func FormatAmount(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, amount int64, code string) (catalog.Decimal, error) {
+	if !currency.IsUnitCode(code) {
+		return moneyutil.FormatWire(amount, code), nil
+	}
+	config := db.MerchantConfigOf(q)
+	if config == nil {
+		return moneyutil.FormatWire(amount, code), nil
+	}
+	declared, err := config.StoredCurrencies(ctx, billing.MerchantID(merchantID))
+	if err != nil {
+		return "", fmt.Errorf("read merchant units: %w", err)
+	}
+	units := make([]currency.Units, 0, len(declared))
+	for _, c := range declared {
+		u, err := currency.Unit(string(c.Code), c.Name, c.Symbol, c.Scale)
+		if err != nil {
+			return "", err
+		}
+		units = append(units, u)
+	}
+	reg, err := currency.NewRegistry(units)
+	if err != nil {
+		return "", err
+	}
+	return moneyutil.FormatWireIn(reg, amount, code), nil
 }

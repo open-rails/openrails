@@ -13,7 +13,7 @@
   "kind": "fixed",
   "fixed": {
     "quantity": null,
-    "unit_amount": "9223372036854775807",
+    "unit_amount": "9223372036854.775807",
     "access_duration_hours": 720,
     "billing_interval_hours": 720,
     "billing_interval_months": null,

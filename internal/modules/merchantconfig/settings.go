@@ -185,7 +185,7 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 	}
 	if in.BalanceNotices != nil {
-		notices, err := NormalizeBalanceNotices(*in.BalanceNotices)
+		notices, err := NormalizeBalanceNotices(*in.BalanceNotices, units)
 		if err != nil {
 			return Settings{}, err
 		}
@@ -209,13 +209,13 @@ func httpURL(raw string) bool {
 // NormalizeBalanceNotices validates a merchant's default low-balance lines
 // (each in a registry currency or a merchant's unit) and its amount-due lines
 // (each in a registry currency, since only registry currencies are owed).
-func NormalizeBalanceNotices(in billing.BalanceNoticeSettings) (models.BalanceNoticeConfiguration, error) {
+func NormalizeBalanceNotices(in billing.BalanceNoticeSettings, reg currency.Registry) (models.BalanceNoticeConfiguration, error) {
 	var out models.BalanceNoticeConfiguration
 	var err error
-	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, validateBalanceCurrencyCode); err != nil {
+	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, reg, validateBalanceCurrencyCode); err != nil {
 		return out, err
 	}
-	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, moneyutil.ValidateCurrency)
+	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, currency.Registry{}, moneyutil.ValidateCurrency)
 	return out, err
 }
 
@@ -228,23 +228,31 @@ func validateBalanceCurrencyCode(code string) error {
 }
 
 // noticeAmounts validates one list of alert lines, at most one a currency.
-func noticeAmounts(field string, lines []billing.BalanceNoticeAmount, validate func(string) error) (map[string]int64, error) {
+func noticeAmounts(field string, lines []billing.BalanceNoticeAmount, reg currency.Registry, validate func(string) error) (map[string]int64, error) {
 	var out map[string]int64
 	for i, line := range lines {
-		currency := moneyutil.NormalizeCurrency(string(line.Currency))
-		if err := validate(currency); err != nil {
+		code := moneyutil.NormalizeCurrency(string(line.Currency))
+		if err := validate(code); err != nil {
 			return nil, fmt.Errorf("balance_notices.%s[%d].currency: %w", field, i, err)
 		}
-		if _, dup := out[currency]; dup {
-			return nil, fmt.Errorf("balance_notices.%s names %s twice", field, currency)
+		if _, dup := out[code]; dup {
+			return nil, fmt.Errorf("balance_notices.%s names %s twice", field, code)
 		}
-		if line.Amount < 0 {
+		var amount int64
+		if line.Amount != "" {
+			parsed, err := moneyutil.ParseWireIn(reg, code, line.Amount)
+			if err != nil {
+				return nil, fmt.Errorf("balance_notices.%s[%d].amount: %w", field, i, err)
+			}
+			amount = parsed
+		}
+		if amount < 0 {
 			return nil, fmt.Errorf("balance_notices.%s[%d].amount must be >= 0", field, i)
 		}
 		if out == nil {
 			out = map[string]int64{}
 		}
-		out[currency] = line.Amount
+		out[code] = amount
 	}
 	return out, nil
 }

@@ -30,7 +30,7 @@ export interface BuyButtonProps {
   /** The button's text; by default the price's amount and terms. */
   label?: string
   /**
-   * A customer-chosen deposit, in the price currency's native units, for a
+   * A customer-chosen deposit, as a major-unit decimal string, for a
    * price with `customer_amount`; checkout charges exactly this.
    */
   amount?: string

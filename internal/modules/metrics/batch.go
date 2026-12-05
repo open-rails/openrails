@@ -360,7 +360,7 @@ func withFilter(filters map[string][]string, dim string, values ...string) map[s
 func cellInt(v any) int64 {
 	switch c := v.(type) {
 	case MoneyCell:
-		return int64(c)
+		return c.Amount
 	case int64:
 		return c
 	case string:

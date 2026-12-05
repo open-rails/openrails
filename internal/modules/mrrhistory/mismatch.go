@@ -160,8 +160,8 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 		"subscriptions": count,
 		"examples":      examples,
 		"psp_ids":       psps,
-		"provider":      map[string]any{"amount": strconv.FormatInt(m.amount, 10), "currency": m.currency, "cycle": m.cycle},
-		"price":         map[string]any{"id": price.PublicID, "amount": strconv.FormatInt(models.DerefInt64(price.Amount), 10), "currency": price.Currency, "cycle": priceCycle},
+		"provider":      map[string]any{"amount": string(moneyutil.FormatWire(m.amount, m.currency)), "currency": m.currency, "cycle": m.cycle},
+		"price":         map[string]any{"id": price.PublicID, "amount": string(moneyutil.FormatWire(models.DerefInt64(price.Amount), models.DerefStr(price.Currency))), "currency": price.Currency, "cycle": priceCycle},
 	})
 	if err != nil {
 		return err

@@ -93,7 +93,7 @@ func cancelCountsAtItsEnd(t *testing.T) {
 	require.Zero(t, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts with no job")
 	require.Zero(t, mrrThrough(t, a, "subscribers", a.clock.Now()))
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end), "MRR holds until the end")
-	same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
+	same(t, billing.SubscriptionMRR{Amount: decUSD(0), Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 	kinds := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"movement"},
 		Range: &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}, Filters: usdOnly}), "movement", "mrr_movements")
 	require.Equal(t, map[string]int64{"new": dailyTenMRR, "churn": -dailyTenMRR}, kinds)
@@ -121,7 +121,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 	alice := customerOf(a.alice)
 	end := *sub.CurrentPeriodEndsAt
 	began := a.clock.Now()
-	weekly := mrrPlan(t, a.alpha, "s35-add-on", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+	weekly := mrrPlan(t, a.alpha, "s35-add-on", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(7_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	customerCancel(t, a, sub.ID)
 
 	// An add-on bought before the end: the customer keeps MRR past it.
@@ -152,7 +152,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 
 func atRiskFollowsAPriceChange(t *testing.T) {
 	a, _, sub := purchasedMembershipWith(t, 7*24)
-	twenty, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000,
+	twenty, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000),
 		BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	var twentyID string
@@ -217,8 +217,8 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	w := a.world
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	mid := w.alpha.MerchantID().UUID()
-	membership := mrrPlan(t, w.alpha, "s57-member", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(1)}})
-	addOn := mrrPlan(t, w.alpha, "s57-addon", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1)}})
+	membership := mrrPlan(t, w.alpha, "s57-member", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000), BillingIntervalMonths: ptr(1)}})
+	addOn := mrrPlan(t, w.alpha, "s57-addon", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)}})
 	priceRow := func(id billing.PriceID) (product, price uuid.UUID) {
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT product_id, id FROM "+pgx.Identifier{w.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND public_id = $2",
 			mid, id.String()).Scan(&product, &price))
@@ -424,7 +424,7 @@ func newRawMRR(t *testing.T, key string) rawMRR {
 // customer holds one engine-run subscription of a product.
 func (r rawMRR) onPlan(t *testing.T, key string) rawMRR {
 	t.Helper()
-	id := mrrPlan(t, r.w.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(1)}})
+	id := mrrPlan(t, r.w.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000), BillingIntervalMonths: ptr(1)}})
 	require.NoError(t, r.w.pool.QueryRow(t.Context(), "SELECT product_id, id FROM "+booksTable(r.w, "prices")+" WHERE merchant_id = $1 AND public_id = $2",
 		r.mid, id.String()).Scan(&r.product, &r.price))
 	return r

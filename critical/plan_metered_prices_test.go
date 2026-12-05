@@ -56,7 +56,7 @@ func meteredProduct(t *testing.T, client *openrails.Client, key, tierGroup strin
 // meterPrice prices compute on a product at amount a unit.
 func meterPrice(t *testing.T, client *openrails.Client, product billing.ProductID, amount int64) (billing.PriceID, error) {
 	t.Helper()
-	return meterTerms(t, client, product, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}})
+	return meterTerms(t, client, product, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(amount), DivideBy: 1}}})
 }
 
 // meterTerms prices compute on a product with terms.
@@ -243,9 +243,9 @@ func planChangeOwnTerms(t *testing.T) {
 		Entitlements: []string{"pro"}})
 	require.NoError(t, err)
 	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(500 * catalog.Unit), UnitAmount: 60}, {UnitAmount: 40}}}}})
+		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(decQty(500 * catalog.Unit)), UnitAmount: decUSD(60)}, {UnitAmount: decUSD(40)}}}}})
 	require.NoError(t, err)
-	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
+	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(100), DivideBy: 1}}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "included-compute", billing.SetAllowanceParams{Meter: "compute", Amount: "0",
 		Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval},
@@ -265,7 +265,7 @@ func planChangeOwnTerms(t *testing.T) {
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, usageInput(billed, "billed-on-basic", 150), usageInput(atEnd, "at-end-on-basic", 150))
 	for _, c := range customers {
-		require.EqualValues(t, -50*catalog.Unit, customerAllowance(t, w.alpha, c, "included-compute").Remaining, "Basic's hundred, 50 past it")
+		require.Equal(t, decQty(-50*catalog.Unit), customerAllowance(t, w.alpha, c, "included-compute").Remaining, "Basic's hundred, 50 past it")
 	}
 	runRegistered(t, fleet, "openrails.allowance_folds", 1)
 	billNow(t, w, billed, "USD")

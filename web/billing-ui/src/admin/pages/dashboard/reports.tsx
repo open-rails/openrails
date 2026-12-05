@@ -642,7 +642,7 @@ function RevenueReportCard({ timeZone }: { timeZone?: string }) {
                   r.figures.credits_sold,
                 ].map((v, i) => (
                   <TableCell key={i} className="text-right tabular-nums">
-                    {revenueDecimal(v ?? 0n, r.currency)}
+                    {revenueDecimal(v ?? "0", r.currency)}
                   </TableCell>
                 ))}
               </TableRow>

@@ -53,7 +53,7 @@ type PaymentAttempt struct {
 	// CustomerContact is the customer's directory contact on a staff list;
 	// absent when the directory holds none or could not answer.
 	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
-	Amount          int64            `json:"amount,string"`
+	Amount          catalog.Decimal  `json:"amount"`
 	Currency        catalog.Currency `json:"currency"`
 	AttemptedAt     time.Time        `json:"attempted_at"`
 	// InvoiceID is the invoice the attempt tried to pay.
@@ -118,7 +118,7 @@ type Renewal struct {
 	Rail           Rail             `json:"rail"`
 	Owner          string           `json:"owner"`
 	DueAt          time.Time        `json:"due_at"`
-	Amount         int64            `json:"amount,string"`
+	Amount         catalog.Decimal  `json:"amount"`
 	Currency       catalog.Currency `json:"currency"`
 	// FirstOutcome is the first attempt's outcome (approved, declined,
 	// refused or error), else missed or pending.

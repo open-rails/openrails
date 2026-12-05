@@ -159,7 +159,7 @@ func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp
 	if err != nil {
 		return nil, err
 	}
-	resp.Effective, resp.AmountDueNow = "now", quote.ChargeNow
+	resp.Effective, resp.AmountDueNow = "now", moneyutil.FormatWire(quote.ChargeNow, target.Currency)
 	resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(quote.ChargeNow, target.Currency), formatMinorAmount(target.Amount, target.Currency), end.UTC().Format("January 2, 2006"))
 	return resp, nil
 }

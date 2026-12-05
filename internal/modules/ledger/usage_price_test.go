@@ -14,19 +14,19 @@ import (
 const u = catalog.Unit
 
 func graduated(first, rest int64, upTo int64) catalog.RatePrice {
-	upTo *= u
+	up := catalog.FormatDecimal(upTo, 0)
 	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+		Tiers: []catalog.RateTier{{UpTo: &up, UnitAmount: catalog.FormatDecimal(first, 0)}, {UnitAmount: catalog.FormatDecimal(rest, 0)}}}}
 }
 
 func volume(first, rest int64, upTo int64) catalog.RatePrice {
-	upTo *= u
+	up := catalog.FormatDecimal(upTo, 0)
 	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeVolume,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+		Tiers: []catalog.RateTier{{UpTo: &up, UnitAmount: catalog.FormatDecimal(first, 0)}, {UnitAmount: catalog.FormatDecimal(rest, 0)}}}}
 }
 
 func perUnit(amount int64) catalog.RatePrice {
-	return catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}
+	return catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: catalog.FormatDecimal(amount, 0), DivideBy: 1}}
 }
 
 // version is the i-th price version of the tests: a, b, ... in order.

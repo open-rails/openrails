@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"maps"
-	"math"
 	"slices"
 
 	"github.com/open-rails/openrails/billing"
@@ -13,50 +12,57 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A document writes a merchant's unit to catalog.UnitScale places, and its
-// declaration holds millionths of the unit; OpenRails stores a unit's
-// amounts in its declared scale. documentUnits rescales a document's unit
-// amounts: to the declared scale as it applies, back as one is written, and
-// answers the scales it used, by code. A unit the merchant does not declare
-// is left for checkCatalogUnits to refuse.
-func (s *Service) documentUnits(ctx context.Context, app *catalogwire.Application, applying bool) (map[string]int, error) {
+// normalizeDocumentAmounts validates every decimal amount in app against its
+// currency or merchant unit's declared scale, canonicalizes it in place, and
+// answers the merchant unit scales it checked, by code. A unit the merchant
+// does not declare is left for checkCatalogUnits to refuse.
+func (s *Service) normalizeDocumentAmounts(ctx context.Context, app *catalogwire.Application) (map[string]int, error) {
 	var registry *currency.Registry
 	used := map[string]int{}
-	rescale := func(field string, code catalogwire.Currency, v *int64) error {
-		if *v == 0 || !currency.IsUnitCode(string(code)) {
+	normalize := func(field string, code catalogwire.Currency, v *catalogwire.Decimal) error {
+		if v == nil || *v == "" {
 			return nil
 		}
-		if registry == nil {
-			r, err := merchantconfig.NewStore(s.rt.DB).Registry(ctx)
-			if err != nil {
-				return err
+		var scale int
+		if currency.IsUnitCode(string(code)) {
+			if registry == nil {
+				r, err := merchantconfig.NewStore(s.rt.DB).Registry(ctx)
+				if err != nil {
+					return err
+				}
+				registry = &r
 			}
-			registry = &r
-		}
-		unit, ok := registry.Unit(string(code))
-		if !ok {
+			unit, ok := registry.Unit(string(code))
+			if !ok {
+				return nil
+			}
+			used[string(code)] = unit.Decimals
+			scale = unit.Decimals
+		} else if u, ok := currency.Lookup(string(code)); ok {
+			scale = u.Decimals
+		} else {
 			return nil
 		}
-		used[string(code)] = unit.Decimals
-		factor := int64(math.Pow10(catalogwire.UnitScale - unit.Decimals))
-		switch {
-		case !applying && (*v > math.MaxInt64/factor || *v < math.MinInt64/factor):
-			return apperr.Invalidf("%s: %d %s is past what a document writes", field, *v, code)
-		case !applying:
-			*v *= factor
-		case *v%factor != 0:
-			return apperr.Invalidf("%s %q: %s counts %d decimal places", field, catalogwire.Amount{Value: *v, Currency: code}.String(), code, unit.Decimals).WithParam(field)
-		default:
-			*v /= factor
+		native, err := v.ParseInt64(scale)
+		if err != nil {
+			return apperr.Invalidf("%s %q: %s counts %d decimal places", field, *v, code, scale).WithParam(field)
 		}
+		*v = catalogwire.FormatDecimal(native, scale)
 		return nil
 	}
 	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
 		product := app.Products[key]
 		at := "products." + key
-		if grant := product.CreditGrant; grant.Set && !grant.Null && grant.Value.Amount != nil {
-			if err := rescale(at+".credit_grant.amount", grant.Value.Currency, grant.Value.Amount); err != nil {
-				return nil, err
+		if grant := product.CreditGrant; grant.Set && !grant.Null {
+			if grant.Value.Amount != nil {
+				if err := normalize(at+".credit_grant.amount", grant.Value.Currency, grant.Value.Amount); err != nil {
+					return nil, err
+				}
+			}
+			if grant.Value.UnitPrice != nil {
+				if err := normalize(at+".credit_grant.unit_price", grant.Value.UnitPrice.Currency, &grant.Value.UnitPrice.Amount); err != nil {
+					return nil, err
+				}
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(product.Prices)) {
@@ -64,20 +70,20 @@ func (s *Service) documentUnits(ctx context.Context, app *catalogwire.Applicatio
 			code := price.Currency.Value
 			if fixed := price.ApplyFixedPrice; fixed != nil {
 				if fixed.UnitAmount.Set && !fixed.UnitAmount.Null {
-					if err := rescale(field+".fixed.amount", code, &fixed.UnitAmount.Value); err != nil {
+					if err := normalize(field+".fixed.amount", code, &fixed.UnitAmount.Value); err != nil {
 						return nil, err
 					}
 				}
 				if bounds := &fixed.CustomerAmount; bounds.Set && !bounds.Null {
-					for _, v := range []*int64{&bounds.Value.MinAmount, &bounds.Value.MaxAmount} {
-						if err := rescale(field+".fixed.customer_amount", code, v); err != nil {
+					for _, v := range []*catalogwire.Decimal{&bounds.Value.MinAmount, &bounds.Value.MaxAmount} {
+						if err := normalize(field+".fixed.customer_amount", code, v); err != nil {
 							return nil, err
 						}
 					}
 				}
 			}
 			if price.Metered != nil {
-				if err := price.Metered.Pricing.EachAmount(func(v *int64) error { return rescale(field+".metered", code, v) }); err != nil {
+				if err := price.Metered.Pricing.EachAmount(func(v *catalogwire.Decimal) error { return normalize(field+".metered", code, v) }); err != nil {
 					return nil, err
 				}
 			}
@@ -87,8 +93,8 @@ func (s *Service) documentUnits(ctx context.Context, app *catalogwire.Applicatio
 }
 
 // sameUnitScales refuses an application whose units were rescaled after its
-// amounts were: run under the catalog lock, which a settings edit rescaling a
-// unit also takes.
+// amounts were validated: run under the catalog lock, which a settings edit
+// rescaling a unit also takes.
 func (s *Service) sameUnitScales(ctx context.Context, used map[string]int) error {
 	if len(used) == 0 {
 		return nil

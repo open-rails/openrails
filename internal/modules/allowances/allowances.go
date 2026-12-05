@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -220,6 +221,8 @@ type Customer struct {
 	// key: billing's walk of their meters (ledger.Service.ChargeStandings).
 	// Their lines are read from it alone.
 	Charges func(ctx context.Context) (map[string]ChargeStanding, error)
+	// Units formats merchant-defined unit amounts at their declared scale.
+	Units currency.Registry
 }
 
 // Subscription is a live subscription: what its product grants and the
@@ -474,16 +477,70 @@ func (c Customer) Applying(ctx context.Context, defs []Definition) (applying map
 	return applying, held, nil
 }
 
-// Line is where the customer stands on one allowance, with what a gate needs
-// to carry it forward: the usage period, overrun, the window's end and the window
-// after it.
+// NextWindow is an allowance's next window and its native remaining units.
+type NextWindow struct {
+	StartsAt  *time.Time
+	EndsAt    *time.Time
+	Remaining int64
+}
+
+// View formats the next window for the wire at unit's scale.
+func (w *NextWindow) View(unit string) *billing.ViewWindow {
+	return w.ViewIn(currency.Registry{}, unit)
+}
+
+// ViewIn formats the next window for the wire at unit's scale in reg.
+func (w *NextWindow) ViewIn(reg currency.Registry, unit string) *billing.ViewWindow {
+	if w == nil {
+		return nil
+	}
+	return &billing.ViewWindow{
+		StartsAt:  w.StartsAt,
+		EndsAt:    w.EndsAt,
+		Remaining: moneyutil.FormatUnitWire(reg, w.Remaining, unit),
+	}
+}
+
+// Line is where the customer stands on one allowance in internal native units,
+// with what a gate needs to carry it forward: the usage period, overrun, the
+// window's end and the window after it.
 type Line struct {
-	Def Definition
-	billing.CustomerAllowance
-	WindowEndsAt *time.Time
+	Def            Definition
+	CustomerID     billing.CustomerID
+	Allowance      string
+	Meter          string
+	Unit           string
+	Capacity       int64
+	Used           int64
+	Held           int64
+	Remaining      int64
+	WindowStartsAt *time.Time
+	WindowEndsAt   *time.Time
+	ResetsAt       *time.Time
 	// Next is the window after WindowEndsAt; nil when there is none a gate
 	// switches to.
-	Next *billing.ViewWindow
+	Next *NextWindow
+}
+
+// View converts the internal allowance line to its major-unit wire view.
+func (l Line) View() billing.CustomerAllowance {
+	return l.ViewIn(currency.Registry{})
+}
+
+// ViewIn converts the internal allowance line to its major-unit wire view in reg.
+func (l Line) ViewIn(reg currency.Registry) billing.CustomerAllowance {
+	return billing.CustomerAllowance{
+		CustomerID:     l.CustomerID,
+		Allowance:      l.Allowance,
+		Meter:          l.Meter,
+		Unit:           l.Unit,
+		Capacity:       moneyutil.FormatUnitWire(reg, l.Capacity, l.Unit),
+		Used:           moneyutil.FormatUnitWire(reg, l.Used, l.Unit),
+		Held:           moneyutil.FormatUnitWire(reg, l.Held, l.Unit),
+		Remaining:      moneyutil.FormatUnitWire(reg, l.Remaining, l.Unit),
+		WindowStartsAt: l.WindowStartsAt,
+		ResetsAt:       l.ResetsAt,
+	}
 }
 
 // List is the customer's standing on each of its lines, by key.
@@ -500,7 +557,7 @@ func (c Customer) Lines(ctx context.Context, defs []Definition) ([]billing.Custo
 	lines, err := c.Standings(ctx, defs)
 	out := make([]billing.CustomerAllowance, len(lines))
 	for i, l := range lines {
-		out[i] = l.CustomerAllowance
+		out[i] = l.ViewIn(c.Units)
 	}
 	return out, err
 }
@@ -543,7 +600,7 @@ func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerAllo
 	if err != nil {
 		return billing.CustomerAllowance{}, err
 	}
-	return out[0].CustomerAllowance, nil
+	return out[0].ViewIn(c.Units), nil
 }
 
 // read is the customer's standing on lines; defs are every declared allowance.
@@ -598,7 +655,7 @@ func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, e
 // claimLine is where the customer stands on a rate allowance or a rated-spend
 // allowance.
 func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
-	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit, Capacity: def.Amount}}
+	line := Line{Def: def, CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit, Capacity: def.Amount}
 	w, err := c.window(ctx, def)
 	if err != nil {
 		return line, err
@@ -621,7 +678,7 @@ func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
 		line.WindowStartsAt, line.ResetsAt, line.WindowEndsAt = ptr(w.StartsAt), w.EndsAt, w.EndsAt
 		if next, err := c.next(ctx, def, w); err == nil && next != nil {
 			start := next.StartsAt
-			line.Next = &billing.ViewWindow{StartsAt: &start, EndsAt: next.EndsAt, Remaining: def.Amount}
+			line.Next = &NextWindow{StartsAt: &start, EndsAt: next.EndsAt, Remaining: def.Amount}
 		} else if err != nil {
 			return line, err
 		}

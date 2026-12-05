@@ -114,23 +114,20 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
-- All amounts are **micros** (millionths of a currency unit) for USD; every currency's
+- Internally (PostgreSQL, ClickHouse, and Go arithmetic), all amounts are exact `int64` **micros** (millionths of a currency unit) for USD; every currency's
   scale is in the registry (`GET /v1/config`'s `currencies`; a merchant's own units, such as
   credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents, not millicents.
-- In Go an `int64`, on the wire a decimal string named `amount` beside a `currency`;
-  never a currency in a field name.
+- On the wire (HTTP JSON, webhooks, event log, notifications, and the Go SDK), amounts are exact major-unit base-10 decimal strings (`catalog.Decimal`: `"9.99"`, `"10"`, `"0.0001"`, `"0"`, `"-5.5"`) named `amount` beside a `currency`;
+  never a currency in a field name. Formatting emits the shortest exact plain decimal (no trailing zeros, no scientific notation, no leading `+`); parsing accepts strict base-10 decimals with trailing zeros past scale only when all excess digits are zero, refusing non-zero digits past scale or values outside `int64` (`400 invalid_param`).
 - An amount a person writes (catalog documents, merchant configuration, Vault documents) is major
-  units with its currency (`"0.001 USD"`), parsed exactly by `catalog`'s parser; stored and on the
-  HTTP API it stays int64 native units.
+  units with its currency (`"0.001 USD"`), parsed exactly by `catalog`'s parser; stored in PostgreSQL as `int64` native units, and carried on the HTTP API and Go SDK as `catalog.Decimal`.
 - Money's record is payments and invoices with their lines' service periods; credit balances
   are `wallets` with their `wallet_grants` and an append-only `wallet_transactions` log; revenue, deferred revenue and credit
   liability are computed on read; OpenRails keeps no general ledger. No FX: money never moves
   between currencies.
 - Every provider money boundary has a test pinning the exact value sent on the wire
   (micros, cents or major units), beside a typed conversion.
-- Quantities are **micro-units** the same way: an `int64` of millionths of a meter's unit
-  (`catalog.Unit` to a unit; a count meter counts an event as one unit), on the wire a decimal
-  string; a catalog document writes them in the unit. An event's value is a decimal (JSON number
+- Quantities are stored internally as `int64` **micro-units** (millionths of a meter's unit, `catalog.Unit` to a unit; a count meter counts an event as one unit) and carried on the wire and in the Go SDK as exact major-unit decimal strings (`catalog.Decimal`, e.g. `"0.25"`, `"100"`), at most 6 places (`catalog.UnitScale`). A catalog document writes them in the unit the same way. An event's value is a decimal (JSON number
   or numeric string) read exactly by `catalogrules.Meter.Quantity`, at most 6 places and
   `billing.MaxUsageValue` (2^53 micro-units, the admission store's exact bound) on every path.
 

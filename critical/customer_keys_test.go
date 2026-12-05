@@ -190,7 +190,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 		byID, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, report)
 		require.NoError(t, err)
 		require.Len(t, byID.Rows, 1)
-		require.EqualValues(t, 500, byID.Rows[0].Amount)
+		require.Equal(t, decCredits(500), byID.Rows[0].Amount)
 		require.EqualValues(t, 2, byID.Rows[0].EventCount)
 		read, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", key, report)
 		require.NoError(t, err)

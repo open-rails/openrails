@@ -96,13 +96,14 @@ func creditsSoldIn(t *testing.T, client *openrails.Client, r *billing.MetricsRan
 // as ListWalletTransactions signs them.
 func balanceMoves(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency catalog.Currency) map[billing.WalletTransactionType]int64 {
 	t.Helper()
+	scale := decScale(t, client, string(currency))
 	out := map[billing.WalletTransactionType]int64{}
 	params := billing.WalletTransactionListParams{Currency: currency, PageRequest: billing.PageRequest{Limit: 100}}
 	for {
 		page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, params)
 		require.NoError(t, err)
 		for _, tx := range page.Items {
-			out[tx.Type] += tx.Amount
+			out[tx.Type] += parseDec(t, tx.Amount, scale)
 		}
 		if page.Next == "" {
 			return out

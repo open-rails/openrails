@@ -20,6 +20,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
@@ -256,19 +257,23 @@ type yamlWriter struct {
 var (
 	pspsType       = reflect.TypeFor[billing.PSPs]()
 	custodiansType = reflect.TypeFor[billing.Custodians]()
+	decimalType    = reflect.TypeFor[catalog.Decimal]()
 	textUnmarshal  = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
-// key is a field's document key: its yaml tag, else its json tag; quoted
-// reports a number written as a string (json ",string").
-func key(f reflect.StructField) (name string, inline, quoted bool) {
+// key is a field's document key: its yaml tag, else its json tag.
+func key(f reflect.StructField) (name string, inline bool) {
 	tag, ok := f.Tag.Lookup("yaml")
 	if !ok {
 		tag = f.Tag.Get("json")
 	}
 	name, opts, _ := strings.Cut(tag, ",")
 	options := strings.Split(opts, ",")
-	return name, slices.Contains(options, "inline") || f.Anonymous && name == "", slices.Contains(options, "string")
+	return name, slices.Contains(options, "inline") || f.Anonymous && name == ""
+}
+
+func isAmount(f reflect.StructField) bool {
+	return deref(f.Type) == decimalType
 }
 
 func (w *yamlWriter) line(depth int, text, doc string) {
@@ -286,7 +291,7 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 		if !f.IsExported() {
 			continue
 		}
-		name, inline, quoted := key(f)
+		name, inline := key(f)
 		if inline {
 			w.fields(deref(f.Type), depth, seen)
 			continue
@@ -298,8 +303,8 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 		if doc == "" {
 			w.missing = append(w.missing, t.Name()+"."+f.Name)
 		}
-		if quoted {
-			// An int64 written as a string is an amount: written with its currency.
+		if isAmount(f) {
+			// A catalog.Decimal amount in a document is written with its currency.
 			w.line(depth, name+`: 0 USD`, doc)
 			continue
 		}
@@ -307,12 +312,13 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 	}
 }
 
-// hasAmounts reports a struct with an amount (an int64 written as a string),
+// hasAmounts reports a struct with an amount (a catalog.Decimal),
 // its inline structs' included.
 func hasAmounts(t reflect.Type) bool {
 	for i := 0; i < t.NumField(); i++ {
-		_, inline, quoted := key(t.Field(i))
-		if quoted || inline && deref(t.Field(i).Type).Kind() == reflect.Struct && hasAmounts(deref(t.Field(i).Type)) {
+		f := t.Field(i)
+		_, inline := key(f)
+		if isAmount(f) || inline && deref(f.Type).Kind() == reflect.Struct && hasAmounts(deref(f.Type)) {
 			return true
 		}
 	}
@@ -468,7 +474,7 @@ func (w *yamlWriter) custodians(depth int) {
 		w.line(depth, kind+":", "")
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
-			name, _, _ := key(f)
+			name, _ := key(f)
 			doc := w.d.of(t, f.Name)
 			switch name {
 			case "kind":

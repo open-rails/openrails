@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/google/uuid"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // duplicatePlan is a duplicate subscription's cancel and refunds as its
@@ -228,7 +228,7 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 			outcome["refund"] = "completed"
 		}
 		if refund != nil {
-			outcome["amount"] = strconv.FormatInt(-refund.Amount, 10)
+			outcome["amount"] = string(moneyutil.FormatWire(-refund.Amount, refund.Currency))
 		}
 		outcomes = append(outcomes, outcome)
 	}

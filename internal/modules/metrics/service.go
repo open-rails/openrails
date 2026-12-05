@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -39,25 +41,15 @@ func NewService(database *db.DB) *Service {
 type Column = billing.MetricsColumn
 
 // MoneyCell is a money measure cell: an exact int64 of the row's currency's
-// native units, encoded as a decimal JSON string like every other monetary
-// value on the wire (docs/client.md#without-the-go-client).
-type MoneyCell int64
-
-func (c MoneyCell) MarshalJSON() ([]byte, error) {
-	return json.Marshal(strconv.FormatInt(int64(c), 10))
+// native units with that currency's decimal scale, encoded as a major-unit
+// decimal JSON string like every other monetary value on the wire.
+type MoneyCell struct {
+	Amount int64
+	Scale  int
 }
 
-func (c *MoneyCell) UnmarshalJSON(raw []byte) error {
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return err
-	}
-	value, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
-		return err
-	}
-	*c = MoneyCell(value)
-	return nil
+func (c MoneyCell) MarshalJSON() ([]byte, error) {
+	return json.Marshal(catalog.FormatDecimal(c.Amount, c.Scale))
 }
 
 // RangeOut echoes the resolved query window.
@@ -280,7 +272,7 @@ func less(level, change any) any {
 	switch v := level.(type) {
 	case MoneyCell:
 		c, _ := change.(MoneyCell)
-		return v - c
+		return MoneyCell{Amount: v.Amount - c.Amount, Scale: v.Scale}
 	case int64:
 		c, _ := change.(int64)
 		return v - c
@@ -448,7 +440,11 @@ func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error)
 	}
 
 	zeroFill(plan, groups)
-	rows, err := assemble(plan, groups)
+	reg, err := s.moneyRegistry(ctx, plan, groups)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := assemble(plan, groups, reg)
 	if err != nil {
 		return nil, false, err
 	}
@@ -613,7 +609,7 @@ func toFloat(v any) float64 {
 	case nil:
 		return 0
 	case MoneyCell:
-		return float64(x)
+		return float64(x.Amount)
 	case int64:
 		return float64(x)
 	case float64:
@@ -646,11 +642,46 @@ func zeroFill(plan *Plan, groups map[string]*group) {
 	}
 }
 
+func (s *Service) moneyRegistry(ctx context.Context, plan *Plan, groups map[string]*group) (currency.Registry, error) {
+	hasMoney := slices.ContainsFunc(plan.Measures, func(m *Measure) bool { return m.Unit == UnitMoney })
+	if !hasMoney {
+		return currency.Registry{}, nil
+	}
+	needsUnits := false
+	if curIdx := slices.Index(plan.Dims, "currency"); curIdx >= 0 {
+		for _, g := range groups {
+			if curIdx < len(g.dims) && currency.IsUnitCode(g.dims[curIdx]) {
+				needsUnits = true
+				break
+			}
+		}
+	} else if f := plan.Filters["currency"]; len(f) == 1 && currency.IsUnitCode(f[0]) {
+		needsUnits = true
+	}
+	if !needsUnits || s.db == nil {
+		return currency.Registry{}, nil
+	}
+	return merchantconfig.NewStore(s.db).Registry(ctx)
+}
+
+func rowCurrencyScale(plan *Plan, g *group, reg currency.Registry) int {
+	var code string
+	if curIdx := slices.Index(plan.Dims, "currency"); curIdx >= 0 && curIdx < len(g.dims) {
+		code = g.dims[curIdx]
+	} else if f := plan.Filters["currency"]; len(f) == 1 {
+		code = f[0]
+	}
+	if u, ok := reg.Lookup(code); ok {
+		return u.Decimals
+	}
+	return 0
+}
+
 // assemble builds output rows: time, dims..., then measures in request order.
 // Ratios divide after aggregation (zero denominator: null). A dimension combo
 // with no non-zero leaf in the range (a measure-level FILTER artifact) is
 // dropped; buckets inside a kept combo still zero-fill.
-func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
+func assemble(plan *Plan, groups map[string]*group, reg currency.Registry) ([][]any, error) {
 	signal := map[string]bool{}
 	if len(plan.Dims) > 0 {
 		for _, g := range groups {
@@ -695,8 +726,9 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 		for _, d := range g.dims {
 			row = append(row, d)
 		}
+		scale := rowCurrencyScale(plan, g, reg)
 		for _, m := range plan.Measures {
-			cell, err := measureValue(m, g)
+			cell, err := measureValue(m, g, scale)
 			if err != nil {
 				return nil, err
 			}
@@ -713,14 +745,14 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 // native units and stays a MoneyCell, checked to fit int64; every other is
 // the correctly rounded float of the exact value. Money and counts never
 // pass through a float.
-func measureValue(m *Measure, g *group) (any, error) {
+func measureValue(m *Measure, g *group, scale int) (any, error) {
 	if m.composite() {
 		v, ok := componentRat(m, g)
 		if !ok {
 			return nil, nil
 		}
 		if m.Unit == UnitMoney {
-			cell, err := moneyCellFromRat(v)
+			cell, err := moneyCellFromRat(v, scale)
 			if err != nil {
 				return nil, fmt.Errorf("metrics %s: %w", m.Name, err)
 			}
@@ -737,7 +769,7 @@ func measureValue(m *Measure, g *group) (any, error) {
 	case v.unknown:
 		return nil, nil
 	case m.Unit == UnitMoney:
-		return MoneyCell(v.n), nil
+		return MoneyCell{Amount: v.n, Scale: scale}, nil
 	case v.float:
 		return v.f, nil
 	default:
@@ -866,7 +898,7 @@ func earlier(a, b time.Time) time.Time {
 
 // moneyCellFromRat rounds an exact quotient half away from zero to whole
 // native units and refuses one outside int64.
-func moneyCellFromRat(q *big.Rat) (MoneyCell, error) {
+func moneyCellFromRat(q *big.Rat, scale int) (MoneyCell, error) {
 	num := new(big.Int).Set(q.Num())
 	den := q.Denom()
 	// Round half away from zero: (2|num| + den) / (2 den), sign restored.
@@ -877,9 +909,9 @@ func moneyCellFromRat(q *big.Rat) (MoneyCell, error) {
 		rounded.Neg(rounded)
 	}
 	if !rounded.IsInt64() {
-		return 0, fmt.Errorf("money ratio %s does not fit int64", rounded)
+		return MoneyCell{}, fmt.Errorf("money ratio %s does not fit int64", rounded)
 	}
-	return MoneyCell(rounded.Int64()), nil
+	return MoneyCell{Amount: rounded.Int64(), Scale: scale}, nil
 }
 
 // orderRows sorts by the user's order terms, then time asc + dims asc for
@@ -961,7 +993,7 @@ func compareVals(a, b any) int {
 		return strings.Compare(av, bv)
 	case MoneyCell:
 		if bv, ok := b.(MoneyCell); ok {
-			return cmp.Compare(av, bv)
+			return cmp.Compare(av.Amount, bv.Amount)
 		}
 	case int64:
 		if bv, ok := b.(int64); ok {

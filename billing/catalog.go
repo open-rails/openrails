@@ -140,7 +140,7 @@ type Price struct {
 
 // FixedPriceTerms are the terms used for checkout and fixed renewals.
 type FixedPriceTerms struct {
-	UnitAmount            int64                   `json:"unit_amount,string"`
+	UnitAmount            catalog.Decimal         `json:"unit_amount"`
 	CustomerAmount        *catalog.CustomerAmount `json:"customer_amount,omitempty"`
 	Quantity              *catalog.Quantity       `json:"quantity"`
 	AccessDurationHours   *int                    `json:"access_duration_hours"`
@@ -269,7 +269,7 @@ type CreateProviderPriceParams struct {
 	RecurringBillingOptionID string    `json:"recurring_billing_option_id,omitempty"`
 	// Currency prices an NMI plan; USD when omitted.
 	Currency             catalog.Currency   `json:"currency,omitempty"`
-	UnitAmount           *int64             `json:"unit_amount,omitempty,string"`
+	UnitAmount           *catalog.Decimal   `json:"unit_amount,omitempty"`
 	BillingIntervalHours *int               `json:"billing_interval_hours,omitempty"`
 	AccessDurationHours  catalog.Field[int] `json:"access_duration_hours,omitzero"`
 	OneOff               bool               `json:"one_off,omitempty"`

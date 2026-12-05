@@ -289,7 +289,8 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		Rail:             billing.RailSolana,
 		SubscriptionID:   &old,
 		Currency:         catalog.Currency(resolved.newPrice.Currency),
-		NextChargeAmount: resolved.newPrice.Amount,
+		AmountDueNow:     "0",
+		NextChargeAmount: moneyutil.FormatWire(resolved.newPrice.Amount, resolved.newPrice.Currency),
 		NextChargeDate:   resolved.oldSub.CurrentPeriodEndsAt,
 	}
 	if resolved.isUpgrade {
@@ -298,7 +299,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 			r.ErrorCode(billing.CodeInternalError, "the target plan's period is out of range")
 			return
 		}
-		out.Effective, out.AmountDueNow = "now", resolved.firstChargeMicros
+		out.Effective, out.AmountDueNow = "now", moneyutil.FormatWire(resolved.firstChargeMicros, resolved.newPrice.Currency)
 		next := now.Add(time.Duration(periodHours) * time.Hour)
 		out.NextChargeDate = &next
 	} else if resolved.oldSub.CurrentPeriodEndsAt == nil {
@@ -360,7 +361,7 @@ func solanaTierChangeResponse(receipt *models.SolanaTierChangeReceipt, priceID b
 	out := billing.SubscriptionChange{
 		Status: "succeeded", Effective: "period_end", PriceID: priceID,
 		Rail: billing.RailSolana, SubscriptionID: &id, Currency: catalog.Currency(receipt.Currency),
-		AmountDueNow: receipt.AmountDueNow, NextChargeAmount: receipt.NextChargeAmount,
+		AmountDueNow: moneyutil.FormatWire(receipt.AmountDueNow, receipt.Currency), NextChargeAmount: moneyutil.FormatWire(receipt.NextChargeAmount, receipt.Currency),
 		NextChargeDate: &receipt.NextChargeDate,
 	}
 	if receipt.IsUpgrade {

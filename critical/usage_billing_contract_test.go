@@ -75,7 +75,7 @@ func usageBillingAccountAt(t *testing.T, manual bool, hour time.Duration, config
 	changes := append([]func(*world){func(w *world) {
 		w.clock.advanceTo(dayOfMonth(w.clock.Now(), 24).Add(hour))
 		m := cfgMerchant(w.cfg, "alpha")
-		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000, DelinquencyFloor: ptr(int64(0)), DelinquencyGraceDays: ptr(0)}}}
+		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: decUSD(30_000_000), MinimumInvoiceAmount: decUSD(1_000_000), DelinquencyFloor: ptr(decUSD(0)), DelinquencyGraceDays: ptr(0)}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	}}, configure...)
 	a, p := newNMIWorld(t, changes...)
@@ -104,7 +104,7 @@ func vaultUsageBillingAccount(t *testing.T, configure ...func(*world)) (*authori
 	a, p := vaultNMIWorld(t, configure...)
 	psp := takingPSP(t, a.alphaRemote, nmiAccount("nmi", "critical-gateway"))
 	_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"), MerchantSettings: &billing.MerchantSettings{
-		UsageBilling: &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}}})
+		UsageBilling: &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: decUSD(30_000_000), MinimumInvoiceAmount: decUSD(1_000_000)}}}}})
 	require.NoError(t, err)
 	usageMeter(t, a.alpha, 10_000_000)
 	status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.Tokenize(nmimock.Card{Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
@@ -170,10 +170,15 @@ func owedAccruedAt(t *testing.T, w *world, invoice billing.InvoiceID) time.Time 
 
 // usageLines are a usage invoice's lines, by source.
 func usageLines(invoice *billing.Invoice) map[string]int64 {
+	scale := knownScale(string(invoice.Currency))
 	out := map[string]int64{}
 	for _, l := range invoice.Lines {
 		if l.Source != nil {
-			out[*l.Source] += l.Amount
+			n, err := l.Amount.ParseInt64(scale)
+			if err != nil {
+				panic(err)
+			}
+			out[*l.Source] += n
 		}
 	}
 	return out
@@ -212,8 +217,8 @@ func unscheduledAgreement(t *testing.T, a *authorityWorld) billing.Agreement {
 func usageTermsIn(currency catalog.Currency) func(*world) {
 	return func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.UsageBilling.Currencies = append(m.UsageBilling.Currencies, billing.UsageBillingCurrency{Currency: currency, CreditLimit: 30_000_000,
-			MinimumInvoiceAmount: 1_000_000, DelinquencyFloor: ptr(int64(0))})
+		m.UsageBilling.Currencies = append(m.UsageBilling.Currencies, billing.UsageBillingCurrency{Currency: currency, CreditLimit: decIn(30_000_000, currency),
+			MinimumInvoiceAmount: decIn(1_000_000, currency), DelinquencyFloor: ptr(decIn(0, currency))})
 		setCfgMerchant(&w.cfg, "alpha", m)
 	}
 }
@@ -226,7 +231,7 @@ func meterIn(t *testing.T, client *openrails.Client, currency catalog.Currency, 
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-" + key, DisplayName: "Usage " + key})
 	require.NoError(t, err)
 	price := billing.CreatePriceParams{ProductID: product.ID, Kind: catalog.PriceMetered, Currency: currency,
-		Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
+		Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decIn(amount, currency), DivideBy: 1}}}}}
 	_, err = setMeterAndPrice(t.Context(), client, key, billing.SetMeterParams{EventType: key, ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 	require.NoError(t, err)
 }
@@ -330,9 +335,9 @@ func TestUsageBillingContracts(t *testing.T) {
 					return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 				}, 15*time.Second, 20*time.Millisecond)
 				invoice := oneUsageInvoice(t, a, customer)
-				require.Equal(t, native, invoice.Total)
-				require.Equal(t, native, invoice.Usage.AmountPaid)
-				require.Zero(t, invoice.Usage.AmountDue)
+				require.Equal(t, native, parseUSD(t, invoice.Total))
+				require.Equal(t, native, parseUSD(t, invoice.Usage.AmountPaid))
+				require.Zero(t, parseUSD(t, invoice.Usage.AmountDue))
 				runUsageDue(t, fleet)
 				require.Equal(t, invoice.ID, oneUsageInvoice(t, a, customer).ID)
 				p.money(t, 1, cents)
@@ -341,18 +346,18 @@ func TestUsageBillingContracts(t *testing.T) {
 		}
 		for _, tc := range []struct {
 			name                       string
-			collectionThreshold        *int64
-			loweredCreditLimit         int64
-			loweredCollectionThreshold *int64
+			collectionThreshold        *catalog.Decimal
+			loweredCreditLimit         catalog.Decimal
+			loweredCollectionThreshold *catalog.Decimal
 			waitsUnder                 string
 		}{
 			{
-				name: "lowered-threshold", collectionThreshold: ptr(int64(25_000_000)),
-				loweredCreditLimit: 30_000_000, loweredCollectionThreshold: ptr(int64(10_000_000)),
+				name: "lowered-threshold", collectionThreshold: ptr(decUSD(25_000_000)),
+				loweredCreditLimit: decUSD(30_000_000), loweredCollectionThreshold: ptr(decUSD(10_000_000)),
 				waitsUnder: "$20 owed waits under a $25 threshold",
 			},
 			{
-				name: "lowered-credit-limit", loweredCreditLimit: 15_000_000,
+				name: "lowered-credit-limit", loweredCreditLimit: decUSD(15_000_000),
 				waitsUnder: "$20 owed waits under a $30 credit limit",
 			},
 		} {
@@ -364,7 +369,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				})
 				state, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"),
 					MerchantSettings: &billing.MerchantSettings{UsageBilling: &billing.UsageBillingSettings{BillingDay: 25,
-						Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, CollectionThreshold: tc.collectionThreshold, MinimumInvoiceAmount: 1_000_000}}}}})
+						Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: decUSD(30_000_000), CollectionThreshold: tc.collectionThreshold, MinimumInvoiceAmount: decUSD(1_000_000)}}}}})
 				require.NoError(t, err)
 				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 				_, err = a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{InvoiceProfile: catalog.Value(billing.InvoiceProfile{CollectionMethod: billing.CollectSendInvoice})})
@@ -378,7 +383,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				// The period runs: the $20 is pending, not yet owed.
 				funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 				require.NoError(t, err)
-				require.Equal(t, [2]int64{20_000_000, 0}, [2]int64{funds.PendingAmount, owedOf(funds)})
+				require.Equal(t, [2]int64{20_000_000, 0}, [2]int64{parseUSD(t, funds.PendingAmount), owedOf(funds)})
 				require.Empty(t, usageInvoices(t, a.alpha, customer), tc.waitsUnder)
 				state.UsageBilling.Currencies[0].CreditLimit = tc.loweredCreditLimit
 				state.UsageBilling.Currencies[0].CollectionThreshold = tc.loweredCollectionThreshold
@@ -394,7 +399,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				runUsageDue(t, fleet)
 				invoice := oneUsageInvoice(t, a, customer)
 				require.Equal(t, billing.InvoiceOpen, invoice.Status)
-				require.EqualValues(t, 20_000_000, invoice.Total)
+				require.EqualValues(t, 20_000_000, parseUSD(t, invoice.Total))
 			})
 		}
 	})
@@ -405,7 +410,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// Credit in a unit pays none of a real currency's usage.
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "ten"}})
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "debt-without-opt-in", 3))
 		fleet := startFleet(t, a.world)
@@ -416,8 +421,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		// card is never charged.
 		invoice := oneUsageInvoice(t, a, customer)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
-		require.EqualValues(t, 30_000_000, invoice.Total)
-		require.Equal(t, [2]int64{0, 30_000_000}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
+		require.EqualValues(t, 30_000_000, parseUSD(t, invoice.Total))
+		require.Equal(t, [2]int64{0, 30_000_000}, [2]int64{parseUSD(t, invoice.Usage.AmountPaid), parseUSD(t, invoice.Usage.AmountDue)})
 		require.Equal(t, billing.CollectSendInvoice, invoice.Usage.CollectionMethod)
 		require.Nil(t, invoice.Usage.NextCollectionAttemptAt)
 		runUsageDue(t, fleet)
@@ -425,10 +430,10 @@ func TestUsageBillingContracts(t *testing.T) {
 		funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, owedOf(funds))
-		require.Zero(t, funds.Balance)
+		require.Zero(t, parseUSD(t, funds.Balance))
 		held, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
-		require.EqualValues(t, 10_000_000, held.Balance, "the credit is untouched")
+		require.EqualValues(t, 10_000_000, parseCredits(t, held.Balance), "the credit is untouched")
 	})
 	t.Run("OR-J26-S03", func(t *testing.T) {
 		for _, disposition := range []string{"paid", "waived", "uncollectible"} {
@@ -443,7 +448,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				var err error
 				switch disposition {
 				case "paid":
-					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-receipt-one"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-receipt-one"})
 				case "waived":
 					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				case "uncollectible":
@@ -451,7 +456,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				}
 				require.NoError(t, err)
 				before := oneUsageInvoice(t, a, customer)
-				require.EqualValues(t, 30_000_000, before.Total)
+				require.EqualValues(t, 30_000_000, parseUSD(t, before.Total))
 				expectedStatus, expectedPaid, expectedDue, expectedOwed := billing.InvoicePaid, int64(30_000_000), int64(0), int64(0)
 				switch disposition {
 				case "waived":
@@ -462,19 +467,19 @@ func TestUsageBillingContracts(t *testing.T) {
 					require.NotNil(t, before.UncollectibleAt)
 				}
 				require.Equal(t, expectedStatus, before.Status)
-				require.Equal(t, expectedPaid, before.Usage.AmountPaid)
-				require.Equal(t, expectedDue, before.Usage.AmountDue)
+				require.Equal(t, expectedPaid, parseUSD(t, before.Usage.AmountPaid))
+				require.Equal(t, expectedDue, parseUSD(t, before.Usage.AmountDue))
 				funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 				require.NoError(t, err)
 				require.Equal(t, expectedOwed, owedOf(funds))
-				require.Zero(t, funds.Balance)
+				require.Zero(t, parseUSD(t, funds.Balance))
 				a.clock.Advance(35 * 24 * time.Hour)
 				runUsageDue(t, fleet)
 				after := oneUsageInvoice(t, a, customer)
 				require.Equal(t, before.ID, after.ID)
 				require.Equal(t, expectedStatus, after.Status)
-				require.Equal(t, expectedPaid, after.Usage.AmountPaid)
-				require.Equal(t, expectedDue, after.Usage.AmountDue)
+				require.Equal(t, expectedPaid, parseUSD(t, after.Usage.AmountPaid))
+				require.Equal(t, expectedDue, parseUSD(t, after.Usage.AmountDue))
 				funds, err = invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 				require.NoError(t, err)
 				require.Equal(t, expectedOwed, owedOf(funds))
@@ -496,7 +501,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.True(t, invoice.Usage.Delinquent)
 				var err error
 				if disposition == "paid" {
-					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-cleared"})
 				} else {
 					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				}
@@ -544,7 +549,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				var err error
 				switch disposition {
 				case "paid":
-					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-at-once"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-at-once"})
 				case "waived":
 					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				case "uncollectible":
@@ -680,13 +685,13 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoices := usageInvoices(t, client, customer)
 		require.Len(t, invoices, 1, "billed at once, and once")
-		require.EqualValues(t, 30_000_000, invoices[0].Total)
+		require.EqualValues(t, 30_000_000, parseUSD(t, invoices[0].Total))
 		require.Nil(t, nextUsageBill(t, client, customer), "nothing is left to bill")
 	})
 	t.Run("OR-J26-S74/a-bill-under-the-minimum-moves-its-date-a-month-and-does-not-repeat", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, false, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.UsageBilling.Currencies[0].MinimumInvoiceAmount = 15_000_000
+			m.UsageBilling.Currencies[0].MinimumInvoiceAmount = decUSD(15_000_000)
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		bill := billDate(a.clock.Now())
@@ -702,7 +707,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			draft := usageDraft(t, a.alpha, customer, "USD")
 			require.NotNil(t, draft, "the period's draft carries the debt")
 			require.True(t, draft.Usage.PeriodEndsAt.Equal(end), "into the next period: %s", draft.Usage.PeriodEndsAt)
-			require.EqualValues(t, 10_000_000, draft.Usage.AmountDue)
+			require.EqualValues(t, 10_000_000, parseUSD(t, draft.Usage.AmountDue))
 		}
 		carried(bill.AddDate(0, 1, 0))
 		sameInstant(t, bill.AddDate(0, 1, 0), nextUsageBill(t, a.alpha, customer).UTC())
@@ -733,7 +738,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		invoices := periodUsageInvoices(t, a.alpha, customer)
 		require.Len(t, invoices, 2, "one check bills the bill date and the crossing")
 		ended, crossing := invoices[0], invoices[1]
-		require.Equal(t, [2]int64{10_000_000, 20_000_000}, [2]int64{ended.Total, crossing.Total})
+		require.Equal(t, [2]int64{10_000_000, 20_000_000}, [2]int64{parseUSD(t, ended.Total), parseUSD(t, crossing.Total)})
 		require.True(t, ended.Usage.PeriodEndsAt.Equal(bill) && crossing.Usage.PeriodStartsAt.Equal(bill), "%s, %s", ended.Usage.PeriodEndsAt, crossing.Usage.PeriodStartsAt)
 		require.Nil(t, usageDraft(t, a.alpha, customer, "USD"))
 		runUsageDue(t, fleet)
@@ -763,7 +768,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoices := usageInvoices(t, a.alpha, customer)
 		require.Len(t, invoices, 1)
-		require.EqualValues(t, 20_000_000, invoices[0].Total)
+		require.EqualValues(t, 20_000_000, parseUSD(t, invoices[0].Total))
 	})
 	t.Run("OR-J26-S53/usage-pass-queues-the-charge-without-waiting-on-the-gateway", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)
@@ -797,7 +802,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		bill := billDate(a.clock.Now())
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-bill-date", 1))
-		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "through-the-bill-date", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "through-the-bill-date", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(360_000)})
 		require.NoError(t, err)
 		// No billing pass runs: the usage-billing check closes the period.
 		fleet := hostFleet(t, a.world)
@@ -808,7 +813,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		// 10 USD of usage and 12 h at 0.36 USD an hour, to the period's end.
-		require.EqualValues(t, 14_320_000, invoice.Total)
+		require.EqualValues(t, 14_320_000, parseUSD(t, invoice.Total))
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "%s", invoice.Usage.PeriodEndsAt)
 		lines := chargeLines(invoice)
 		require.Len(t, lines, 1)
@@ -816,7 +821,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// The ten seconds since are the next period's, posted into its draft.
 		draft := usageDraft(t, a.alpha, customer, "USD")
 		require.NotNil(t, draft)
-		require.EqualValues(t, 1_000, draft.Total)
+		require.EqualValues(t, 1_000, parseUSD(t, draft.Total))
 	})
 	t.Run("OR-J26-S64/running-charges-bill-on-the-merchants-usage-terms-without-clickhouse", func(t *testing.T) {
 		// No host setting turns usage billing on, and the deployment has no
@@ -824,7 +829,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// charges from PostgreSQL alone.
 		a, _, customer := usageBillingAccount(t, true, func(w *world) { w.deps.ClickHouse = nil })
 		bill := billDate(a.clock.Now())
-		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(360_000)})
 		require.NoError(t, err)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
@@ -835,7 +840,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		// 12 h at 0.36 USD an hour, to the period's end.
-		require.EqualValues(t, 4_320_000, invoice.Total)
+		require.EqualValues(t, 4_320_000, parseUSD(t, invoice.Total))
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "%s", invoice.Usage.PeriodEndsAt)
 	})
 	t.Run("OR-J26-S56/usage-reported-after-its-days-invoice-is-owed-after-that-invoice", func(t *testing.T) {
@@ -846,7 +851,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a.clock.Advance(13 * time.Hour)
 		runUsageDue(t, fleet)
 		first := oneUsageInvoice(t, a, customer)
-		require.EqualValues(t, 10_000_000, first.Total)
+		require.EqualValues(t, 10_000_000, parseUSD(t, first.Total))
 		// Usage of the billed day reported an hour after its invoice, enough to
 		// reach the threshold: it is billed at once, on the next period's
 		// invoice, its line naming its own period.
@@ -864,7 +869,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			second = rows.Items[1]
 		}
 		require.NotNil(t, second.Usage)
-		require.EqualValues(t, 30_000_000, second.Total)
+		require.EqualValues(t, 30_000_000, parseUSD(t, second.Total))
 		require.False(t, owedAccruedAt(t, a.world, second.ID).Before(first.Usage.PeriodEndsAt), "late usage is owed after the invoice that billed its day")
 		require.True(t, second.Usage.PeriodEndsAt.After(first.Usage.PeriodEndsAt))
 		require.True(t, second.Usage.PeriodStartsAt.Equal(first.Usage.PeriodEndsAt), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
@@ -885,7 +890,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a.clock.Advance(5 * time.Hour)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
-		require.EqualValues(t, 10_000_000, invoice.Total)
+		require.EqualValues(t, 10_000_000, parseUSD(t, invoice.Total))
 		require.True(t, invoice.Usage.PeriodStartsAt.Before(turn), "owed at %s, after its period ended", invoice.Usage.PeriodStartsAt)
 	})
 	t.Run("OR-J26-S63/a-usage-invoices-period-covers-the-usage-it-bills", func(t *testing.T) {
@@ -902,7 +907,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		postDays(t, fleet)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
-		require.EqualValues(t, 30_000_000, invoice.Total)
+		require.EqualValues(t, 30_000_000, parseUSD(t, invoice.Total))
 		require.NotNil(t, invoice.Usage)
 		require.False(t, invoice.Usage.PeriodStartsAt.After(occurred), "the period %s..%s covers the usage at %s",
 			invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt, occurred)
@@ -921,7 +926,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		var revoked billing.AgreementRevocation
 		require.NoError(t, json.Unmarshal(raw, &revoked))
 		require.Len(t, revoked.UsageInvoices, 1, "the final bill")
-		require.EqualValues(t, 30_000_000, revoked.UsageInvoices[0].Total)
+		require.EqualValues(t, 30_000_000, parseUSD(t, revoked.UsageInvoices[0].Total))
 		require.Equal(t, revoked.UsageInvoices[0].ID, oneUsageInvoice(t, a, customer).ID)
 	})
 	t.Run("OR-J26-S59/a-declined-usage-collection-retries-on-the-merchants-dunning-policy", func(t *testing.T) {
@@ -957,8 +962,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.UsageBilling.Currencies = append(m.UsageBilling.Currencies, billing.UsageBillingCurrency{
-				Currency: "EUR", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000,
-				DelinquencyGraceDays: ptr(0), DelinquencyFloor: ptr(int64(1_000_000_000_000)),
+				Currency: "EUR", CreditLimit: decIn(30_000_000, "EUR"), MinimumInvoiceAmount: decIn(1_000_000, "EUR"),
+				DelinquencyGraceDays: ptr(0), DelinquencyFloor: ptr(decIn(1_000_000_000_000, "EUR")),
 			})
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
@@ -976,10 +981,10 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.UsageBilling.Currencies = []billing.UsageBillingCurrency{
-				{Currency: "USD", CreditLimit: 5_000_000_000, MinimumInvoiceAmount: 1_000_000,
-					CollectionThreshold: ptr(int64(30_000_000)), DelinquencyFloor: ptr(int64(0))},
-				{Currency: "JPY", CreditLimit: 10_000_000, MinimumInvoiceAmount: 1_000_000,
-					CollectionThreshold: ptr(int64(10_000_000))},
+				{Currency: "USD", CreditLimit: decUSD(5_000_000_000), MinimumInvoiceAmount: decUSD(1_000_000),
+					CollectionThreshold: ptr(decUSD(30_000_000)), DelinquencyFloor: ptr(decUSD(0))},
+				{Currency: "JPY", CreditLimit: decIn(10_000_000, "JPY"), MinimumInvoiceAmount: decIn(1_000_000, "JPY"),
+					CollectionThreshold: ptr(decIn(10_000_000, "JPY"))},
 			}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
@@ -993,14 +998,14 @@ func TestUsageBillingContracts(t *testing.T) {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the dollar threshold collects")
-		require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total)
+		require.EqualValues(t, 30_000_000, parseUSD(t, oneUsageInvoice(t, a, customer).Total))
 		p.money(t, 1, 3000)
 		// A $1,500 request is within the dollar line, which the yen cap does
 		// not bind.
 		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		set := out.AllowanceSets[0]
 		require.Nil(t, set.Refusal)
-		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining+set.CreditLine, int64(1_500_000_000))
+		require.GreaterOrEqual(t, parseUSD(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)+parseUSD(t, set.CreditLine), int64(1_500_000_000))
 	})
 	t.Run("OR-J26-S30/a-view-applies-the-customers-own-delinquency-policy", func(t *testing.T) {
 		// The merchant default has 30 days of grace, while this customer's
@@ -1014,7 +1019,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			UsageBilling: []billing.UsageBillingAccountUpdate{{
 				Currency:             "USD",
 				DelinquencyGraceDays: catalog.Value(0),
-				DelinquencyFloor:     catalog.Value(int64(0)),
+				DelinquencyFloor:     catalog.Value(decUSD(0)),
 			}},
 		})
 		require.NoError(t, err)
@@ -1048,7 +1053,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			return invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the euro invoice is collected")
 		require.Equal(t, catalog.Currency("EUR"), invoice.Currency)
-		require.EqualValues(t, 30_000_000, invoice.Total)
+		require.EqualValues(t, 30_000_000, parseDec(t, invoice.Total, knownScale("EUR")))
 		p.money(t, 1, 3000)
 		var euros []nmimock.Sale
 		for _, sale := range p.core.Sales() {
@@ -1079,7 +1084,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			return invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the yen invoice is collected")
 		require.Equal(t, catalog.Currency("JPY"), invoice.Currency)
-		require.EqualValues(t, 30_000_000, invoice.Total)
+		require.EqualValues(t, 30_000_000, parseDec(t, invoice.Total, knownScale("JPY")))
 		var yen []nmimock.Sale
 		for _, sale := range p.core.Sales() {
 			if sale.Currency == "JPY" {
@@ -1105,7 +1110,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &revoked))
 		totals := map[catalog.Currency]int64{}
 		for _, invoice := range revoked.UsageInvoices {
-			totals[invoice.Currency] = invoice.Total
+			totals[invoice.Currency] = parseDec(t, invoice.Total, knownScale(string(invoice.Currency)))
 		}
 		require.Equal(t, map[catalog.Currency]int64{"USD": 10_000_000, "EUR": 10_000_000}, totals, "one final bill per currency")
 		require.Equal(t, map[catalog.Currency]billing.BillingMode{"USD": billing.BillingModePrepaid, "EUR": billing.BillingModePrepaid}, myBillingModes(t, a),
@@ -1200,8 +1205,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)
 		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
 		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-			{CustomerID: bob, Currency: walletUnit, Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
-			{CustomerID: alice, Currency: walletUnit, Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
+			{CustomerID: bob, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "merchant", SourceID: "usage-mode"},
+			{CustomerID: alice, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "merchant", SourceID: "usage-mode"},
 		})
 		require.NoError(t, err)
 		for _, customer := range []billing.CustomerID{bob, alice} {
@@ -1224,7 +1229,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			admin, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", customer.id, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.Equal(t, customer.mode, admin.Receivable.BillingMode)
-			require.Zero(t, admin.Balance)
+			require.Zero(t, parseUSD(t, admin.Balance))
 			status, raw := a.request(t, http.MethodGet, "/v1/me", customer.token, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var me billing.CustomerAccount
