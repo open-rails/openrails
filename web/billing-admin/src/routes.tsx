@@ -64,8 +64,12 @@ const routes = [
   page("/ops/incidents/:id", () =>
     import("./pages/incidents/detail").then((m) => m.IncidentDetailPage)
   ),
+  page("/ops/pending-actions", () =>
+    import("./pages/ops/forecast").then((m) => m.PendingActionsPage)
+  ),
+  // Backwards-compatible alias for the former /ops/forecast route.
   page("/ops/forecast", () =>
-    import("./pages/ops/forecast").then((m) => m.ForecastPage)
+    import("./pages/ops/forecast").then((m) => m.PendingActionsPage)
   ),
   page("/ops/connections", () =>
     import("./pages/ops/connections").then((m) => m.ConnectionsPage)

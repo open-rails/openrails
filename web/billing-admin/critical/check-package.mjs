@@ -209,6 +209,115 @@ try {
   assert.ok(
     accountsHtml.includes("Host Accounts (/admin/billing/customers/cus_1)")
   )
+
+  // Verify Ops -> Pending actions nav entry and both /ops/pending-actions and
+  // backwards-compatible /ops/forecast routes + area access gating.
+  const nav = admin.billingNav(
+    {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "read",
+      pending_actions: "read",
+      deployment_incidents: "none",
+      metrics: false,
+    },
+    "/admin/billing"
+  )
+  const opsNav = nav.items.find((item) => item.title === "Ops")
+  assert.ok(opsNav, "Ops nav entry must be present")
+  assert.ok(
+    opsNav.items?.some(
+      (item) =>
+        item.title === "Pending actions" &&
+        item.href === "/admin/billing/ops/pending-actions"
+    ),
+    "Ops nav must expose Pending actions at /ops/pending-actions"
+  )
+  assert.equal(
+    opsNav.items?.some(
+      (item) =>
+        item.title === "Forecast" || item.href === "/admin/billing/ops/forecast"
+    ),
+    false,
+    "Ops nav must no longer label Pending actions as Forecast"
+  )
+
+  const testMerchant = { id: "m_1", name: "Shop", slug: "shop" }
+  const renderConsole = (pathname, access) => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    })
+    try {
+      return renderToStaticMarkup(
+        React.createElement(admin.AdminConsole, {
+          billingBaseUrl: "https://example.test/v1",
+          auth: stubAuth,
+          merchant: testMerchant,
+          navigation: { pathname, search: "", navigate: () => {} },
+          queryClient: qc,
+          access: { scope_id: testMerchant.id, ...access },
+          account: { name: "operator@example.test", onSignOut: () => {} },
+        })
+      )
+    } finally {
+      qc.clear()
+    }
+  }
+
+  const missingHtml = renderConsole("/admin/billing/ops/does-not-exist", {
+    admin: "none",
+    catalog: "none",
+    merchant_config: "read",
+    pending_actions: "read",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.ok(
+    missingHtml.includes("This billing page does not exist."),
+    "unknown /ops route must render not-found message"
+  )
+
+  for (const route of [
+    "/admin/billing/ops/pending-actions",
+    "/admin/billing/ops/forecast",
+  ]) {
+    const allowedHtml = renderConsole(route, {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "none",
+      pending_actions: "read",
+      deployment_incidents: "none",
+      metrics: false,
+    })
+    assert.equal(
+      allowedHtml.includes("This billing page does not exist."),
+      false,
+      `${route} must resolve as a valid billing page`
+    )
+    assert.equal(
+      allowedHtml.includes("pending actions"),
+      false,
+      `${route} must be allowed when pending_actions is read`
+    )
+
+    const deniedHtml = renderConsole(route, {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "read",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    })
+    assert.equal(
+      deniedHtml.includes("This billing page does not exist."),
+      false,
+      `${route} must match a route before checking area access`
+    )
+    assert.ok(
+      deniedHtml.includes("pending actions"),
+      `${route} must gate access by pending_actions, not merchant_config`
+    )
+  }
   queryClient.clear()
 
   console.log(

@@ -568,7 +568,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [...queryKeys.ops(), "forecast"],
         queryFn: ({ signal }) => getForecast(signal),
-        meta: { errorAction: "Load the forecast" },
+        meta: { errorAction: "Load pending actions" },
       }),
     incidentGauges: () =>
       queryOptions({

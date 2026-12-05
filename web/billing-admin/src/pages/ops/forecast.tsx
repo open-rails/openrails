@@ -57,14 +57,16 @@ const heldTone = "bg-held-surface text-held"
 const money = (amount: string | null, currency: string | null) =>
   amount !== null && currency ? formatNativeAmount(amount, currency) : "—"
 
-export function ForecastPage() {
-  return usePendingActions() ? <ForecastView /> : null
+export function PendingActionsPage() {
+  return usePendingActions() ? <PendingActionsView /> : null
 }
 
-// ForecastView is what OpenRails would do were the merchant's controls open,
-// with the operations waiting for them; a hold's incident releases what
+export const ForecastPage = PendingActionsPage
+
+// PendingActionsView is what OpenRails would do were the merchant's controls
+// open, with the operations waiting for them; a hold's incident releases what
 // waits.
-function ForecastView() {
+function PendingActionsView() {
   const { adminQueries } = useAdminServices()
   const config = useMerchantConfig()
   const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
@@ -75,7 +77,7 @@ function ForecastView() {
     <div className="flex flex-col gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id="Forecast" />
+          <AdminMessage id="Pending actions" />
         </h1>
         <p className="text-sm text-muted-foreground">
           <AdminMessage id="What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits." />
@@ -123,7 +125,7 @@ function Controls({ controls }: { controls: ForecastControls }) {
           </Badge>
         </div>
         <p className="text-muted-foreground">
-          <AdminMessage id="The forecast assumes writes full, rebills released and destructive actions armed." />
+          <AdminMessage id="This list assumes writes full, rebills released and destructive actions armed." />
         </p>
         {controls.writes === "readonly" && (
           <p className="text-held">
