@@ -59,7 +59,7 @@ func shifted(at, origin time.Time, offset, width time.Duration) time.Time {
 }
 
 func TestAllowancePhases(t *testing.T) {
-	t.Run("OR-J23-S173/two-customers-weekly-windows-differ-and-each-keeps-its-own-across-a-long-idle-gap", func(t *testing.T) {
+	t.Run("OR-J23-S179/two-customers-weekly-windows-differ-and-each-keeps-its-own-across-a-long-idle-gap", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, phaseCatalog)
 		w.clock.advanceTo(nextWeekday(w, time.Saturday))
