@@ -17,12 +17,19 @@ SELECT EXISTS (
     SELECT 1 FROM billing.wallet_grants
     WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
       AND remaining > 0
+      AND (carried_amount IS NULL OR expires_at <= $2::timestamptz)
 )
 `
 
-// CROSS-MERCHANT: an indexed due-work probe by grant expiry.
-func (q *Queries) CreditExpiryDueBy(ctx context.Context, now time.Time) (bool, error) {
-	row := q.db.QueryRow(ctx, creditExpiryDueBy, now)
+type CreditExpiryDueByParams struct {
+	Now          time.Time
+	AllowanceNow time.Time
+}
+
+// CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit
+// allowance's grant is due once it expired by allowance_now.
+func (q *Queries) CreditExpiryDueBy(ctx context.Context, arg CreditExpiryDueByParams) (bool, error) {
+	row := q.db.QueryRow(ctx, creditExpiryDueBy, arg.Now, arg.AllowanceNow)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -515,14 +522,16 @@ SELECT merchant_id, id, customer_id, currency, expires_at::timestamptz AS expire
 FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
   AND remaining > 0
-  AND ($2::timestamptz IS NULL OR
-       (expires_at, merchant_id, id) > ($2::timestamptz, $3::uuid, $4::uuid))
+  AND (carried_amount IS NULL OR expires_at <= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR
+       (expires_at, merchant_id, id) > ($3::timestamptz, $4::uuid, $5::uuid))
 ORDER BY expires_at, merchant_id, id
-LIMIT $5::int
+LIMIT $6::int
 `
 
 type ListDueCreditExpiriesParams struct {
 	Now             time.Time
+	AllowanceNow    time.Time
 	AfterAt         *time.Time
 	AfterMerchantID *uuid.UUID
 	AfterID         *uuid.UUID
@@ -537,10 +546,12 @@ type ListDueCreditExpiriesRow struct {
 	ExpiresAt  time.Time
 }
 
-// CROSS-MERCHANT: a cursor over the grants that still own unexpired work.
+// CROSS-MERCHANT: a cursor over the grants that still own unexpired work; a
+// credit allowance's once it expired by allowance_now.
 func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditExpiriesParams) ([]ListDueCreditExpiriesRow, error) {
 	rows, err := q.db.Query(ctx, listDueCreditExpiries,
 		arg.Now,
+		arg.AllowanceNow,
 		arg.AfterAt,
 		arg.AfterMerchantID,
 		arg.AfterID,
@@ -576,14 +587,16 @@ FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
+  AND (carried_amount IS NULL OR expires_at <= $5::timestamptz)
 ORDER BY expires_at ASC, id ASC
 `
 
 type ListLapsedWalletGrantsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	AsOf       time.Time
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Currency      string
+	AsOf          time.Time
+	AllowanceAsOf time.Time
 }
 
 type ListLapsedWalletGrantsRow struct {
@@ -592,13 +605,16 @@ type ListLapsedWalletGrantsRow struct {
 	Remaining int64
 }
 
-// Grants past their expiry with an amount left, to expire.
+// Grants past their expiry with an amount left, to expire: those that
+// expired by as_of, and of a credit allowance's only those that expired by
+// allowance_as_of, which waits for its window's late usage.
 func (q *Queries) ListLapsedWalletGrants(ctx context.Context, arg ListLapsedWalletGrantsParams) ([]ListLapsedWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listLapsedWalletGrants,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
 		arg.AsOf,
+		arg.AllowanceAsOf,
 	)
 	if err != nil {
 		return nil, err

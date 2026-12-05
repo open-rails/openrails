@@ -378,7 +378,9 @@ func (b *Book) ExpireLapsed(ctx context.Context, customer uuid.UUID, currency st
 
 // ExpireLapsedBy is ExpireLapsed for the grants that lapsed by an instant. Each
 // grant first funds the customer's usage and what its running charges accrued
-// until it lapsed; the usage since waits for its period's end. The credit
+// until it lapsed; the usage since waits for its period's end. A credit
+// allowance's grant lapses AllowanceFoldDelay after its window ends, so usage
+// admitted in the window and synced late still draws it. The credit
 // allowances in currency first issue the windows the customer's usage was
 // stamped in (IssueCredit), so each window's usage posts against its grant.
 func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (int64, error) {
@@ -416,12 +418,15 @@ func (b *Book) settleBefore(ctx context.Context, customer uuid.UUID, currency st
 	return err
 }
 
-// expireLapsedBy is ExpireLapsedBy without issuing credit.
+// expireLapsedBy is ExpireLapsedBy without issuing credit: a credit
+// allowance's grant that expired by by lapses once AllowanceFoldDelay has
+// passed since.
 func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (int64, error) {
 	if err := b.LockCustomer(ctx, customer); err != nil {
 		return 0, err
 	}
-	lapsed, err := b.q.ListLapsedWalletGrants(ctx, gen.ListLapsedWalletGrantsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: by})
+	lapsed, err := b.q.ListLapsedWalletGrants(ctx, gen.ListLapsedWalletGrantsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: by,
+		AllowanceAsOf: earlier(by, b.now().Add(-AllowanceFoldDelay))})
 	if err != nil {
 		return 0, fmt.Errorf("balance: list lapsed grants: %w", err)
 	}

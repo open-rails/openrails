@@ -73,12 +73,15 @@ ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
 FOR UPDATE;
 
 -- name: ListLapsedWalletGrants :many
--- Grants past their expiry with an amount left, to expire.
+-- Grants past their expiry with an amount left, to expire: those that
+-- expired by as_of, and of a credit allowance's only those that expired by
+-- allowance_as_of, which waits for its window's late usage.
 SELECT id, expires_at::timestamptz AS expires_at, remaining
 FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
+  AND (carried_amount IS NULL OR expires_at <= sqlc.arg(allowance_as_of)::timestamptz)
 ORDER BY expires_at ASC, id ASC;
 
 -- name: ListAllowanceWalletGrants :many
@@ -106,19 +109,23 @@ LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.g
 ORDER BY g.customer_id, g.effective_at, g.created_at, g.id;
 
 -- name: CreditExpiryDueBy :one
--- CROSS-MERCHANT: an indexed due-work probe by grant expiry.
+-- CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit
+-- allowance's grant is due once it expired by allowance_now.
 SELECT EXISTS (
     SELECT 1 FROM billing.wallet_grants
     WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
       AND remaining > 0
+      AND (carried_amount IS NULL OR expires_at <= sqlc.arg(allowance_now)::timestamptz)
 );
 
 -- name: ListDueCreditExpiries :many
--- CROSS-MERCHANT: a cursor over the grants that still own unexpired work.
+-- CROSS-MERCHANT: a cursor over the grants that still own unexpired work; a
+-- credit allowance's once it expired by allowance_now.
 SELECT merchant_id, id, customer_id, currency, expires_at::timestamptz AS expires_at
 FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
   AND remaining > 0
+  AND (carried_amount IS NULL OR expires_at <= sqlc.arg(allowance_now)::timestamptz)
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR
        (expires_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY expires_at, merchant_id, id
