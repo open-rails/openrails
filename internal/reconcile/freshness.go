@@ -242,6 +242,10 @@ func latestEvidence(row gen.ListPSPFreshnessRow) (*time.Time, billing.PSPKnownTh
 			at, source = &v, e.source
 		}
 	}
+	if at == nil && row.BookAsOf != nil {
+		v := row.BookAsOf.UTC()
+		return &v, billing.KnownThroughBook
+	}
 	return at, source
 }
 

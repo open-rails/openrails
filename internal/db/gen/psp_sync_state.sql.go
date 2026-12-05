@@ -251,9 +251,19 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
                 WHERE r.merchant_id = p.merchant_id AND r.type = 'psp.webhooks' AND r.psp_id = p.id
                   AND left(r.subject, 7) = 'silent:' AND r.state = 'open')::boolean AS webhooks_silent,
        (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)
-        OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
+        OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data,
+       bk.as_of AS book_as_of
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
+LEFT JOIN LATERAL (
+    SELECT i.as_of FROM billing.imports i
+    WHERE i.merchant_id = p.merchant_id AND i.kind = 'book' AND i.status = 'landed'
+      AND EXISTS (SELECT 1 FROM billing.subscriptions s
+                  WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id
+                    AND s.deleted_at IS NULL AND s.started_at IS NOT NULL)
+    ORDER BY i.as_of DESC
+    LIMIT 1
+) bk ON true
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.id = $2::uuid)
 ORDER BY p.created_at, p.id
@@ -282,6 +292,7 @@ type ListPSPFreshnessRow struct {
 	LiveSubscriptions bool
 	WebhooksSilent    bool
 	HasData           bool
+	BookAsOf          *time.Time
 }
 
 // Known-through per PSP: the evidence of each of the merchant's PSPs. A PSP
@@ -314,6 +325,7 @@ func (q *Queries) ListPSPFreshness(ctx context.Context, arg ListPSPFreshnessPara
 			&i.LiveSubscriptions,
 			&i.WebhooksSilent,
 			&i.HasData,
+			&i.BookAsOf,
 		); err != nil {
 			return nil, err
 		}

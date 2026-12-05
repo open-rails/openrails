@@ -125,6 +125,13 @@ type DeclaredPSPCustomer struct {
 	RemoteCustomerRef string `json:"remote_customer_ref"`
 }
 
+// DeclaredAccessWindow is a closed historical access interval recorded by
+// the host for an imported subscription (StartsAt < EndsAt <= AsOf).
+type DeclaredAccessWindow struct {
+	StartsAt time.Time `json:"starts_at"`
+	EndsAt   time.Time `json:"ends_at"`
+}
+
 // DeclaredSubscription is a provider subscription (NMI, Stripe or CCBill) and
 // what it grants. It lands unverified, awaiting its provider's read, which
 // states its start, period, terms and payments; with End it lands canceled.
@@ -149,6 +156,15 @@ type DeclaredSubscription struct {
 	// PSP is the merchant account owning this subscription at the provider;
 	// falls back to DefaultPSP.
 	PSP PSPRef `json:"psp,omitzero"`
+	// StartedAt is when the subscription began in the source, never after
+	// AsOf or End.At. Used to reconstruct pre-import MRR history while
+	// awaiting a provider read; once a read settles the subscription, the
+	// provider's facts govern.
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	// History is closed historical access intervals recorded by the host
+	// (StartsAt < EndsAt <= AsOf) for reconstructing pre-import membership
+	// history. Historical windows never grant live or future access.
+	History []DeclaredAccessWindow `json:"history,omitempty"`
 	// End is how the subscription ended, when its source recorded that it did.
 	End *DeclaredEnd `json:"end,omitempty"`
 }

@@ -33,8 +33,10 @@ func memberStateRanks(f []string) []int {
 }
 
 // subscriptionHistory is each named subscription's status over time from its
-// recorded status changes. Before its first record it reads its own dates: the
-// first recorded status, a cancel only from its decision when recorded.
+// recorded status changes. Before its first record it reads its own dates: an
+// unverified import was active before it landed, a cancel runs from its
+// decision (or its recorded end when decided earlier without a decision date),
+// and other statuses hold before their first record.
 const subscriptionHistory = `tr AS MATERIALIZED (
   SELECT t.subscription_id, t.occurred_at AS a, t.to_status AS status,
          COALESCE(lead(t.occurred_at) OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id), 'infinity') AS b,
@@ -44,12 +46,18 @@ const subscriptionHistory = `tr AS MATERIALIZED (
 ), hist AS MATERIALIZED (
   SELECT tr.subscription_id, tr.a, tr.b, tr.status FROM tr
   UNION ALL
-  SELECT tr.subscription_id, '-infinity', CASE WHEN tr.status = 'canceled' AND s.canceled_at < tr.a THEN s.canceled_at ELSE tr.a END,
-         CASE WHEN tr.status <> 'canceled' THEN tr.status WHEN s.canceled_at IS NULL THEN 'canceled' ELSE 'active' END
+  SELECT tr.subscription_id, '-infinity',
+         CASE WHEN tr.status = 'canceled' AND COALESCE(s.canceled_at, s.ended_at) < tr.a THEN COALESCE(s.canceled_at, s.ended_at) ELSE tr.a END,
+         CASE WHEN tr.status = 'unverified' THEN 'active'
+              WHEN tr.status <> 'canceled' THEN tr.status
+              WHEN s.canceled_at IS NOT NULL THEN 'active'
+              WHEN s.ended_at IS NOT NULL AND s.ended_at < tr.a THEN 'active'
+              ELSE 'canceled' END
   FROM tr JOIN s ON s.id = tr.subscription_id WHERE tr.n = 1
   UNION ALL
-  SELECT tr.subscription_id, s.canceled_at, tr.a, 'canceled'
-  FROM tr JOIN s ON s.id = tr.subscription_id WHERE tr.n = 1 AND tr.status = 'canceled' AND s.canceled_at < tr.a
+  SELECT tr.subscription_id, COALESCE(s.canceled_at, s.ended_at), tr.a, 'canceled'
+  FROM tr JOIN s ON s.id = tr.subscription_id
+  WHERE tr.n = 1 AND tr.status = 'canceled' AND COALESCE(s.canceled_at, s.ended_at) < tr.a
 )`
 
 // compileMembers counts the customers holding access at each edge (an edge
@@ -140,7 +148,7 @@ func memberWindows(edges, asOf string, sc productScope) string {
 // that product's windows and subscriptions.
 func memberSegments(edges, asOf string, sc productScope, delinquent, since string) string {
 	return memberWindows(edges, asOf, sc) + `, s AS MATERIALIZED (
-  SELECT x.id, x.started_at, x.canceled_at, x.collection_policy,
+  SELECT x.id, x.started_at, x.canceled_at, x.ended_at, x.collection_policy,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, cust.default_payment_method_id) END AS method
   FROM billing.subscriptions x
   LEFT JOIN billing.customers cust ON cust.merchant_id = x.merchant_id AND cust.id = x.customer_id
@@ -299,7 +307,7 @@ func compileUnconfirmed(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 		own = " AND x.currency = cur.currency"
 	}
 	sql := `WITH s AS MATERIALIZED (
-  SELECT DISTINCT t.subscription_id AS id, x.canceled_at
+  SELECT DISTINCT t.subscription_id AS id, x.canceled_at, x.ended_at
   FROM billing.subscription_changes t
   JOIN billing.subscriptions x ON x.merchant_id = t.merchant_id AND x.id = t.subscription_id
   WHERE t.merchant_id = @m AND t.kind = 'status' AND t.to_status = 'unverified'

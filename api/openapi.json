@@ -19061,6 +19061,19 @@
           "fixed_range"
         ]
       },
+      "DeclaredAccessWindow": {
+        "type": "object",
+        "properties": {
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "DeclaredAdminGrant": {
         "type": "object",
         "properties": {
@@ -19321,6 +19334,16 @@
           },
           "psp": {
             "$ref": "#/components/schemas/PSPRef"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredAccessWindow"
+            }
           },
           "end": {
             "$ref": "#/components/schemas/DeclaredEnd"
@@ -23758,6 +23781,7 @@
           "source": {
             "type": "string",
             "enum": [
+              "book",
               "none",
               "now",
               "read",
@@ -24308,6 +24332,7 @@
           "source": {
             "type": "string",
             "enum": [
+              "book",
               "none",
               "now",
               "read",
