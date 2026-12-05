@@ -32,7 +32,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		declinedKey := map[string]string{"Idempotency-Key": "declined-payment"}
 		declinedToken := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4002", Decline: "insufficient_funds"})
-		declined := billing.PayParams{Payment: billing.PaymentParams{Token: declinedToken}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+		declined := billing.PayParams{Payment: billing.PaymentParams{Token: declinedToken}, ExpectedTotal: amount("30 USD"), Reusable: ptr(true)}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, declined, declinedKey)
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
@@ -49,7 +49,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.NotNil(t, afterDecline.Payment.LastPaymentError)
 		require.Empty(t, provider.effects(t))
 		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: amount("30 USD"), Reusable: ptr(true)}
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		provider.mu.Lock()
 		provider.responseGate = gate

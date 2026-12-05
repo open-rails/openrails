@@ -77,7 +77,7 @@ func overageMonday(w *world) time.Time {
 // let them owe at all.
 func owingPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(5_000_000))}}
+	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("5 USD"))}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 

@@ -255,7 +255,7 @@ func TestRenewal(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("accepted renewal never reached the provider wire")
 		}
-		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("50 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()

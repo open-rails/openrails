@@ -453,7 +453,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		// A credit line in each currency, before the tier opens EUR's
 		// account: only the spend cap refuses below.
 		customer := billing.CustomerID(uuid.New())
-		creditLines(t, w.alpha, customer, billing.CreditLimit{Currency: "USD", Amount: 300_000_000}, billing.CreditLimit{Currency: "EUR", Amount: 300_000_000})
+		creditLines(t, w.alpha, customer, billing.CreditLimit{Currency: "USD", Amount: amount("300 USD")}, billing.CreditLimit{Currency: "EUR", Amount: amount("300 EUR")})
 		setCustomerTier(t, w, customer, "EUR", "gold")
 		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "requests", billing.SetAllowanceParams{
 			Meter: "euro-compute", Amount: "10", Levels: []catalog.AllowanceLevel{{Tier: ptr("gold"), Amount: "20"}},
@@ -530,7 +530,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		// charged, so what is owed stays owed.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(20_000_000))}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("20 USD"))}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
@@ -543,7 +543,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			return set, lineOf(t, viewOf(t, out, customer), "hourly")
 		}
 		set, window := view()
-		require.EqualValues(t, 20_000_000, set.CreditLine, "the policy's cap, not the terms' line")
+		require.EqualValues(t, amount("20 USD"), set.CreditLine, "the policy's cap, not the terms' line")
 		require.Equal(t, billing.DenyInsufficientCredit, set.BalanceDenyCode)
 		require.EqualValues(t, 15_000_000, window.Remaining)
 
@@ -557,20 +557,20 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Equal(t, billing.DenyOutstandingCapReached, set.BalanceDenyCode)
 
 		// The customer's own $40 overrides the cap.
-		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 40_000_000}}})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("40 USD")}}})
 		require.NoError(t, err)
 		set, window = view()
-		require.EqualValues(t, 20_000_000, set.CreditLine, "$40 less the $20 owed")
+		require.EqualValues(t, amount("20 USD"), set.CreditLine, "$40 less the $20 owed")
 		require.Equal(t, billing.DenyInsufficientCredit, set.BalanceDenyCode)
 
 		// Another gate's $20 of open requests fills the window while the line
 		// has room.
 		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(),
-			Holds: []billing.UsageHold{{CustomerID: customer, Allowance: window.Allowance, Unit: window.Unit, Amount: 20_000_000}}})
+			Holds: []billing.UsageHold{{CustomerID: customer, Allowance: window.Allowance, Unit: window.Unit, Amount: amount("20 USD")}}})
 		set, window = view()
 		require.EqualValues(t, 20_000_000, window.Held)
 		require.LessOrEqual(t, window.Remaining, int64(0), "the window refuses")
-		require.EqualValues(t, 20_000_000, set.CreditLine)
+		require.EqualValues(t, amount("20 USD"), set.CreditLine)
 	})
 }
 

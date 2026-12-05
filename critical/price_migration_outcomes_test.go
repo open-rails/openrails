@@ -113,7 +113,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", price)
 			require.NoError(t, err)
 			target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-outcomes", Currency: "USD", Kind: "fixed",
-				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 			require.NoError(t, err)
 			params := billing.CreatePriceMigrationParams{FromPriceID: price, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 			migration, err := a.alpha.Catalog().Migrate(t.Context(), params)

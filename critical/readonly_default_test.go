@@ -269,9 +269,9 @@ func saleInput2(t *testing.T, a *authorityWorld, p *providerLedger) billing.Crea
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sale-again", DisplayName: "Sale again", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:again"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale-again", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale-again", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 USD")}})
 	require.NoError(t, err)
-	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("30 USD")), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
 
 func TestReadonlyGates(t *testing.T) {
@@ -340,12 +340,12 @@ func TestReadonlyGates(t *testing.T) {
 		member, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-tier-member", DisplayName: "Member", TierGroup: ptr("ccbill-tiers"), TierRank: 1, Entitlements: []string{"ccbill:member"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: member.ID, Key: "ccbill-tier-member", PSP: "ccbill", FlexID: "critical-flex",
-			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+			Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		plus, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-tier-plus", DisplayName: "Plus", TierGroup: ptr("ccbill-tiers"), TierRank: 2, Entitlements: []string{"ccbill:plus"}})
 		require.NoError(t, err)
 		upper, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: plus.ID, Key: "ccbill-tier-plus", PSP: "ccbill", FlexID: "critical-plus-flex",
-			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
+			Currency: "USD", UnitAmount: ptr(amount("20 USD")), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price.ID, "334455667788990011", "0812233445566778899", now.Add(5*24*time.Hour)))

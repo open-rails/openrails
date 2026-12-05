@@ -254,7 +254,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		card := func() string { return p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}) }
 
 		// Alice buys at once from France, from a newsletter: her first purchase.
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: sale("measures-first")}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: sale("measures-first")}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: card()}, Attribution: &billing.Attribution{Source: ptr("newsletter")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, via("FR", map[string]string{"Idempotency-Key": "measures-first"}))
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -567,9 +567,9 @@ func TestCheckoutFunnel(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "funnel-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, Attribution: &billing.Attribution{Campaign: ptr("renewals")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-membership", "CF-IPCountry": "SE", "CF-Connecting-IP": "203.0.113.80", "X-Forwarded-For": viaCloudflare("203.0.113.80")})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -639,13 +639,13 @@ func TestCheckoutFunnel(t *testing.T) {
 		card := func() string { return p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}) }
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "type-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
-		daily, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "type-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		daily, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "type-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		_, book := publicSale(t, a, "type-book", 5_000_000, nil)
 		_, extra := publicSale(t, a, "type-extra", 6_000_000, nil)
 
 		// A first purchase by a customer who never subscribed is new.
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: daily.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: daily.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: card()}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "type-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))

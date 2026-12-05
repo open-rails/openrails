@@ -45,7 +45,7 @@ func TestRevenueReversals(t *testing.T) {
 		// deferred revenue.
 		refundedAt := start.Add(156 * time.Hour)
 		a.clock.advanceTo(refundedAt)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial refund"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", payment, billing.RefundPaymentParams{Amount: amount("4 USD"), Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_166_666, isoMonth(y, time.June) + "|refunds": -866_666},
@@ -213,7 +213,7 @@ func TestRevenueReversals(t *testing.T) {
 		// days in; 4.00 from the kit, delivered, all contra.
 		at := start.Add(156 * time.Hour)
 		a.clock.advanceTo(at)
-		_, err := a.alpha.Payments().Refund(t.Context(), "two-lines", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Partial refund"})
+		_, err := a.alpha.Payments().Refund(t.Context(), "two-lines", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: amount("6 USD"), Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_166_666, isoMonth(y, time.June) + "|one_time_revenue": 20_000_000, isoMonth(y, time.June) + "|refunds": -4_433_333},
 			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "the plan's 0.433333 contra and the kit's 4.00")
@@ -271,7 +271,7 @@ func TestRevenueReversals(t *testing.T) {
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
-		_, err := a.alpha.Payments().Refund(t.Context(), "after-revoke", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Partial refund"})
+		_, err := a.alpha.Payments().Refund(t.Context(), "after-revoke", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: amount("3 USD"), Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 6_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"),
 			"1.50 earned and 4.50 forfeited of the 6.00 left")
@@ -385,7 +385,7 @@ func TestRevenueReversals(t *testing.T) {
 			gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 			item, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"item:owned"}})
 			require.NoError(t, err)
-			itemPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+			itemPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 USD")}})
 			require.NoError(t, err)
 			m := &mixedSale{a: a, p: p, customer: s.alice, lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: itemPrice.ID}}}
 			input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
@@ -450,7 +450,7 @@ func TestRevenueReversals(t *testing.T) {
 
 		// 3.00 refunded: the service is over and all of it earned, so it is
 		// contra.
-		_, err := a.alpha.Payments().Refund(t.Context(), "after-forfeit", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Partial refund"})
+		_, err := a.alpha.Payments().Refund(t.Context(), "after-forfeit", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: amount("3 USD"), Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 9_000_000, isoMonth(y, time.June) + "|refunds": -3_000_000},
 			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "a refund after the forfeit is contra")
@@ -499,12 +499,12 @@ func TestRevenueReversals(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		item, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("90 USD")}})
 		require.NoError(t, err)
 		pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
 			CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000))}})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 		require.NoError(t, err)
 		itemPrice, packPrice := priceUUID(t, a.world, item.ID.UUID()), priceUUID(t, a.world, pack.ID.UUID())
 		customer := uuid.MustParse(a.alice.ID)

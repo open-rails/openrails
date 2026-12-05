@@ -353,7 +353,7 @@ allowances:
 		require.NotNil(t, silver, "Map to product created the provider price under its default key")
 		require.True(t, silver.Archived, "mapped from an import, it is no tier-change target by default")
 		require.Equal(t, products["silver"], silver.ProductID)
-		require.EqualValues(t, 10_000_000, silver.UnitAmount)
+		require.EqualValues(t, amount("10 USD"), silver.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), silver.Currency)
 		all, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alpha, "ListSubscriptions", billing.SubscriptionListParams{})
 		require.NoError(t, err)
@@ -1101,7 +1101,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		require.NotZero(t, counts["PATCH /v1/admin/customers/"+s.alice.String()], "the limit is set from her page")
 		customer, err := s.a.alpha.Customers().Get(t.Context(), s.alice)
 		require.NoError(t, err)
-		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: 25_000_000})
+		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: amount("25 USD")})
 	})
 
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {

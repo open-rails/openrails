@@ -427,7 +427,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lite", DisplayName: "NMI lite", TierGroup: ptr("nmi-level"), TierRank: 1, Entitlements: []string{"nmi:lite"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "nmi-lite-downgrade"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -508,7 +508,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S10/a-scheduled-price-change-sends-its-notice", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 		require.NoError(t, err)
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: *sub.CurrentPeriodEndsAt, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
@@ -529,7 +529,7 @@ func TestCustomerMessages(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := paidCheckoutInvoice(t, a, raw)
 			require.NotNil(t, invoice.Payment.PaymentID)
-			params := billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"}
+			params := billing.RefundPaymentParams{Amount: amount("10 USD"), Reason: "Customer asked"}
 			first, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, first.Status)
@@ -758,7 +758,7 @@ func TestCustomerMessages(t *testing.T) {
 		p.mu.Lock()
 		p.lostRefundResponse = true
 		p.mu.Unlock()
-		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: amount("10 USD"), Reason: "Customer asked"})
 		p.mu.Lock()
 		p.lostRefundResponse = false
 		p.mu.Unlock()
@@ -792,7 +792,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		alice := customerOf(a.alice)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "receipt-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: messageSale(t, a)})
 		require.NoError(t, err)
-		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "receipt-bank-transfer"}
+		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: amount("10 USD"), TransactionID: "receipt-bank-transfer"}
 		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)
 		require.NoError(t, err)
 		replay, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)

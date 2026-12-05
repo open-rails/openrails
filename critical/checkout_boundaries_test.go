@@ -122,9 +122,9 @@ func TestCheckoutBoundaries(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
 		pass, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-pass", DisplayName: "NMI pass", Entitlements: []string{"pass:owned"}})
 		require.NoError(t, err)
-		cheap, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass-test", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 500_000}})
+		cheap, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass-test", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("0.5 USD")}})
 		require.NoError(t, err)
-		dear, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000}})
+		dear, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("23 USD")}})
 		require.NoError(t, err)
 
 		// Match BuyButton's flow by opening the session before paying.
@@ -161,7 +161,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		var preview billing.Preview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		require.Nil(t, preview.Lines[0].Refusal, "the unpaid checkout for the other price can be replaced")
-		require.EqualValues(t, 23_000_000, preview.Total)
+		require.EqualValues(t, amount("23 USD"), preview.Total)
 		require.NotEmpty(t, preview.PaymentOptions)
 		aliceID := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
 		merchantPreview, err := invoke[*billing.Preview](t.Context(), nmi.alphaRemote, "PreviewInvoice", billing.PreviewParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: dear.ID}}})
@@ -170,9 +170,9 @@ func TestCheckoutBoundaries(t *testing.T) {
 		// Nor does an open bill the merchant made.
 		extra, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-extra", DisplayName: "NMI extra", Entitlements: []string{"extra:owned"}})
 		require.NoError(t, err)
-		extraA, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-a", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 500_000}})
+		extraA, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-a", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("0.5 USD")}})
 		require.NoError(t, err)
-		extraB, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-b", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 900_000}})
+		extraB, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-b", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("0.9 USD")}})
 		require.NoError(t, err)
 		_, err = nmi.alphaRemote.Invoices().Create(t.Context(), "nmi-merchant-extra", billing.CreateInvoiceParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: extraA.ID}}})
 		require.NoError(t, err)
@@ -184,18 +184,18 @@ func TestCheckoutBoundaries(t *testing.T) {
 		// price chosen; the other price's checkout stays open beside it.
 		_, other := buy(dear.ID, 23_000_000, declined, "nmi-other-price")
 		require.NotEqual(t, first.ID, other.ID)
-		require.EqualValues(t, 23_000_000, other.Total)
+		require.EqualValues(t, amount("23 USD"), other.Total)
 		replaced, err := nmi.alpha.Checkouts().Get(t.Context(), first.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status, "the unpaid session of the other price stays open")
-		in := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: cheap.ID}}, ExpectedTotal: ptr(int64(500_000)), Reusable: ptr(false),
+		in := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: cheap.ID}}, ExpectedTotal: ptr(amount("0.5 USD")), Reusable: ptr(false),
 			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, in, map[string]string{"Idempotency-Key": "nmi-one-call"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var paid billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &paid))
 		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
-		require.EqualValues(t, 500_000, paid.Total, "the customer pays the price they chose")
+		require.EqualValues(t, amount("0.5 USD"), paid.Total, "the customer pays the price they chose")
 		require.Equal(t, "0.50", journal.core.LastSale().Amount)
 		replaced, err = nmi.alpha.Checkouts().Get(t.Context(), other.ID)
 		require.NoError(t, err)
@@ -213,7 +213,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		fleet := quietFleet(t, nmi.world)
 		lost, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lost", DisplayName: "NMI lost", Entitlements: []string{"lost:owned"}})
 		require.NoError(t, err)
-		lostPrice, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lost.ID, Key: "nmi-lost", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000}})
+		lostPrice, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lost.ID, Key: "nmi-lost", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("0.7 USD")}})
 		require.NoError(t, err)
 		settle := func(invoice billing.CheckoutSessionID, done func(billing.CheckoutSession) bool) billing.CheckoutSession {
 			t.Helper()
@@ -293,7 +293,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		// An answered sale NMI has yet to index waits out the delay quietly.
 		late, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-late", DisplayName: "NMI late", Entitlements: []string{"late:owned"}})
 		require.NoError(t, err)
-		latePrice, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: late.ID, Key: "nmi-late", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000}})
+		latePrice, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: late.ID, Key: "nmi-late", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("0.7 USD")}})
 		require.NoError(t, err)
 		journal.core.HideSales(1)
 		status, waiting = buy(latePrice.ID, 700_000, nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}, "nmi-late-receipt")
@@ -315,14 +315,14 @@ func TestCheckoutBoundaries(t *testing.T) {
 		fleet := quietFleet(t, nmi.world)
 		product, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-partial", DisplayName: "NMI partial", Entitlements: []string{"partial:owned"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-partial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000}})
+		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-partial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("0.7 USD")}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
 		journal.core.ApprovePartially("4242", "0.30")
 		status, raw := nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 		session := readCheckout(t, raw)
-		pay := billing.PayParams{Payment: billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: 700_000, Reusable: ptr(false)}
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: amount("0.7 USD"), Reusable: ptr(false)}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": "nmi-partial-approval"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		unpaid := func() {
@@ -417,7 +417,7 @@ func nmiCheckoutPrice(t *testing.T, a *authorityWorld, key string, recurring boo
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipUnique, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	params := billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}}
+	params := billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD")}}
 	if recurring {
 		params.BillingIntervalMonths = ptr(1)
 	}
@@ -1008,7 +1008,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Empty(t, bobs.Items)
 		require.Empty(t, p.core.Attempts())
 
-		whole, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "whole", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1_000_000}})
+		whole, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "whole", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("1 USD")}})
 		require.NoError(t, err)
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: whole.ID}}}, nil)
 		require.Equal(t, http.StatusCreated, status, string(raw))

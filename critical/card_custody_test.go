@@ -240,10 +240,10 @@ func TestCardCustody(t *testing.T) {
 		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "vault-membership", DisplayName: "Vault membership", Entitlements: []string{"vault:member"}})
 		require.NoError(t, err)
-		membership, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
+		membership, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("23 USD"), BillingIntervalHours: ptr(24)}})
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: membership.ID}},
-			ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-membership"})
+			ExpectedTotal: ptr(amount("23 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 		journal.money(t, 1, 2300)
@@ -282,7 +282,7 @@ func TestCardCustody(t *testing.T) {
 		require.Nil(t, current.CanceledAt)
 
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: oneTimePrice(t, a, "vault-pass", 10_000_000)}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-card-gone"})
+			ExpectedTotal: ptr(amount("10 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-card-gone"})
 		require.NotEqual(t, http.StatusCreated, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
 		journal.money(t, 1, 2300)

@@ -45,7 +45,7 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 func onCredit(t *testing.T, client *openrails.Client, customers ...billing.CustomerID) {
 	t.Helper()
 	for _, c := range customers {
-		creditLines(t, client, c, billing.CreditLimit{Currency: "USD", Amount: 1_000_000_000})
+		creditLines(t, client, c, billing.CreditLimit{Currency: "USD", Amount: amount("1000 USD")})
 	}
 }
 
@@ -254,8 +254,8 @@ func TestTrustTiers(t *testing.T) {
 		// who paid $5 is a builder, whose level lends $25 with 30 days' grace.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))},
-				Levels: []billing.BillingPolicyLevel{{Tier: "builder", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(25_000_000)), DelinquencyGraceDays: ptr(30)}}}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("10 USD"))},
+				Levels: []billing.BillingPolicyLevel{{Tier: "builder", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("25 USD")), DelinquencyGraceDays: ptr(30)}}}}
 			m.TrustTiers = []billing.TrustTier{usdTier("builder", 5_000_000, 0)}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
@@ -265,20 +265,20 @@ func TestTrustTiers(t *testing.T) {
 		}
 		set := view()
 		require.Equal(t, freeTier, set.TrustLevel)
-		require.EqualValues(t, 10_000_000, set.CreditLine, "the policy's cap")
+		require.EqualValues(t, amount("10 USD"), set.CreditLine, "the policy's cap")
 
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "starter-pack", DisplayName: "Starter pack"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "starter-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "starter-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD")}})
 		require.NoError(t, err)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "graduating-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "bank-receipt-graduates"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: amount("5 USD"), TransactionID: "bank-receipt-graduates"})
 		require.NoError(t, err)
 		set = view()
 		require.Equal(t, "builder", set.TrustLevel, "money the merchant recorded counts as paid")
 		require.Equal(t, billing.TrustLevelRule, set.TrustLevelSource)
-		require.EqualValues(t, 25_000_000, set.CreditLine, "the builder level's cap")
+		require.EqualValues(t, amount("25 USD"), set.CreditLine, "the builder level's cap")
 
 		usage := func() billing.Invoice {
 			t.Helper()
@@ -335,7 +335,7 @@ func TestTrustTiers(t *testing.T) {
 		// the default tier.
 		usage := func(c billing.CustomerID, id string) billing.UsageEvent {
 			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD",
-				EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1_000_000)), Source: "critical", ID: id}
+				EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount("1 USD")), Source: "critical", ID: id}
 		}
 		settleUsage(t, s.a.alpha, newStream(), usage(alice(s), "alice-work"), usage(bob(s), "bob-work"))
 
@@ -417,7 +417,7 @@ func TestTrustTiers(t *testing.T) {
 			"scale":    {bound(usdTier("builder", 50, 0)), `trust_tiers[0].requirements[0].net_paid_amount 50 is not whole minor units of USD`},
 			"nothing":  {bound(usdTier("builder", 0, 0)), `trust_tiers[0].requirements[0] asks nothing`},
 			"negative": {bound(usdTier("builder", -10_000, 0)), `trust_tiers[0].requirements[0]: net_paid_amount must be >= 0`},
-			"twice-in": {bound(billing.TrustTier{Name: "builder", Requirements: []billing.TrustTierRequirement{{Currency: "USD", NetPaidAmount: 10_000}, {Currency: "usd", DaysSinceFirstPayment: 1}}}), `trust_tiers[0] (builder) names USD twice`},
+			"twice-in": {bound(billing.TrustTier{Name: "builder", Requirements: []billing.TrustTierRequirement{{Currency: "USD", NetPaidAmount: amount("0.01 USD")}, {Currency: "usd", DaysSinceFirstPayment: 1}}}), `trust_tiers[0] (builder) names USD twice`},
 			"empty":    {bound(billing.TrustTier{Name: "builder"}), `trust_tiers[0] (builder) has no requirements`},
 		}
 		w := newWorld(t, func(w *world) {
@@ -451,11 +451,11 @@ func TestTrustTiers(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "tier-receipt", DisplayName: "Tier receipt"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "tier-receipt", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "tier-receipt", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD")}})
 		require.NoError(t, err)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "tier-policy-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "tier-policy-receipt"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: amount("5 USD"), TransactionID: "tier-policy-receipt"})
 		require.NoError(t, err)
 		s := &sales{a: a}
 		requireTrust(t, s, customer, "builder", billing.TrustLevelRule, 5_000_000)

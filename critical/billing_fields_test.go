@@ -38,7 +38,7 @@ func newBillingShop(t *testing.T, fields *billing.BillingFieldSettings) *billing
 	require.Len(t, psps.Items, 1)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "billed-pass", DisplayName: "Billed pass"})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 	require.NoError(t, err)
 	return &billingShop{authorityWorld: a, nmi: journal, psp: psps.Items[0].ID, price: price.ID}
 }

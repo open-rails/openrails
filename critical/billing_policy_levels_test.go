@@ -35,9 +35,9 @@ func levelsPolicy(w *world) {
 	m.TrustTiers = []billing.TrustTier{usdTier("tier-1", 5_000_000, 0), usdTier("tier-2", 50_000_000, 0)}
 	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(0))},
 		Levels: []billing.BillingPolicyLevel{
-			{Tier: "tier-1", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(50_000_000)), CollectionThresholdAmount: ptr(int64(20_000_000))}},
-			{Tier: "tier-2", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(500_000_000))}},
-			{Entitlement: "enterprise", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(100_000_000_000)), DelinquencyGraceDays: ptr(30)}},
+			{Tier: "tier-1", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("50 USD")), CollectionThresholdAmount: ptr(amount("20 USD"))}},
+			{Tier: "tier-2", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("500 USD"))}},
+			{Entitlement: "enterprise", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("100000 USD")), DelinquencyGraceDays: ptr(30)}},
 		}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
@@ -150,7 +150,7 @@ func entitlementLevelAfterTier(t *testing.T) {
 func ownCreditLimitWins(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, true, levelsPolicy)
 	holdEntitlement(t, a.alpha, customer, "enterprise")
-	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: catalog.Currency("USD"), Amount: 7_000_000}}})
+	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: catalog.Currency("USD"), Amount: amount("7 USD")}}})
 	require.NoError(t, err)
 	require.EqualValues(t, 7_000_000, creditLine(t, a.alpha, customer))
 }

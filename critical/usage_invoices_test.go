@@ -363,7 +363,7 @@ func postpaidCollected(t *testing.T, manual bool) {
 	require.Len(t, invoices, 1)
 	invoice := invoices[0]
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
-	require.EqualValues(t, 20_000_000, invoice.Usage.AmountDue)
+	require.EqualValues(t, amount("20 USD"), invoice.Usage.AmountDue)
 	same(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: qty("2"), amount: 20_000_000}},
 		meteredLines(t, invoice))
 	require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)

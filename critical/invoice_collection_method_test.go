@@ -66,7 +66,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "auto-plan", DisplayName: "Plan", Entitlements: []string{"auto-plan:member"}})
 		require.NoError(t, err)
 		monthly, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "auto-plan-monthly", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		_, err = a.alpha.Invoices().Create(t.Context(), "auto-recurring", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: monthly.ID}},
 			CollectionMethod: billing.CollectChargeAutomatically})
@@ -111,7 +111,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		require.NotNil(t, current.Payment.PaymentID)
 		payment, err := a.alpha.Payments().Get(t.Context(), *current.Payment.PaymentID)
 		require.NoError(t, err)
-		require.EqualValues(t, 25_000_000, payment.Amount)
+		require.EqualValues(t, amount("25 USD"), payment.Amount)
 		require.True(t, entitled(t, a.alpha, customer, "report:owned"), "the paid invoice is fulfilled")
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT next_collection_attempt_at FROM "+invoices+" WHERE id = $1", invoice.ID.UUID()).Scan(&next))
 		require.Nil(t, next, "paid, nothing is scheduled")

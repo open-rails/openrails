@@ -55,7 +55,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	m.notice(t, "evt_bases_won", "charge.dispute.closed", m.p.core.ChargeDispute("dp_bases", m.charge, "won", "fraudulent"))
 	require.False(t, runPass(t, fleet))
 	a.clock.Advance(2 * 24 * time.Hour)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: amount("2 USD"), Reason: "Partial refund"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.False(t, runPass(t, fleet))
@@ -140,7 +140,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		span := &billing.MetricsRange{From: bought.Add(-time.Hour).Format(time.RFC3339), To: end.Format(time.RFC3339)}
 		require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, span, "USD"),
 			"the credit spent is usage revenue, the ten lapsed breakage")
-		require.Equal(t, map[string]int64{"USD": 10_000_000}, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, Range: span}), "currency", "credits_sold"),
+		require.Equal(t, map[string]int64{"USD": amount("10 USD")}, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, Range: span}), "currency", "credits_sold"),
 			"credits sold is the pack's price")
 		require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"},
 			Range: span, Filters: map[string][]string{"cash_kind": {"payment"}}}), "cash", "account"), "a pack's money funds usage")

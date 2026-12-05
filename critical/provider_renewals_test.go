@@ -40,7 +40,7 @@ func TestProviderRenewals(t *testing.T) {
 			return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 		}
 		basic, extra := mrrPlan(t, a.alpha, "two-basic", monthly(10_000_000)), mrrPlan(t, a.alpha, "two-extra", monthly(5_000_000))
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: basic}, {PriceID: extra}}, ExpectedTotal: ptr(int64(15_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: basic}, {PriceID: extra}}, ExpectedTotal: ptr(amount("15 USD")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "two-subscriptions"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -65,7 +65,7 @@ func TestProviderRenewals(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
-		require.EqualValues(t, 15_000_000, payments.Items[0].Amount)
+		require.EqualValues(t, amount("15 USD"), payments.Items[0].Amount)
 		listed, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 2)
@@ -194,7 +194,7 @@ func TestProviderRenewals(t *testing.T) {
 		renewal, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", billing.NewRenewalID(sub.ID, feb28))
 		require.NoError(t, err)
 		require.Equal(t, "collected", renewal.Outcome)
-		require.EqualValues(t, 10_000_000, renewal.Amount)
+		require.EqualValues(t, amount("10 USD"), renewal.Amount)
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, mar31, *after.CurrentPeriodEndsAt, "paid through the 31st again")
