@@ -133,7 +133,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// Replica one's clock runs two seconds ahead: its billing (an
 		// agreement's end) takes the charge through its own now.
 		money := embedded.Graph(w.engine).Runtime.LedgerService
-		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
+		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now().Add(2*time.Second))
 		require.NoError(t, err)
 		require.NotNil(t, invoice)
 		require.EqualValues(t, 602, invoice.Total)
