@@ -605,6 +605,37 @@ func TestCreditAllowanceUse(t *testing.T) {
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack))
 	})
 
+	t.Run("OR-J23-S148/a-call-admitted-before-the-week-ends-and-synced-after-it-draws-that-weeks-grant", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s148-pack")
+		walletBalance(t, w.alpha, customer, 150*credit, 0, 150*credit)
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s148-week", 30))
+
+		// A call admitted at 23:59:30 on Sunday syncs at 00:00:40, an expiry
+		// pass running between.
+		end := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(end.Add(5 * time.Second))
+		require.False(t, runPass(t, fleet))
+		w.clock.advanceTo(end.Add(40 * time.Second))
+		late := callUse(customer, "s148-late", 10)
+		late.Timestamp, late.AdmittedAt = end.Add(-30*time.Second), ptr(end.Add(-30*time.Second))
+		settleUsage(t, w.alpha, newStream(), late)
+
+		// The week's grant lapses minutes after it ends, once its late
+		// usage drew it: not next week's grant, not the pack.
+		w.clock.advanceTo(end.Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 1, "next week's grant waits for a use")
+		require.EqualValues(t, 40*credit, issued[0].spent)
+		require.EqualValues(t, 60*credit, issued[0].expired)
+		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack))
+		booksAudited(t, w)
+	})
+
 	t.Run("OR-J23-S142/a-staff-grant-naming-the-allowance-source-is-refused-and-the-week-still-issues", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
 		customer := billing.CustomerID(uuid.New())
