@@ -1,18 +1,27 @@
 package billing
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/catalog"
 )
 
-// HostEventID names one host event; on the wire "hev_<uuid>".
+// HostEventID names one host event; on the wire "evt_<uuid>" (retained
+// "hev_<uuid>" IDs are also accepted on parse).
 type HostEventID uuid.UUID
 
-const hostEventIDPrefix = "hev_"
+const (
+	hostEventIDPrefix       = "evt_"
+	legacyHostEventIDPrefix = "hev_"
+)
 
 func ParseHostEventID(s string) (HostEventID, error) {
+	if strings.HasPrefix(s, legacyHostEventIDPrefix) {
+		u, err := parsePrefixedID("host event", legacyHostEventIDPrefix, s)
+		return HostEventID(u), err
+	}
 	u, err := parsePrefixedID("host event", hostEventIDPrefix, s)
 	return HostEventID(u), err
 }
@@ -32,6 +41,8 @@ type HostEventType string
 
 const (
 	HostEventPaymentSettled     HostEventType = "payment.settled"
+	HostEventPaymentRefunded    HostEventType = "payment.refunded"
+	HostEventPaymentFailed      HostEventType = "payment.failed"
 	HostEventDelinquencyGrace   HostEventType = "delinquency.grace"
 	HostEventDelinquencyEntered HostEventType = "delinquency.entered"
 	HostEventDelinquencyCleared HostEventType = "delinquency.cleared"
@@ -39,12 +50,38 @@ const (
 	// every holder's access changed with it.
 	HostEventProductEntitlementsChanged HostEventType = "product.entitlements_changed"
 	// Invoice transitions: fulfil on invoice.paid.
-	HostEventInvoicePaid           HostEventType = "invoice.paid"
-	HostEventInvoiceRequiresAction HostEventType = "invoice.requires_action"
-	HostEventInvoicePaymentFailed  HostEventType = "invoice.payment_failed"
+	HostEventInvoiceCreated             HostEventType = "invoice.created"
+	HostEventInvoiceFinalized           HostEventType = "invoice.finalized"
+	HostEventInvoicePaid                HostEventType = "invoice.paid"
+	HostEventInvoiceRequiresAction      HostEventType = "invoice.requires_action"
+	HostEventInvoicePaymentFailed       HostEventType = "invoice.payment_failed"
+	HostEventInvoiceMarkedUncollectible HostEventType = "invoice.marked_uncollectible"
 	// HostEventInvoiceVoided: an invoice the merchant voided, or a renewal
 	// invoice its subscription's end left unowed.
 	HostEventInvoiceVoided HostEventType = "invoice.voided"
+	// Subscription lifecycle transitions.
+	HostEventSubscriptionCreated  HostEventType = "subscription.created"
+	HostEventSubscriptionUpdated  HostEventType = "subscription.updated"
+	HostEventSubscriptionRenewed  HostEventType = "subscription.renewed"
+	HostEventSubscriptionCanceled HostEventType = "subscription.canceled"
+	HostEventSubscriptionPastDue  HostEventType = "subscription.past_due"
+	HostEventSubscriptionResumed  HostEventType = "subscription.resumed"
+	HostEventSubscriptionEnded    HostEventType = "subscription.ended"
+	// Dispute lifecycle transitions.
+	HostEventDisputeCreated HostEventType = "dispute.created"
+	HostEventDisputeUpdated HostEventType = "dispute.updated"
+	HostEventDisputeClosed  HostEventType = "dispute.closed"
+	// Customer lifecycle transitions.
+	HostEventCustomerCreated HostEventType = "customer.created"
+	HostEventCustomerUpdated HostEventType = "customer.updated"
+	// Payment method lifecycle transitions.
+	HostEventPaymentMethodAttached HostEventType = "payment_method.attached"
+	HostEventPaymentMethodDetached HostEventType = "payment_method.detached"
+	HostEventPaymentMethodUpdated  HostEventType = "payment_method.updated"
+	// Credit grant lifecycle transitions.
+	HostEventCreditGrantCreated HostEventType = "credit_grant.created"
+	HostEventCreditGrantRevoked HostEventType = "credit_grant.revoked"
+	HostEventCreditGrantExpired HostEventType = "credit_grant.expired"
 	// Checkout session transitions: a completed session names its paid
 	// invoice; an expired one never had one.
 	HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
@@ -191,4 +228,95 @@ type DelinquencyHostEvent struct {
 	OverdueInvoices  int64            `json:"overdue_invoices"`
 	GraceDays        int64            `json:"grace_days"`
 	AmountFloor      catalog.Decimal  `json:"amount_floor"`
+}
+
+// SubscriptionHostEvent is a subscription.* lifecycle transition.
+type SubscriptionHostEvent struct {
+	SubscriptionID        SubscriptionID     `json:"subscription_id"`
+	CustomerID            CustomerID         `json:"customer_id"`
+	ProductID             ProductID          `json:"product_id"`
+	Status                SubscriptionStatus `json:"status"`
+	PreviousStatus        SubscriptionStatus `json:"previous_status,omitempty"`
+	CancelType            CancelType         `json:"cancel_type,omitempty"`
+	Quantity              *int32             `json:"quantity,omitempty"`
+	CurrentPeriodStartsAt *time.Time         `json:"current_period_starts_at,omitempty"`
+	CurrentPeriodEndsAt   *time.Time         `json:"current_period_ends_at,omitempty"`
+	CanceledAt            *time.Time         `json:"canceled_at,omitempty"`
+	EndedAt               *time.Time         `json:"ended_at,omitempty"`
+}
+
+// DisputeHostEvent is a dispute.* lifecycle transition.
+type DisputeHostEvent struct {
+	DisputeID  DisputeID        `json:"dispute_id"`
+	CustomerID *CustomerID      `json:"customer_id,omitempty"`
+	PaymentID  *PaymentID       `json:"payment_id,omitempty"`
+	Kind       DisputeKind      `json:"kind"`
+	Status     DisputeStatus    `json:"status"`
+	Reason     DisputeReason    `json:"reason"`
+	Network    CardNetwork      `json:"network"`
+	Amount     *catalog.Decimal `json:"amount,omitempty"`
+	Currency   catalog.Currency `json:"currency,omitempty"`
+	ClosedAt   *time.Time       `json:"closed_at,omitempty"`
+}
+
+// PaymentRefundedEvent is payment.refunded: one settled refund of a charge.
+type PaymentRefundedEvent struct {
+	PaymentID         PaymentID          `json:"payment_id"`
+	RefundedPaymentID *PaymentID         `json:"refunded_payment_id,omitempty"`
+	CustomerID        CustomerID         `json:"customer_id"`
+	InvoiceID         *InvoiceID         `json:"invoice_id,omitempty"`
+	SubscriptionID    *SubscriptionID    `json:"subscription_id,omitempty"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+	Amount            catalog.Decimal    `json:"amount"`
+	Currency          catalog.Currency   `json:"currency"`
+	Reason            RefundReason       `json:"reason,omitempty"`
+}
+
+// PaymentFailedEvent is payment.failed: one declined payment authorization.
+type PaymentFailedEvent struct {
+	PaymentAttemptID  PaymentAttemptID   `json:"payment_attempt_id"`
+	CustomerID        CustomerID         `json:"customer_id"`
+	InvoiceID         *InvoiceID         `json:"invoice_id,omitempty"`
+	SubscriptionID    *SubscriptionID    `json:"subscription_id,omitempty"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+	Amount            *catalog.Decimal   `json:"amount,omitempty"`
+	Currency          catalog.Currency   `json:"currency,omitempty"`
+	DeclineCause      DeclineCause       `json:"decline_cause,omitempty"`
+	Reason            DeclineReason      `json:"reason,omitempty"`
+}
+
+// CustomerHostEvent is customer.created or customer.updated. It carries no
+// personal data.
+type CustomerHostEvent struct {
+	CustomerID    CustomerID `json:"customer_id"`
+	AccountIssuer string     `json:"account_issuer"`
+	UpdatedFields []string   `json:"updated_fields,omitempty"`
+}
+
+// PaymentMethodHostEvent is payment_method.attached, payment_method.detached or
+// payment_method.updated.
+type PaymentMethodHostEvent struct {
+	PaymentMethodID PaymentMethodID `json:"payment_method_id"`
+	CustomerID      CustomerID      `json:"customer_id"`
+	Rail            Rail            `json:"rail,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	CardBrand       string          `json:"card_brand,omitempty"`
+	CardLast4       string          `json:"card_last4,omitempty"`
+	CardExpMonth    *int16          `json:"card_exp_month,omitempty"`
+	CardExpYear     *int16          `json:"card_exp_year,omitempty"`
+	Change          string          `json:"change,omitempty"`
+}
+
+// CreditGrantHostEvent is credit_grant.created, credit_grant.revoked or
+// credit_grant.expired.
+type CreditGrantHostEvent struct {
+	CreditGrantID WalletGrantID       `json:"credit_grant_id"`
+	CustomerID    CustomerID          `json:"customer_id"`
+	Currency      catalog.Currency    `json:"currency"`
+	Amount        catalog.Decimal     `json:"amount"`
+	FundingSource WalletFundingSource `json:"funding_source"`
+	ProductID     *ProductID          `json:"product_id,omitempty"`
+	PaymentID     *PaymentID          `json:"payment_id,omitempty"`
+	EffectiveAt   *time.Time          `json:"effective_at,omitempty"`
+	ExpiresAt     *time.Time          `json:"expires_at,omitempty"`
 }

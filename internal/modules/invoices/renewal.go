@@ -112,7 +112,19 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 			return gen.BillingInvoice{}, err
 		}
 	}
-	return q.GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{MerchantID: merchantID, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start})
+	invoice, err := q.GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{MerchantID: merchantID, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start})
+	if err != nil {
+		return invoice, err
+	}
+	if n == 1 {
+		if err := invoiceEvent(ctx, q, &invoice, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+			return invoice, err
+		}
+		if err := invoiceEvent(ctx, q, &invoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+			return invoice, err
+		}
+	}
+	return invoice, nil
 }
 
 // StartRenewalCollection makes the operation the renewal invoice's

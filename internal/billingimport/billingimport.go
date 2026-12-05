@@ -481,7 +481,7 @@ func (l *landing) customers(ctx context.Context) error {
 		return nil
 	}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-	if err := l.q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: l.merchant, Ids: ids}); err != nil {
+	if _, err := l.q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: l.merchant, Ids: ids}); err != nil {
 		return fmt.Errorf("ensure the book's customers: %w", err)
 	}
 	return nil

@@ -8,8 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -65,8 +67,29 @@ func removalOf(in gen.BillingProviderIntent, card gen.BillingPaymentMethod) bool
 // its status. Erasing it from its vault is the removal's, and its mandates end
 // once the vault confirms (removalErased).
 func removalEnds(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
-	if _, err := q.RemovePaymentMethodForDeletion(ctx, gen.RemovePaymentMethodForDeletionParams{MerchantID: merchantID, ID: methodID, Now: now}); err != nil {
+	n, err := q.RemovePaymentMethodForDeletion(ctx, gen.RemovePaymentMethodForDeletionParams{MerchantID: merchantID, ID: methodID, Now: now})
+	if err != nil {
 		return err
+	}
+	if n > 0 {
+		pm, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: methodID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if err := hostevents.RecordPaymentMethod(ctx, q, merchantID, billing.HostEventPaymentMethodDetached, billing.PaymentMethodHostEvent{
+				PaymentMethodID: billing.PaymentMethodID(pm.ID),
+				CustomerID:      billing.CustomerID(pm.CustomerID),
+				Rail:            billing.Rail(pm.Rail),
+				Status:          pm.Status,
+				CardBrand:       models.DerefStr(pm.CardBrand),
+				CardLast4:       models.DerefStr(pm.CardLast4),
+				CardExpMonth:    pm.CardExpMonth,
+				CardExpYear:     pm.CardExpYear,
+			}, now, "payment_method.detached:"+pm.ID.String()); err != nil {
+				return err
+			}
+		}
 	}
 	return subscriptionlog.ReleaseInactiveDefault(ctx, q, merchantID, methodID)
 }

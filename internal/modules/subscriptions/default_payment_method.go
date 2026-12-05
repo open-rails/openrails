@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/open-rails/openrails/internal/logx"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -415,6 +417,12 @@ func (s *SubscriptionLifecycleService) applyDefault(ctx context.Context, d *db.D
 	now := s.now()
 	if err := q.SetCustomerDefaultPaymentMethod(ctx, gen.SetCustomerDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: customer, PaymentMethodID: &method.ID}); err != nil {
 		return nil, err
+	}
+	if plan.previous == nil || *plan.previous != method.ID {
+		if err := hostevents.RecordCustomerUpdated(ctx, q, merchantID, customer, []string{"default_payment_method"}, now,
+			"customer.updated:"+customer.String()+":default_pm:"+method.ID.String()+":"+now.UTC().Format(time.RFC3339Nano)); err != nil {
+			return nil, err
+		}
 	}
 	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, customer, plan.previous, &method.ID, subscriptionlog.By(ctx, "")); err != nil {
 		return nil, err

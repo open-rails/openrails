@@ -154,6 +154,14 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		switch {
 		case err == nil:
 			out = Case{BillingDispute: row, BecameChargeback: r.Kind == billing.DisputeChargeback}
+			if err := recordDisputeEvent(ctx, q, billing.HostEventDisputeCreated, row, disputedAt, "dispute.created:"+row.ID.String()); err != nil {
+				return err
+			}
+			if closes(billing.DisputeStatus(row.Status)) {
+				if err := recordDisputeEvent(ctx, q, billing.HostEventDisputeClosed, row, at, "dispute.closed:"+row.ID.String()+":"+row.Status); err != nil {
+					return err
+				}
+			}
 		case errors.Is(err, pgx.ErrNoRows):
 			existing, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: mid.UUID(), PspID: r.PSPID, ProviderRef: params.ProviderRef})
 			if err != nil {
@@ -164,6 +172,16 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 			}
 			if out, err = s.update(ctx, q, existing, r, network, reason, at); err != nil {
 				return err
+			}
+			if !closes(billing.DisputeStatus(existing.Status)) && closes(billing.DisputeStatus(out.Status)) {
+				if err := recordDisputeEvent(ctx, q, billing.HostEventDisputeClosed, out.BillingDispute, at, "dispute.closed:"+out.BillingDispute.ID.String()+":"+out.Status); err != nil {
+					return err
+				}
+			} else if disputeChanged(existing, out.BillingDispute) {
+				if err := recordDisputeEvent(ctx, q, billing.HostEventDisputeUpdated, out.BillingDispute, at,
+					"dispute.updated:"+out.BillingDispute.ID.String()+":"+out.Kind+":"+out.Status+":"+at.UTC().Format(time.RFC3339Nano)); err != nil {
+					return err
+				}
 			}
 		default:
 			return fmt.Errorf("record dispute %s: %w", params.ProviderRef, err)

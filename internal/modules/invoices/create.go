@@ -176,6 +176,21 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				return err
 			}
 		}
+		created := gen.BillingInvoice{
+			MerchantID:    mid.UUID(),
+			ID:            id,
+			CustomerID:    in.CustomerID,
+			Status:        string(billing.InvoiceOpen),
+			PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
+			Total:         quote.Total,
+			Currency:      quote.Currency,
+		}
+		if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+			return err
+		}
+		if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+			return err
+		}
 		if quote.Total > 0 && !unit {
 			return nil
 		}

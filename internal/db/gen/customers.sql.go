@@ -31,11 +31,12 @@ func (q *Queries) CountCustomersUpTo(ctx context.Context, arg CountCustomersUpTo
 	return count, err
 }
 
-const createCustomer = `-- name: CreateCustomer :exec
+const createCustomer = `-- name: CreateCustomer :many
 
 INSERT INTO billing.customers (id, merchant_id, issuer)
 VALUES ($1, $2, $3)
 ON CONFLICT (merchant_id, id) DO NOTHING
+RETURNING id, created_at
 `
 
 type CreateCustomerParams struct {
@@ -44,20 +45,41 @@ type CreateCustomerParams struct {
 	Issuer     *string
 }
 
+type CreateCustomerRow struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
+}
+
 // A payable identity is (merchant_id, issuer, id) (OIDC Core §5.7): id is the
 // issuer's stable UUID subject, issuer NULL for the host's own users. The same
 // person can have independent billing relationships with merchants.
 // A customer's first authenticated request makes its row with the issuer of
 // its subject (NULL: the host's own users). An existing row is unchanged.
-func (q *Queries) CreateCustomer(ctx context.Context, arg CreateCustomerParams) error {
-	_, err := q.db.Exec(ctx, createCustomer, arg.ID, arg.MerchantID, arg.Issuer)
-	return err
+func (q *Queries) CreateCustomer(ctx context.Context, arg CreateCustomerParams) ([]CreateCustomerRow, error) {
+	rows, err := q.db.Query(ctx, createCustomer, arg.ID, arg.MerchantID, arg.Issuer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CreateCustomerRow
+	for rows.Next() {
+		var i CreateCustomerRow
+		if err := rows.Scan(&i.ID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const ensureCustomerRow = `-- name: EnsureCustomerRow :exec
+const ensureCustomerRow = `-- name: EnsureCustomerRow :many
 INSERT INTO billing.customers (id, merchant_id)
 VALUES ($1, $2)
 ON CONFLICT (merchant_id, id) DO NOTHING
+RETURNING id, created_at
 `
 
 type EnsureCustomerRowParams struct {
@@ -65,18 +87,39 @@ type EnsureCustomerRowParams struct {
 	MerchantID uuid.UUID
 }
 
-// FK-target materialization before commerce writes. The scoped primary key
-// resolves concurrent first touches without a read or cross-merchant claim.
-func (q *Queries) EnsureCustomerRow(ctx context.Context, arg EnsureCustomerRowParams) error {
-	_, err := q.db.Exec(ctx, ensureCustomerRow, arg.ID, arg.MerchantID)
-	return err
+type EnsureCustomerRowRow struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
 }
 
-const ensureCustomerRows = `-- name: EnsureCustomerRows :exec
+// FK-target materialization before commerce writes. The scoped primary key
+// resolves concurrent first touches without a read or cross-merchant claim.
+func (q *Queries) EnsureCustomerRow(ctx context.Context, arg EnsureCustomerRowParams) ([]EnsureCustomerRowRow, error) {
+	rows, err := q.db.Query(ctx, ensureCustomerRow, arg.ID, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EnsureCustomerRowRow
+	for rows.Next() {
+		var i EnsureCustomerRowRow
+		if err := rows.Scan(&i.ID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ensureCustomerRows = `-- name: EnsureCustomerRows :many
 INSERT INTO billing.customers (id, merchant_id)
 SELECT c.id, $1::uuid FROM unnest($2::uuid[]) AS c(id)
 ORDER BY c.id
 ON CONFLICT (merchant_id, id) DO NOTHING
+RETURNING id, created_at
 `
 
 type EnsureCustomerRowsParams struct {
@@ -84,10 +127,30 @@ type EnsureCustomerRowsParams struct {
 	Ids        []uuid.UUID
 }
 
+type EnsureCustomerRowsRow struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
+}
+
 // EnsureCustomerRow for many customers, in id order.
-func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRowsParams) error {
-	_, err := q.db.Exec(ctx, ensureCustomerRows, arg.MerchantID, arg.Ids)
-	return err
+func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRowsParams) ([]EnsureCustomerRowsRow, error) {
+	rows, err := q.db.Query(ctx, ensureCustomerRows, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EnsureCustomerRowsRow
+	for rows.Next() {
+		var i EnsureCustomerRowsRow
+		if err := rows.Scan(&i.ID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getCustomer = `-- name: GetCustomer :one

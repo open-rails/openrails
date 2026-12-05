@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/customerkey"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -345,7 +346,9 @@ func (s *Service) EnsureCustomers(ctx context.Context, ids []billing.CustomerID)
 	if err != nil {
 		return err
 	}
-	return s.rt.DB.Gen(ctx).EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(ids)})
+	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return db.EnsureCustomerRowsQ(ctx, gen.New(tx), mid.UUID(), uuidutil.Of(ids))
+	})
 }
 
 // DeleteCustomer is the customer's account deletion: access ends now on

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -70,6 +71,7 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 			return ErrPaymentMethodNotUsable
 		}
 
+		billingUpdated := false
 		if edit.BillingDetails != nil {
 			current, err := models.BillingDetailsFromColumn(locked.BillingDetails)
 			if err != nil {
@@ -79,17 +81,35 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 			if err != nil {
 				return err
 			}
-			if _, err := q.SetPaymentMethodBillingDetails(ctx, gen.SetPaymentMethodBillingDetailsParams{MerchantID: mid.UUID(), ID: methodID, BillingDetails: raw, UpdatedAt: now}); err != nil {
+			n, err := q.SetPaymentMethodBillingDetails(ctx, gen.SetPaymentMethodBillingDetailsParams{MerchantID: mid.UUID(), ID: methodID, BillingDetails: raw, UpdatedAt: now})
+			if err != nil {
 				return err
 			}
+			billingUpdated = n > 0
 		}
+		cardChanged := false
 		if expMonth > 0 {
-			_, _, err := rt.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: methodID,
+			life, _, err := rt.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: methodID,
 				Source: payments.SourceCustomerEdit, Card: payments.Card{Card: models.Card{ExpMonth: expMonth, ExpYear: expYear}}, At: now})
 			if err != nil {
 				return err
 			}
-
+			cardChanged = life.Change != ""
+		}
+		if billingUpdated && !cardChanged {
+			if err := hostevents.RecordPaymentMethod(ctx, q, mid.UUID(), billing.HostEventPaymentMethodUpdated, billing.PaymentMethodHostEvent{
+				PaymentMethodID: billing.PaymentMethodID(locked.ID),
+				CustomerID:      billing.CustomerID(locked.CustomerID),
+				Rail:            billing.Rail(locked.Rail),
+				Status:          locked.Status,
+				CardBrand:       models.DerefStr(locked.CardBrand),
+				CardLast4:       models.DerefStr(locked.CardLast4),
+				CardExpMonth:    locked.CardExpMonth,
+				CardExpYear:     locked.CardExpYear,
+				Change:          "billing_details",
+			}, now, "payment_method.updated:"+locked.ID.String()+":billing:"+uuidutil.NewV7().String()); err != nil {
+				return err
+			}
 		}
 		if edit.Reusable != nil {
 			if !*edit.Reusable {

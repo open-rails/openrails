@@ -15,14 +15,15 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position=sqlc.arg(position)::b
 -- name: ListEventLog :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint AND erased_at IS NULL
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
+  AND source='host' AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListEventLogByTypes :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
-AND event_type=ANY(sqlc.arg(event_types)::text[]) AND erased_at IS NULL
+  AND source='host' AND event_type=ANY(sqlc.arg(event_types)::text[]) AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- CROSS-MERCHANT: bounded retention discovery returns only merchant IDs.

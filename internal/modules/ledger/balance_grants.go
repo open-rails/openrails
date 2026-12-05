@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,9 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 )
 
 // FundingSource is where a grant's amount came from.
@@ -223,6 +226,9 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 		Coord: Coord{Operation: OpDeposit, Source: "grant", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
 		return grant, fmt.Errorf("balance: deposit grant %s: %w", grant.ID, err)
 	}
+	if err := b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantCreated, grant, grant.Amount, b.now(), "credit_grant.created:"+grant.ID.String()); err != nil {
+		return grant, err
+	}
 	// It pays first for usage the unit's earlier grants could not, revenue
 	// as it is spent.
 	if unit.IsUnitCode(grant.Currency) && !effective.After(b.now()) {
@@ -346,10 +352,17 @@ func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string
 	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: grant.ID, Amount: amount, Coord: coord, Invoice: invoice}); err != nil {
 		return grant, err
 	}
+	if err := b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantCreated, grant, amount, b.now(), "credit_grant.created:"+grant.ID.String()); err != nil {
+		return grant, err
+	}
 	if lapsed {
-		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: grant.ID, Amount: -amount,
+		if _, applied, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: grant.ID, Amount: -amount,
 			Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}}); err != nil {
 			return grant, fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
+		} else if applied {
+			if err := b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantExpired, grant, amount, b.now(), "credit_grant.expired:"+grant.ID.String()); err != nil {
+				return grant, err
+			}
 		}
 	}
 	return grant, nil
@@ -553,9 +566,15 @@ func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 			continue
 		}
 		id := grant.ID
-		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: id, Amount: -current.Remaining,
-			Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}}); err != nil {
+		_, applied, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: id, Amount: -current.Remaining,
+			Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}})
+		if err != nil {
 			return expired, fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
+		}
+		if applied {
+			if err := b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantExpired, current, current.Remaining, b.now(), "credit_grant.expired:"+grant.ID.String()); err != nil {
+				return expired, err
+			}
 		}
 		expired += current.Remaining
 	}
@@ -590,8 +609,48 @@ func (b *Book) RefundGrant(ctx context.Context, id uuid.UUID, amount int64, coor
 	if take <= 0 {
 		return nil
 	}
-	_, _, err = b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Refund, Grant: id, Amount: -take, Coord: coord, Payment: payment})
-	return err
+	_, applied, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Refund, Grant: id, Amount: -take, Coord: coord, Payment: payment})
+	if err != nil {
+		return err
+	}
+	if applied {
+		return b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantRevoked, grant, take, b.now(), "credit_grant.revoked:"+id.String()+":"+coord.String())
+	}
+	return nil
+}
+
+func (b *Book) recordCreditGrantEvent(ctx context.Context, kind billing.HostEventType, grant gen.BillingWalletGrant, amount int64, at time.Time, dedupeKey string) error {
+	eff := grant.EffectiveAt
+	payload := hostevents.CreditGrant{
+		CreditGrantID: billing.WalletGrantID(grant.ID),
+		CustomerID:    billing.CustomerID(grant.CustomerID),
+		Currency:      catalog.Currency(grant.Currency),
+		Amount:        amount,
+		FundingSource: billing.WalletFundingSource(grant.FundingSource),
+		ProductID:     (*billing.ProductID)(grant.ProductID),
+		PaymentID:     (*billing.PaymentID)(grant.PaymentID),
+		EffectiveAt:   &eff,
+		ExpiresAt:     grant.ExpiresAt,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	cur := grant.Currency
+	if err := hostevents.Record(ctx, b.q, hostevents.Fact{
+		MerchantID:  grant.MerchantID,
+		EventType:   string(kind),
+		SubjectType: "credit_grant",
+		SubjectID:   grant.ID,
+		Amount:      &amount,
+		Currency:    &cur,
+		OccurredAt:  at.UTC(),
+		Data:        raw,
+		DedupeKey:   dedupeKey,
+	}); err != nil {
+		return fmt.Errorf("balance: %s %s: %w", kind, grant.ID, err)
+	}
+	return nil
 }
 
 // atKey lists the customer's movements of typ at coord, one per grant drawn.

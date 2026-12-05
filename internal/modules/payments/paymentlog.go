@@ -42,6 +42,34 @@ func LogChanged(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPa
 			return fmt.Errorf("paymentlog: payment.settled: %w", err)
 		}
 	}
+	// A settled refund of a charge, once, whether written directly or completed
+	// from a pending reservation.
+	if p := updated; p != nil && p.ReversalKind != nil && *p.ReversalKind == ReversalRefund && p.Amount < 0 &&
+		p.Status != nil && *p.Status == PaymentStatusSucceededValue &&
+		(old == nil || old.Status == nil || *old.Status != PaymentStatusSucceededValue) {
+		amount, currency := -p.Amount, p.Currency
+		payload := hostevents.PaymentRefunded{
+			PaymentID:         billing.PaymentID(p.ID),
+			RefundedPaymentID: (*billing.PaymentID)(p.RefundedPaymentID),
+			CustomerID:        billing.CustomerID(p.CustomerID),
+			InvoiceID:         (*billing.InvoiceID)(p.InvoiceID),
+			SubscriptionID:    (*billing.SubscriptionID)(p.SubscriptionID),
+			CheckoutSessionID: (*billing.CheckoutSessionID)(p.CheckoutSessionID),
+			Amount:            amount,
+			Currency:          catalog.Currency(currency),
+		}
+		if p.RefundReason != nil {
+			payload.Reason = billing.RefundReason(*p.RefundReason)
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: p.MerchantID, EventType: string(billing.HostEventPaymentRefunded), SubjectType: "payment",
+			SubjectID: p.ID, PaymentID: &p.ID, Amount: &amount, Currency: &currency, OccurredAt: p.OccurredAt, Data: data, DedupeKey: "payment.refunded:" + p.ID.String()}); err != nil {
+			return fmt.Errorf("paymentlog: payment.refunded: %w", err)
+		}
+	}
 	return nil
 }
 

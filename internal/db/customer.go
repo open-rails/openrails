@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 )
+
+// OnCustomerCreated runs in the transaction that inserts a new billing.customers
+// row (installed by internal/hostevents to record customer.created).
+var OnCustomerCreated func(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, createdAt time.Time) error
 
 // errNonUUIDSubject rejects a non-UUID payable identity. The auth boundary
 // already refuses them; this is defense in depth.
@@ -41,7 +46,7 @@ func EnsureCustomerID(ctx context.Context, qx gen.DBTX, tenantID uuid.UUID, user
 	}
 	// A new row is the host's own user's (NULL issuer); an existing row keeps
 	// its issuer, which is identity.
-	if err := gen.New(qx).EnsureCustomerRow(ctx, gen.EnsureCustomerRowParams{ID: uid, MerchantID: tenantID}); err != nil {
+	if err := EnsureCustomerRowQ(ctx, gen.New(qx), tenantID, uid); err != nil {
 		return uuid.Nil, err
 	}
 	return uid, nil
@@ -82,9 +87,44 @@ func EnsureCustomerRowQ(ctx context.Context, q *gen.Queries, tenantID uuid.UUID,
 		}
 		tenantID = tid.UUID()
 	}
-	return q.EnsureCustomerRow(ctx, gen.EnsureCustomerRowParams{
-		ID:         tsid,
-		MerchantID: tenantID,
+	return Atomic(ctx, q, func(q *gen.Queries) error {
+		created, err := q.EnsureCustomerRow(ctx, gen.EnsureCustomerRowParams{
+			ID:         tsid,
+			MerchantID: tenantID,
+		})
+		if err != nil {
+			return err
+		}
+		if OnCustomerCreated != nil {
+			for _, row := range created {
+				if err := OnCustomerCreated(ctx, q, tenantID, row.ID, row.CreatedAt); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// EnsureCustomerRowsQ makes sure the customers rows exist for ids in merchantID,
+// emitting customer.created for each newly inserted row in q's transaction.
+func EnsureCustomerRowsQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return Atomic(ctx, q, func(q *gen.Queries) error {
+		created, err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID, Ids: ids})
+		if err != nil {
+			return err
+		}
+		if OnCustomerCreated != nil {
+			for _, row := range created {
+				if err := OnCustomerCreated(ctx, q, merchantID, row.ID, row.CreatedAt); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }
 
@@ -142,7 +182,20 @@ func AdmitCustomer(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID
 		if want != "" {
 			stored = &want
 		}
-		if err := q.CreateCustomer(ctx, gen.CreateCustomerParams{ID: id, MerchantID: merchantID, Issuer: stored}); err != nil {
+		if err := Atomic(ctx, q, func(q *gen.Queries) error {
+			created, err := q.CreateCustomer(ctx, gen.CreateCustomerParams{ID: id, MerchantID: merchantID, Issuer: stored})
+			if err != nil {
+				return err
+			}
+			if OnCustomerCreated != nil {
+				for _, row := range created {
+					if err := OnCustomerCreated(ctx, q, merchantID, row.ID, row.CreatedAt); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}

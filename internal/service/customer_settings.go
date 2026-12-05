@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -31,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // ErrCustomerKeyTaken is a key another customer of the merchant holds.
@@ -145,6 +147,11 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 				return err
 			}
 		}
+		if updated := change.updatedFields(); len(updated) > 0 {
+			if err := hostevents.RecordCustomerUpdated(ctx, q, mid.UUID(), change.customer, updated, now, "customer.updated:"+change.customer.String()+":"+uuidutil.NewV7().String()); err != nil {
+				return err
+			}
+		}
 		row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: change.customer})
 		out.Key = row.Key
 		return err
@@ -194,7 +201,10 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.Custom
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		return ledger.SetLowBalanceLinesTx(ctx, q, mid.UUID(), customer.UUID(), reg, []billing.LowBalanceLine{line})
+		if err := ledger.SetLowBalanceLinesTx(ctx, q, mid.UUID(), customer.UUID(), reg, []billing.LowBalanceLine{line}); err != nil {
+			return err
+		}
+		return hostevents.RecordCustomerUpdated(ctx, q, mid.UUID(), customer.UUID(), []string{"low_balance_lines"}, s.now(), "customer.updated:"+customer.String()+":"+uuidutil.NewV7().String())
 	})
 	if err != nil {
 		return nil, err
@@ -237,6 +247,35 @@ type customerSettingsChange struct {
 	// delinquencyTerms: the change sets a delinquency grace or floor.
 	delinquencyTerms bool
 	reason           string
+}
+
+func (c customerSettingsChange) updatedFields() []string {
+	var out []string
+	if c.setKey {
+		out = append(out, "key")
+	}
+	if len(c.creditLimits) > 0 {
+		out = append(out, "credit_limits")
+	}
+	if len(c.lowBalanceLines) > 0 {
+		out = append(out, "low_balance_lines")
+	}
+	if len(c.amountDueLines) > 0 {
+		out = append(out, "amount_due_lines")
+	}
+	if c.setProfile {
+		out = append(out, "invoice_profile")
+	}
+	if len(c.usageBilling) > 0 {
+		out = append(out, "usage_billing")
+	}
+	if c.setSuspension {
+		out = append(out, "usage_suspension")
+	}
+	if len(c.limits) > 0 {
+		out = append(out, "limits")
+	}
+	return out
 }
 
 // creditLimitChange, amountDueLineChange and usageBillingChange are a

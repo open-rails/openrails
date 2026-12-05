@@ -20,8 +20,9 @@ type EventSubject struct {
 	ID   string `json:"id"`
 }
 
-// Event contains committed facts, not delivery instructions. An ID (hev_ or
-// ntf_) names one fact, so readers deduplicate by it.
+// Event contains committed host facts, not delivery instructions. An ID
+// (evt_ for new host events; retained hev_ IDs may appear within retention)
+// names one fact, so readers deduplicate by it.
 type Event struct {
 	ID         string          `json:"id"`
 	MerchantID MerchantID      `json:"merchant_id"`
