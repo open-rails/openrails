@@ -47,7 +47,7 @@ products:
 var rolloverCredits = strings.Replace(apiCredits, `amount: "0 CREDITS",`, `amount: "0 CREDITS", max_rollover_amount: "50 CREDITS", min_rollover_amount: "10 CREDITS",`, 1)
 
 // credit is one credit in CREDITS' native units.
-const credit = 100
+var credit = amount("1 CREDITS")
 
 // creditsWorld is a world on calendar months at a Monday 09:00 whose week
 // ends in its month, declaring doc; week is that Monday's midnight, where
@@ -133,7 +133,9 @@ func requireWeek(t *testing.T, g issuedCredit, start time.Time, amount, carried 
 	require.Equal(t, "grant", g.funding)
 }
 
-func TestCreditAllowances(t *testing.T) {
+// Each parent's scenarios build their own worlds: three parents keep each
+// under the runner's few minutes.
+func TestCreditAllowanceWindows(t *testing.T) {
 	t.Run("OR-J23-S128/a-credit-allowance-issues-its-weeks-grant-at-the-first-read-of-the-wallet", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
 		customer := billing.CustomerID(uuid.New())
@@ -221,6 +223,9 @@ func TestCreditAllowances(t *testing.T) {
 		booksAudited(t, w)
 	})
 
+}
+
+func TestCreditAllowanceLevels(t *testing.T) {
 	t.Run("OR-J23-S132/a-weeks-amount-is-the-last-level-the-customer-qualifies-for-else-the-base", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
 		pro, maxed, both := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
@@ -304,6 +309,9 @@ func TestCreditAllowances(t *testing.T) {
 		require.Zero(t, creditsLineOf(t, w, customer).Capacity)
 	})
 
+}
+
+func TestCreditAllowanceUse(t *testing.T) {
 	t.Run("OR-J23-S136/concurrent-reads-and-spends-issue-one-grant-for-the-week", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
 		customer := billing.CustomerID(uuid.New())
