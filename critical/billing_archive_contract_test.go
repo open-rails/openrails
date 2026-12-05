@@ -68,6 +68,29 @@ func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*wor
 	require.NoError(t, err)
 	return target, client
 }
+
+// bindRestoredMerchant declares the restored merchant at the target with the
+// source's units, as an operator declares a restored merchant's
+// configuration once its archive is in, and restarts the target on it: the
+// merchant's client from then. An archive carries no configuration.
+func bindRestoredMerchant(t *testing.T, source, target *world, merchant billing.MerchantID) *openrails.Client {
+	t.Helper()
+	require.NoError(t, target.engine.Close(t.Context()))
+	target.cfg.Merchants = slices.Clone(target.cfg.Merchants)
+	setCfgMerchant(&target.cfg, "restored-source", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Restored",
+		MerchantSettings: billing.MerchantSettings{Currencies: cfgMerchant(source.cfg, "alpha").Currencies}}})
+	var err error
+	target.engine, err = openrails.New(t.Context(), target.cfg, target.deps)
+	require.NoError(t, err)
+	target.alpha, err = declaredMerchant(target.engine, "alpha")
+	require.NoError(t, err)
+	target.beta, err = declaredMerchant(target.engine, "beta")
+	require.NoError(t, err)
+	client, err := target.engine.Merchant(merchant)
+	require.NoError(t, err)
+	return client
+}
+
 func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -173,6 +196,7 @@ func TestBillingArchive(t *testing.T) {
 			restored, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 			require.NoError(t, err)
 			same(t, grants, restored.Items)
+			client = bindRestoredMerchant(t, source.world, target, client.MerchantID())
 			walletBalance(t, client, customer, 12345, 0, 12345)
 		}
 	})
@@ -371,12 +395,6 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, access.Entitlements["archive:comp"])
 		require.Empty(t, customerNoticeJobs(t, targetWorld), "a financial restore queues no notice")
 		require.Empty(t, accountNotices(t, inbox, actor.alice.ID), "a financial restore must not replay old inbox messages")
-		walletBalance(t, target, customer, 12345, 0, 12345)
-		restored, err := target.Customers().Get(t.Context(), customer)
-		require.NoError(t, err)
-		require.Equal(t, lines, restored.Settings.LowBalanceLines)
-		require.Nil(t, restored.Contact, "the destination directory provisions its own copy")
-		require.Len(t, restored.Wallets, 1, "its CREDITS wallet, the alert preference its setting")
 		after, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), target, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1)
@@ -394,6 +412,14 @@ func TestBillingArchive(t *testing.T) {
 		sourceEvents, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
 		same(t, before.Events, sourceEvents.Events)
+		// Its configuration declared, its units are its own again.
+		target = bindRestoredMerchant(t, source, targetWorld, target.MerchantID())
+		walletBalance(t, target, customer, 12345, 0, 12345)
+		restored, err := target.Customers().Get(t.Context(), customer)
+		require.NoError(t, err)
+		require.Equal(t, lines, restored.Settings.LowBalanceLines)
+		require.Nil(t, restored.Contact, "the destination directory provisions its own copy")
+		require.Len(t, restored.Wallets, 1, "its CREDITS wallet, the alert preference its setting")
 		replay, err := importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.True(t, replay.AlreadyImported)
@@ -417,6 +443,7 @@ func TestBillingArchive(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, items.Items)
 		}
+		client = bindRestoredMerchant(t, source, target, client.MerchantID())
 		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 700, Source: "critical", SourceID: "already-here"}})
 		require.NoError(t, err)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))

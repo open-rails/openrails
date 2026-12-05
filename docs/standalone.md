@@ -1016,6 +1016,8 @@ with usage needs an event store holding none of the merchant's; without a store
 an export refuses a merchant with pending usage. The event log, active
 destructive incidents, maintenance runs (prunes, approvals) and pending actions are not in an archive.
 
+Nor is merchant configuration: once the import is in, declare the restored merchant at the destination (its manifest entry or Vault documents, `currencies` included), so the units its wallets hold are its own again.
+
 An archive carries each PSP's import date but none of the source's reads of it: a restored PSP an import brought is stale from that date until the destination reads the gap.
 
 **Not backups:** the purge inventory (counts and document names only; after a

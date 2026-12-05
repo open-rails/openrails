@@ -246,7 +246,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	// The transactions are in commit order: a running sum never goes below
 	// zero.
 	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "wallet_transactions")+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' ORDER BY created_at, id", mid, s.customer.UUID())
+		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 ORDER BY created_at, id", mid, s.customer.UUID(), walletUnit)
 	require.NoError(t, err)
 	amounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)

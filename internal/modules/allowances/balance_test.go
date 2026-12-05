@@ -384,3 +384,20 @@ func TestSettleMovingAnchors(t *testing.T) {
 	require.True(t, w.StartsAt.Equal(floored.AddDate(0, 1, 0)), "the bucket from 08:00 holds the renewal at 13:47")
 	require.True(t, w.EndsAt.Equal(floored.AddDate(0, 2, 0)))
 }
+
+// A use at the instant read counts, as one dated past it does at it: a
+// first use at noon read at noon opens its window holding it.
+func TestSettleCountsUsageAtNow(t *testing.T) {
+	noon := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	fiveHours := Definition{Key: "five-hour", Meter: "work", Amount: 100,
+		UsagePeriod: catalog.UsagePeriod{Interval: "5 hours", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}}
+	weekly := Definition{Key: "weekly", Meter: "work", Amount: 300,
+		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
+	for _, d := range []Definition{fiveHours, weekly} {
+		for _, at := range []time.Time{noon, noon.Add(time.Minute)} {
+			s, err := Settle(d, nil, Anchors{}, noon, []Use{{Start: at, Units: 80}})
+			require.NoError(t, err)
+			require.EqualValues(t, [2]int64{80, d.Amount - 80}, [2]int64{s.Used, s.Balance}, "%s, a use at %s", d.Key, at)
+		}
+	}
+}

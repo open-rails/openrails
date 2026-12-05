@@ -237,7 +237,7 @@ func lapseOnTheDraft(t *testing.T) {
 	require.EqualValues(t, 85, invoice.Total)
 	lines := meteredLines(t, invoice)
 	require.Len(t, lines, 1, "the line grew")
-	require.Equal(t, [2]int64{85, 85}, [2]int64{lines[0].quantity, lines[0].amount})
+	require.Equal(t, [2]int64{85 * catalog.Unit, 85}, [2]int64{lines[0].quantity, lines[0].amount})
 	require.ElementsMatch(t, []int64{-60, -25}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID))
 	g, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lasting.ID)
 	require.NoError(t, err)
@@ -320,7 +320,7 @@ func lateFallLine(t *testing.T) {
 	postDays(t, fleet)
 	first := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, first, 1)
-	require.Equal(t, [2]int64{8, 80}, [2]int64{meteredLines(t, first[0])[0].quantity, first[0].Total})
+	require.Equal(t, [2]int64{8 * catalog.Unit, 80}, [2]int64{meteredLines(t, first[0])[0].quantity, first[0].Total})
 
 	// Four more of October, reported late, bring its price to 12 at 5: 20
 	// less than billed. November's storage costs 15.
@@ -339,9 +339,9 @@ func lateFallLine(t *testing.T) {
 	require.True(t, second.Usage.PeriodStartsAt.Equal(november), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
 	lines := sortedLines(meteredLines(t, second))
 	require.Len(t, lines, 2)
-	require.Equal(t, [4]any{"compute", october, int64(4), int64(-20)}, [4]any{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount},
+	require.Equal(t, [4]any{"compute", october, 4 * catalog.Unit, int64(-20)}, [4]any{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount},
 		"October's late usage is a negative line naming its own period")
-	require.Equal(t, [4]any{"storage", november, int64(5), int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
+	require.Equal(t, [4]any{"storage", november, 5 * catalog.Unit, int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
 	require.EqualValues(t, -5, second.Total, "the fall exceeds the rise")
 	require.Equal(t, billing.InvoicePaid, second.Status, "nothing is due")
 	require.Equal(t, int64(-5), invoicePaidAmount(t, w.alpha, second.ID), "invoice.paid tells the host the credit")

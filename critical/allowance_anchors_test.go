@@ -65,7 +65,7 @@ func TestAllowanceAnchors(t *testing.T) {
 		// Fifty units synced after the calendar month ended count in the
 		// window from its end to the subscription's renewal.
 		w.clock.advanceTo(second.AddDate(0, 0, 2))
-		settleUsage(t, w.alpha, newStream(), workReport(customer, "after-the-month", 50))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "after-the-month", 50))
 		w.clock.advanceTo(second.AddDate(0, 0, 4))
 		line := customerAllowance(t, w.alpha, customer, "monthly")
 		require.EqualValues(t, 50*catalog.Unit, line.Used, "the usage counts in the window its instant falls in")
@@ -101,14 +101,14 @@ func TestAllowanceAnchors(t *testing.T) {
 
 		// Thirty units on the 15th count in the stored window.
 		w.clock.advanceTo(first.AddDate(0, 0, 14))
-		settleUsage(t, w.alpha, newStream(), workReport(customer, "before-the-renewal", 30))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "before-the-renewal", 30))
 		w.clock.advanceTo(first.AddDate(0, 0, 15))
 		require.EqualValues(t, 31*catalog.Unit, customerAllowance(t, w.alpha, customer, "monthly").Used, "the spend and the thirty")
 
 		// Forty units after the stored window ended count in the calendar
 		// month's rest, from that end.
 		w.clock.advanceTo(second.AddDate(0, 0, 4))
-		settleUsage(t, w.alpha, newStream(), workReport(customer, "after-the-renewal", 40))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), workReport(customer, "after-the-renewal", 40))
 		w.clock.advanceTo(second.AddDate(0, 0, 5))
 		line := customerAllowance(t, w.alpha, customer, "monthly")
 		require.EqualValues(t, 40*catalog.Unit, line.Used, "the usage counts in the window its instant falls in")

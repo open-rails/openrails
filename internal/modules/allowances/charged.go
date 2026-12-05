@@ -200,13 +200,13 @@ func (h History) entitledAt(at time.Time, tiers []string) Entitled {
 	return e
 }
 
-// Steps are the amounts def gives the customer from from to to, as its
+// Steps are the amounts def gives the customer from from through to, as its
 // definition (versions, by From) and what its levels read (h) changed; the
-// first at from.
+// first at from. A change at to applies to usage at to.
 func (c Customer) Steps(def Definition, versions []Version, h History, from, to time.Time) []Step {
 	instants := []time.Time{from}
 	add := func(at time.Time) {
-		if at.After(from) && at.Before(to) {
+		if at.After(from) && !at.After(to) {
 			instants = append(instants, at.UTC())
 		}
 	}
@@ -240,14 +240,25 @@ func (c Customer) Steps(def Definition, versions []Version, h History, from, to 
 }
 
 // Charging is one charge allowance as a walk reads it: d unresolved, the
-// anchors of its windows and the amounts it gives the customer over the walk
-// (Steps). Its windows are the walk's own: a first-use window opens at the
-// first use after the last one ended, whatever folds stored, so they are a
-// function of the usage alone.
+// anchors of its windows, the amounts it gives the customer over the walk
+// (Steps) and when it was declared (Declared: zero counts every use). Its
+// windows are the walk's own: a first-use window opens at the first use
+// after the last one ended, whatever folds stored, so they are a function of
+// the usage alone.
 type Charging struct {
-	Def     Definition
-	Anchors Anchors
-	Amounts []Step
+	Def      Definition
+	Anchors  Anchors
+	Amounts  []Step
+	Declared time.Time
+}
+
+// Declared is when def was declared on the business clock: its first
+// version's start, else its row's creation.
+func Declared(def Definition, versions []Version) time.Time {
+	if len(versions) > 0 {
+		return versions[0].From
+	}
+	return def.CreatedAt
 }
 
 // ChargeUse is a meter's charged usage in the bucket starting At, on Line.
@@ -306,6 +317,10 @@ type Walk struct {
 func NewWalk(charging []Charging, grid time.Duration, now time.Time, from *ChargeState) *Walk {
 	w := &Walk{grid: grid, now: now.UTC()}
 	for _, c := range charging {
+		if grid > 0 && !c.Declared.IsZero() {
+			// Declared inside a bucket, it counts the bucket from its start.
+			c.Declared = ChargeBucket(grid, c.Declared)
+		}
 		ch := newCharger(c)
 		if from != nil {
 			for _, s := range from.Windows {
@@ -485,11 +500,11 @@ func newCharger(c Charging) *charger {
 
 // place moves the walk to the window holding a use at at: the window its
 // usage period and anchors place it in; for a first-use allowance, the open
-// one, else one it opens at its bucket. It reports none before the
-// allowance was declared.
+// one, else one it opens at its bucket. It reports none before the bucket
+// the allowance was declared in.
 func (w *charger) place(at time.Time) (bool, error) {
 	d := w.c.Def
-	if at.Before(d.CreatedAt) {
+	if at.Before(w.c.Declared) {
 		return false, nil
 	}
 	if !FirstUse(d.UsagePeriod) {

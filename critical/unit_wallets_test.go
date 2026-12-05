@@ -36,16 +36,13 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J24-S198/a-dollar-price-drop-after-issue-on-a-paid-invoice-is-refunded-on-its-payment", func(t *testing.T) { priceDropAfterIssue(t, true) })
 }
 
-// $10 of USD credit is no unit: the catalog refuses it, as the API does,
-// naming the fix.
+// $10 of USD credit is no unit: a document refuses it as it decodes, as the
+// API does, naming the fix.
 func realCurrencyCreditRefused(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  usd-credit:\n    display_name: USD credit\n    credit_grant: {currency: USD, amount: \"10000000\"}\n    prices: {usd: {kind: fixed, fixed: {amount: 10 USD}}}\n"))
-	require.NoError(t, err)
-	receipt, err := declare(t, a.alpha, doc)
-	requireCode(t, err, billing.CodeCatalogApplyFailed)
-	require.Contains(t, applyFailure(t, receipt, "usd-credit"), "declare a unit")
+	_, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  usd-credit:\n    display_name: USD credit\n    credit_grant: {amount: 10 USD}\n    prices: {usd: {kind: fixed, fixed: {amount: 10 USD}}}\n"))
+	require.ErrorContains(t, err, "declare one in the merchant configuration's currencies")
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-credit", DisplayName: "USD credit",
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(10_000_000))}})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
@@ -145,7 +142,7 @@ func listPriceMoved(t *testing.T) {
 func recurringCreditRefused(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-credits:\n    display_name: Monthly credits\n    credit_grant: {currency: CREDITS, amount: \"10000\"}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n"))
+	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-credits:\n    display_name: Monthly credits\n    credit_grant: {amount: 100 CREDITS}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n"))
 	require.NoError(t, err)
 	receipt, err := declare(t, a.alpha, doc)
 	requireCode(t, err, billing.CodeCatalogApplyFailed)
@@ -260,7 +257,7 @@ func applyFailure(t *testing.T, receipt *billing.CatalogApplicationReceipt, key 
 	require.NotNil(t, receipt)
 	var out []string
 	for _, f := range receipt.Failed {
-		if f.ProductKey != nil && *f.ProductKey == key {
+		if f.Object == billing.CatalogObjectProduct && f.Key == key || f.ProductKey != nil && *f.ProductKey == key {
 			out = append(out, f.Message)
 		}
 	}
