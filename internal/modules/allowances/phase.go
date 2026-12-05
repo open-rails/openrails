@@ -56,6 +56,7 @@ const hoursIn28Days = 28 * 24
 // months-long cycle from January 1970, its month, its day (1 to 28) and its
 // hour.
 func (ph Phase) monthOrigin(months int) time.Time {
-	at := uint64(ph) % (uint64(months) * hoursIn28Days)                                                    // #nosec G115 -- months is a positive period length
-	return time.Date(1970, time.Month(1+at/hoursIn28Days), 1+int(at/24%28), int(at%24), 0, 0, 0, time.UTC) // #nosec G115 -- each value is below its modulus
+	span := uint64(months) * hoursIn28Days // #nosec G115 -- months is a positive period length
+	at := int(uint64(ph) % span)           // #nosec G115 -- below span, which fits an int
+	return time.Date(1970, time.Month(1+at/hoursIn28Days), 1+at/24%28, at%24, 0, 0, 0, time.UTC)
 }
