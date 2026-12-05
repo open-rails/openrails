@@ -194,18 +194,14 @@ func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID
 			return apperr.Conflictf("allowance %q already counts usage and keeps its measurement, window and overage: declare a new allowance", next.Key).WithParam("key")
 		}
 	}
-	// A credit allowance that issued credit keeps its unit and usage period:
-	// its grants' keys name the allowance and the window start alone, so a
-	// window in another unit or of another length would find them and issue
-	// nothing.
+	// A credit allowance keeps the unit and usage period it was declared
+	// with: its revisions' amounts are in that unit, and a window's grant
+	// holds the most any of them gave (one before a change would count in
+	// the new unit), and its grants are keyed by the allowance and the
+	// window's start alone (a window in another unit or of another length
+	// would find them and issue nothing).
 	if current != nil && next.Credit() && (!current.Credit() || current.Currency != next.Currency || current.UsagePeriod != next.UsagePeriod) {
-		issued, err := q.AllowanceIssuedCredit(ctx, gen.AllowanceIssuedCreditParams{MerchantID: merchantID, AllowanceKey: current.Key})
-		if err != nil {
-			return err
-		}
-		if issued {
-			return apperr.Conflictf("allowance %q already issued credit and keeps its unit and usage period: declare a new allowance", next.Key).WithParam("key")
-		}
+		return apperr.Conflictf("allowance %q: a credit allowance keeps the unit and usage period it was declared with, and an allowance on a meter never becomes one: declare a new allowance", next.Key).WithParam("key")
 	}
 	granted, err := q.EntitlementKeyGranted(ctx, gen.EntitlementKeyGrantedParams{MerchantID: merchantID, Key: next.Key})
 	if err != nil {
