@@ -85,6 +85,7 @@ func basePolicyTerms(t *testing.T) {
 
 	// In Vault too: the document is refused, the previous revision serving.
 	v, _ := newPSPWorld(t)
+	servedMerchantDoc(t, v)
 	editVaultDoc(t, v, "merchant", func(doc map[string]any) {
 		doc["billing_policies"] = []any{map[string]any{"name": "starter"}}
 	})

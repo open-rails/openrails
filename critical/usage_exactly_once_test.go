@@ -51,7 +51,8 @@ func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusin
 	return w, conn
 }
 
-// quotaCapacity is computeQuota's: a million units.
+// quotaCapacity is computeQuota's, in micro-units: a million units, more
+// than any scenario uses and within billing.MaxUsageValue.
 const quotaCapacity = 1_000_000 * catalog.Unit
 
 // computeQuota gives every customer an allowance of compute units that
@@ -60,7 +61,7 @@ const quotaCapacity = 1_000_000 * catalog.Unit
 func computeQuota(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", "compute-quota", billing.SetAllowanceParams{Meter: "compute",
-		Amount: catalog.AllowanceAmount(fmt.Sprint(quotaCapacity))})
+		Amount: catalog.AllowanceAmount(catalog.FormatQuantity(quotaCapacity))})
 	require.NoError(t, err)
 }
 
@@ -135,7 +136,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		failAfterStore(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Error(t, err)
-		require.Equal(t, [4]uint64{3, 3, 3, 0}, storeCounts(t, w), "the store took the attempt; PostgreSQL settled nothing")
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt, its quota lines with it; PostgreSQL settled nothing")
 
 		// Sent again, the sync finds the attempt's copies by the events' ids:
 		// it answers them stored and the store takes no second copy.
@@ -317,7 +318,7 @@ func TestUsageRefusedItems(t *testing.T) {
 		storedAgo(t, w, idle, stale)
 		settleUsage(t, w.alpha, idle, walletInput(customer, "fresh", 1))
 		walletBalance(t, w.alpha, customer, 600, 400, 1000)
-		require.Equal(t, billedUsage{Requests: 4, Quantity: 4 * catalog.Unit, PeriodQuantity: 4 * catalog.Unit, Units: 4 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "the expired events count nowhere")
+		require.Equal(t, billedUsage{Requests: 4, Quantity: 4 * catalog.Unit, PeriodQuantity: 4 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "the expired events count nowhere")
 		require.Len(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""), 1)
 	})
 

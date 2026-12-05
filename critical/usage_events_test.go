@@ -59,7 +59,7 @@ func storedCopies(t *testing.T, w *world, id string) uint64 {
 }
 
 // accountsOf counts the customer's customers and usage_accounts rows, and
-// its queued postings: the receivables whose usage is due to bill.
+// its queued postings: the usage accounts whose usage is due to post.
 func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers, accounts, postings int) {
 	t.Helper()
 	for table, n := range map[string]*int{"customers": &customers, "usage_accounts": &accounts} {
@@ -70,8 +70,8 @@ func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers,
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+
 			" WHERE merchant_id = $1 AND "+column+" = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(n))
 	}
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "receivables"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND usage_due_at IS NOT NULL", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&postings))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND post_due_at IS NOT NULL", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&postings))
 	return customers, accounts, postings
 }
 
@@ -105,10 +105,11 @@ func TestUsageEvents(t *testing.T) {
 		event := walletInput(customer, "batch-row-1", 3)
 		event.Timestamp = w.clock.Now()
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		// Its copy was taken five days ago and its window rolled up since.
-		ageUsage(t, w, "id = 'batch-row-1'", 5*24*time.Hour)
+		// Its copy was taken 36 hours ago and its window rolled up since: a
+		// new store's first rollup reaches back no further than LedgerKept.
+		ageUsage(t, w, "id = 'batch-row-1'", 36*time.Hour)
 		rollUp(t, w)
-		w.clock.Advance(5 * 24 * time.Hour)
+		w.clock.Advance(36 * time.Hour)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		require.EqualValues(t, 1, storedCopies(t, w, "batch-row-1"))
 		rollUp(t, w)
@@ -450,7 +451,11 @@ products:
 			many[i] = usageInput(customers[i/2], marker+"-"+strconv.Itoa(i), 1)
 			many[i].Properties["note"] = marker
 		}
+		// Its own ids: a copy many sends again would take the stored-copy path.
 		copy(few, many)
+		for i := range few {
+			few[i].ID += "-few"
+		}
 		require.Empty(t, statementsDiff(count(few), count(many)), "ten events of five customers and ten thousand of five thousand run the same statements")
 	})
 

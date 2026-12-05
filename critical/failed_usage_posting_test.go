@@ -43,9 +43,16 @@ func failure(customer billing.CustomerID, id string, amount int64) billing.Usage
 // usage: their failed-usage lines.
 func failedCharged(t *testing.T, w *world, customer billing.CustomerID) int64 {
 	t.Helper()
+	return failedChargedOf(t, w, w.alpha.MerchantID(), customer)
+}
+
+// failedChargedOf is failedCharged of merchant mid's customer in w, a
+// restored merchant's included.
+func failedChargedOf(t *testing.T, w *world, mid billing.MerchantID, customer billing.CustomerID) int64 {
+	t.Helper()
 	var amount int64
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(amount), 0) FROM "+booksTable(w, "invoice_lines")+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'failed_usage'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&amount))
+		" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'failed_usage'", mid.UUID(), customer.UUID()).Scan(&amount))
 	return amount
 }
 
@@ -167,7 +174,7 @@ func TestFailedUsagePosting(t *testing.T) {
 		for range 2 {
 			postDays(t, targetFleet)
 			dollars(t, client, customer, 0, 300)
-			require.EqualValues(t, 300, failedCharged(t, target, customer), "the restored window posts nothing again")
+			require.EqualValues(t, 300, failedChargedOf(t, target, mid, customer), "the restored window posts nothing again")
 		}
 	})
 
@@ -211,14 +218,20 @@ func TestFailedUsagePosting(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		observer := newStream()
-		before := balanceView(t, w, observer, customer)
+		// Failed usage is in dollars, which no wallet holds: the dollar
+		// balance's line counts it.
+		dollarView := func() billing.ViewAllowance {
+			t.Helper()
+			return balanceLineOf(t, w, observer, computeView(customer))
+		}
+		before := dollarView()
 
 		// The replica counts the failure it committed at once; read again
 		// from the store, the same.
 		settleUsage(t, w.alpha, newStream(), failure(customer, "failed", 400))
-		require.Equal(t, before.Remaining-300, balanceView(t, w, observer, customer).Remaining, "the view counts what the grace leaves")
+		require.Equal(t, before.Remaining-300, dollarView().Remaining, "the view counts what the grace leaves")
 		time.Sleep(3 * time.Second)
-		require.Equal(t, before.Remaining-300, balanceView(t, w, observer, customer).Remaining, "and so does the store")
+		require.Equal(t, before.Remaining-300, dollarView().Remaining, "and so does the store")
 		dollars(t, w.alpha, customer, 300, 0)
 
 		// Posted, it leaves pending for the balance: the view stays.
@@ -226,7 +239,7 @@ func TestFailedUsagePosting(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		dollars(t, w.alpha, customer, 0, 300)
-		require.Equal(t, before.Remaining-300, balanceView(t, w, observer, customer).Remaining)
+		require.Equal(t, before.Remaining-300, dollarView().Remaining)
 	})
 
 	t.Run("OR-J24-S213/a-failure-past-an-hours-grace-and-a-days-is-charged-once", func(t *testing.T) {
@@ -408,7 +421,9 @@ func TestFailedUsagePosting(t *testing.T) {
 		// that end after the day's noon: the day, not its hours. It is never
 		// read as a day whose hours charged nothing: what it charged is final.
 		w.clock.advanceTo(noon.Add(retention.UsageReadWindow))
-		settleUsage(t, w.alpha, newStream(), failure(customer, "within-grace", 50))
+		// A host mints its stream on its own clock: a wall-clock id would be
+		// past the replay horizon of a clock this far on.
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), failure(customer, "within-grace", 50))
 		dollars(t, w.alpha, customer, 0, 150)
 		billUsageNow(t, w, customer)
 		dollars(t, w.alpha, customer, 0, 150)

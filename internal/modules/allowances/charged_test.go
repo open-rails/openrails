@@ -244,3 +244,29 @@ func TestStepsFromWhenInForce(t *testing.T) {
 	}
 	require.Equal(t, want, steps)
 }
+
+// A level held from the instant read applies to usage at that instant: Pro
+// taken and used at once includes what Pro gives.
+func TestStepsTakeALevelHeldFromNow(t *testing.T) {
+	now := monday.Add(9 * time.Hour)
+	def := fiveHours
+	def.Amount, def.Levels = 0, []Level{{Entitlement: "pro", Amount: 100}}
+	steps := Customer{}.Steps(def, nil, History{Held: []Held{{Entitlement: "pro", From: now}}}, now.Add(-24*time.Hour), now)
+	require.Len(t, steps, 2)
+	require.True(t, steps[1].At.Equal(now), "Pro's level steps in at %s", steps[1].At)
+	require.Equal(t, [2]int64{0, 100}, [2]int64{steps[0].Amount, steps[1].Amount})
+	require.Zero(t, excessOf(t, []Charging{{Def: def, Amounts: steps}}, []ChargeUse{use(now, 60)}, now), "the 60 fit Pro's hundred")
+}
+
+// An allowance declared inside a bucket counts the bucket's usage, as a
+// level that changes inside it does: a use a minute after the declaration
+// fits it.
+func TestExcessCountsTheBucketAnAllowanceIsDeclaredIn(t *testing.T) {
+	declared := monday.Add(9*time.Hour + time.Minute)
+	grid := ChargeGrid([]Definition{fiveHours}, "tokens")
+	require.Less(t, time.Minute, grid, "the declaration falls inside a bucket")
+	at := ChargeBucket(grid, declared.Add(time.Minute))
+	require.Zero(t, excessOf(t, []Charging{{Def: fiveHours, Declared: declared}}, []ChargeUse{use(at, 60)}, declared.Add(time.Hour)))
+	require.EqualValues(t, 60, excessOf(t, []Charging{{Def: fiveHours, Declared: declared.Add(grid)}}, []ChargeUse{use(at, 60)}, declared.Add(time.Hour)),
+		"none counts a bucket before the one it was declared in")
+}

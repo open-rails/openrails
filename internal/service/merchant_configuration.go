@@ -154,7 +154,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
-		if err := s.refuseLevelTierRemoval(ctx, mid, settings); err != nil {
+		if err := s.refuseLevelTierRemoval(ctx, mid, held.Value.MerchantSettings.TrustTiers, settings); err != nil {
 			return nil, err
 		}
 		if usage := settings.Config.UsageBilling; usage != nil {
@@ -227,11 +227,11 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	}
 }
 
-// refuseLevelTierRemoval refuses settings that no longer declare a trust
-// tier an allowance's level names.
-func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
+// refuseLevelTierRemoval refuses settings that stop declaring a trust tier
+// served declares and an allowance's level names.
+func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, served []billing.TrustTier, settings merchantconfig.Settings) error {
 	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), settings.TierOrder)
+		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), merchantconfig.DeclaredTiers(served), settings.TierOrder)
 		if err != nil || why == "" {
 			return err
 		}

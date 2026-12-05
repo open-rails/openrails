@@ -296,7 +296,9 @@ func TestSettingsFollow(t *testing.T) {
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, catalog.Unit, line.Used)
-		sameInstant(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
+		// It opens at the 30-second bucket the use falls in (a sixtieth of the
+		// window), where the store counts a synced use of that instant.
+		sameInstant(t, a.clock.Now().UTC().Truncate(30*time.Second), line.WindowStartsAt.UTC())
 		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})
 }

@@ -36,16 +36,13 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J24-S198/a-dollar-price-drop-after-issue-on-a-paid-invoice-is-refunded-on-its-payment", func(t *testing.T) { priceDropAfterIssue(t, true) })
 }
 
-// $10 of USD credit is no unit: the catalog refuses it, as the API does,
-// naming the fix.
+// $10 of USD credit is no unit: a document refuses it as it decodes, as the
+// API does, naming the fix.
 func realCurrencyCreditRefused(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  usd-credit:\n    display_name: USD credit\n    credit_grant: {currency: USD, amount: \"10000000\"}\n    prices: {usd: {kind: fixed, fixed: {amount: 10 USD}}}\n"))
-	require.NoError(t, err)
-	receipt, err := declare(t, a.alpha, doc)
-	requireCode(t, err, billing.CodeCatalogApplyFailed)
-	require.Contains(t, applyFailure(t, receipt, "usd-credit"), "declare a unit")
+	_, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  usd-credit:\n    display_name: USD credit\n    credit_grant: {amount: 10 USD}\n    prices: {usd: {kind: fixed, fixed: {amount: 10 USD}}}\n"))
+	require.ErrorContains(t, err, "declare one in the merchant configuration's currencies")
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-credit", DisplayName: "USD credit",
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(10_000_000))}})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
@@ -145,7 +142,7 @@ func listPriceMoved(t *testing.T) {
 func recurringCreditRefused(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
-	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-credits:\n    display_name: Monthly credits\n    credit_grant: {currency: CREDITS, amount: \"10000\"}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n"))
+	doc, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  monthly-credits:\n    display_name: Monthly credits\n    credit_grant: {amount: 100 CREDITS}\n    prices: {monthly: {kind: fixed, fixed: {amount: 20 USD, billing_interval: 30 days}}}\n"))
 	require.NoError(t, err)
 	receipt, err := declare(t, a.alpha, doc)
 	requireCode(t, err, billing.CodeCatalogApplyFailed)
@@ -260,7 +257,7 @@ func applyFailure(t *testing.T, receipt *billing.CatalogApplicationReceipt, key 
 	require.NotNil(t, receipt)
 	var out []string
 	for _, f := range receipt.Failed {
-		if f.ProductKey != nil && *f.ProductKey == key {
+		if f.Object == billing.CatalogObjectProduct && f.Key == key || f.ProductKey != nil && *f.ProductKey == key {
 			out = append(out, f.Message)
 		}
 	}
@@ -271,10 +268,12 @@ func applyFailure(t *testing.T, receipt *billing.CatalogApplicationReceipt, key 
 // Alice's policy bills USD with a $10 line, and CREDITS list at $0.50. She
 // holds 5 CREDITS and uses 30: her wallet pays 5, 20 more ($10) are bought on
 // account, owed on her USD usage invoice, and the last 5 are forgiven. Her
-// line spent, admission refuses more CREDITS usage.
+// line spent, admission refuses more CREDITS usage. CREDITS has no usage
+// terms: its usage posts at the end of the merchant's calendar month.
 func shortfallOnAccount(t *testing.T) {
 	a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
+		m.BillingPeriodBoundary = "calendar_month"
 		m.Currencies = []billing.MerchantCurrency{creditsUnit}
 		m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
 		setCfgMerchant(&w.cfg, "alpha", m)
@@ -293,6 +292,34 @@ func shortfallOnAccount(t *testing.T) {
 	fleet := quietFleet(t, w)
 	nextMonth(w)
 	require.False(t, runPass(t, fleet))
+	// Each step of the posting, so the first missing one names the gap: the
+	// CREDITS account posted, drew the wallet, bought the shortfall on account
+	// and billed the purchase on the USD draft.
+	var creditsInvoices, dollarInvoices []billing.Invoice
+	all, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+	require.NoError(t, err)
+	for _, invoice := range all.Items {
+		switch invoice.Currency {
+		case "CREDITS":
+			creditsInvoices = append(creditsInvoices, invoice)
+		case "USD":
+			dollarInvoices = append(dollarInvoices, invoice)
+		}
+	}
+	require.NotEmpty(t, creditsInvoices, "the pass posted no CREDITS invoice: the CREDITS account did not post")
+	require.NotEmpty(t, usageDeductions(t, a.alpha, customer), "the CREDITS posting drew nothing from the wallet")
+	var onAccount int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "wallet_grants")+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'CREDITS' AND source = 'on_account'", a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&onAccount))
+	require.Equal(t, 1, onAccount, "the CREDITS posting bought no shortfall on account: it saw none")
+	require.NotEmpty(t, dollarInvoices, "no USD invoice, draft or issued, holds the purchase")
+	var drafted int64
+	for _, row := range dollarInvoices {
+		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
+		require.NoError(t, err)
+		drafted += usageLines(invoice)["units:CREDITS"]
+	}
+	require.EqualValues(t, 10_000_000, drafted, "the USD invoices' units:CREDITS line")
 	owedIsReceivable(t, a, customer, 10_000_000)
 	var bought int64
 	for _, row := range usageInvoices(t, a.alpha, customer) {

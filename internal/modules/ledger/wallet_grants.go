@@ -82,7 +82,8 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 		currency = &code
 	}
 	if params.SourceID != "" {
-		sourceID = &params.SourceID
+		stored := storedSourceID(params.SourceID)
+		sourceID = &stored
 	}
 	rows, err := s.db.Gen(ctx).ListCustomerWalletGrants(ctx, gen.ListCustomerWalletGrantsParams{
 		MerchantID: mid.UUID(), CustomerID: params.CustomerID.UUID(), Currency: currency, SourceID: sourceID,
@@ -116,6 +117,15 @@ func (s *Service) GetWalletGrant(ctx context.Context, grantID uuid.UUID) (*billi
 	}
 	grant := walletGrantFromRow(row, s.now())
 	return &grant, nil
+}
+
+// storedSourceID is a source id as a WalletGrant shows it, as it is stored:
+// a payment's reference is its bare id (sourceRef).
+func storedSourceID(ref string) string {
+	if id, err := billing.ParsePaymentID(ref); err == nil {
+		return id.UUID().String()
+	}
+	return ref
 }
 
 // sourceRef is a grant's source id, a bought grant's prefixed as its payment's,

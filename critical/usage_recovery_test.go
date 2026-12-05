@@ -214,7 +214,7 @@ func TestUsageRecovery(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1)
 		// The posting raises it: the period's store total is below what posted.
-		behind := incidentsOf(t, w.alpha, incidents.UsageStoreBehind, customer.String()+":USD:", "")
+		behind := incidentsOf(t, w.alpha, incidents.UsageStoreBehind, customer.String()+":"+walletUnit+":", "")
 		require.Len(t, behind, 1)
 		require.Equal(t, string(incidents.High), behind[0].Severity)
 		lines, ok := behind[0].Evidence["lines"].([]any)

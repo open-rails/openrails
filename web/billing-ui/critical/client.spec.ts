@@ -61,7 +61,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
       }
     }
     const low = await c.setLowBalanceLine({
-      currency: "usd",
+      currency: "credits",
       amount: "25000000",
     })
     const changed = await c.getAccount()
@@ -108,7 +108,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   })
   expect(facts.foreign).toMatchObject({ status: 404 })
   expect(facts.low).toMatchObject({
-    currency: "USD",
+    currency: "CREDITS",
     amount: "25000000",
     source: "customer",
   })

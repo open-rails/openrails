@@ -54,8 +54,10 @@ func failedKey(u billing.UsageEvent) windowKey {
 // one that did not decode from JSON is refused early. A new
 // customer's accounts then open, and their postings queue, in a short
 // transaction of their own: syncs that carry its first usage wait on each
-// other only for that, never for each other's whole sync.
-func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, events []billing.UsageEvent) (*batch, error) {
+// other only for that, never for each other's whole sync. A stream that may
+// be forgotten (stream, zero for the events route) opens none ahead: its
+// sync opens what it takes, if it takes any.
+func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, stream uuid.UUID, events []billing.UsageEvent) (*batch, error) {
 	b := &batch{events: slices.Clone(events), early: map[int]error{}, failed: map[windowKey][]ledger.FailedUsageWindow{}}
 	for i := range b.events {
 		if b.events[i].ID == "" {
@@ -84,6 +86,9 @@ func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, events []billin
 			return nil, err
 		}
 		b.failed[k] = windows
+	}
+	if stream != uuid.Nil && mayBeForgotten(stream, s.Now()) {
+		return b, nil
 	}
 	if err := s.openAccounts(ctx, merchant, b); lockTimedOut(err) {
 		return nil, errLockBudget

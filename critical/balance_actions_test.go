@@ -279,7 +279,7 @@ func TestBalanceActions(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID())
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit)
 		require.NoError(t, err)
 		// Above the line, the sync's check reads the account's alerts and
 		// changes nothing: it does not wait.

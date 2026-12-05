@@ -566,8 +566,8 @@ func TestUsageStreamVersions(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		tag, err := tx.Exec(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE",
-			w.alpha.MerchantID().UUID(), customer.UUID())
+		tag, err := tx.Exec(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 FOR UPDATE",
+			w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected(), "the account is held")
 		// The sync holds the queued account before the store takes its
@@ -924,7 +924,7 @@ products:
 		same(t, ever, customerAllowance(t, target, customer, "ever"))
 		same(t, monthly, customerAllowance(t, target, customer, "monthly"))
 		moved := storedBalancesOf(t, restored, source.alpha.MerchantID(), customer)
-		require.Len(t, moved, 2)
+		require.Len(t, moved, 1, "the refill stored the month's; synced usage stores none")
 		same(t, storedBalances(t, source, customer), moved, "the balances moved as stored")
 		restored.clock.Advance(time.Second)
 		retried, err := invoke[*billing.CustomerAllowance](t.Context(), target, "RefillCustomerAllowance", customer, params)

@@ -299,10 +299,14 @@ func TestServerFixture(t *testing.T) {
 		require.NoError(t, err)
 		_, err = host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
 		require.NoError(t, err)
-		// Wallets hold a merchant's own units: each declares CREDITS.
-		_, err = host.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-			Currencies: []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}}})
-		require.NoError(t, err)
+		// Wallets hold a merchant's own units. Where Vault holds its
+		// configuration each declares CREDITS; without Vault configuration
+		// is read-only and no edit is mounted.
+		if cfg.VaultMount != "" {
+			_, err = host.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
+				Currencies: []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}}})
+			require.NoError(t, err)
+		}
 		group := iam.GroupByID(created.GroupID)
 		owner, ok := server.MerchantRole("owner")
 		require.True(t, ok)

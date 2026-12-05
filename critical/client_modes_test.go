@@ -149,12 +149,8 @@ type modesWorld struct {
 
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
-	// Credits are the merchant's own unit.
-	s := newCreditShop(t, func(w *world) {
-		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = append(m.Currencies, billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: 2})
-		setCfgMerchant(&w.cfg, "alpha", m)
-	})
+	// Credits are the merchant's own unit, which every world declares.
+	s := newCreditShop(t)
 	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)
