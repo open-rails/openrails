@@ -72,6 +72,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   membership names a successor (`InitialMembershipTerms.Successor`); it decodes
   as recorded and completes in place too.
 - Engine seat increase, now: added seats to period end (`QuoteSeatIncrease`).
+- An engine change charged now that is not sent within 24 hours of its acceptance, or by the end of the period it prorates, expires uncharged.
 - Engine seat decrease, downgrade or staff change: a pending change the
   renewal applies, charging and refunding nothing.
 - Other rails: Stripe and NMI schedules (`tier_change`),

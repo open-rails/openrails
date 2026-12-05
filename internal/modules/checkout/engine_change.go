@@ -313,7 +313,8 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 			email = strings.TrimSpace(*user.Email)
 		}
 		payload := subscriptions.InitialMembershipPayload{Terms: terms, Instrument: instrument, RequestFingerprint: fmt.Sprintf("%x", fingerprint), PurchaseIdempotencyKey: key, CustodianBinding: binding, PSP: psp.Key, Email: email, RequestedPrice: requested}
-		operation, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: method.Rail, PspID: terms.PSPID, IntentType: TypeInitialMembership, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, Payload: payload, IdempotencyKey: InitialMembershipIdempotencyKey(key), NextAttemptAt: terms.AcceptedAt, Origin: intents.OriginUser, Actor: terms.CustomerID.String(), OriginReason: reason, Inline: true})
+		expires := engineChangeExpiry(terms)
+		operation, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: method.Rail, PspID: terms.PSPID, IntentType: TypeInitialMembership, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, Payload: payload, IdempotencyKey: InitialMembershipIdempotencyKey(key), NextAttemptAt: terms.AcceptedAt, Origin: intents.OriginUser, Actor: terms.CustomerID.String(), OriginReason: reason, ExpiresAt: &expires, Inline: true})
 		return err
 	})
 	var conflict *pgconn.PgError
@@ -329,6 +330,17 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 		return nil, err
 	}
 	return s.tierChangeResponse(ctx, current)
+}
+
+// engineChangeExpiry is when a change charged now expires unsent: its frozen
+// quote holds as long as a checkout session's, and never past the period it
+// prorates. An operation already submitted is verified, never expired.
+func engineChangeExpiry(terms subscriptions.InitialMembershipTerms) time.Time {
+	expires := terms.AcceptedAt.Add(lifetime)
+	if terms.PeriodEnd.Before(expires) {
+		return terms.PeriodEnd
+	}
+	return expires
 }
 
 // engineUpgradeRefusal types an admission refusal; nothing was charged.
