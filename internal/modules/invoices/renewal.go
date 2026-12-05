@@ -77,7 +77,7 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 	} else if !db.IsNotFound(err) {
 		return gen.BillingInvoice{}, err
 	}
-	number, err := q.NextInvoiceNumber(ctx)
+	number, err := q.NextInvoiceNumber(ctx, merchantID)
 	if err != nil {
 		return gen.BillingInvoice{}, err
 	}
@@ -85,6 +85,12 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(), DueAt: start, Now: now, CollectionMethod: r.method()})
 	if err != nil {
 		return gen.BillingInvoice{}, err
+	}
+	// Another transaction opened the period's invoice first.
+	if n == 0 {
+		if given, err := q.ReturnInvoiceNumber(ctx, gen.ReturnInvoiceNumberParams{MerchantID: merchantID, Number: number}); err != nil || given != 1 {
+			return gen.BillingInvoice{}, errors.Join(err, fmt.Errorf("renewal invoice number %d was not given back", number))
+		}
 	}
 	if n == 1 {
 		var credit []byte

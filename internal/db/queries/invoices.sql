@@ -285,7 +285,19 @@ ORDER BY merchant_id
 LIMIT sqlc.arg(merchant_limit)::int;
 
 -- name: NextInvoiceNumber :one
-SELECT nextval('billing.invoice_number_seq'::regclass)::bigint AS number;
+-- The merchant's next invoice number, taken under its counter's row lock,
+-- which the transaction holds until it ends: numbers follow one another in
+-- commit order, and a rollback takes none.
+INSERT INTO billing.invoice_counters AS c (merchant_id, last_number)
+VALUES (sqlc.arg(merchant_id)::uuid, 1)
+ON CONFLICT (merchant_id) DO UPDATE SET last_number = c.last_number + 1
+RETURNING c.last_number AS number;
+
+-- name: ReturnInvoiceNumber :execrows
+-- Gives back the number this transaction took and used for nothing. It still
+-- holds the counter, so the number is the last one issued.
+UPDATE billing.invoice_counters SET last_number = last_number - 1
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND last_number = sqlc.arg(number)::bigint;
 
 -- name: ListOwnershipHolders :many
 -- What holds the given products or tier groups for a customer: a live

@@ -54,7 +54,7 @@ func masked(t *testing.T, v any) any {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, e := range v {
-				if k == "id" || k == "reference" || k == "granted_by" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
+				if k == "id" || k == "number" || k == "reference" || k == "granted_by" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
 					v[k] = "*"
 					continue
 				}

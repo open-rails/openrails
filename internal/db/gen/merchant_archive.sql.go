@@ -80,18 +80,6 @@ func (q *Queries) HasCompletedBillingRestore(ctx context.Context, merchantID uui
 	return exists, err
 }
 
-const highestRestoredInvoiceNumber = `-- name: HighestRestoredInvoiceNumber :one
-SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
-WHERE merchant_id = $1::uuid AND number IS NOT NULL
-`
-
-func (q *Queries) HighestRestoredInvoiceNumber(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, highestRestoredInvoiceNumber, merchantID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const insertBillingRestoreReceipt = `-- name: InsertBillingRestoreReceipt :one
 INSERT INTO billing.maintenance_runs (merchant_id, kind, actor) VALUES ($1::uuid, 'billing_restore', 'merchantarchive')
 RETURNING id

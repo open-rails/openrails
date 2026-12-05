@@ -2,7 +2,7 @@ package migrate
 
 import (
 	"io/fs"
-	"strings"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,19 +12,16 @@ import (
 )
 
 func TestInvoiceNumberOnOpenMigrationRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0010_invoice_number_on_open.up.sql")
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0010_invoice_number_on_open_contract.up.sql")
 	require.NoError(t, err)
 
 	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
 	require.NoError(t, err)
 
-	require.Contains(t, relocated, "ALTER TABLE tenant_billing.invoices DROP CONSTRAINT invoices_paid_check;")
-	require.Contains(t, relocated, "ALTER TABLE tenant_billing.invoices DROP CONSTRAINT invoices_number_check;")
-	require.Contains(t, relocated, "'tenant_billing.invoice_number_seq'::regclass")
-	require.Contains(t, relocated, "FROM tenant_billing.invoice_number_seq")
-	require.Contains(t, relocated, "UPDATE tenant_billing.invoices i")
-	require.Contains(t, relocated, "COMMENT ON SEQUENCE tenant_billing.invoice_number_seq")
-	require.Contains(t, relocated, "COMMENT ON COLUMN tenant_billing.invoices.number")
-	require.NotContains(t, relocated, "'billing.invoice_number_seq'::regclass")
-	require.False(t, strings.Contains(relocated, "ALTER TABLE billing.invoices"))
+	require.Contains(t, relocated, "CREATE TABLE tenant_billing.invoice_counters (")
+	require.Contains(t, relocated, "LOCK TABLE tenant_billing.invoices IN SHARE ROW EXCLUSIVE MODE;")
+	require.Contains(t, relocated, "INSERT INTO tenant_billing.invoice_counters (merchant_id, last_number)")
+	require.Contains(t, relocated, "ALTER TABLE tenant_billing.invoices\n")
+	require.Contains(t, relocated, "DROP SEQUENCE tenant_billing.invoice_number_seq;")
+	require.NotRegexp(t, regexp.MustCompile(`(^|[^_])billing\.`), relocated)
 }

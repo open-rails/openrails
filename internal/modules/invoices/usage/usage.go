@@ -148,7 +148,7 @@ func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now
 			contacts = []byte("[]")
 		}
 	}
-	number, err := q.NextInvoiceNumber(ctx)
+	number, err := q.NextInvoiceNumber(ctx, draft.MerchantID)
 	if err != nil {
 		return draft, err
 	}

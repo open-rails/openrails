@@ -174,7 +174,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		}
 	}
 	id := uuidutil.NewV7()
-	number, err := q.NextInvoiceNumber(ctx)
+	number, err := q.NextInvoiceNumber(ctx, row.MerchantID)
 	if err != nil {
 		return "", err
 	}

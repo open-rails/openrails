@@ -127,7 +127,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		if err != nil {
 			return err
 		}
-		number, err := q.NextInvoiceNumber(ctx)
+		number, err := q.NextInvoiceNumber(ctx, mid.UUID())
 		if err != nil {
 			return err
 		}

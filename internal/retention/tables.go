@@ -93,6 +93,7 @@ var Tables = map[string]Table{
 	"psp_refresh_watermarks": {Class: State},
 	"psp_sync_state":         {Class: State},
 	"psp_reads":              {Class: State},
+	"invoice_counters":       {Class: State},
 }
 
 // EventStoreTTLs are how long the event store keeps each usage table, as its

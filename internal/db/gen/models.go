@@ -551,7 +551,7 @@ type BillingInvoice struct {
 	Status   string
 	Currency string
 	Total    int64
-	// The invoice number, taken from invoice_number_seq when the invoice is finalized (issued open or paid) and preserved across subsequent transitions; NULL on draft invoices; unique per merchant, not consecutive.
+	// The invoice number, the merchant's next from invoice_counters when the invoice is finalized (issued open or paid), kept through paid, void and uncollectible; NULL on a draft, and on a void invoice an earlier build never numbered. Unique per merchant. Numbers an earlier build took from a schema-wide sequence keep their gaps.
 	Number         *int64
 	IdempotencyKey *string
 	RequestDigest  []byte
@@ -619,6 +619,13 @@ type BillingInvoice struct {
 	// The provider bill the invoice records (a provider's renewal, receipt or invoice); source_key is its identity on psp_id, and each identity records one invoice. NULL on an invoice OpenRails issued, a provider bill recorded onto it included.
 	SourceKind *string
 	SourceKey  *string
+}
+
+// Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
+type BillingInvoiceCounter struct {
+	MerchantID uuid.UUID
+	// The last number issued; every numbered invoice of the merchant is at most this.
+	LastNumber int64
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice (a draft usage invoice's grow until it is issued), and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.

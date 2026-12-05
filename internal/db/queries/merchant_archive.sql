@@ -28,10 +28,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: SetCatalogRevision :exec
 UPDATE billing.merchants SET catalog_revision = sqlc.arg(revision)::bigint WHERE id = sqlc.arg(merchant_id)::uuid;
 
--- name: HighestRestoredInvoiceNumber :one
-SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND number IS NOT NULL;
-
 -- The same row lock as a restore's receipt. Check for a committed receipt
 -- in a separate statement after this lock, so the read sees the latest commit.
 -- name: LockBillingRestoreTarget :one

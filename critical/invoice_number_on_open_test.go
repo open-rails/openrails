@@ -21,6 +21,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -54,24 +55,20 @@ func invoiceHostEvents(t *testing.T, client *openrails.Client, invoiceID billing
 }
 
 func TestInvoiceNumberOnOpen(t *testing.T) {
-	t.Run("merchant-open-paid-void-and-sequential", func(t *testing.T) {
+	t.Run("OR-J08-S115/a-merchant-invoice-is-numbered-when-it-opens-and-keeps-its-number-paid-or-void", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		_, price := publicSale(t, a, "numbered-merchant", amount("9.99 USD"), nil)
 		aliceID := billing.CustomerID(uuid.MustParse(a.alice.ID))
 
-		// Separate open invoices immediately receive distinct numbers >= 1001
-		// (invoice_number_seq uses CACHE 64 per connection, so separate pooled
-		// requests may draw from distinct cached blocks).
+		// Open invoices are numbered as they open, one after another.
 		first := billFor(t, a, "num-seq-1", price.ID)
 		require.Equal(t, billing.InvoiceOpen, first.Status)
 		require.NotNil(t, first.Number)
-		require.GreaterOrEqual(t, *first.Number, int64(1001))
 
 		second := billFor(t, a, "num-seq-2", price.ID)
 		require.Equal(t, billing.InvoiceOpen, second.Status)
 		require.NotNil(t, second.Number)
-		require.GreaterOrEqual(t, *second.Number, int64(1001))
-		require.NotEqual(t, *first.Number, *second.Number)
+		same(t, *first.Number+1, *second.Number)
 
 		// Paying the first open invoice preserves its exact number (no renumbering).
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+first.ID.String()+"/pay", a.aliceToken,
@@ -99,17 +96,12 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		require.Equal(t, second.Number, secondEvents[billing.HostEventInvoiceFinalized].Number)
 		require.Equal(t, second.Number, secondEvents[billing.HostEventInvoiceVoided].Number)
 
-		// Opening a third invoice after paying first and voiding second receives
-		// its own distinct number >= 1001.
+		// Paying and voiding took no number: the third invoice is the next.
 		third := billFor(t, a, "num-seq-3", price.ID)
 		require.NotNil(t, third.Number)
-		require.GreaterOrEqual(t, *third.Number, int64(1001))
-		seen := map[int64]bool{*first.Number: true, *second.Number: true}
-		require.False(t, seen[*third.Number], "duplicate invoice number %d", *third.Number)
-		seen[*third.Number] = true
+		same(t, *second.Number+1, *third.Number)
 
-		// Concurrent open invoices for the same merchant all get distinct non-nil
-		// numbers >= 1001.
+		// Concurrent open invoices take the next numbers, each once.
 		const workers = 4
 		var wg sync.WaitGroup
 		concurrent := make([]*billing.Invoice, workers)
@@ -127,22 +119,23 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			}(i)
 		}
 		wg.Wait()
+		var numbers, want []int64
 		for i := range workers {
 			require.NoError(t, errs[i])
 			require.Equal(t, billing.InvoiceOpen, concurrent[i].Status)
 			require.NotNil(t, concurrent[i].Number)
-			require.GreaterOrEqual(t, *concurrent[i].Number, int64(1001))
-			require.False(t, seen[*concurrent[i].Number], "duplicate invoice number %d", *concurrent[i].Number)
-			seen[*concurrent[i].Number] = true
+			numbers = append(numbers, *concurrent[i].Number)
+			want = append(want, *third.Number+1+int64(i))
 		}
+		slices.Sort(numbers)
+		same(t, want, numbers)
 	})
 
-	t.Run("checkout-invoice-keeps-number-on-settle", func(t *testing.T) {
+	t.Run("OR-J08-S116/a-checkout-invoice-is-numbered-once-and-keeps-its-number-when-paid", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		_, price := publicSale(t, a, "numbered-checkout", amount("9.99 USD"), nil)
 		before := billFor(t, a, "before-checkout", price.ID)
 		require.NotNil(t, before.Number)
-		require.GreaterOrEqual(t, *before.Number, int64(1001))
 
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
 			Lines:         []billing.LineParams{{PriceID: price.ID}},
@@ -159,8 +152,7 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, inv.Status)
 		require.NotNil(t, inv.Number)
-		require.GreaterOrEqual(t, *inv.Number, int64(1001))
-		require.NotEqual(t, *before.Number, *inv.Number)
+		same(t, *before.Number+1, *inv.Number)
 
 		events := invoiceHostEvents(t, a.alpha, inv.ID)
 		require.Equal(t, inv.Number, events[billing.HostEventInvoiceCreated].Number)
@@ -169,12 +161,10 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 
 		after := billFor(t, a, "after-checkout", price.ID)
 		require.NotNil(t, after.Number)
-		require.GreaterOrEqual(t, *after.Number, int64(1001))
-		require.NotEqual(t, *before.Number, *after.Number)
-		require.NotEqual(t, *inv.Number, *after.Number)
+		same(t, *inv.Number+1, *after.Number, "settling took no second number")
 	})
 
-	t.Run("usage-invoice-open-uncollectible-void-and-paid", func(t *testing.T) {
+	t.Run("OR-J08-S117/a-usage-invoice-is-numbered-when-issued-and-keeps-its-number-uncollectible-void-or-paid", func(t *testing.T) {
 		// Uncollectible then paid preserves the number assigned on open.
 		a, customer, invoiceID := openUsageInvoice(t)
 		opened := oneUsageInvoice(t, a, customer)
@@ -219,7 +209,7 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		require.Equal(t, &openNumber2, events2[billing.HostEventInvoiceVoided].Number)
 	})
 
-	t.Run("renewal-and-observed-invoices-numbered-on-open", func(t *testing.T) {
+	t.Run("OR-J08-S118/renewal-and-provider-bill-invoices-are-numbered-when-they-open", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 			Key: "numbered-renewal", DisplayName: "Numbered renewal",
@@ -245,16 +235,15 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		require.NoError(t, err)
 		subID := *initial.Lines[0].SubscriptionID
 
-		// OpenRenewal assigns a sequential number on open, and calling OpenRenewal
-		// again for the same period returns the existing invoice without consuming
-		// another number.
+		// OpenRenewal numbers the invoice it opens; opening the same period
+		// again returns that invoice and takes no number.
 		mid := a.alpha.MerchantID().UUID()
 		aliceUUID := uuid.MustParse(a.alice.ID)
 		periodStart := a.clock.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
 		periodEnd := periodStart.Add(24 * time.Hour)
 		var renewal1, renewal2 gen.BillingInvoice
-		var nextAfterReplay int64
-		require.NoError(t, booksRawTx(t, a.world, func(ctx context.Context, _ pgx.Tx, q *gen.Queries) error {
+		var last int64
+		require.NoError(t, booksRawTx(t, a.world, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
 			lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid, InvoiceIds: []uuid.UUID{initial.ID.UUID()}})
 			if err != nil {
 				return err
@@ -281,17 +270,14 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			// On the same Postgres connection/transaction, the next sequence
-			// value proves replaying OpenRenewal did not call nextval.
-			nextAfterReplay, err = q.NextInvoiceNumber(ctx)
-			return err
+			return tx.QueryRow(ctx, "SELECT last_number FROM "+booksTable(a.world, "invoice_counters")+" WHERE merchant_id = $1", mid).Scan(&last)
 		}))
 		require.Equal(t, string(billing.InvoiceOpen), renewal1.Status)
 		require.NotNil(t, renewal1.Number)
-		require.GreaterOrEqual(t, *renewal1.Number, int64(1001))
+		require.Greater(t, *renewal1.Number, *initial.Number)
 		require.Equal(t, renewal1.ID, renewal2.ID)
 		require.Equal(t, renewal1.Number, renewal2.Number)
-		require.Equal(t, *renewal1.Number+1, nextAfterReplay, "replaying OpenRenewal did not consume a sequence value")
+		same(t, *renewal1.Number, last, "opening the period again took no number")
 
 		// Observed invoice: open first (numbered immediately), then settled (preserves exact number).
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -318,8 +304,7 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		openedObs := recordBill(t, a.world, bill, a.clock.Now().UTC())
 		require.Equal(t, string(billing.InvoiceOpen), openedObs.Invoice.Status)
 		require.NotNil(t, openedObs.Invoice.Number)
-		require.GreaterOrEqual(t, *openedObs.Invoice.Number, int64(1001))
-		require.NotEqual(t, *renewal1.Number, *openedObs.Invoice.Number)
+		same(t, *renewal1.Number+1, *openedObs.Invoice.Number)
 
 		bill.Settled = true
 		bill.SettlementSource = "out_of_band"
@@ -334,137 +319,219 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		require.Equal(t, openedObs.Invoice.Number, obsEvents[billing.HostEventInvoicePaid].Number)
 	})
 
-	t.Run("migration-0010-backfill-and-constraints", func(t *testing.T) {
-		a, _ := newPaymentWorld(t)
+	t.Run("OR-J04-S139/the-invoice-number-migration-numbers-each-merchants-finalized-invoices-past-its-highest", func(t *testing.T) {
+		w := newWorld(t)
+		ctx := t.Context()
 		schema := "mig0010_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-		schemaIdent := pgx.Identifier{schema}.Sanitize()
 		t.Cleanup(func() {
-			_, _ = a.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schemaIdent+" CASCADE")
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
 		})
-		_, err := a.pool.Exec(t.Context(), "CREATE SCHEMA "+schemaIdent)
+		_, err := w.pool.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize())
 		require.NoError(t, err)
 
 		entries, err := fs.ReadDir(postgresmigrations.FS, ".")
 		require.NoError(t, err)
-		var pre0010 []string
+		var earlier []string
 		for _, e := range entries {
 			if strings.HasSuffix(e.Name(), ".up.sql") && e.Name() < "0010_" {
-				pre0010 = append(pre0010, e.Name())
+				earlier = append(earlier, e.Name())
 			}
 		}
-		slices.Sort(pre0010)
-		require.NotEmpty(t, pre0010)
-		for _, name := range pre0010 {
+		slices.Sort(earlier)
+		require.NotEmpty(t, earlier)
+		for _, name := range earlier {
 			raw, err := fs.ReadFile(postgresmigrations.FS, name)
 			require.NoError(t, err)
 			rewritten, err := sqlschema.Rewrite(string(raw), schema)
 			require.NoError(t, err)
-			_, err = a.pool.Exec(t.Context(), rewritten)
+			_, err = w.pool.Exec(ctx, rewritten)
 			require.NoError(t, err, "apply %s", name)
 		}
 
-		// Seed merchant, customer, and pre-0010 invoices across all 5 statuses.
-		// Leave invoice_number_seq at 1000 while a paid invoice already has 1050
-		// to verify the backfill advances past max(number) without collision.
-		merchantsTbl := pgx.Identifier{schema, "merchants"}.Sanitize()
-		customersTbl := pgx.Identifier{schema, "customers"}.Sanitize()
-		invoicesTbl := pgx.Identifier{schema, "invoices"}.Sanitize()
-		seqIdent := pgx.Identifier{schema, "invoice_number_seq"}.Sanitize()
+		table := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			_, err := w.pool.Exec(ctx, sql, args...)
+			require.NoError(t, err)
+		}
+		merchant := func(slug string) (uuid.UUID, uuid.UUID) {
+			t.Helper()
+			id, customer := uuid.New(), uuid.New()
+			exec("INSERT INTO "+table("merchants")+" (id, slug, status) VALUES ($1, $2, 'active')", id, slug)
+			exec("INSERT INTO "+table("customers")+" (merchant_id, id) VALUES ($1, $2)", id, customer)
+			return id, customer
+		}
+		const columns = " (merchant_id, id, customer_id, origin, status, payment_status, currency, total, number, completed_at, voided_at, collection_method, created_at, updated_at)" +
+			" VALUES ($1, $2, $3, 'merchant', $4, $5, 'USD', $6, $7, $8, $9, 'send_invoice', $10, $10)"
+		invoice := func(m, customer uuid.UUID, status string, number *int64, at time.Time) uuid.UUID {
+			t.Helper()
+			id := uuid.New()
+			total, payment, completed, voided := int64(1000), "requires_payment_method", (*time.Time)(nil), (*time.Time)(nil)
+			switch status {
+			case "paid":
+				total, payment, completed = 0, "succeeded", &at
+			case "void":
+				voided = &at
+			}
+			exec("INSERT INTO "+table("invoices")+columns, m, id, customer, status, payment, total, number, completed, voided, at)
+			return id
+		}
+		usage := func(m, customer uuid.UUID, status string, period, at time.Time) uuid.UUID {
+			t.Helper()
+			id := uuid.New()
+			var uncollectible *time.Time
+			if status == "uncollectible" {
+				uncollectible = &at
+			}
+			exec("INSERT INTO "+table("invoices")+
+				" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, period_starts_at, period_ends_at, due_at, uncollectible_at, collection_method, tax, billing_contacts, dunning_declines, dunning_transient_declines, created_at, updated_at)"+
+				" VALUES ($1, $2, $3, 'usage', $4, 'requires_payment_method', 'USD', 3000, 0, $5, $6, $6, $7, 'send_invoice', '{}'::jsonb, '[]'::jsonb, 0, 0, $8, $8)",
+				m, id, customer, status, period, period.Add(24*time.Hour), uncollectible, at)
+			return id
+		}
 
-		merchantID := uuid.New()
-		customerID := uuid.New()
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+merchantsTbl+" (id, slug, status) VALUES ($1, 'm1', 'active')", merchantID)
-		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+customersTbl+" (merchant_id, id) VALUES ($1, $2)", merchantID, customerID)
-		require.NoError(t, err)
-
+		// One merchant numbered from the schema-wide sequence (a paid 1050 and
+		// a void 1060) and holding unnumbered open and uncollectible bills; one
+		// with only unnumbered bills, two opened at the same instant; one with
+		// only a draft.
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		paidID := uuid.New()
-		open1ID := uuid.New()
-		open2ID := uuid.New()
-		uncollID := uuid.New()
-		voidID := uuid.New()
-		draftID := uuid.New()
+		m1, c1 := merchant("m1")
+		open1 := invoice(m1, c1, "open", nil, base.Add(time.Hour))
+		paid := invoice(m1, c1, "paid", ptr(int64(1050)), base.Add(2*time.Hour))
+		open2 := invoice(m1, c1, "open", nil, base.Add(3*time.Hour))
+		voidNumbered := invoice(m1, c1, "void", ptr(int64(1060)), base.Add(4*time.Hour))
+		uncollectible := usage(m1, c1, "uncollectible", base, base.Add(5*time.Hour))
+		voidBare := invoice(m1, c1, "void", nil, base.Add(6*time.Hour))
+		draft := usage(m1, c1, "draft", base.Add(24*time.Hour), base.Add(7*time.Hour))
+		m2, c2 := merchant("m2")
+		late := invoice(m2, c2, "open", nil, base.Add(2*time.Hour))
+		tied := []uuid.UUID{invoice(m2, c2, "open", nil, base.Add(time.Hour)), invoice(m2, c2, "open", nil, base.Add(time.Hour))}
+		slices.SortFunc(tied, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		m3, c3 := merchant("m3")
+		usage(m3, c3, "draft", base, base)
 
-		// Paid invoice with number 1050.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+invoicesTbl+
-			" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, number, completed_at, collection_method, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, 'merchant', 'paid', 'succeeded', 'USD', 0, 1050, $4, 'send_invoice', $4, $4)",
-			merchantID, paidID, customerID, base)
+		raw, err := fs.ReadFile(postgresmigrations.FS, "0010_invoice_number_on_open_contract.up.sql")
 		require.NoError(t, err)
-		// Open invoices (created_at t+1h and t+2h), unnumbered.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+invoicesTbl+
-			" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, collection_method, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, 'merchant', 'open', 'requires_payment_method', 'USD', 1000, 'send_invoice', $4, $4),"+
-			"        ($1, $5, $3, 'merchant', 'open', 'requires_payment_method', 'USD', 2000, 'send_invoice', $6, $6)",
-			merchantID, open1ID, customerID, base.Add(time.Hour), open2ID, base.Add(2*time.Hour))
+		rewritten, err := sqlschema.Rewrite(string(raw), schema)
 		require.NoError(t, err)
-		// Uncollectible usage invoice (created_at t+3h), unnumbered.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+invoicesTbl+
-			" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, period_starts_at, period_ends_at, due_at, uncollectible_at, collection_method, tax, billing_contacts, dunning_declines, dunning_transient_declines, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, 'usage', 'uncollectible', 'requires_payment_method', 'USD', 3000, 0, $4, $5, $5, $6, 'send_invoice', '{}'::jsonb, '[]'::jsonb, 0, 0, $6, $6)",
-			merchantID, uncollID, customerID, base, base.Add(24*time.Hour), base.Add(3*time.Hour))
+		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
-		// Historical void invoice, unnumbered.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+invoicesTbl+
-			" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, voided_at, collection_method, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, 'merchant', 'void', 'requires_payment_method', 'USD', 4000, $4, 'send_invoice', $4, $4)",
-			merchantID, voidID, customerID, base.Add(4*time.Hour))
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		_, err = tx.Exec(ctx, rewritten)
 		require.NoError(t, err)
-		// Draft usage invoice, unnumbered.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+invoicesTbl+
-			" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, period_starts_at, period_ends_at, due_at, collection_method, tax, billing_contacts, dunning_declines, dunning_transient_declines, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, 'usage', 'draft', 'requires_payment_method', 'USD', 5000, 0, $4, $5, $5, 'send_invoice', '{}'::jsonb, '[]'::jsonb, 0, 0, $6, $6)",
-			merchantID, draftID, customerID, base.Add(24*time.Hour), base.Add(48*time.Hour), base.Add(5*time.Hour))
-		require.NoError(t, err)
+		require.NoError(t, tx.Commit(ctx))
 
-		// Apply migration 0010 and check the next sequence value on the same
-		// connection so CACHE 64 never switches to another session's block.
-		mig0010, err := fs.ReadFile(postgresmigrations.FS, "0010_invoice_number_on_open.up.sql")
-		require.NoError(t, err)
-		rewritten0010, err := sqlschema.Rewrite(string(mig0010), schema)
-		require.NoError(t, err)
-		conn, err := a.pool.Acquire(t.Context())
-		require.NoError(t, err)
-		defer conn.Release()
-		_, err = conn.Exec(t.Context(), rewritten0010)
-		require.NoError(t, err)
-
-		numOf := func(id uuid.UUID) *int64 {
+		number := func(m, id uuid.UUID) *int64 {
 			t.Helper()
 			var n *int64
-			require.NoError(t, conn.QueryRow(t.Context(), "SELECT number FROM "+invoicesTbl+" WHERE merchant_id=$1 AND id=$2", merchantID, id).Scan(&n))
+			require.NoError(t, w.pool.QueryRow(ctx, "SELECT number FROM "+table("invoices")+" WHERE merchant_id = $1 AND id = $2", m, id).Scan(&n))
 			return n
 		}
-		require.Equal(t, ptr(int64(1050)), numOf(paidID))
-		require.Equal(t, ptr(int64(1051)), numOf(open1ID))
-		require.Equal(t, ptr(int64(1052)), numOf(open2ID))
-		require.Equal(t, ptr(int64(1053)), numOf(uncollID))
-		require.Nil(t, numOf(voidID), "historical void invoice remains unnumbered")
-		require.Nil(t, numOf(draftID), "draft usage invoice remains unnumbered")
-
-		var nextNum int64
-		require.NoError(t, conn.QueryRow(t.Context(), "SELECT nextval($1::regclass)", seqIdent).Scan(&nextNum))
-		require.Equal(t, int64(1054), nextNum, "sequence advances past all backfilled numbers")
-
-		// Verify DB CHECK constraints enforce numbering invariants.
-		for _, tc := range []struct {
-			name string
-			sql  string
-			args []any
-		}{
-			{"open-null-number", "UPDATE " + invoicesTbl + " SET number = NULL WHERE merchant_id = $1 AND id = $2", []any{merchantID, open1ID}},
-			{"uncollectible-null-number", "UPDATE " + invoicesTbl + " SET number = NULL WHERE merchant_id = $1 AND id = $2", []any{merchantID, uncollID}},
-			{"paid-null-number", "UPDATE " + invoicesTbl + " SET number = NULL WHERE merchant_id = $1 AND id = $2", []any{merchantID, paidID}},
-			{"draft-numbered", "UPDATE " + invoicesTbl + " SET number = 9999 WHERE merchant_id = $1 AND id = $2", []any{merchantID, draftID}},
-		} {
-			_, err := a.pool.Exec(t.Context(), tc.sql, tc.args...)
-			var pgErr *pgconn.PgError
-			require.ErrorAs(t, err, &pgErr, tc.name)
-			require.Equal(t, "23514", pgErr.Code, tc.name)
-		}
-		// Void accepts a preserved number.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+invoicesTbl+" SET number = 2000 WHERE merchant_id = $1 AND id = $2", merchantID, voidID)
+		counters := map[uuid.UUID]int64{}
+		rows, err := w.pool.Query(ctx, "SELECT merchant_id, last_number FROM "+table("invoice_counters"))
 		require.NoError(t, err)
+		for rows.Next() {
+			var m uuid.UUID
+			var last int64
+			require.NoError(t, rows.Scan(&m, &last))
+			counters[m] = last
+		}
+		require.NoError(t, rows.Err())
+
+		same(t, ptr(int64(1050)), number(m1, paid), "a number is kept")
+		same(t, ptr(int64(1060)), number(m1, voidNumbered), "a void invoice's number is kept")
+		same(t, ptr(int64(1061)), number(m1, open1), "numbered past the merchant's highest, in creation order")
+		same(t, ptr(int64(1062)), number(m1, open2))
+		same(t, ptr(int64(1063)), number(m1, uncollectible))
+		require.Nil(t, number(m1, voidBare), "an unnumbered void invoice stays unnumbered")
+		require.Nil(t, number(m1, draft))
+		same(t, ptr(int64(1)), number(m2, tied[0]), "an instant's tie is broken by id")
+		same(t, ptr(int64(2)), number(m2, tied[1]))
+		same(t, ptr(int64(3)), number(m2, late))
+		same(t, map[uuid.UUID]int64{m1: 1063, m2: 3}, counters, "each counter starts at its merchant's highest; a merchant with none has no counter")
+
+		var sequence *string
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT to_regclass($1)::text", schema+".invoice_number_seq").Scan(&sequence))
+		require.Nil(t, sequence, "the schema-wide sequence is dropped")
+
+		for name, change := range map[string]struct {
+			id  uuid.UUID
+			set string
+		}{
+			"an open invoice without a number":          {open1, "number = NULL"},
+			"an uncollectible invoice without a number": {uncollectible, "number = NULL"},
+			"a paid invoice without a number":           {paid, "number = NULL"},
+			"a numbered draft":                          {draft, "number = 9999"},
+		} {
+			_, err := w.pool.Exec(ctx, "UPDATE "+table("invoices")+" SET "+change.set+" WHERE merchant_id = $1 AND id = $2", m1, change.id)
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr, name)
+			require.Equal(t, "23514", pgErr.Code, name)
+		}
+		exec("UPDATE "+table("invoices")+" SET number = 2000 WHERE merchant_id = $1 AND id = $2", m1, voidBare)
 	})
+
+	t.Run("OR-J08-S119/each-merchant-numbers-its-invoices-from-one-in-commit-order-with-no-gaps", invoiceNumbersPerMerchant)
+}
+
+// Each merchant numbers its own invoices from 1: interleaved merchants each
+// count 1, 2, 3; a finalization that rolls back takes no number; concurrent
+// finalizations take the next numbers, each once.
+func invoiceNumbersPerMerchant(t *testing.T) {
+	w := newWorld(t, func(w *world) { w.posture = "full" })
+	ctx := t.Context()
+	customer := billing.CustomerID(uuid.New())
+	prices := map[*openrails.Client]billing.PriceID{w.alpha: hostProduct(t, w.alpha, "numbered").ID, w.beta: hostProduct(t, w.beta, "numbered").ID}
+	bill := func(c *openrails.Client, customer billing.CustomerID, key string) int64 {
+		t.Helper()
+		invoice, err := c.Invoices().Create(ctx, key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: prices[c]}}})
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, invoice.Status)
+		require.NotNil(t, invoice.Number)
+		return *invoice.Number
+	}
+
+	var alpha, beta []int64
+	for i := range 3 {
+		alpha = append(alpha, bill(w.alpha, customer, fmt.Sprintf("alpha-%d", i)))
+		beta = append(beta, bill(w.beta, customer, fmt.Sprintf("beta-%d", i)))
+	}
+	same(t, []int64{1, 2, 3}, alpha)
+	same(t, []int64{1, 2, 3}, beta)
+
+	// An invoice in alpha's unit is numbered, then refused: the customer's
+	// balance cannot pay it, and its transaction rolls back with its number.
+	product, err := invoke[*billing.Product](ctx, w.alpha, "CreateProduct", billing.CreateProductParams{Key: "unit-item", DisplayName: "Unit item", Ownership: catalog.OwnershipConsumable})
+	require.NoError(t, err)
+	unit, err := invoke[*billing.Price](ctx, w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "unit", Currency: walletUnit, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decCredits(500)}})
+	require.NoError(t, err)
+	_, err = w.alpha.Invoices().Create(ctx, "unpaid-units", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: unit.ID}}})
+	requireCode(t, err, billing.CodeInsufficientCredits)
+	same(t, int64(4), bill(w.alpha, customer, "alpha-after-rollback"))
+
+	// Customers of their own, so only the counter orders them.
+	const workers = 8
+	numbers := make([]int64, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			invoice, err := w.alpha.Invoices().Create(ctx, fmt.Sprintf("alpha-concurrent-%d", i), billing.CreateInvoiceParams{
+				CustomerID: billing.CustomerID(uuid.New()), Lines: []billing.LineParams{{PriceID: prices[w.alpha]}}})
+			if err == nil && invoice.Number == nil {
+				err = fmt.Errorf("invoice %s opened unnumbered", invoice.ID)
+			}
+			if err == nil {
+				numbers[i] = *invoice.Number
+			}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	slices.Sort(numbers)
+	same(t, []int64{5, 6, 7, 8, 9, 10, 11, 12}, numbers)
+	same(t, int64(4), bill(w.beta, customer, "beta-after-alpha"), "alpha's invoices take none of beta's numbers")
 }

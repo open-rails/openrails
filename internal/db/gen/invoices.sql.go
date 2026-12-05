@@ -1260,11 +1260,17 @@ func (q *Queries) LockInvoice(ctx context.Context, arg LockInvoiceParams) (Billi
 }
 
 const nextInvoiceNumber = `-- name: NextInvoiceNumber :one
-SELECT nextval('billing.invoice_number_seq'::regclass)::bigint AS number
+INSERT INTO billing.invoice_counters AS c (merchant_id, last_number)
+VALUES ($1::uuid, 1)
+ON CONFLICT (merchant_id) DO UPDATE SET last_number = c.last_number + 1
+RETURNING c.last_number AS number
 `
 
-func (q *Queries) NextInvoiceNumber(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, nextInvoiceNumber)
+// The merchant's next invoice number, taken under its counter's row lock,
+// which the transaction holds until it ends: numbers follow one another in
+// commit order, and a rollback takes none.
+func (q *Queries) NextInvoiceNumber(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, nextInvoiceNumber, merchantID)
 	var number int64
 	err := row.Scan(&number)
 	return number, err
@@ -1296,6 +1302,26 @@ func (q *Queries) RepointRenewalInvoices(ctx context.Context, arg RepointRenewal
 		arg.FromPspID,
 	)
 	return err
+}
+
+const returnInvoiceNumber = `-- name: ReturnInvoiceNumber :execrows
+UPDATE billing.invoice_counters SET last_number = last_number - 1
+WHERE merchant_id = $1::uuid AND last_number = $2::bigint
+`
+
+type ReturnInvoiceNumberParams struct {
+	MerchantID uuid.UUID
+	Number     int64
+}
+
+// Gives back the number this transaction took and used for nothing. It still
+// holds the counter, so the number is the last one issued.
+func (q *Queries) ReturnInvoiceNumber(ctx context.Context, arg ReturnInvoiceNumberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, returnInvoiceNumber, arg.MerchantID, arg.Number)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setInvoiceDeclined = `-- name: SetInvoiceDeclined :execrows

@@ -121,9 +121,10 @@ type Invoice struct {
 	// Source is the provider bill the invoice records, null on one OpenRails
 	// issued. It never authorizes local collection.
 	Source *InvoiceSource `json:"source"`
-	// Number is the invoice number: taken when the invoice is finalized (issued
-	// open or paid) and preserved across subsequent transitions; null on draft
-	// invoices; unique per merchant, not consecutive.
+	// Number is the invoice number, taken when the invoice is finalized (issued
+	// open or paid) and kept through every later transition; null on a draft.
+	// Each merchant numbers its own invoices from 1, consecutively in the order
+	// they were finalized.
 	Number   *int64           `json:"number"`
 	Currency catalog.Currency `json:"currency"`
 	Total    catalog.Decimal  `json:"total"`
