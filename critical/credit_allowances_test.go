@@ -352,6 +352,113 @@ func TestCreditAllowanceLevels(t *testing.T) {
 
 }
 
+// firstUseCredits is apiCredits in 90 days a first use opens.
+var firstUseCredits = strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`, `usage_period: {interval: "90 days", anchor: first_use}`, 1)
+
+// monthlyRollover is apiCredits by the calendar month, keeping up to 500
+// credits of what a month leaves: idle months add up.
+var monthlyRollover = strings.Replace(apiCredits, `usage_period: {interval: "1 week"}, amount: "0 CREDITS",`,
+	`usage_period: {interval: "1 month"}, amount: "0 CREDITS", max_rollover_amount: "500 CREDITS",`, 1)
+
+// sixtyDays is apiCredits in calendar windows of 60 days.
+var sixtyDays = strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`, `usage_period: {interval: "60 days"}`, 1)
+
+// Windows longer than the 40 days a credit stamp is kept: their grants are
+// read back from the books whatever their age.
+func TestCreditAllowanceLongWindows(t *testing.T) {
+	t.Run("OR-J23-S144/a-90-day-first-use-allowance-issues-once-across-its-90-days-of-reads", func(t *testing.T) {
+		w, _ := creditsWorld(t, firstUseCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*120)
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 1)
+		opened := issued[0]
+		require.NotNil(t, opened.endsAt)
+		require.True(t, opened.endsAt.Equal(opened.startsAt.AddDate(0, 0, 90)), "a 90-day window: %s to %s", opened.startsAt, opened.endsAt)
+
+		// Reads long after it opened find it open still.
+		for _, day := range []int{41, 60, 85} {
+			w.clock.advanceTo(opened.startsAt.AddDate(0, 0, day))
+			walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+			require.Len(t, issuedCredits(t, w, customer), 1, "day %d issues nothing", day)
+			require.EqualValues(t, 100*credit, creditsLineOf(t, w, customer).Remaining, "day %d's view", day)
+		}
+
+		// Once it ends, the next read opens the next.
+		w.clock.advanceTo(opened.endsAt.Add(time.Hour))
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		issued = issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		require.EqualValues(t, 100*credit, issued[0].expired)
+		require.True(t, issued[1].startsAt.Equal(*opened.endsAt), "the next window opens at the bucket of its first use: %s", issued[1].startsAt)
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S146/a-monthly-allowances-rollover-survives-two-idle-months", func(t *testing.T) {
+		w, _ := creditsWorld(t, monthlyRollover)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*150)
+		fleet := quietFleet(t, w)
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s146-calls", 20))
+		month := issuedCredits(t, w, customer)[0].startsAt
+		require.Equal(t, 1, month.Day(), "a calendar month")
+
+		// The month posts as it ends, 80 left; the next two pass unused.
+		for i := 1; i <= 3; i++ {
+			w.clock.advanceTo(month.AddDate(0, i, 0).Add(10 * time.Minute))
+			require.False(t, runPass(t, fleet))
+		}
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 1, "idle months issue nothing")
+		require.EqualValues(t, 20*credit, issued[0].spent)
+		require.EqualValues(t, 80*credit, issued[0].expired)
+
+		// Each idle month kept its 100 and what the one before left: 180,
+		// then 280, all of it carried into the fourth. A view counts it
+		// before a read issues it.
+		fourth := month.AddDate(0, 3, 0)
+		w.clock.advanceTo(fourth.Add(9 * time.Hour))
+		require.EqualValues(t, 380*credit, creditsLineOf(t, w, customer).Remaining)
+		walletBalance(t, w.alpha, customer, 380*credit, 0, 380*credit)
+		issued = issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		require.Equal(t, "allowance:api-credits:"+fourth.Format(time.RFC3339), issued[1].sourceID)
+		require.EqualValues(t, 380*credit, issued[1].amount)
+		require.EqualValues(t, 280*credit, issued[1].carried)
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S147/a-level-raised-45-days-into-a-60-day-window-issues-the-difference", func(t *testing.T) {
+		w, _ := creditsWorld(t, sixtyDays)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*150)
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		first := issuedCredits(t, w, customer)[0]
+		require.NotNil(t, first.endsAt)
+		require.True(t, first.endsAt.Equal(first.startsAt.AddDate(0, 0, 60)), "a 60-day window: %s to %s", first.startsAt, first.endsAt)
+
+		// The next window, first read an hour in.
+		w.clock.advanceTo(first.endsAt.Add(time.Hour))
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		start := *first.endsAt
+
+		// Max for a day from its 45th: the window's 300, the 200 more as a
+		// second grant of the same window.
+		w.clock.advanceTo(start.AddDate(0, 0, 45))
+		grantAllowanceProduct(t, w.alpha, customer, "max", 24)
+		require.EqualValues(t, 300*credit, creditsLineOf(t, w, customer).Remaining)
+		walletBalance(t, w.alpha, customer, 300*credit, 0, 300*credit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 3)
+		require.Equal(t, "allowance:api-credits:"+start.Format(time.RFC3339), issued[1].sourceID)
+		require.Equal(t, "allowance:api-credits:"+start.Format(time.RFC3339)+":30000", issued[2].sourceID)
+		require.EqualValues(t, 200*credit, issued[2].amount)
+		booksAudited(t, w)
+	})
+}
+
 func TestCreditAllowanceUse(t *testing.T) {
 	t.Run("OR-J23-S136/concurrent-reads-and-spends-issue-one-grant-for-the-week", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
