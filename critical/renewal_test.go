@@ -22,9 +22,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// startFleet starts the engine and a fleet of two workers that also queues
+// OpenRails' periodic passes, on River's clock, which is the world's: a pass
+// a clock jump makes due runs when River gets to it.
 func startFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
+	require.NoError(t, w.engine.Start(t.Context()))
+	require.NoError(t, fleet.Start(t.Context()))
+	return fleet
+}
+
+// quietFleet starts the engine and a fleet that queues no periodic pass, of
+// two workers or the number given: each pass is the scenario's, at the hour
+// it says (postDays, runPass, runRegistered). A scenario that moves the clock
+// and reads what posted drives its own folds and postings on one, so no
+// scheduled pass races its jumps.
+func quietFleet(t *testing.T, w *world, workers ...int) *river.Client[pgx.Tx] {
+	t.Helper()
+	fleet := hostFleet(t, w, workers...)
+	fleet.PeriodicJobs().Clear()
 	require.NoError(t, w.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet

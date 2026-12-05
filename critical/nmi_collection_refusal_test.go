@@ -211,10 +211,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 
 				// Include the refusal in the rules' half-open window.
 				a.clock.Advance(time.Second)
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.signal_rules", 1)
 				rule, severity := "renewals_refused:", "high"
 				if code == 410 || code == 411 {
@@ -338,10 +335,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, 1, current.Dunning.Attempts)
 
 			a.clock.Advance(time.Second)
-			fleet := hostFleet(t, a.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
+			fleet := quietFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.signal_rules", 1)
 			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "renewals_refused:", "")
 			require.Len(t, failing, 1)
@@ -487,10 +481,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Equal(t, 410, refusal.ResponseCode)
 		require.EqualValues(t, 1, sends.Load())
 
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(due.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass sends nothing")
@@ -806,10 +797,7 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 					p.core.AddSale(nmimock.Sale{Vault: accepted.Instrument.RailCustomerRef, OrderID: accepted.OrderReference, Amount: "10.00", At: a.clock.Now()})
 					require.NoError(t, p.persist(t.Context()))
 				}
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				eventually(t, func() bool {
 					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

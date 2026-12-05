@@ -316,7 +316,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				}
 				oneUsage(t, a.alpha, usageInput(customer, "unbilled-work", units))
 				a.clock.Advance(time.Second)
-				fleet := startFleet(t, a.world)
+				fleet := quietFleet(t, a.world)
 				if profile == "monthly-date" {
 					runUsageDue(t, fleet)
 					invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
@@ -409,7 +409,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "debt-without-opt-in", 3))
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		nextMonth(a.world)
 		postDays(t, fleet)
 		runUsageDue(t, fleet)
@@ -488,7 +488,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			t.Run(disposition, func(t *testing.T) {
 				a, p, customer := usageBillingWorld(t, true)
 				oneUsage(t, a.alpha, usageInput(customer, "overdue-work", 3))
-				fleet := startFleet(t, a.world)
+				fleet := quietFleet(t, a.world)
 				postUsageMonth(t, a.world, fleet)
 				runUsageDue(t, fleet)
 				a.clock.Advance(24 * time.Hour)
@@ -535,7 +535,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			t.Run(disposition, func(t *testing.T) {
 				a, p, customer := usageBillingWorld(t, true)
 				oneUsage(t, a.alpha, usageInput(customer, "settled-at-once", 3))
-				fleet := startFleet(t, a.world)
+				fleet := quietFleet(t, a.world)
 				postUsageMonth(t, a.world, fleet)
 				runUsageDue(t, fleet)
 				a.clock.Advance(24 * time.Hour)
@@ -571,7 +571,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		oneUsage(t, a.alpha, usageInput(customer, "billed-on-revocation", 3))
 		// The period's end bills the usage; revoking the collection agreement
 		// then bills nothing more.
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+unscheduledAgreement(t, a).ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -801,10 +801,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "through-the-bill-date", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 		require.NoError(t, err)
 		// No billing pass runs: the usage-billing check closes the period.
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		a.clock.Advance(12*time.Hour + 10*time.Second)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
@@ -827,10 +824,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		bill := billDate(a.clock.Now())
 		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 		require.NoError(t, err)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		// Starting the charge gave the account its bill date, the 25th.
 		a.clock.Advance(12*time.Hour + 10*time.Second)
 		runUsageDue(t, fleet)
@@ -962,7 +956,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-in-dollars", 3))
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
 		runUsageDue(t, fleet)
 		a.clock.Advance(24 * time.Hour)
@@ -1010,7 +1004,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		})
 		holdEntitlement(t, a.alpha, customer, "strict")
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-under-strict-policy", 3))
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
 		runUsageDue(t, fleet)
 		a.clock.Advance(24 * time.Hour)

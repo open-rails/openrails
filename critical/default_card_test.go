@@ -338,10 +338,7 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
 
 		// The operation executor runs it.
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		quietFleet(t, a.world)
 		eventually(t, func() bool {
 			return j.core.Schedule(*sub.RailSubscriptionID).Vault == vaultHolding(t, j, "3003") && scheduleSwaps(t, a, sub.ID)[swaps] == "succeeded"
 		}, 20*time.Second, 20*time.Millisecond, "the schedule bills the new default")

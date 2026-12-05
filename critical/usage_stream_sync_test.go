@@ -139,7 +139,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 			require.Empty(t, out.Refused)
 		}
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1)
@@ -211,7 +211,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 1200, 300, 1500)
 
 		// The period's usage posts once, at its end.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "the period has not ended")
 		now := w.clock.Now().UTC()
@@ -244,7 +244,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		// The period's end posting takes the balance and forgives the rest:
 		// nothing is owed in a unit.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 0, 0, 0)

@@ -34,17 +34,6 @@ func (billingPass) Kind() string { return "openrails.billing_pass" }
 
 func (billingPass) InsertOpts() river.InsertOpts { return riverjobs.BillingPassArgs{}.InsertOpts() }
 
-// quietFleet is a started fleet with no periodic pass: each pass is the
-// test's, at the hour it says.
-func quietFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
-	t.Helper()
-	fleet := hostFleet(t, w, 2)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
-	return fleet
-}
-
 // runPass runs one billing pass and the merchants' due work it queued, and
 // reports whether the pass failed.
 func runPass(t *testing.T, fleet *river.Client[pgx.Tx]) bool {

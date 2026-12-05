@@ -139,7 +139,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 			storeRows(t, w, "SELECT toString(customer_id), toString(outcome) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 
 		// The period's end posts it to the customer.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		dollars(t, w.alpha, customer, 0, 200)

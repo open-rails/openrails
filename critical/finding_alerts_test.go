@@ -100,10 +100,7 @@ func TestFindingAlerts(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900114455", "0812233445566779911"
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 
 		// CCBill refunds more than the sale: nothing is booked, a person repairs it.
 		status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
@@ -121,10 +118,7 @@ func TestFindingAlerts(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900114466", "0812233445566779922"
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 
 		// Two refunds of the sale with no time to tell them apart: each is its
 		// own item of the one cause, a provider event the ledger cannot book.
@@ -269,10 +263,7 @@ func TestFindingAlerts(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24)
 		p.core.SetDecline("4242", "lost_card")
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.advanceTo(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour))

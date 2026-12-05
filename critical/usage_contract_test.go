@@ -45,7 +45,7 @@ func TestUsageContracts(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// The month's usage posts once, at the month's end, on its invoice.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		used := w.clock.Now()
 		nextMonth(w)
 		postDays(t, fleet)

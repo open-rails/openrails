@@ -64,10 +64,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		// call and the record leaves it: the attempt is the only record until
 		// NMI's own read settles it into exactly one payment.
 		nmi, journal := newNMIWorld(t)
-		fleet := hostFleet(t, nmi.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, nmi.world)
 		price := movedPrice(t, nmi, "moved-lost", nil)
 		customer := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
 		journal.core.DropSaleResponses(1)

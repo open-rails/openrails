@@ -200,10 +200,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		replaced, err = nmi.alpha.Checkouts().Get(t.Context(), other.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status)
-		fleet := hostFleet(t, nmi.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, nmi.world)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Empty(t, incidentsOf(t, nmi.alpha, incidents.OperationUnsettled, incidents.OperationAbandoned, ""), "a customer leaving a declined card is no incident")
 
@@ -213,10 +210,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		// there reopens the checkout for another card, and a charge NMI can't yet
 		// show stays unknown as an incident's item until its receipt appears.
 		nmi, journal := newNMIWorld(t)
-		fleet := hostFleet(t, nmi.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, nmi.world)
 		lost, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lost", DisplayName: "NMI lost", Entitlements: []string{"lost:owned"}})
 		require.NoError(t, err)
 		lostPrice, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lost.ID, Key: "nmi-lost", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000}})
@@ -318,10 +312,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		// settle it only in full, the checkout stays unpaid, an incident stands,
 		// and the sale is never resent.
 		nmi, journal := newNMIWorld(t)
-		fleet := hostFleet(t, nmi.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, nmi.world)
 		product, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-partial", DisplayName: "NMI partial", Entitlements: []string{"partial:owned"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-partial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000}})

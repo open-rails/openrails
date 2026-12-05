@@ -90,7 +90,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	})
 	t.Run("OR-J08-S75/money-on-a-void-bill-is-refunded", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		passlessFleet(t, a.world)
+		quietFleet(t, a.world)
 		_, price := publicSale(t, a, "late-void-bill", 9_990_000, nil)
 		bill := billFor(t, a, "late-void-bill", price.ID)
 		pay := billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}

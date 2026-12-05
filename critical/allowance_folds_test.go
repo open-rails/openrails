@@ -172,7 +172,7 @@ func TestAllowanceFolds(t *testing.T) {
 		// The fold stores the week's start, 170, and still reads this week's
 		// twenty from the store: the week before counts once, however often
 		// it runs.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		for range 2 {
 			runRegistered(t, fleet, "openrails.allowance_folds", 1)
 			same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 170 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))

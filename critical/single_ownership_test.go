@@ -33,7 +33,7 @@ func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 	a, p := newPaymentWorld(t, func(w *world) {
 		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
 	})
-	passlessFleet(t, a.world)
+	quietFleet(t, a.world)
 	p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 	return a, p
 }
@@ -303,10 +303,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S96/a-stale-card-sale-on-nmi-delivers-the-free-line-and-refunds-the-owned-one", func(t *testing.T) {
 		nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
-		fleet := hostFleet(t, nmi.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, nmi.world)
 		bookProduct, book := soleProduct(t, nmi, "nmi-book", 5_000_000, nil, nil)
 		filmProduct, film := soleProduct(t, nmi, "nmi-film", 3_000_000, nil, nil)
 		card := func() billing.PaymentParams {

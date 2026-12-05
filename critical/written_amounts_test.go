@@ -56,7 +56,7 @@ func writtenRateBills(t *testing.T) {
 	}
 	settleUsage(t, w.alpha, newStream(), calls...)
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)

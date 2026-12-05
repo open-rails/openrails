@@ -62,7 +62,7 @@ func owedInItsPeriod(t *testing.T) {
 	month, boundary := monthOf(w.clock.Now())
 	w.clock.advanceTo(boundary.Add(30 * time.Second))
 	settleUsage(t, w.alpha, newStream(), usageInput(customer, "first-minute", 3))
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	w.clock.advanceTo(boundary.Add(time.Minute))
 	postDays(t, fleet)
 	require.Zero(t, owed(t, w.alpha, customer), "the ended period waits out its grace")
@@ -224,7 +224,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	w.clock.Advance(10 * time.Minute)
 	settleUsage(t, w.alpha, newStream(), walletInput(customer, "evening-work", 2))
 	require.True(t, usagePendingDue(t, w, customer).Equal(end.Add(UsageGrace)), "due the grace after the period's end")
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 
 	// Neither UTC's midnight nor New York's ends the period: nothing posts.
 	for _, midnight := range []time.Time{utcMidnight, nyMidnight} {
@@ -295,7 +295,7 @@ func stopPostsNothing(t *testing.T) {
 
 	// The accrual stopped with the charge, and a day's end posts nothing.
 	w.clock.Advance(2 * time.Hour)
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	postDays(t, fleet)
 	nextDay(w)
 	postDays(t, fleet)
@@ -339,7 +339,7 @@ func invoiceNetsAFall(t *testing.T) {
 	october, november := monthOf(last)
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, walletInput(customer, "eight", 8))
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	walletBalance(t, w.alpha, customer, 920, 0, 920)

@@ -10,28 +10,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/open-rails/openrails/internal/stripemock"
-	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
 
 // Each scenario acts just past an expiry with no expiry pass run, and gets
 // the outcome the pass would have left.
-
-// passlessFleet runs workers with every periodic pass removed.
-func passlessFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
-	t.Helper()
-	fleet := hostFleet(t, w, 2)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
-	return fleet
-}
 
 func myCheckoutSession(t *testing.T, a *authorityWorld, id billing.CheckoutSessionID) billing.CheckoutSession {
 	t.Helper()
@@ -70,7 +58,7 @@ func uniqueSale(t *testing.T, a *authorityWorld, key string) billing.PriceID {
 func TestInvoiceExpiryClock(t *testing.T) {
 	t.Run("OR-J37-S70/transfer-after-invoice-expiry-goes-to-review-before-the-pass", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
-		passlessFleet(t, s.world)
+		quietFleet(t, s.world)
 		product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-expiring", DisplayName: "Chain purchase", Ownership: catalog.OwnershipUnique, Entitlements: []string{"chain:paid"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
@@ -129,7 +117,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 
 	t.Run("OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		passlessFleet(t, a.world)
+		quietFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		input := saleInput(t, a, p)
 		p.core.SetDecline("4242", "auth")

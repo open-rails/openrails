@@ -69,7 +69,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 	})
 	t.Run("OR-J08-S100/a-stripe-page-paid-another-amount-or-currency-is-recorded-unpaid-and-refunded-on-approval", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		passlessFleet(t, a.world)
+		quietFleet(t, a.world)
 		_, price := publicSale(t, a, "page-mismatch", 9_990_000, nil)
 		// took opens a bill's page and sends Stripe's completion of it as
 		// having taken amount minor units of currency.

@@ -193,7 +193,7 @@ func TestUsageRecovery(t *testing.T) {
 		stream := newStream()
 		day := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "posted", 3))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 700, 0, 700)
@@ -315,7 +315,7 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.Equal(t, billedUsage{Requests: 251, Quantity: 251 * catalog.Unit, PeriodQuantity: 251 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()))
 		walletBalance(t, w.alpha, customer, 649, 351, 1000)
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 649, 0, 649)
@@ -338,7 +338,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		// The period's end posting takes what settled and leaves what the
 		// failed sync did not settle.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 990, 0, 990)

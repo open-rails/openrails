@@ -129,7 +129,7 @@ func periodBilledOnce(t *testing.T) {
 	settleUsage(t, w.alpha, stream, walletInput(customer, "noon", 2))
 	w.clock.Advance(time.Hour)
 	settleUsage(t, w.alpha, stream, walletInput(customer, "one", 3))
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 
 	// The period runs: a pass posts nothing and bills nothing.
 	postDays(t, fleet)
@@ -177,7 +177,7 @@ func priceVersionSplit(t *testing.T) {
 	require.NotEqual(t, first, next.ID)
 	settleUsage(t, w.alpha, stream, walletInput(customer, "after", 3))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
@@ -315,7 +315,7 @@ func lateFallLine(t *testing.T) {
 	october, november := monthOf(last)
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, walletInput(customer, "eight", 8))
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	first := periodUsageInvoices(t, w.alpha, customer)

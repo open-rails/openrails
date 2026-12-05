@@ -106,17 +106,6 @@ func incidentClosed(t *testing.T, client *openrails.Client, id billing.IncidentI
 	return f.State != billing.IncidentOpen
 }
 
-// serialFleet is a started fleet of one worker and no periodic pass: it runs
-// what is available one job at a time, in River's order.
-func serialFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
-	t.Helper()
-	fleet := hostFleet(t, w, 1)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
-	return fleet
-}
-
 // destructiveActionCount is alpha's admitted destructive actions.
 func destructiveActionCount(t *testing.T, w *world) int {
 	t.Helper()
@@ -178,7 +167,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 	}
-	fleet := serialFleet(t, c.a.world)
+	fleet := quietFleet(t, c.a.world, 1)
 	var held billing.IncidentID
 	eventually(t, func() bool {
 		wakeOperations(t, fleet)

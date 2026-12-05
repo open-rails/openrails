@@ -210,10 +210,7 @@ func TestBackgroundJobs(t *testing.T) {
 	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-usage-streams", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		w := a.world
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		_, price := publicSale(t, a, "retained-invoice", 9_990_000, nil)
 		unpaid := openPurchase(t, a, price.ID, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+unpaid.ID.String()+"/expire", a.aliceToken, nil)
@@ -302,10 +299,7 @@ func TestBackgroundJobs(t *testing.T) {
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {
 		w := newWorld(t)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		resolved := pgx.Identifier{w.schema, "incidents"}.Sanitize()
 		// More merchants than one job's batch each hold a resolved incident
 		// past its retention.

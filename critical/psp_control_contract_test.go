@@ -627,10 +627,7 @@ func TestPSPControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S30/a-declared-stripe-psp-registers-its-webhook-endpoint", func(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		eventually(t, func() bool { return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -649,10 +646,7 @@ func TestPSPControls(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		url := stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e"
 		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, []string{"invoice.paid"})
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		// The daily backstop queues the PSP's pass.
 		runRegistered(t, fleet, "openrails.stripe_webhook_reconcile", 1)
 		// Adoption marks the endpoint, then sets its events: wait for both.
@@ -813,10 +807,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 	})
 	t.Run("OR-J06-S87/an-unresolved-undeclared-account-is-told-once-and-stays-open", func(t *testing.T) {
 		w := undeclaredAccountWorld(t)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		var undeclared []billing.Incident
 		eventually(t, func() bool {
 			undeclared = incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchantdocs.UndeclaredAccountSubject, "")

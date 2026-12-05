@@ -430,7 +430,7 @@ func TestUsageStore(t *testing.T) {
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, walletInput(user, "before", 1))
 		walletBalance(t, w.alpha, user, 900, 100, 1000)
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 
 		conn.down.Store(true)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(user, "during", 2)}})
@@ -541,7 +541,7 @@ func TestUsageStore(t *testing.T) {
 			_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 			require.NoError(t, err)
 			settleUsage(t, w.alpha, stream, walletInput(customer, "new-card", 1))
-			fleet := startFleet(t, w)
+			fleet := quietFleet(t, w)
 			used := w.clock.Now()
 			nextMonth(w)
 			postDays(t, fleet)
@@ -574,7 +574,7 @@ func TestUsageStore(t *testing.T) {
 		rows, _ := positions()
 		require.Zero(t, rows, "intake writes no running total: the store keeps it")
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		used := w.clock.Now()
 		nextDay(w)
 		postDays(t, fleet)
@@ -630,7 +630,7 @@ func TestUsageStore(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		month, end := monthOf(w.clock.Now())
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "last-evening", 2))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "its period has just begun")
 		// New York's month ends: its day and month are not the period.
@@ -696,7 +696,7 @@ func TestUsageStore(t *testing.T) {
 		utc := report(evening)
 		require.Equal(t, [2]int64{2, 450}, [2]int64{utc.EventCount, utc.Amount}, "a zone change regroups the past")
 
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		nextMonth(a.world)
 		postDays(t, fleet)
 		require.EqualValues(t, first.Amount+second.Amount, owed(t, a.alphaRemote, alice), "the days sum to what posts")
@@ -706,7 +706,7 @@ func TestUsageStore(t *testing.T) {
 		w := newWorld(t, earlyInMonth, calendarMonths)
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		stream := newStream()
 		occurred := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, usageInput(customer, "in-month", 2))

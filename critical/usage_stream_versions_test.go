@@ -357,7 +357,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		settleUsage(t, w.alpha, stream, walletInput(customer, "while-live", 2))
 		w.clock.Advance(2 * time.Hour)
 		settleUsage(t, w.alpha, stream, walletInput(customer, "after-it-lapsed", 3))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})

@@ -114,7 +114,7 @@ func planRates(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "on-basic", 5), usageInput(onPro, "on-pro", 5))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 5 * catalog.Unit, amount: 500}}, computeLines(t, w.alpha, onBasic), "Basic's rate")
@@ -147,7 +147,7 @@ func planUpgradeSplit(t *testing.T) {
 	late.Timestamp = upgradedAt.Add(-30 * time.Minute)
 	settleUsage(t, a.alpha, stream, usageInput(alice, "on-pro", 3), late)
 
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	nextDay(a.world)
 	postDays(t, fleet)
 	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 3 * catalog.Unit, amount: 180},
@@ -175,7 +175,7 @@ func planDefault(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	settleUsage(t, w.alpha, newStream(), usageInput(onBasic, "basic", 4), usageInput(onFree, "free", 4), usageInput(nobody, "nobody", 4))
 
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 4 * catalog.Unit, amount: 400}}, computeLines(t, w.alpha, onBasic), "Basic's plan price")
@@ -251,7 +251,7 @@ func planChangeOwnTerms(t *testing.T) {
 		Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval},
 		Levels: []catalog.AllowanceLevel{{Entitlement: ptr("basic"), Amount: "100"}, {Entitlement: ptr("pro"), Amount: "1000"}}})
 	require.NoError(t, err)
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	month, _ := monthOf(w.clock.Now())
 	billed, atEnd := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 	customers := []billing.CustomerID{billed, atEnd}

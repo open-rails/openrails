@@ -506,10 +506,7 @@ func TestProviderTime(t *testing.T) {
 			times = append(times, now.Add(-time.Hour-time.Duration(i)*(26*time.Hour+37*time.Minute+13*time.Second)))
 		}
 		members, rebills := ccbillRebills(t, w, dataLink, times)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		for txn, customer := range members {

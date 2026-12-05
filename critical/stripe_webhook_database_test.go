@@ -99,10 +99,7 @@ func TestStripeWebhookDatabase(t *testing.T) {
 		source, p := newPaymentWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		url := stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e"
 		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, striperail.HandledStripeEventTypes)
-		fleet := hostFleet(t, source.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, source.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, source.world)
 		runRegistered(t, fleet, "openrails.stripe_webhook_reconcile", 1)
 		eventually(t, func() bool {
 			endpoints := p.core.WebhookEndpoints("acct_e2e")

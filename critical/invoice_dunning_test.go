@@ -311,10 +311,7 @@ func TestInvoiceDunning(t *testing.T) {
 		importLegacyCCBill(t, a, a.clock.Now().UTC().Truncate(time.Second))(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", paid))
 		feed.addRebill("0812233445566778801", paid.Add(-720*time.Hour))
 		armDestructive(t, a, true)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		readsIdle(t, fleet)
 
 		// CCBill declines the rebill and retries it on its own dates.

@@ -84,7 +84,7 @@ func TestPageCollectors(t *testing.T) {
 		_, err = pages.core.CompleteCheckoutSessionPending(t.Context(), page)
 		require.ErrorIs(t, err, stripemock.ErrNoWebhook)
 		deliver("checkout.session.completed")
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		sent := len(gateway.core.Attempts())
 		// While the page may still be paid, the invoice's scheduled charge
 		// sends nothing.

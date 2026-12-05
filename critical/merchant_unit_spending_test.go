@@ -649,7 +649,7 @@ func unitExpiry(t *testing.T) {
 	captured := b.clock.Now()
 	useImages(t, b, lapsing, "before-lapse", 2)
 	b.clock.Advance(26 * time.Hour)
-	runRegistered(t, startFleet(t, b.world), "openrails.billing_pass", 1)
+	runRegistered(t, quietFleet(t, b.world), "openrails.billing_pass", 1)
 	grant = grants(t, b.alpha, lapsing, "GOLD")[0]
 	require.Equal(t, billing.WalletGrantExpired, grant.State)
 	require.EqualValues(t, 8, grant.SpentAmount, "the grant pays the usage of its life")
@@ -888,7 +888,7 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", -10, 20, 10)
 	// Five images cost 20: the period's end posting takes the 10 and
 	// forgives 10.
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	nextMonth(a.world)
 	postDays(t, fleet)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
@@ -1068,7 +1068,7 @@ func unitInvoiceRevenue(t *testing.T) {
 	// its 30 days.
 	invoice(pass.ID, "pass")
 	require.Positive(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "recognised as the pass runs")
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(31 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Zero(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "all of it once the pass ends")
@@ -1157,7 +1157,7 @@ func unitPackChargeback(t *testing.T) {
 	require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"])
 
 	// The pass earns its $10 by its end.
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(11 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Equal(t, map[string]int64{"one_time_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))

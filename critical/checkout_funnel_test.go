@@ -537,10 +537,7 @@ func TestCheckoutFunnel(t *testing.T) {
 	t.Run("OR-J47-S09/an-unpaid-checkout-keeps-its-facts-for-397-days", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, behindCloudflare)
 		w := a.world
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		_, price := publicSale(t, a, "funnel-retained", 9_990_000, nil)
 		invoice := openCheckout(t, a, price.ID, &billing.Attribution{Campaign: ptr("retained")}, map[string]string{"CF-IPCountry": "JP", "CF-Connecting-IP": "203.0.113.81", "X-Forwarded-For": viaCloudflare("203.0.113.81"), "Accept-Language": "ja"})
 		status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+invoice.ID.String(), a.aliceToken, nil)

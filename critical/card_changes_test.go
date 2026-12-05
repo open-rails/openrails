@@ -70,16 +70,6 @@ func awaitCardUpdates(t *testing.T, fleet *river.Client[pgx.Tx], n int) {
 	}, 20*time.Second, 20*time.Millisecond, "the vault reads the updater queued run")
 }
 
-// startCardFleet starts the workers with periodic work paused.
-func startCardFleet(t *testing.T, a *authorityWorld) *river.Client[pgx.Tx] {
-	t.Helper()
-	fleet := hostFleet(t, a.world)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, a.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
-	return fleet
-}
-
 // nmiAdvisoryPull runs alpha's NMI provider pull from since in advisory mode:
 // it raises incidents and their proposals and writes nothing else.
 func nmiAdvisoryPull(t *testing.T, a *authorityWorld, since time.Time) {
@@ -111,7 +101,7 @@ func TestCardChanges(t *testing.T) {
 	t.Run("OR-J12-S86/an-updater-change-sets-the-card-its-time-source-and-version-and-a-replay-changes-nothing", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		require.NotNil(t, sub.PaymentMethodID)
-		fleet := startCardFleet(t, a)
+		fleet := quietFleet(t, a.world)
 		before := readCardRecord(t, a, *sub.PaymentMethodID)
 		changes := len(subscriptionChanges(t, a, sub.ID))
 
@@ -145,7 +135,7 @@ func TestCardChanges(t *testing.T) {
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "223", "Expired card" })
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		a.clock.advanceTo(due.Add(time.Hour))
-		fleet := startCardFleet(t, a)
+		fleet := quietFleet(t, a.world)
 		convergeNMISubscription(t, a, fleet, sub)
 		require.Equal(t, billing.DeclineExpiredCard, awaitAttempt(t, a, sub.ID, "rebill").Reason)
 		subscriptionState(t, a, sub.ID, "awaiting_method")

@@ -332,7 +332,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		_, abandonedPrice := soleProduct(t, a, "abandoned-page", 5_000_000, nil, nil)
 		_, paidPrice := soleProduct(t, a, "paid-page", 3_000_000, nil, nil)
@@ -372,7 +372,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles", func(t *testing.T) {
 		a, _, lines, page := ccbillMembership(t)
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)

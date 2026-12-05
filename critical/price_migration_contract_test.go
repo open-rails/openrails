@@ -491,10 +491,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 // manualFleet runs registered workers with no periodic pass.
 func manualFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
-	fleet := hostFleet(t, w)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, w)
 	return fleet
 }
 

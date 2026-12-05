@@ -102,7 +102,7 @@ func TestMeters(t *testing.T) {
 			dollars(t, w.alpha, customer, 300, 0)
 		}
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		used := w.clock.Now()
 		nextMonth(w)
 		postDays(t, fleet)

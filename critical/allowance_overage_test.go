@@ -271,7 +271,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.Equal(t, []billing.UsageRow{{Key: "completion", EventCount: 1, Amount: 300}}, report.Rows)
 
 		// The posting bills the same thirty tokens.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		lines := creditUsageLines(t, w.alpha, customer)
@@ -357,7 +357,7 @@ func TestAllowanceOverage(t *testing.T) {
 		applyAllowances(t, w.alpha, claudeCode)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "credits", 10_000)
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 
 		// Two weeks of 300 tokens without Pro: no allowance gives the
 		// customer any, so all of it is paid. The first week is billed before

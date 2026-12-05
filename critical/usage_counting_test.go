@@ -275,7 +275,7 @@ func TestUsageCounting(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "last-month", 1))
 		// The period ends and its posting takes the account off the queue.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 900, 0, 900)
@@ -464,7 +464,7 @@ func TestUsageCounting(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		day := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "on-time", 2))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		_, end := monthOf(day)
 		// Half an hour after the period's end its invoice is still a draft.
 		w.clock.advanceTo(end.Add(30 * time.Minute))
@@ -524,7 +524,7 @@ func TestUsageCounting(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "posted", 3))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 700, 0, 700)

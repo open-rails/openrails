@@ -242,7 +242,7 @@ func TestUsageSeries(t *testing.T) {
 		stream := newStream()
 		day := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "first", 8))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		// 12 units cost 60 at the cheaper band, 20 less than the 80 posted:
