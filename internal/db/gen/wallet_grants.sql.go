@@ -561,6 +561,63 @@ func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditEx
 	return items, nil
 }
 
+const listEndedAllowanceWalletGrants = `-- name: ListEndedAllowanceWalletGrants :many
+SELECT customer_id, effective_at, expires_at::timestamptz AS expires_at, remaining
+FROM billing.wallet_grants
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
+  AND source IN ('allowance', 'usage_reversal')
+  AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
+ORDER BY customer_id, expires_at, effective_at, created_at, id
+`
+
+type ListEndedAllowanceWalletGrantsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currency    string
+	AsOf        time.Time
+}
+
+type ListEndedAllowanceWalletGrantsRow struct {
+	CustomerID  uuid.UUID
+	EffectiveAt time.Time
+	ExpiresAt   time.Time
+	Remaining   int64
+}
+
+// Allowance and usage-reversal grants whose expiry has passed by as_of and
+// still hold a remaining amount: what reads exclude beyond the unposted usage
+// each window still pays, however many windows ago it ended.
+func (q *Queries) ListEndedAllowanceWalletGrants(ctx context.Context, arg ListEndedAllowanceWalletGrantsParams) ([]ListEndedAllowanceWalletGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listEndedAllowanceWalletGrants,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.Currency,
+		arg.AsOf,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEndedAllowanceWalletGrantsRow
+	for rows.Next() {
+		var i ListEndedAllowanceWalletGrantsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.EffectiveAt,
+			&i.ExpiresAt,
+			&i.Remaining,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLapsedWalletGrants = `-- name: ListLapsedWalletGrants :many
 SELECT id, expires_at::timestamptz AS expires_at, remaining
 FROM billing.wallet_grants

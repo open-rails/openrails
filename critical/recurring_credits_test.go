@@ -139,6 +139,36 @@ func recurringCredits(t *testing.T) {
 	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
+	// Advance past two 30-day billing periods while the initial 90-day grant is
+	// still unexpired: single-wallet read and staff customer reads all count it.
+	a.clock.advanceTo(first.EffectiveAt.AddDate(0, 0, 65))
+	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
+	gotCustomer, err := a.alpha.Customers().Get(t.Context(), customer)
+	require.NoError(t, err)
+	var foundWallet *billing.Wallet
+	for i := range gotCustomer.Wallets {
+		if gotCustomer.Wallets[i].Currency == "USD" {
+			foundWallet = &gotCustomer.Wallets[i]
+		}
+	}
+	require.NotNil(t, foundWallet)
+	require.Equal(t, money("25 USD"), foundWallet.Balance, "staff customer read counts unexpired grant two periods old")
+	require.Equal(t, money("25 USD"), foundWallet.AvailableAmount)
+	listedCustomers, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alpha, "ListCustomers", billing.CustomerListParams{PageRequest: billing.PageRequest{Limit: 10}})
+	require.NoError(t, err)
+	var listedWallet *billing.Wallet
+	for _, c := range listedCustomers.Items {
+		if c.ID == customer {
+			for i := range c.Wallets {
+				if c.Wallets[i].Currency == "USD" {
+					listedWallet = &c.Wallets[i]
+				}
+			}
+		}
+	}
+	require.NotNil(t, listedWallet)
+	require.Equal(t, money("25 USD"), listedWallet.Balance, "staff customer list counts unexpired grant two periods old")
+	require.Equal(t, money("25 USD"), listedWallet.AvailableAmount)
 	a.clock.advanceTo(*first.ExpiresAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	balance(t, a.alpha, customer, 0, 0, 0)

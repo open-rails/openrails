@@ -319,6 +319,97 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		booksAudited(t, w)
 	})
 
+	t.Run("OR-J23-S185/ended-credit-windows-two-or-more-windows-old-and-customer-lists-match-wallet-reads", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		stale, idle, lost, gateOnly, unopened := creditCustomer(), creditCustomer(), creditCustomer(), creditCustomer(), creditCustomer()
+
+		// Week 1 setup: stale has an issued grant plus 30 unposted calls;
+		// idle has an issued grant with no calls; lost has an issued grant
+		// whose Pro access lasts only one week; gateOnly has 30 unposted calls
+		// and never opened its wallet.
+		for _, c := range []billing.CustomerID{stale, idle, gateOnly} {
+			grantAllowanceProduct(t, w.alpha, c, "pro", 24*60)
+		}
+		grantAllowanceProduct(t, w.alpha, lost, "pro", 24*7)
+		for _, c := range []billing.CustomerID{stale, idle, lost} {
+			ownRead(t, w, c)
+		}
+		settleUsage(t, w.alpha, newStream(), callUse(stale, "s185-stale", 30))
+		settleUsage(t, w.alpha, newStream(), callUse(gateOnly, "s185-gate", 30))
+
+		// Advance two full weeks into week 3 with no billing pass run.
+		// Week 1's grants are now two windows old and still unswept in Postgres.
+		third := week.AddDate(0, 0, 14)
+		w.clock.advanceTo(third.Add(time.Hour))
+		grantAllowanceProduct(t, w.alpha, unopened, "pro", 24*30)
+
+		customerWallet := func(c billing.CustomerID) billing.Wallet {
+			t.Helper()
+			got, err := w.alpha.Customers().Get(t.Context(), c)
+			require.NoError(t, err)
+			for _, wl := range got.Wallets {
+				if wl.Currency == walletUnit {
+					return wl
+				}
+			}
+			t.Fatalf("customer %s missing %s wallet", c, walletUnit)
+			return billing.Wallet{}
+		}
+		listWallets := func() map[billing.CustomerID]billing.Wallet {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{PageRequest: billing.PageRequest{Limit: 50}})
+			require.NoError(t, err)
+			out := map[billing.CustomerID]billing.Wallet{}
+			for _, c := range page.Items {
+				for _, wl := range c.Wallets {
+					if wl.Currency == walletUnit {
+						out[c.ID] = wl
+					}
+				}
+			}
+			return out
+		}
+		assertCustomerReads := func(listed map[billing.CustomerID]billing.Wallet, c billing.CustomerID, avail, pending, bal int64, msg string) {
+			t.Helper()
+			walletBalance(t, w.alpha, c, avail, pending, bal)
+			for label, wl := range map[string]billing.Wallet{"GetCustomer": customerWallet(c), "ListCustomers": listed[c]} {
+				require.Equal(t, catalog.Currency(walletUnit), wl.Currency, "%s %s", label, msg)
+				require.Equal(t, decCredits(avail), wl.AvailableAmount, "%s available: %s", label, msg)
+				require.Equal(t, decCredits(pending), wl.PendingAmount, "%s pending: %s", label, msg)
+				require.Equal(t, decCredits(bal), wl.Balance, "%s balance: %s", label, msg)
+			}
+			require.Equal(t, decCredits(avail), creditsLineOf(t, w, c).Remaining, "view: %s", msg)
+			require.Equal(t, decCredits(avail), creditsAllowance(t, w, c).Remaining, "allowances: %s", msg)
+		}
+
+		listed := listWallets()
+		assertCustomerReads(listed, stale, 100*credit, 30*credit, 130*credit, "two-window-old grant counted only for its 30 pending calls beside week 3")
+		assertCustomerReads(listed, idle, 100*credit, 0, 100*credit, "two-window-old unused grant excluded beside week 3")
+		assertCustomerReads(listed, lost, 0, 0, 0, "two-window-old grant with no current entitlement excluded")
+		assertCustomerReads(listed, gateOnly, 100*credit, 30*credit, 130*credit, "two-window-old unissued stamped window covers its own 30 calls")
+		assertCustomerReads(listed, unopened, 100*credit, 0, 100*credit, "unopened customer counts current-window allowance")
+		for _, c := range []billing.CustomerID{stale, idle, lost} {
+			require.Zero(t, issuedCredits(t, w, c)[0].expired, "staff and view reads wrote nothing")
+		}
+		require.Empty(t, issuedCredits(t, w, gateOnly), "reads wrote nothing for gateOnly")
+		require.Empty(t, issuedCredits(t, w, unopened), "reads wrote nothing for unopened")
+
+		// Each customer's own read lapses its two-window-old grant, even lost
+		// which owes nothing in week 3.
+		ownRead(t, w, idle)
+		issuedIdle := issuedCredits(t, w, idle)
+		require.Len(t, issuedIdle, 2)
+		require.EqualValues(t, 100*credit, issuedIdle[0].expired)
+		requireWeek(t, issuedIdle[1], third, 100*credit)
+
+		ownRead(t, w, lost)
+		issuedLost := issuedCredits(t, w, lost)
+		require.Len(t, issuedLost, 1)
+		require.EqualValues(t, 100*credit, issuedLost[0].expired)
+		walletBalance(t, w.alpha, lost, 0, 0, 0)
+		booksAudited(t, w)
+	})
+
 	t.Run("OR-J23-S152/a-spend-in-the-first-minute-of-a-week-draws-its-free-credit-not-a-paid-pack", func(t *testing.T) {
 		w, week := creditsWorld(t, apiCredits)
 		customer := creditCustomer()

@@ -1,10 +1,13 @@
 package ledger
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -28,9 +32,12 @@ type CustomerMoney struct {
 	Wallets []billing.Wallet
 }
 
-// CustomersMoney reads the named customers' money: their wallets and
-// receivables in one read each, then each wallet's pending usage and
-// accrual, and the run-out of each that a running charge draws.
+// CustomersMoney reads the named customers' money: their wallets, receivables
+// and credit allowances in one read each, then each wallet's pending usage and
+// accrual, and the run-out of each that a running charge draws. Credit
+// allowances apply the same read rule as GetWallet and views: current-window
+// owed credit is counted and every ended allowance grant's leftover beyond the
+// usage it still pays is excluded, however many windows ago it ended.
 func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]*CustomerMoney, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
@@ -85,6 +92,53 @@ func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (ma
 			receivableByKey[key{row.CustomerID, row.Currency}] = row
 		}
 		now := s.now()
+		defs, err := allowances.Definitions(ctx, q, mid.UUID())
+		if err != nil {
+			return err
+		}
+		defsByUnit := map[string][]allowances.Definition{}
+		var creditUnits []string
+		for _, d := range defs {
+			if !d.Credit() {
+				continue
+			}
+			if _, ok := defsByUnit[d.Currency]; !ok {
+				creditUnits = append(creditUnits, d.Currency)
+			}
+			defsByUnit[d.Currency] = append(defsByUnit[d.Currency], d)
+		}
+		slices.Sort(creditUnits)
+		creditHeld := map[key]int64{}
+		if len(creditUnits) > 0 {
+			seen := make(map[key]bool, len(currencies))
+			for _, c := range currencies {
+				seen[key{c.CustomerID, c.Currency}] = true
+			}
+			allowanceNow := now.UTC().Truncate(time.Microsecond)
+			added := false
+			for _, u := range creditUnits {
+				wc, err := s.allowanceCreditDefs(ctx, q, mid.UUID(), defsByUnit[u], customers, u, allowanceNow)
+				if err != nil {
+					return err
+				}
+				for _, cid := range customers {
+					if h := wc[cid].held(); h != 0 {
+						k := key{cid, u}
+						creditHeld[k] = h
+						if h > 0 && !seen[k] {
+							seen[k] = true
+							currencies = append(currencies, gen.ListCustomersBalanceCurrenciesRow{CustomerID: cid, Currency: u})
+							added = true
+						}
+					}
+				}
+			}
+			if added {
+				slices.SortFunc(currencies, func(a, b gen.ListCustomersBalanceCurrenciesRow) int {
+					return cmp.Or(bytes.Compare(a.CustomerID[:], b.CustomerID[:]), strings.Compare(a.Currency, b.Currency))
+				})
+			}
+		}
 		for _, c := range currencies {
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], Overdraft: overdrafts[k], AsOf: now}
@@ -111,7 +165,7 @@ func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (ma
 				}
 				receivable = &billing.Receivable{BillingMode: billing.BillingMode(mode), AmountDue: due}
 			}
-			w, err := s.PublicWallet(ctx, bal, receivable, 0)
+			w, err := s.PublicWallet(ctx, bal, receivable, creditHeld[k])
 			if err != nil {
 				return err
 			}
@@ -160,6 +214,22 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 	}
 	for _, c := range accounts[customer] {
 		currencies = append(currencies, c)
+	}
+	defs, err := allowances.Definitions(ctx, q, mid.UUID())
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		if !d.Credit() || slices.Contains(currencies, d.Currency) {
+			continue
+		}
+		h, err := reads.allowanceCredit(ctx, s, q, customer, d.Currency)
+		if err != nil {
+			return nil, err
+		}
+		if h > 0 {
+			currencies = append(currencies, d.Currency)
+		}
 	}
 	slices.Sort(currencies)
 	currencies = slices.Compact(currencies)
