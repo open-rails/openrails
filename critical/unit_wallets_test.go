@@ -268,10 +268,12 @@ func applyFailure(t *testing.T, receipt *billing.CatalogApplicationReceipt, key 
 // Alice's policy bills USD with a $10 line, and CREDITS list at $0.50. She
 // holds 5 CREDITS and uses 30: her wallet pays 5, 20 more ($10) are bought on
 // account, owed on her USD usage invoice, and the last 5 are forgiven. Her
-// line spent, admission refuses more CREDITS usage.
+// line spent, admission refuses more CREDITS usage. CREDITS has no usage
+// terms: its usage posts at the end of the merchant's calendar month.
 func shortfallOnAccount(t *testing.T) {
 	a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
+		m.BillingPeriodBoundary = "calendar_month"
 		m.Currencies = []billing.MerchantCurrency{creditsUnit}
 		m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(10_000_000))}}
 		setCfgMerchant(&w.cfg, "alpha", m)

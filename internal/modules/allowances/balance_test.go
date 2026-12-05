@@ -119,6 +119,11 @@ func TestSettleResets(t *testing.T) {
 	require.False(t, shorter.Window.Open)
 	require.True(t, shorter.Window.StartsAt.Equal(opened.Window.StartsAt.Add(time.Hour)), "closed at its new end")
 	require.EqualValues(t, 2, shorter.Balance)
+	// The next use opens one of the new length at its bucket: an hour's
+	// buckets are minutes, where the store counts a synced use of that instant.
+	reopened := shorter.Spent(hour, 1, wednesday.Add(3*time.Hour+28*time.Second))
+	require.True(t, reopened.Window.StartsAt.Equal(wednesday.Add(3*time.Hour)), "%s", reopened.Window.StartsAt)
+	require.True(t, reopened.Window.EndsAt.Equal(wednesday.Add(4*time.Hour)), "%s", reopened.Window.EndsAt)
 
 	// An allowance that never resets never refreshes.
 	ever := Definition{Key: "ever", Amount: 5}

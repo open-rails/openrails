@@ -370,9 +370,9 @@ func TestUsageStore(t *testing.T) {
 		require.NotNil(t, views.AllowanceSets[1])
 		require.Len(t, views.Views, 2)
 
-		// The gate resends what it never heard settle: it answers settled and
-		// the store takes nothing again.
-		settleUsage(t, w.alpha, stream, items...)
+		// The gate resends what it never heard settle, marked a resend: it
+		// finds the copies, answers settled and the store takes nothing again.
+		resendUsage(t, w.alpha, stream, items...)
 		walletBalance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		settleUsage(t, w.alpha, stream, walletInput(customer, "next", 1))
@@ -395,16 +395,18 @@ func TestUsageStore(t *testing.T) {
 		computeQuota(t, w.alpha)
 		stream := newStream()
 		// ClickHouse takes the sync's usage and the reply is lost: the sync
-		// answers 503 and commits nothing. Its resend, marked one as a gate
-		// marks a batch it sent without an answer, finds the copies and takes
-		// none again.
+		// answers 503 and commits nothing, but the store is the truth for
+		// usage: what it took counts, the quota included. Its resend, marked
+		// one as a gate marks a batch it sent without an answer, finds the
+		// copies and takes none again.
 		first := walletItems(customer, 1, 3)
 		conn.loseAck.Store(1)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: first})
 		requireUnavailable(t, err)
 		require.Zero(t, conn.loseAck.Load())
 		storeAnswers(t, w)
-		require.Equal(t, [4]uint64{3, 3, 3, 0}, storeCounts(t, w), "the store took the attempt; PostgreSQL took nothing of the quota")
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt, and its quota lines with it")
+		require.EqualValues(t, 3*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota counts what the store took")
 		resendUsage(t, w.alpha, stream, first...)
 		walletBalance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "its resend took nothing again")
