@@ -260,7 +260,9 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	var replayed bool
 	expectedTotal, expectedErr := moneyutil.ParseWire(invoice.Reg, invoice.Currency, params.ExpectedTotal)
 	switch {
-	case expectedErr != nil || expectedTotal != invoice.Total:
+	case expectedErr != nil:
+		err = apperr.Invalidf("expected_total: %v", expectedErr).WithParam("expected_total")
+	case expectedTotal != invoice.Total:
 		err = invoices.ErrTotalChanged
 	case invoice.Origin == string(billing.InvoiceOriginSubscription):
 		charged, replayed, err = s.payRenewal(work, actor, invoice, pay, key)

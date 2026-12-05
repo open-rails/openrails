@@ -56,6 +56,8 @@ type pricing struct {
 	meters   map[string]allowances.Meter
 	money    []moneyCard
 	bounds   map[boundKey]parsedPriceBound
+	// err is why the answer's bounds could not be read: it prices nothing.
+	err error
 }
 
 func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
@@ -82,21 +84,24 @@ func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
 			p.money = append(p.money, moneyCard{meter: m, card: catalog.MeteredPrice{Meter: rc.Meter, MeteredTerms: catalog.MeteredTerms{Filter: rc.Filter, Pricing: rc.Price}}})
 		}
 	}
-	curScale, known := gateUnitScale(unitScales, p.currency)
 	for _, b := range v.PriceBounds {
-		if !known {
-			break
-		}
 		cell := ""
 		if b.Cell != nil {
 			cell = *b.Cell
 		}
-		unitAmt, err1 := b.UnitAmount.ParseInt64(curScale)
-		divBy, err2 := b.DivideBy.ParseQuantity()
-		pkgSize, err3 := b.PackageSize.ParseQuantity()
-		if err1 == nil && err2 == nil && err3 == nil {
-			p.bounds[boundKey{b.Meter, cell}] = parsedPriceBound{UnitAmount: unitAmt, DivideBy: divBy, PackageSize: pkgSize}
+		unitAmt, err := parseAmount(b.UnitAmount, p.currency, unitScales)
+		var divBy, pkgSize int64
+		if err == nil {
+			divBy, err = b.DivideBy.ParseQuantity()
 		}
+		if err == nil {
+			pkgSize, err = b.PackageSize.ParseQuantity()
+		}
+		if err != nil {
+			p.err = fmt.Errorf("openrails: gate: price bound of meter %q: %w", b.Meter, err)
+			return p
+		}
+		p.bounds[boundKey{b.Meter, cell}] = parsedPriceBound{UnitAmount: unitAmt, DivideBy: divBy, PackageSize: pkgSize}
 	}
 	return p
 }
@@ -175,6 +180,9 @@ type free func(meter string) int64
 // usage past what allowances still include (free), and a named-unit
 // allowance the units its meter counts from usage.
 func (p *pricing) costs(lines []*lineState, r request, currency string, spendRates map[string]float64, included free) ([]int64, error) {
+	if p != nil && p.err != nil {
+		return nil, p.err
+	}
 	out := make([]int64, len(lines))
 	var money int64
 	priced := false

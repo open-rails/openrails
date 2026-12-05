@@ -118,6 +118,11 @@ func TestPublicCart(t *testing.T) {
 		status, raw = a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-zero-total"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"total_changed"`)
+		// A total it cannot read exactly is refused as such, never compared.
+		pay["expected_total"] = "1.0000001"
+		status, raw = a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-unreadable-total"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"param":"expected_total"`)
 		require.Empty(t, p.effects(t))
 	})
 	t.Run("OR-J08-S04/cancel-and-expiry-preserve-settled-invoice", func(t *testing.T) {
