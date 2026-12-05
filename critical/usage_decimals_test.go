@@ -3,8 +3,10 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,9 +243,14 @@ products:
 		applyAllowances(t, a.alpha, `schema_version: 1
 meters:
   upload: {event_type: upload, value_property: mb, aggregation: sum}
+  exact-upload: {event_type: exact-upload, value_property: mb, aggregation: sum}
 allowances:
   uploads:
     meter: upload
+    amount: "0"
+    levels: [{entitlement: plan, amount: "9007199254.740992"}]
+  exact-uploads:
+    meter: exact-upload
     amount: "0"
     levels: [{entitlement: plan, amount: "9007199254.740992"}]
 products:
@@ -268,7 +275,7 @@ products:
 			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, Strict: strict,
 				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
 		}
-		used := func(c billing.CustomerID) int64 { return customerAllowance(t, a.alpha, c, "uploads").Used }
+		used := func(c billing.CustomerID, key string) int64 { return customerAllowance(t, a.alpha, c, key).Used }
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 
 		// A gate's estimate.
@@ -277,24 +284,40 @@ products:
 		require.Equal(t, "usage.properties.mb", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		require.NoError(t, gateAdmit(t, g, estimate(estimated, "at", bound, false)).Release(t.Context()))
 
-		// An exact consumption, decided on OpenRails.
+		// An exact consumption, decided on OpenRails, of a meter no price
+		// prices: a priced meter's usage is the gate's (meter_priced).
 		consumed := customer()
-		_, err = g.Admit(t.Context(), estimate(consumed, "consume-above", "9007199254.740993", true))
+		consume := func(id string, mb any) billing.AdmitParams {
+			p := estimate(consumed, id, mb, true)
+			p.Usage.EventType = "exact-upload"
+			return p
+		}
+		_, err = g.Admit(t.Context(), consume("consume-above", "9007199254.740993"))
 		requireCode(t, err, billing.CodeInvalidParam)
-		require.Zero(t, used(consumed), "the refused consumption takes nothing")
-		require.NoError(t, gateAdmit(t, g, estimate(consumed, "consume-at", bound, true)).Capture(t.Context(), nil))
-		require.EqualValues(t, int64(1)<<53, used(consumed))
+		require.Zero(t, used(consumed, "exact-uploads"), "the refused consumption takes nothing")
+		require.NoError(t, gateAdmit(t, g, consume("consume-at", bound)).Capture(t.Context(), nil))
+		require.EqualValues(t, int64(1)<<53, used(consumed, "exact-uploads"))
 
 		// A gate's capture: the store refuses the one above, as the events
-		// route would, and counts the one at the bound.
+		// route would, and counts the one at the bound. Flush returns the
+		// refusal, and only it.
 		captured := customer()
 		above := gateAdmit(t, g, estimate(captured, "capture-above", "1", false))
 		require.NoError(t, above.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": "9007199254.740993"}}))
 		at := gateAdmit(t, g, estimate(captured, "capture-at", "1", false))
 		require.NoError(t, at.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": bound}}))
-		gateFlush(t, g)
+		flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		err = g.Flush(flush)
+		var joined interface{ Unwrap() []error }
+		require.ErrorAs(t, err, &joined)
+		require.Len(t, joined.Unwrap(), 1, "%v", err)
+		require.ErrorContains(t, err, `usage event "capture-above"`)
+		refusal := requireCode(t, err, billing.CodeInvalidParam)
+		require.NotNil(t, refusal.Param, "%v", err)
+		require.True(t, strings.HasSuffix(*refusal.Param, ".properties.mb"), *refusal.Param)
 		require.EqualValues(t, 1, storeCount(t, a.world, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'capture-above' AND outcome = 'refused'"))
-		require.EqualValues(t, int64(1)<<53, used(captured))
+		require.EqualValues(t, int64(1)<<53, used(captured, "uploads"))
 
 		// The events route, rating and the allowance alike.
 		sent := customer()

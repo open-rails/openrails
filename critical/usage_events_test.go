@@ -158,7 +158,8 @@ func TestUsageEvents(t *testing.T) {
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
 		balance(t, w.alpha, customer, -5, 5, 0)
 		rollUp(t, w)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 5 * catalog.Unit, PeriodQuantity: 5 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
+		// The compute quota counts the event's units once too.
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 5 * catalog.Unit, PeriodQuantity: 5 * catalog.Unit, Units: 5 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
 		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 	})
 

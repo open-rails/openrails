@@ -294,12 +294,17 @@ products:
 			require.NoError(t, err)
 
 			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 2)
-			var outside []billing.LogEntry
-			for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
-				if e.Source == billing.LogSourceReload {
-					outside = append(outside, e)
+			// Reloads since the API's write: the world's setup wrote Vault too.
+			reloaded := func() []billing.LogEntry {
+				var out []billing.LogEntry
+				for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
+					if e.Source == billing.LogSourceReload && *changeOf(t, e).Revision > *changeOf(t, written).Revision {
+						out = append(out, e)
+					}
 				}
+				return out
 			}
+			outside := reloaded()
 			require.Len(t, outside, 1, "two replicas loading one Vault edit record it once")
 			require.Equal(t, billing.LogActorVault, outside[0].Actor)
 			require.Equal(t, billing.LogActionUpdate, outside[0].Action)
@@ -309,13 +314,7 @@ products:
 			require.EqualValues(t, *changeOf(t, written).Revision+1, *changeOf(t, outside[0]).Revision, "the entry names the Vault version it records")
 
 			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 1)
-			again := 0
-			for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
-				if e.Source == billing.LogSourceReload {
-					again++
-				}
-			}
-			require.Equal(t, 1, again, "a later load records nothing new")
+			require.Len(t, reloaded(), 1, "a later load records nothing new")
 		})
 		t.Run("file", func(t *testing.T) {
 			w := newWorld(t)

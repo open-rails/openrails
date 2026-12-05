@@ -267,7 +267,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR properties != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
-		require.Equal(t, [2]int64{2, 5}, before, "each event once, quantities once")
+		require.Equal(t, [2]int64{2, 5 * catalog.Unit}, before, "each event once, quantities once, in micro-units")
 		walletBalance(t, a.alpha, customer, 500, 500, 1000)
 	})
 

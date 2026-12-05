@@ -466,17 +466,20 @@ func lineGrowthByMonth(t *testing.T) {
 	require.Equal(t, 1, lines, "the charge's one line grew")
 }
 
-// Alice's next usage, $10, waits on the period's draft, which her $10 gift
-// will pay, when her $30.00 card payment is charged back: the reopened debt
-// is an invoice of its own, not a line beside that usage. Staff void it, and
-// the dispute is won: she never paid it, and what the gift paid is no
-// payment of it, so nothing goes back.
+// Alice's next usage, 10 CREDITS of a meter priced in credits, waits on its
+// month's posting, which her gift of 10 CREDITS will pay, when her $30.00
+// card payment is charged back: the reopened debt is an invoice of its own,
+// and no credit pays a dollar debt. Staff void it, and the dispute is won:
+// she never paid it, and what the gift paid is no payment of it, so nothing
+// goes back.
 func creditsBesideVoidedWin(t *testing.T) {
-	a, customer, payment, fleet := cardCollectedUsage(t)
+	a, customer, payment, fleet := cardCollectedUsage(t, calendarMonths)
 	w := a.world
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "s77-gift"}})
+	priceMeter(t, a.alpha, "credit-compute", "credit-compute", "units", walletUnit, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_000}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000, Source: "critical", SourceID: "s77-gift"}})
 	require.NoError(t, err)
-	oneUsage(t, a.alpha, usageInput(customer, "s77-later", 1))
+	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+		EventType: "credit-compute", Properties: billing.UsageProperties{"units": 1}, Source: "critical", ID: "s77-later"})
 	ctx, service := paymentService(t, w)
 	chargeback, err := service.Refund(ctx, payment.UUID(), "s77-chargeback", 30_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
@@ -486,6 +489,7 @@ func creditsBesideVoidedWin(t *testing.T) {
 	require.NoError(t, err)
 	nextMonth(w)
 	require.False(t, runPass(t, fleet))
+	walletBalance(t, a.alpha, customer, 0, 0, 0)
 	win(t, w, service, payment, chargeback.ID, 30_000_000, "s77-won")
 	require.Empty(t, overpaymentRefunds(t, w, customer), "credit and a void are no payment of the debt")
 	nothingHeld(t, a)

@@ -413,17 +413,17 @@ func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.Cus
 }
 
 // cardCollectedUsage is alice's $30.00 of usage beyond her balance, billed
-// and collected by her saved card.
-func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
+// and collected by her saved card. configure runs as the world is built.
+func cardCollectedUsage(t *testing.T, configure ...func(*world)) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
-	a, _, customer, payment, fleet := cardCollectedUsageAt(t)
+	a, _, customer, payment, fleet := cardCollectedUsageAt(t, configure...)
 	return a, customer, payment, fleet
 }
 
 // cardCollectedUsageAt is cardCollectedUsage with its NMI gateway.
-func cardCollectedUsageAt(t *testing.T) (*authorityWorld, *nmiJournal, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
+func cardCollectedUsageAt(t *testing.T, configure ...func(*world)) (*authorityWorld, *nmiJournal, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
-	a, p, customer := usageBillingWorld(t, false)
+	a, p, customer := usageBillingWorld(t, false, configure...)
 	oneUsage(t, a.alpha, usageInput(customer, "card-collected", 3))
 	a.clock.Advance(time.Second)
 	fleet := quietFleet(t, a.world)

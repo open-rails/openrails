@@ -129,7 +129,10 @@ func TestAllowanceChargeHistory(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "credits", 100_000)
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*7*11)
-		fleet := startFleet(t, w)
+		// Only the folds below run: River's clock is the world's, so a
+		// leader change in the jumps would queue a billing pass that posts
+		// the early weeks.
+		fleet := quietFleet(t, w)
 
 		// Nine weeks of four uses of 80 tokens six hours apart: each fits its
 		// five hours, and the fourth only 10 of the week's 250, so 70 are paid.

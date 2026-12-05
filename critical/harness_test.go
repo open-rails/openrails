@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -127,6 +128,13 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	for _, change := range configure {
 		change(w)
 	}
+	// A configure that rebuilt alpha's or beta's declaration (a Vault
+	// world's slug-only one) keeps walletUnit.
+	for i := range w.cfg.Merchants {
+		if m := &w.cfg.Merchants[i]; (m.Slug == "alpha" || m.Slug == "beta") && len(m.Currencies) == 0 {
+			m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		}
+	}
 	// Where Vault holds merchant configuration a declaration names only its
 	// slug: its units are written to Vault once the engine runs.
 	vaultUnits := map[string][]billing.MerchantCurrency{}
@@ -147,11 +155,13 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
 	require.NoError(t, err)
-	for _, slug := range slices.Sorted(maps.Keys(vaultUnits)) {
-		client, err := declaredMerchant(w.engine, slug)
-		require.NoError(t, err)
-		_, err = client.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{Currencies: vaultUnits[slug]}})
-		require.NoError(t, err, "%s's units in Vault", slug)
+	// A mount named without a Vault client holds nothing.
+	if w.deps.Vault != nil {
+		for _, slug := range slices.Sorted(maps.Keys(vaultUnits)) {
+			id, err := w.engine.DeclaredMerchant(slug)
+			require.NoError(t, err)
+			holdUnitsInVault(t, w, id, vaultUnits[slug])
+		}
 	}
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
@@ -169,6 +179,28 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		t.Cleanup(func() { worldsByMerchant.Delete(id) })
 	}
 	return w
+}
+
+// holdUnitsInVault writes units into the merchant's Vault document as its
+// operator would, outside OpenRails: no edit is admitted or recorded as an
+// actor's. The reload that serves them records the document as Vault's, as a
+// file world's start records its declaration as the file's.
+func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []billing.MerchantCurrency) {
+	t.Helper()
+	cache := embedded.Graph(w.engine).Runtime.MerchantConfig
+	source, ok := cache.Source().(*merchantdocs.VaultSource)
+	require.True(t, ok, "Vault holds the merchants' configuration")
+	ctx := merchant.WithID(t.Context(), id)
+	held, err := cache.Reload(ctx, id)
+	require.NoError(t, err)
+	doc := held.Merchant.Value
+	doc.Currencies = units
+	_, err = source.PutMerchant(ctx, id, doc, held.Merchant.Revision)
+	require.NoError(t, err)
+	served, err := cache.Reload(ctx, id)
+	require.NoError(t, err)
+	require.NotContains(t, served.Rejected, merchantdocs.MerchantDoc)
+	require.Len(t, served.Merchant.Value.Currencies, len(units), "Vault serves %s's units", id)
 }
 
 // worldsByMerchant finds a fixture's world from one of its merchants.
