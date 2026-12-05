@@ -1,6 +1,10 @@
 package messages
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,5 +75,27 @@ func TestACheckoutDeclineSendsNoneByDefault(t *testing.T) {
 		if !Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"payment_method_failed": {Enabled: &on}}}, "payment_method_failed", decline) {
 			t.Errorf("%s: the merchant's enabled overrides the default", source)
 		}
+	}
+}
+
+func TestBillingUICustomerEventTypesMatchEventTypes(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "web", "billing-ui", "src", "lib", "billing-notification.ts")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	block := regexp.MustCompile(`(?s)const customerEventTypes = new Set\(\[(.*?)\]\)`).FindSubmatch(raw)
+	if len(block) != 2 {
+		t.Fatalf("customerEventTypes set not found in %s", path)
+	}
+	matches := regexp.MustCompile(`"([a-z0-9_]+)"`).FindAllSubmatch(block[1], -1)
+	got := make([]string, 0, len(matches))
+	for _, m := range matches {
+		got = append(got, string(m[1]))
+	}
+	slices.Sort(got)
+	want := EventTypes()
+	if !slices.Equal(got, want) {
+		t.Fatalf("billing-ui customerEventTypes mismatch:\ngot:  %v\nwant: %v", got, want)
 	}
 }
