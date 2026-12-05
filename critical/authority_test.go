@@ -106,7 +106,11 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			d.Postgres = a.authPool
 			d.KeySource = keys.Static{Signing: []keys.Signer{a.signer}}
 		}))
-		setCfgMerchant(&w.cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: authtest.Issuer})
+		// Alpha's customers sign in at the issuer; it keeps the world's
+		// declaration (its units).
+		alpha := cfgMerchant(w.cfg, "alpha")
+		alpha.Issuer = authtest.Issuer
+		setCfgMerchant(&w.cfg, "alpha", alpha)
 		w.deps.UserInfo, w.deps.Contacts = a.auth.UserInfo(), a.auth.Contacts()
 		for _, change := range configure {
 			change(w)
