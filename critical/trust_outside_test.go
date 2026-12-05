@@ -22,8 +22,8 @@ import (
 // Trust lives outside OpenRails: it earns no tier from what a customer paid.
 // A trust system reads what customers paid and sets their own limits.
 func TestTrustOutside(t *testing.T) {
-	t.Run("OR-J23-S144/a-document-naming-trust-tiers-is-refused-as-removed", trustTiersRemoved)
-	t.Run("OR-J23-S145/a-customers-payment-summary-is-what-it-paid-net-of-refunds-and-chargebacks", paymentSummaries)
+	t.Run("OR-J23-S158/a-document-naming-trust-tiers-is-refused-as-removed", trustTiersRemoved)
+	t.Run("OR-J23-S159/a-customers-payment-summary-is-what-it-paid-net-of-refunds-and-chargebacks", paymentSummaries)
 }
 
 // Trust tiers are gone: a merchant document or catalog naming them is
