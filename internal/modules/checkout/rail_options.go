@@ -23,7 +23,7 @@ func purchaseModeForRail(price *models.Price, rail string) models.PurchaseKind {
 // mode, or "" when it can. It is the one readiness verdict behind both the
 // option list and routing's fallback classes, so they never disagree. Which
 // sale kinds a rail supports is the rail registry's capability.
-func (s *CollectionService) railSkipReason(price *models.Price, target railTarget, providerConfig *config.ResolvedPSP, mode models.PurchaseKind) string {
+func (s *Collector) railSkipReason(price *models.Price, target railTarget, providerConfig *config.ResolvedPSP, mode models.PurchaseKind) string {
 	price = priceForPurchaseTarget(price, target)
 	if price == nil || providerConfig == nil {
 		return models.PSPRoutingSkipNotArmed
@@ -65,7 +65,7 @@ func (s *CollectionService) railSkipReason(price *models.Price, target railTarge
 	} else if rail == models.RailCCBill {
 		return models.PSPRoutingSkipLinkMissing
 	}
-	if s.pspDisarmed != nil && target.Scope != nil && s.pspDisarmed(target.Scope.ID) {
+	if s.deps.pspDisarmed != nil && target.Scope != nil && s.deps.pspDisarmed(target.Scope.ID) {
 		return models.PSPRoutingSkipPostureDisarmed
 	}
 	link := pspLinkForTarget(price, target)
@@ -110,7 +110,7 @@ func (s *CollectionService) railSkipReason(price *models.Price, target railTarge
 			}
 		}
 		if subscription {
-			if s.solanaPrepareSubscribe == nil || s.solanaEnroll == nil {
+			if s.deps.solanaPrepareSubscribe == nil || s.deps.solanaEnroll == nil {
 				return models.PSPRoutingSkipServiceUnavailable
 			}
 			// The subscriber signs into the price's published on-chain plan.
@@ -126,7 +126,7 @@ func (s *CollectionService) railSkipReason(price *models.Price, target railTarge
 			}
 			return ""
 		}
-		if s.solanaTransactionService == nil {
+		if s.deps.solanaTransactions == nil {
 			return models.PSPRoutingSkipServiceUnavailable
 		}
 		return ""

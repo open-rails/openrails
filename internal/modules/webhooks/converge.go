@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -56,8 +55,6 @@ type ConvergeEnv struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
-	CollectionService            *checkout.CollectionService
 	// Adopter optionally adopts a live provider subscription OpenRails does not
 	// yet hold (e.g. *pspimport.Importer).
 	Adopter any

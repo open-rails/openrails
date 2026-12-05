@@ -83,7 +83,7 @@ func withPurgeMerchants(cmd *cobra.Command, run func(context.Context, *db.DB, *m
 			return err
 		}
 		database.SetEventStore(events)
-		database.SetUsageLedger(ledger.NewService(database, checkout.NewMoneyService(database).CanCollectUsage))
+		database.SetUsageLedger(ledger.NewService(database, checkout.NewCollector(checkout.Deps{DB: database}).CanCollectUsage))
 		rt, closeMerchants, err := openCLIMerchants(ctx, database, billing.MerchantID{})
 		if err != nil {
 			return err

@@ -49,7 +49,7 @@ func (s *Service) payUsage(ctx context.Context, actor InvoiceActor, invoice *inv
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, collectKey); err != nil {
 		return checkout.InvoiceCharge{}, false, err
 	}
-	result, err := s.moneyService().PayUsageNow(ctx, rt.IntentRunner(), actor.Principal, checkout.UsageCollectionRequest{InvoiceID: invoice.ID, IdempotencyKey: collectKey, PaymentMethodID: pay.method})
+	result, err := s.collector().PayUsageNow(ctx, rt.IntentRunner(), actor.Principal, checkout.UsageCollectionRequest{InvoiceID: invoice.ID, IdempotencyKey: collectKey, PaymentMethodID: pay.method})
 	if err != nil {
 		return checkout.InvoiceCharge{}, false, usageRefusal(err)
 	}
@@ -111,13 +111,13 @@ func (s *Service) usageOptions(ctx context.Context, invoice *invoices.Invoice) (
 // VoidUsageInvoice voids an unpaid usage invoice: what it still owes is
 // written off and no longer collected.
 func (s *Service) VoidUsageInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
-	return s.usageAction(ctx, id, s.moneyService().VoidUsageInvoice)
+	return s.usageAction(ctx, id, s.collector().VoidUsageInvoice)
 }
 
 // MarkMerchantInvoiceUncollectible stops scheduled collection while retaining
 // the debt. A customer payment can reopen it.
 func (s *Service) MarkMerchantInvoiceUncollectible(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
-	return s.usageAction(ctx, id, s.moneyService().MarkUsageInvoiceUncollectible)
+	return s.usageAction(ctx, id, s.collector().MarkUsageInvoiceUncollectible)
 }
 
 func (s *Service) usageAction(ctx context.Context, id billing.InvoiceID, act func(context.Context, uuid.UUID) error) (*billing.Invoice, error) {

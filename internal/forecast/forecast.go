@@ -47,7 +47,7 @@ type Forecaster struct {
 	DB *db.DB
 	// Dunning is the billing pass's due scan, as the fleet runs it.
 	Dunning   *riverjobs.DunningWorker
-	Money     *checkout.MoneyService
+	Money     *checkout.Collector
 	Lifecycle *subscriptions.SubscriptionLifecycleService
 	// Runner is the intent runner whose gates a queued operation meets.
 	Runner   *intents.Runner

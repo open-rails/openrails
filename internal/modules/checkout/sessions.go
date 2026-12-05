@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -37,14 +36,8 @@ var (
 
 // Service edits, freezes and reads purchases before they have an invoice.
 type Service struct {
-	database *db.DB
-	invoices *invoices.Service
-	clock    clockwork.Clock
-	abandon  func(context.Context, uuid.UUID) error
-}
-
-func New(database *db.DB, invoices *invoices.Service, clock clockwork.Clock, abandon func(context.Context, uuid.UUID) error) *Service {
-	return &Service{database: database, invoices: invoices, clock: timeutil.FirstClock(clock), abandon: abandon}
+	deps    *checkoutDeps
+	abandon func(context.Context, uuid.UUID) error
 }
 
 // CreateInput is a prepared purchase: Lines, or the customer's Draft to
@@ -82,7 +75,7 @@ func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billi
 	if err != nil {
 		return nil, err
 	}
-	return s.invoices.Quote(ctx, s.database.Gen(ctx), mid.UUID(), customer, lines, s.now())
+	return s.deps.invoices.Quote(ctx, s.deps.db.Gen(ctx), mid.UUID(), customer, lines, s.now())
 }
 
 // errRaced is a concurrent create of the same key or open lines: the create
@@ -120,8 +113,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 }
 
 func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
-	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 		if err := db.EnsureCustomerRowQ(ctx, q, merchantID, in.CustomerID); err != nil {
 			return err
 		}
@@ -172,7 +165,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return err
 			}
 		}
-		quote, err := s.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
+		quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
 		if err != nil {
 			return err
 		}
@@ -200,7 +193,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 				return err
 			}
-			if err := s.invoices.QuoteStillBuyable(ctx, q, merchantID, in.CustomerID, quote, now); err != nil {
+			if err := s.deps.invoices.QuoteStillBuyable(ctx, q, merchantID, in.CustomerID, quote, now); err != nil {
 				return err
 			}
 		}
@@ -255,7 +248,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		if paidNow {
-			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
+			_, err := s.complete(ctx, s.deps.db.NewWithPgxTx(tx), row, nil, now)
 			return err
 		}
 		return attach(row, false)
@@ -309,7 +302,7 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 	if err != nil {
 		return nil, err
 	}
-	q := s.database.Gen(ctx)
+	q := s.deps.db.Gen(ctx)
 	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id.UUID()})
 	if db.IsNotFound(err) || err == nil && (customer != uuid.Nil && row.CustomerID != customer || draftLapsed(row, s.now())) {
 		return nil, ErrNotFound
@@ -368,7 +361,7 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	if err != nil {
 		return page, err
 	}
-	now, q := s.now(), s.database.Gen(ctx)
+	now, q := s.now(), s.deps.db.Gen(ctx)
 	params := gen.ListCheckoutSessionsParams{
 		MerchantID: mid.UUID(), AfterCreatedAt: at, AfterID: after, Now: now, RowLimit: pagination.Fetch(limit),
 	}
@@ -424,14 +417,19 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	return page, nil
 }
 
-func (s *Service) now() time.Time { return s.clock.Now() }
+func (s *Service) now() time.Time {
+	if s == nil || s.deps == nil {
+		return timeutil.FirstClock(nil).Now()
+	}
+	return s.deps.clock.Now()
+}
 
 func (s *Service) abandonAttempt(ctx context.Context, id *uuid.UUID) {
 	if id == nil || s.abandon == nil {
 		return
 	}
 	if err := s.abandon(ctx, *id); err != nil {
-		s.database.Log.WarnContext(ctx, "collection verifier will close the expired checkout attempt", "attempt", *id, "error", err)
+		s.deps.db.Log.WarnContext(ctx, "collection verifier will close the expired checkout attempt", "attempt", *id, "error", err)
 	}
 }
 
@@ -464,7 +462,7 @@ func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) err
 		return err
 	}
 	for {
-		ids, err := s.database.Gen(ctx).ListDueCheckoutSessions(ctx, gen.ListDueCheckoutSessionsParams{MerchantID: mid.UUID(), Now: now, RowLimit: batch})
+		ids, err := s.deps.db.Gen(ctx).ListDueCheckoutSessions(ctx, gen.ListDueCheckoutSessionsParams{MerchantID: mid.UUID(), Now: now, RowLimit: batch})
 		if err != nil {
 			return err
 		}
@@ -485,8 +483,8 @@ func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.T
 		return err
 	}
 	var abandoning *uuid.UUID
-	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 		row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
 		if db.IsNotFound(err) || err == nil && customer != uuid.Nil && row.CustomerID != customer {
 			if due != nil {
@@ -613,7 +611,7 @@ func asInt(n *int32) *int {
 // StillBuyable refuses starting a payment of the session, under the customer
 // lock, by the same rules as an invoice's.
 func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, session *Session, at time.Time) error {
-	return s.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
+	return s.deps.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
 }
 
 // Declined closes the attempt and returns an open checkout to its pay form.
@@ -676,13 +674,13 @@ func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID
 	if method != uuid.Nil {
 		params.PaymentMethodID = &method
 	}
-	return s.database.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
+	return s.deps.db.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
 }
 
 // MarkOpened records the buyer's first authenticated view of an open checkout.
 func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoices.RequestFacts) error {
 	country, language := invoices.CheckoutRequestLocation(facts)
-	return s.database.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
+	return s.deps.db.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
 		MerchantID: session.MerchantID, ID: session.ID, CustomerID: session.CustomerID,
 		Now: s.now(), IpCountry: country, Language: language,
 	})

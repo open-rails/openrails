@@ -388,8 +388,7 @@ func (r *Runtime) reloadMerchantConfig(ctx context.Context, mid billing.Merchant
 }
 
 // ArmMerchantsService installs the merchants service and wires its
-// credential reader into the request-time consumers (purchase, payment
-// methods).
+// credential reader into the request-time consumers.
 func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	if r == nil || svc == nil {
 		return
@@ -403,10 +402,6 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	}
 	r.Merchants = svc
 	store := svc.Secrets()
-	if r.PurchaseService != nil {
-		r.PurchaseService.SetMerchantSecretStore(store)
-		r.PurchaseService.SetPSPSecretResolver(svc)
-	}
 	if r.RailPaymentMethodService != nil {
 		r.RailPaymentMethodService.SetMerchantSecretStore(store)
 		r.RailPaymentMethodService.SetPSPSecretResolver(svc)

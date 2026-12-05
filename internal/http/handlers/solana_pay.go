@@ -34,7 +34,7 @@ func solanaInvoiceID(r *httprequest.Request) (billing.InvoiceID, bool) {
 		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
 		return billing.InvoiceID{}, false
 	}
-	if r.State.CollectionService == nil {
+	if r.State.Collector == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "solana pay unavailable")
 		return billing.InvoiceID{}, false
 	}
@@ -48,7 +48,7 @@ func GetInvoiceSolanaPay(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	items, err := r.State.CollectionService.InvoiceSolanaLabel(r.Request.Context(), id.UUID())
+	items, err := r.State.Collector.InvoiceSolanaLabel(r.Request.Context(), id.UUID())
 	answerSolanaPayLabel(r, items, err)
 }
 
@@ -57,11 +57,11 @@ func GetCheckoutSolanaPay(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	if r.State.CollectionService == nil {
+	if r.State.Collector == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "solana pay unavailable")
 		return
 	}
-	items, err := r.State.CollectionService.CheckoutSolanaLabel(r.Request.Context(), id)
+	items, err := r.State.Collector.CheckoutSolanaLabel(r.Request.Context(), id)
 	answerSolanaPayLabel(r, items, err)
 }
 
@@ -93,7 +93,7 @@ func PostInvoiceSolanaPay(r *httprequest.Request) {
 		return
 	}
 	postSolanaPay(r, func(account string) (*solanamodule.PayTransactionResponse, error) {
-		return r.State.CollectionService.BuildInvoiceSolanaTransaction(r.Request.Context(), id.UUID(), account)
+		return r.State.Collector.BuildInvoiceSolanaTransaction(r.Request.Context(), id.UUID(), account)
 	})
 }
 
@@ -102,12 +102,12 @@ func PostCheckoutSolanaPay(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	if r.State.CollectionService == nil {
+	if r.State.Collector == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "solana pay unavailable")
 		return
 	}
 	postSolanaPay(r, func(account string) (*solanamodule.PayTransactionResponse, error) {
-		return r.State.CollectionService.BuildCheckoutSolanaTransaction(r.Request.Context(), id, account)
+		return r.State.Collector.BuildCheckoutSolanaTransaction(r.Request.Context(), id, account)
 	})
 }
 

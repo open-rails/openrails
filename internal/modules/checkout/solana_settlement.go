@@ -33,8 +33,8 @@ import (
 // errors returned are ones worth retrying; anything that would fail the same
 // way again is recorded instead, so one bad transfer never blocks the
 // reference.
-func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, collectionID uuid.UUID, t solanamodule.ObservedTransfer) (*solanamodule.Receipt, error) {
-	if s.db == nil {
+func (s *Collector) SettleSolanaTransfer(ctx context.Context, collectionID uuid.UUID, t solanamodule.ObservedTransfer) (*solanamodule.Receipt, error) {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return nil, errors.New("purchase settlement database unavailable")
 	}
 	mid, err := merchant.Require(ctx)
@@ -42,8 +42,8 @@ func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, collection
 		return nil, err
 	}
 	var out *solanamodule.Receipt
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		unlocked, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: collectionID})
 		if err != nil {
@@ -114,7 +114,7 @@ func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, collection
 		case errors.Is(err, solanamodule.ErrSignatureClaimed):
 			receipt.Disposition, receipt.ReviewReason, receipt.PaymentID = solanamodule.Duplicate, solanamodule.ReasonClaimedElsewhere, nil
 		case err != nil && !transientSettleError(err):
-			s.db.Log.WarnContext(ctx, "Solana transfer could not settle its checkout or invoice", "operation_id", session.ID.String(), logx.Err(err))
+			s.logger().WarnContext(ctx, "Solana transfer could not settle its checkout or invoice", "operation_id", session.ID.String(), logx.Err(err))
 			receipt.Disposition, receipt.ReviewReason, receipt.PaymentID = solanamodule.Review, solanamodule.ReasonSettleFailed, nil
 		case err != nil:
 			return err
@@ -156,9 +156,9 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collecti
 // a savepoint: a transfer that already settled another collection, or a
 // purchase that refuses, leaves nothing. Its payment keeps the transfer as
 // the chain states it.
-func (s *CollectionService) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.Collection, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer) error {
+func (s *Collector) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.Collection, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer) error {
 	return d.RunInTx(ctx, func(ctx context.Context, sp pgx.Tx) error {
-		inner := s.db.NewWithPgxTx(sp)
+		inner := s.deps.db.NewWithPgxTx(sp)
 		// One landed transfer settles at most one purchase, across merchants
 		// and PSPs, and a purchase at most one transfer.
 		if err := claimSolanaInvoice(ctx, inner, session.ID, t.Signature); errors.Is(err, errSolanaSettlementClaimed) {

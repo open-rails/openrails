@@ -69,7 +69,7 @@ func (s *Service) Draft(ctx context.Context, customer uuid.UUID) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
-	q := s.database.Gen(ctx)
+	q := s.deps.db.Gen(ctx)
 	row, err := q.GetCheckoutDraft(ctx, gen.GetCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
 	if db.IsNotFound(err) || err == nil && draftLapsed(row, s.now()) {
 		return nil, ErrNotFound
@@ -96,8 +96,8 @@ func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, q
 		return uuid.Nil, apperr.Invalidf("quantity 0 removes the line; send no amount").WithParam("amount")
 	}
 	var id uuid.UUID
-	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 		var err error
 		id, err = s.changeDraft(ctx, q, mid.UUID(), customer, !remove, func(lines []draftLine) ([]draftLine, error) {
 			if remove {
@@ -147,7 +147,7 @@ func (s *Service) DeleteDraft(ctx context.Context, customer uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	return s.database.Gen(ctx).DeleteCheckoutDraft(ctx, gen.DeleteCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+	return s.deps.db.Gen(ctx).DeleteCheckoutDraft(ctx, gen.DeleteCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
 }
 
 // changeDraft is the one way a draft changes: under its row lock, in q's

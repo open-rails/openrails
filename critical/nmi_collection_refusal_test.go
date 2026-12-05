@@ -142,7 +142,7 @@ func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 	var row gen.BillingProviderIntent
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
-		row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+		row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -247,7 +247,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				rt := embedded.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
-					row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+					row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 					if err != nil {
 						return err
 					}
@@ -287,7 +287,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			rt := embedded.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
-				row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+				row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 				if err != nil {
 					return err
 				}
@@ -427,7 +427,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
-				row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+				row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 				if err != nil {
 					return err
 				}
@@ -947,7 +947,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			var err error
-			row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+			row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 			if err != nil {
 				return err
 			}

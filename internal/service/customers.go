@@ -314,7 +314,7 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	card, err := s.moneyService().DefaultPaymentMethod(ctx, customer)
+	card, err := s.collector().DefaultPaymentMethod(ctx, customer)
 	if err != nil {
 		return nil, err
 	}

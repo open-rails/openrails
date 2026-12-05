@@ -60,9 +60,8 @@ type WebhookDispatcher struct {
 	// RailConfigs resolves per-merchant armed rail credentials at dispatch
 	// time: the only rail-credential source in this package. The merchant
 	// comes from ctx; an unarmed rail fails closed.
-	RailConfigs       railresolve.Source
-	CollectionService *checkout.CollectionService
-	MoneyService      *checkout.MoneyService
+	RailConfigs railresolve.Source
+	Collector   *checkout.Collector
 	// ConvergeEnqueuer schedules the coalesced fetch-and-converge job the
 	// Stripe/NMI subscription-state handlers enqueue.
 	ConvergeEnqueuer SubscriptionConvergeEnqueuer

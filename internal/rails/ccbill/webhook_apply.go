@@ -56,8 +56,7 @@ type CCBillWebhookService struct {
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
 	DeduplicationService         *webhooks.DeduplicationService
-	CollectionService            *checkout.CollectionService
-	MoneyService                 *checkout.MoneyService
+	Collector                    *checkout.Collector
 	// Disputes records each chargeback; nil records with no alerts.
 	Disputes *disputes.Service
 	Log      *slog.Logger
@@ -430,7 +429,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			return fmt.Errorf("look up CCBill subscription for NewSaleSuccess: %w", err)
 		}
 	}
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionService != nil && railSubID != "" && transactionID != "" {
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.Collector != nil && railSubID != "" && transactionID != "" {
 		err := s.settleInvoiceSale(ctx, attemptID, &data)
 		var refused *payments.CCBillSaleUnhonored
 		switch {
@@ -508,7 +507,7 @@ func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID 
 	if sale.NextRenewalAt, err = parseCCBillDateUsingTimestamp(data.NextRenewalDate); err != nil {
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
 	}
-	return s.CollectionService.SettleInvoiceCCBill(ctx, attemptID, sale)
+	return s.Collector.SettleInvoiceCCBill(ctx, attemptID, sale)
 }
 
 // ccbillEventPurchasedAt parses a CCBill event `timestamp` ("YYYY-MM-DD
@@ -541,8 +540,8 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	// The decline of a collection's sale: the invoice takes another
 	// payment, and the attempt names its customer.
 	ordered := ""
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionService != nil {
-		customer, err := s.CollectionService.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.Collector != nil {
+		customer, err := s.Collector.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
 		switch {
 		case err == nil:
 			ordered = customer.String()

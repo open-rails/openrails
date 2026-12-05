@@ -142,7 +142,7 @@ func TestRegisteredWorkersPaceLiveDataLink(t *testing.T) {
 
 // Every intent type retention deletes is one a registered handler runs.
 func TestOutboxIntentTypesHaveHandlers(t *testing.T) {
-	r := &Runtime{Log: slog.Default(), DB: &db.DB{Log: slog.Default()}, PurchaseService: &checkout.PurchaseService{}, CollectionResolver: &checkout.MerchantCollectionAdapterBuilder{}}
+	r := &Runtime{Log: slog.Default(), DB: &db.DB{Log: slog.Default()}, Collector: checkout.NewCollector(checkout.Deps{DB: &db.DB{Log: slog.Default()}}), CollectionResolver: &checkout.MerchantCollectionAdapterBuilder{}}
 	registered := r.buildIntentRegistry(clockwork.NewFakeClock()).Types()
 	for _, typ := range retention.OutboxIntentTypes {
 		require.Contains(t, registered, typ, "retention.OutboxIntentTypes names %q, which no handler runs", typ)

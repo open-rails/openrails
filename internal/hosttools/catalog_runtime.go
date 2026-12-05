@@ -42,8 +42,8 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 		cancel()
 		return nil, nil, nil, err
 	}
-	money := checkout.NewMoneyService(database)
-	rt := &app.Runtime{DB: database, Config: cfg, EventStore: opts.EventStore, ProductService: catalogmodule.NewProductService(database), PriceService: catalogmodule.NewPriceService(database), LedgerService: ledger.NewService(database, money.CanCollectUsage), MoneyService: money, EntitlementService: entitlements.NewEntitlementService(database), Log: logger}
+	collector := checkout.NewCollector(checkout.Deps{DB: database})
+	rt := &app.Runtime{DB: database, Config: cfg, EventStore: opts.EventStore, ProductService: catalogmodule.NewProductService(database), PriceService: catalogmodule.NewPriceService(database), LedgerService: ledger.NewService(database, collector.CanCollectUsage), Collector: collector, EntitlementService: entitlements.NewEntitlementService(database), Log: logger}
 	cleanup := func() {
 		cancel()
 		if err := rt.Close(context.Background()); err != nil {

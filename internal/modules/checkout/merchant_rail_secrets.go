@@ -15,23 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
-// SetMerchantSecretStore wires the dynamic OpenRails merchant-secret store into
-// purchase money paths. Provider-bound purchase requires scoped PSP resolution;
-// missing identity or credentials fail closed instead of crossing accounts.
-func (s *PurchaseService) SetMerchantSecretStore(store merchants.MerchantSecretReader) {
-	if s == nil {
-		return
-	}
-	s.MerchantSecrets = store
-}
-
-func (s *PurchaseService) SetPSPSecretResolver(resolver *merchants.Service) {
-	if s == nil {
-		return
-	}
-	s.ProviderSecrets = resolver
-}
-
 // railTarget is a resolved purchase destination: the payment PROVIDER (the
 // merchant's account key, e.g. "mobius") plus the rail it runs on. Purchase
 // requests name the provider; a bare rail name resolves through arming to THE
@@ -84,13 +67,14 @@ func (e *UnarmedRailError) Error() string {
 // (stripe/ccbill/solana) are their own PSP names, and a bare rail kind resolves
 // to its armed PSP only when that is unambiguous (exactly one armed account).
 // Unknown names and ambiguous rail kinds fail loudly.
-func (s *PurchaseService) resolveRailTarget(ctx context.Context, requested string) (railTarget, error) {
+func (s *Collector) resolveRailTarget(ctx context.Context, requested string) (railTarget, error) {
 	name := strings.ToLower(strings.TrimSpace(requested))
 	if name == "" {
 		return railTarget{}, errors.New("rail is required")
 	}
 	_, isRail := knownRails[name]
-	if s == nil || s.ProviderSecrets == nil {
+	resolver := s.merchants()
+	if resolver == nil {
 		return railTarget{}, errors.New("payment provider resolution is not configured")
 	}
 	tid, err := merchant.Require(ctx)
@@ -99,7 +83,7 @@ func (s *PurchaseService) resolveRailTarget(ctx context.Context, requested strin
 	}
 
 	// Declared PSP key wins (a rail-named account resolves identically).
-	scope, found, err := s.ProviderSecrets.PSPScopeByKey(ctx, tid, name)
+	scope, found, err := resolver.PSPScopeByKey(ctx, tid, name)
 	if err != nil {
 		return railTarget{}, fmt.Errorf("resolve payment provider %q: %w", name, err)
 	}
@@ -113,7 +97,7 @@ func (s *PurchaseService) resolveRailTarget(ctx context.Context, requested strin
 
 	// Bare rail kind: arming picks the PSP, and only an unambiguous match may.
 	// The armed account's key becomes the PSP so plan links resolve.
-	scopes, err := s.ProviderSecrets.ActivePSPScopesForRail(ctx, tid, name)
+	scopes, err := resolver.ActivePSPScopesForRail(ctx, tid, name)
 	if err != nil {
 		return railTarget{}, fmt.Errorf("resolve payment rail %q: %w", name, err)
 	}
@@ -140,7 +124,7 @@ func (s *PurchaseService) resolveRailTarget(ctx context.Context, requested strin
 // accounts and one of them on resolves to that one. A PSP keyed like its rail
 // wins the rail's selector only while it takes new payments; off, the rail
 // picks among the others as a bare rail kind would.
-func (s *PurchaseService) resolveNewPaymentTarget(ctx context.Context, requested string) (railTarget, error) {
+func (s *Collector) resolveNewPaymentTarget(ctx context.Context, requested string) (railTarget, error) {
 	target, err := s.resolveRailTarget(ctx, requested)
 	rail := strings.ToLower(strings.TrimSpace(requested))
 	_, isRail := knownRails[rail]
@@ -157,7 +141,7 @@ func (s *PurchaseService) resolveNewPaymentTarget(ctx context.Context, requested
 	if scopeErr != nil {
 		return railTarget{}, scopeErr
 	}
-	scopes, scopeErr := s.ProviderSecrets.ActivePSPScopesForRail(ctx, tid, rail)
+	scopes, scopeErr := s.merchants().ActivePSPScopesForRail(ctx, tid, rail)
 	if scopeErr != nil {
 		return railTarget{}, fmt.Errorf("resolve payment rail %q: %w", rail, scopeErr)
 	}
@@ -203,7 +187,7 @@ func resolvedRailTarget(requested string, scope merchants.PSPScope) (railTarget,
 // resolveRailTargetForPSP resolves the exact account already owning a
 // provider-bound resource. It never reselects a sibling account from the same
 // rail, which is required for saved methods and existing subscriptions.
-func (s *PurchaseService) resolveRailTargetForPSP(ctx context.Context, rail string, pspID uuid.UUID) (railTarget, error) {
+func (s *Collector) resolveRailTargetForPSP(ctx context.Context, rail string, pspID uuid.UUID) (railTarget, error) {
 	rail = strings.ToLower(strings.TrimSpace(rail))
 	if pspID == uuid.Nil {
 		return railTarget{}, errors.New("payment provider identity is unavailable")
@@ -211,14 +195,15 @@ func (s *PurchaseService) resolveRailTargetForPSP(ctx context.Context, rail stri
 	if _, ok := knownRails[rail]; !ok {
 		return railTarget{}, fmt.Errorf("unsupported rail %q", rail)
 	}
-	if s == nil || s.ProviderSecrets == nil {
+	resolver := s.merchants()
+	if resolver == nil {
 		return railTarget{}, errors.New("payment provider resolution is not configured")
 	}
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return railTarget{}, fmt.Errorf("resolve payment provider account: %w", err)
 	}
-	scopes, err := s.ProviderSecrets.ActivePSPScopesForRail(ctx, tid, rail)
+	scopes, err := resolver.ActivePSPScopesForRail(ctx, tid, rail)
 	if err != nil {
 		return railTarget{}, fmt.Errorf("resolve payment rail %q: %w", rail, err)
 	}
@@ -234,8 +219,8 @@ func (s *PurchaseService) resolveRailTargetForPSP(ctx context.Context, rail stri
 // for provenance stamping. uuid.Nil when no resolver is wired or nothing is
 // armed: provenance is never invented. The caller decides what an unresolved
 // PSP means; every provider-bound write refuses one.
-func (s *PurchaseService) ResolvePSPID(ctx context.Context, name string) uuid.UUID {
-	if s == nil || s.ProviderSecrets == nil {
+func (s *Collector) ResolvePSPID(ctx context.Context, name string) uuid.UUID {
+	if s.merchants() == nil {
 		return uuid.Nil
 	}
 	target, err := s.resolveRailTarget(ctx, name)
@@ -246,18 +231,18 @@ func (s *PurchaseService) ResolvePSPID(ctx context.Context, name string) uuid.UU
 }
 
 // railSource exposes the merchant rail plane for routing.
-func (s *PurchaseService) railSource() railresolve.Source {
-	if s == nil {
+func (s *Collector) railSource() railresolve.Source {
+	if s == nil || s.deps == nil {
 		return nil
 	}
-	return s.Rails
+	return s.deps.rails
 }
 
 // pspKeyArchived reports whether selector names a declared-but-archived PSP.
 // Best-effort: it only refines a skip class in the routing trace, never a
 // routing outcome, so a resolver that cannot answer leaves the class as-is.
-func (s *PurchaseService) pspKeyArchived(ctx context.Context, selector string) bool {
-	resolver := s.ProviderSecrets
+func (s *Collector) pspKeyArchived(ctx context.Context, selector string) bool {
+	resolver := s.merchants()
 	if resolver == nil {
 		return false
 	}
@@ -267,18 +252,18 @@ func (s *PurchaseService) pspKeyArchived(ctx context.Context, selector string) b
 	}
 	archived, err := resolver.PSPKeyArchived(ctx, tid, selector)
 	if err != nil {
-		s.Log.DebugContext(ctx, "PSP routing: archived-PSP lookup failed", logx.Err(err))
+		s.logger().DebugContext(ctx, "PSP routing: archived-PSP lookup failed", logx.Err(err))
 		return false
 	}
 	return archived
 }
 
-func (s *PurchaseService) capturedPSPScope(ctx context.Context, pspID uuid.UUID) (merchants.PSPScope, error) {
+func (s *Collector) capturedPSPScope(ctx context.Context, pspID uuid.UUID) (merchants.PSPScope, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return merchants.PSPScope{}, err
 	}
-	resolver := s.ProviderSecrets
+	resolver := s.merchants()
 	if resolver == nil {
 		return merchants.PSPScope{}, errors.New("immutable PSP resolver is required")
 	}
@@ -292,7 +277,7 @@ func (s *PurchaseService) capturedPSPScope(ctx context.Context, pspID uuid.UUID)
 	return scope, nil
 }
 
-func (s *PurchaseService) operationRailTarget(ctx context.Context, selector string) (railTarget, error) {
+func (s *Collector) operationRailTarget(ctx context.Context, selector string) (railTarget, error) {
 	if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
 		scope, err := s.capturedPSPScope(ctx, pspID)
 		if err != nil {

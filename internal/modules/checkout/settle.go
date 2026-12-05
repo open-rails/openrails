@@ -49,7 +49,7 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	}
 	now := s.now()
 	if row.Status == string(billing.CheckoutSessionComplete) && row.InvoiceID != nil {
-		outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
+		outcome, err := s.deps.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
 		if err != nil {
 			return "", err
 		}
@@ -83,7 +83,7 @@ func (s *Service) settleExpired(ctx context.Context, d *db.DB, row gen.BillingCh
 	if err != nil {
 		return "", err
 	}
-	if err := s.invoices.CheckoutEntitled(ctx, q, row, lines, now); err != nil {
+	if err := s.deps.invoices.CheckoutEntitled(ctx, q, row, lines, now); err != nil {
 		var line *invoices.LineError
 		var refusal *apperr.Error
 		if !errors.As(err, &line) && (!errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500) {
@@ -116,7 +116,7 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	} else if err := payments.SetMethodCard(ctx, q, row.MerchantID, charge.PaymentMethodID, p); err != nil {
 		return "", err
 	}
-	if err := payments.NewPaymentService(d, s.clock).Create(ctx, p); err != nil {
+	if err := payments.NewPaymentService(d, s.deps.clock).Create(ctx, p); err != nil {
 		return "", err
 	}
 	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
@@ -127,7 +127,7 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	}); err != nil {
 		return "", err
 	}
-	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.clock)
+	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.deps.clock)
 }
 
 func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) error {
@@ -187,7 +187,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	}); err != nil {
 		return "", err
 	}
-	outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, id, charge)
+	outcome, err := s.deps.invoices.SettleCheckoutInvoice(ctx, d, id, charge)
 	if err != nil {
 		return "", err
 	}

@@ -65,12 +65,12 @@ func providerNMITierAdmissible(sub *models.Subscription, current, target *models
 // moves to target: "" sets the amount of a custom schedule; a plan id switches
 // a named-plan schedule to the target price's linked plan, which must exist at
 // NMI with the target's exact amount and cycle. Decided before any charge.
-func (s *PurchaseService) scheduleTargetPlan(ctx context.Context, sub *models.Subscription, target *models.Price) (string, error) {
+func (s *Collector) scheduleTargetPlan(ctx context.Context, sub *models.Subscription, target *models.Price) (string, error) {
 	rt, err := s.resolveRailTargetForPSP(ctx, string(sub.Rail), sub.PspID)
 	if err != nil {
 		return "", err
 	}
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.RailsRegistry, sub.Rail)
+	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.deps.railsRegistry, sub.Rail)
 	if !ok {
 		return "", errTierChangeScheduleUnavailable
 	}
@@ -108,11 +108,11 @@ func equalOptionalCadence(a, b *int) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Subscription, target *models.Price) (*time.Time, error) {
+func (s *Collector) nmiCalendarAnchor(ctx context.Context, sub *models.Subscription, target *models.Price) (*time.Time, error) {
 	if target.BillingIntervalMonths == nil {
 		return nil, nil
 	}
-	versions, err := s.SubscriptionRepo.Database().Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	versions, err := s.deps.db.Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 	return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeCadenceUnsupported, Message: "calendar tier change requires the provider schedule's original accepted anchor"}
 }
 
-func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp *TierChangePreviewResponse, sub *models.Subscription, current, target *models.Price, product *models.Product, downgrade bool) (*TierChangePreviewResponse, error) {
+func (s *Collector) previewProviderNMITierChange(ctx context.Context, resp *TierChangePreviewResponse, sub *models.Subscription, current, target *models.Price, product *models.Product, downgrade bool) (*TierChangePreviewResponse, error) {
 	now := s.now()
 	if err := providerNMITierAdmissible(sub, current, target, now); err != nil {
 		return nil, err
@@ -149,7 +149,7 @@ func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp
 		resp.Message = fmt.Sprintf("No charge now. The plan changes to %s on %s, then renews at %s.", product.DisplayName, end.UTC().Format("January 2, 2006"), formatMinorAmount(target.Amount, target.Currency))
 		return resp, nil
 	}
-	paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), sub, current.Currency)
+	paid, err := periodKept(ctx, s.deps.db, sub, current.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -166,12 +166,12 @@ func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp
 
 // processProviderNMITierChange freezes the change and runs it as one durable
 // operation (nmi_upgrade_intent.go). The same Idempotency-Key replays it.
-func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity, newPrice *models.Price, newProduct *models.Product, sub *models.Subscription, action string) (*TierChangeResponse, error) {
+func (s *Collector) processProviderNMITierChange(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity, newPrice *models.Price, newProduct *models.Product, sub *models.Subscription, action string) (*TierChangeResponse, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if s.Intents == nil || s.Lifecycle == nil || s.SubscriptionRepo == nil {
+	if s.deps.intents == nil || s.deps.lifecycle == nil || s.deps.db == nil {
 		return nil, errors.New("durable tier change service unavailable")
 	}
 	if strings.TrimSpace(req.IdempotencyKey) == "" {
@@ -183,7 +183,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	}
 	ctx = db.WithPSPID(ctx, sub.PspID)
 	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
-	database := s.SubscriptionRepo.Database()
+	database := s.deps.db
 	if prior, err := intents.NewStore(database).GetByIdempotencyKey(ctx, key); err == nil {
 		return s.replayTierChangeOperation(ctx, prior, &SubscriptionChangeRequest{SubscriptionID: sub.ID, PriceID: newPrice.PublicID.String()}, user)
 	} else if !db.IsNotFound(err) {
@@ -191,7 +191,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	}
 	current := sub.Price
 	if current == nil {
-		if current, err = s.PriceService.GetByID(ctx, sub.PriceID); err != nil {
+		if current, err = s.deps.prices.GetByID(ctx, sub.PriceID); err != nil {
 			return nil, err
 		}
 	}
@@ -220,7 +220,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	}
 	amount := int64(0)
 	if !downgrade {
-		paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), sub, current.Currency)
+		paid, err := periodKept(ctx, database, sub, current.Currency)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +281,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if downgrade {
 		reason = "customer tier downgrade"
 	}
-	intent, err := s.Intents.EnqueueOwnedAndExecute(ctx, intents.EnqueueParams{MerchantID: sub.MerchantID, Provider: string(sub.Rail), PspID: sub.PspID, IntentType: TypeTierChange, SubscriptionID: &sub.ID, PriceID: &newPrice.ID, Payload: payload, IdempotencyKey: key, NextAttemptAt: now, Origin: intents.OriginUser, OriginReason: reason},
+	intent, err := s.deps.intents.EnqueueOwnedAndExecute(ctx, intents.EnqueueParams{MerchantID: sub.MerchantID, Provider: string(sub.Rail), PspID: sub.PspID, IntentType: TypeTierChange, SubscriptionID: &sub.ID, PriceID: &newPrice.ID, Payload: payload, IdempotencyKey: key, NextAttemptAt: now, Origin: intents.OriginUser, OriginReason: reason},
 		func(row gen.BillingProviderIntent) error { return tierChangeOwnedBy(row, nmiUpgradeSubject(payload)) })
 	var conflict *pgconn.PgError
 	if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == tierChangeSubjectConstraint {

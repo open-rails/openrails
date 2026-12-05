@@ -164,7 +164,6 @@ type Runtime struct {
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
 	LedgerService        *ledger.Service
-	MoneyService         *checkout.MoneyService
 	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card
@@ -260,8 +259,7 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService   *checkout.PurchaseService
-	CollectionService *checkout.CollectionService
+	Collector *checkout.Collector
 	// Invoices are purchases.
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service

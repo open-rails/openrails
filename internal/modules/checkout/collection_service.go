@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,24 +11,17 @@ import (
 
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -45,132 +37,48 @@ const (
 	IdempotencyTTL   = 24 * time.Hour
 )
 
-type CollectionService struct {
-	db             *db.DB
-	priceService   *catalog.PriceService
-	productService *catalog.ProductService
-	// purchaseService resolves a wire selector (a PSP key or a bare rail kind)
-	// to the armed account. Required: every collection lands on a real PSP
-	// (provider_intents_collection_check).
-	purchaseService          *PurchaseService
-	solanaTransactionService *solanamodule.SolanaTransactionService
-	fxProvider               *fx.Rates
-	priceProvider            solanamodule.TokenPriceProvider
-	// solanaMints reads SPL mint decimals from the chain. Late-bound —
-	// it needs the per-merchant RPC resolver. nil = solana quotes fail closed.
-	solanaMints solanamodule.MintDecimalsSource
-	// solanaMintInfo reads a mint's transfer hook at quote time.
-	solanaMintInfo solanamodule.MintInfoSource
-	config         *billing.Config
-	rails          railresolve.Source
-	clock          clockwork.Clock
-	// cardFailures is the durable card-testing ledger (SEC-30).
-	cardFailures *abuse.FailureLedger
-
-	// Recurring Solana, injected via SetSolanaRecurring at the
-	// composition root. nil -> solana+subscription purchase returns 503.
-	solanaPrepareSubscribe *recurring.PrepareSubscribeService
-	solanaEnroll           *recurring.EnrollService
-
-	// pspDisarmed reports a PSP whose credentials failed posture verification.
-	pspDisarmed func(uuid.UUID) bool
-
-	// invoices settles the invoices collections pay.
-	invoices  *invoices.Service
-	checkouts *Service
-
-	// checkoutOrigin is the payment page's origin, "" without one: its
-	// pages are return URLs too.
-	checkoutOrigin func() string
-	// returnOrigins are the origins a merchant's return URLs may name.
-	returnOrigins func(context.Context, billing.MerchantID) ([]string, error)
-	// custodians is the runtime's unified custodian capability registry.
-	custodians *custodians.Registry
-	Log        *slog.Logger
-}
-
-// SetCustodians wires the runtime custodian capability registry.
-func (s *CollectionService) SetCustodians(reg *custodians.Registry) {
-	if s != nil {
-		s.custodians = reg
+func (s *Collector) requireArmed(ctx context.Context, target railTarget) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
 	}
-}
-
-// SetCheckoutOrigin wires the payment page's origin, set once it is served.
-func (s *CollectionService) SetCheckoutOrigin(origin func() string) {
-	s.checkoutOrigin = origin
-}
-
-// SetReturnOrigins wires the origins a merchant's return URLs may name.
-func (s *CollectionService) SetReturnOrigins(origins func(context.Context, billing.MerchantID) ([]string, error)) {
-	s.returnOrigins = origins
-}
-
-// SetPSPPosture wires the verdict purchase consults before offering a PSP.
-func (s *CollectionService) SetPSPPosture(disarmed func(uuid.UUID) bool) {
-	s.pspDisarmed = disarmed
-}
-
-// SetSolanaRecurring wires the recurring-Solana subscribe (prepare) + enroll
-// (confirm) services. Done via a setter so the constructor signature (called by
-// embedded hosts) stays stable.
-func (s *CollectionService) SetSolanaRecurring(prepare *recurring.PrepareSubscribeService, enroll *recurring.EnrollService) {
-	s.solanaPrepareSubscribe = prepare
-	s.solanaEnroll = enroll
-}
-
-func NewCollectionService(
-	db *db.DB,
-	priceService *catalog.PriceService,
-	productService *catalog.ProductService,
-	purchaseService *PurchaseService,
-	solanaTransactionService *solanamodule.SolanaTransactionService,
-	fxProvider *fx.Rates,
-	priceProvider solanamodule.TokenPriceProvider,
-	cfg *billing.Config,
-	rails railresolve.Source,
-	clocks ...clockwork.Clock,
-) *CollectionService {
-	return &CollectionService{
-		db:                       db,
-		priceService:             priceService,
-		productService:           productService,
-		purchaseService:          purchaseService,
-		solanaTransactionService: solanaTransactionService,
-		fxProvider:               fxProvider,
-		priceProvider:            priceProvider,
-		config:                   cfg,
-		rails:                    rails,
-		clock:                    timeutil.FirstClock(clocks...),
-		Log:                      db.Log,
+	var reg *rails.Registry
+	if s != nil && s.deps != nil {
+		reg = s.deps.railsRegistry
 	}
+	checker, ok := rails.As[rails.WriteReadinessChecker](reg, models.Rail(target.Rail))
+	if !ok || target.Scope == nil {
+		if target.Rail == string(models.RailStripe) {
+			return errors.New("Stripe card sales are not configured")
+		}
+		return fmt.Errorf("NMI provider '%s' is not configured", target.PSP)
+	}
+	pspTarget := pspTargetFromScope(mid, *target.Scope)
+	armed, err := checker.CheckArmed(ctx, pspTarget)
+	if err != nil {
+		if target.Rail == string(models.RailStripe) {
+			return fmt.Errorf("Stripe provider '%s' is not configured", target.PSP)
+		}
+		return fmt.Errorf("NMI provider '%s' is not configured: %w", target.PSP, err)
+	}
+	if !armed {
+		if target.Rail == string(models.RailStripe) {
+			return fmt.Errorf("Stripe provider '%s' is not configured", target.PSP)
+		}
+		return fmt.Errorf("NMI provider '%s' is not configured", target.PSP)
+	}
+	return nil
 }
 
-// SetSolanaMintInfo arms the quote-time mint reader.
-func (s *CollectionService) SetSolanaMintInfo(chain solanamodule.MintInfoSource) {
-	s.solanaMintInfo = chain
-}
-
-// SetSolanaMintDecimals arms the on-chain mint-decimals resolver.
-func (s *CollectionService) SetSolanaMintDecimals(mints solanamodule.MintDecimalsSource) {
-	s.solanaMints = mints
-}
-
-func (s *CollectionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
-
-func (s *CollectionService) Clock() clockwork.Clock {
-	return s.clock
-}
-
-func (s *CollectionService) requireProviderWrites(ctx context.Context) error {
-	if s == nil {
+func (s *Collector) requireProviderWrites(ctx context.Context) error {
+	if s == nil || s.deps == nil {
 		return ErrProviderWritesDisabled
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	return refuseWhileReadOnly(ctx, s.db, mid.UUID())
+	return refuseWhileReadOnly(ctx, s.deps.db, mid.UUID())
 }
 
 // ErrProviderWritesDisabled refuses a payment while the merchant's provider
@@ -245,11 +153,11 @@ func parseSolanaPlanTerms(cfg map[string]string) (solanaPlanTerms, error) {
 
 // solanaPlanOwned refuses a plan no listed cranker owns: its renewals could
 // not be pulled, so it is not sold.
-func (s *CollectionService) solanaPlanOwned(ctx context.Context, terms solanaPlanTerms) error {
-	if s.solanaPrepareSubscribe == nil {
+func (s *Collector) solanaPlanOwned(ctx context.Context, terms solanaPlanTerms) error {
+	if s.deps.solanaPrepareSubscribe == nil {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
 	}
-	err := s.solanaPrepareSubscribe.Holds(ctx, terms.owner)
+	err := s.deps.solanaPrepareSubscribe.Holds(ctx, terms.owner)
 	if errors.Is(err, recurring.ErrUnheldPlan) {
 		return fmt.Errorf("%w: the price's Solana plan is owned by %s, which no listed cranker holds; it is not sold", ErrCollectionValidation, terms.owner)
 	}
@@ -258,8 +166,8 @@ func (s *CollectionService) solanaPlanOwned(ctx context.Context, terms solanaPla
 
 // solanaSignerAvailable refuses (503) while the merchant's Solana
 // configuration is unavailable.
-func (s *CollectionService) solanaSignerAvailable(ctx context.Context) error {
-	if _, err := solanamodule.RequireSolanaRailConfig(ctx, s.rails); err != nil && errors.Is(err, vault.ErrUnavailable) {
+func (s *Collector) solanaSignerAvailable(ctx context.Context) error {
+	if _, err := solanamodule.RequireSolanaRailConfig(ctx, s.deps.rails); err != nil && errors.Is(err, vault.ErrUnavailable) {
 		return err
 	}
 	return nil
@@ -272,11 +180,11 @@ func (s *CollectionService) solanaSignerAvailable(ctx context.Context) error {
 // Embedded:   "https://api.mysite.com/billing" → routes at /billing/v1/*
 //
 // The invoice payment flow uses this origin for its Solana Pay URL.
-func (s *CollectionService) getAPIBaseURL() string {
-	if s.config == nil {
+func (s *Collector) getAPIBaseURL() string {
+	if s == nil || s.deps == nil || s.deps.config == nil {
 		return ""
 	}
-	apiURL := strings.TrimSpace(s.config.PublicURL)
+	apiURL := strings.TrimSpace(s.deps.config.PublicURL)
 	if apiURL == "" {
 		return ""
 	}
@@ -362,14 +270,14 @@ func setSolanaQuoteState(railState map[string]any, tokenAmount uint64, tokenPric
 
 // BuildSolanaPayTransaction builds a Solana transaction for the given collection and wallet account.
 // This implements the POST endpoint of the Solana Pay Transaction Request spec.
-func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessionID uuid.UUID, account string) (*solanamodule.PayTransactionResponse, error) {
+func (s *Collector) BuildSolanaPayTransaction(ctx context.Context, sessionID uuid.UUID, account string) (*solanamodule.PayTransactionResponse, error) {
 	if err := s.requireProviderWrites(ctx); err != nil {
 		return nil, err
 	}
-	if s.db == nil {
+	if s.deps.db == nil {
 		return nil, ErrCollectionNotFound
 	}
-	if s.solanaTransactionService == nil {
+	if s.deps.solanaTransactions == nil {
 		return nil, fmt.Errorf("%w: solana transaction service unavailable", ErrCollectionValidation)
 	}
 	account = strings.TrimSpace(account)
@@ -468,7 +376,7 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 // same transaction back, so a wallet cannot be handed a second payable one.
 // A new one is built only once the finalized chain is past the previous
 // one's last valid block and nothing has landed on the reference.
-func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collectionID uuid.UUID, req *solanamodule.PaymentTransactionBuildRequest) (string, error) {
+func (s *Collector) offerSolanaTransaction(ctx context.Context, collectionID uuid.UUID, req *solanamodule.PaymentTransactionBuildRequest) (string, error) {
 	w, err := s.solanaWatch(ctx, collectionID)
 	if err != nil {
 		return "", err
@@ -477,14 +385,14 @@ func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collecti
 		return "", ErrCollectionAlreadyCompleted
 	}
 	if w.Built != "" {
-		height, err := s.solanaTransactionService.FinalizedBlockHeight(ctx)
+		height, err := s.deps.solanaTransactions.FinalizedBlockHeight(ctx)
 		if err != nil {
 			return "", err
 		}
 		if height <= uint64(max(*w.BuiltValidHeight, 0)) {
 			return w.Built, nil
 		}
-		landed, err := s.solanaTransactionService.ReferenceHasOurTransfer(ctx, w.Reference, req.Recipient, req.TokenMint, req.SessionID)
+		landed, err := s.deps.solanaTransactions.ReferenceHasOurTransfer(ctx, w.Reference, req.Recipient, req.TokenMint, req.SessionID)
 		if errors.Is(err, solanamodule.ErrReferenceUndetermined) {
 			return "", fmt.Errorf("%w: a transfer for this checkout may be in flight; try again shortly", ErrCollectionConflict)
 		}
@@ -495,11 +403,11 @@ func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collecti
 			return "", fmt.Errorf("%w: a transfer for this checkout has already landed and is being confirmed", ErrCollectionConflict)
 		}
 	}
-	built, err := s.solanaTransactionService.BuildPaymentTransactionFromQuote(ctx, req)
+	built, err := s.deps.solanaTransactions.BuildPaymentTransactionFromQuote(ctx, req)
 	if err != nil {
 		return "", err
 	}
-	stored, err := solanamodule.StoreBuilt(ctx, s.db, collectionID, built.TransactionBase64, built.LastValidBlockHeight, w.BuiltValidHeight, s.now())
+	stored, err := solanamodule.StoreBuilt(ctx, s.deps.db, collectionID, built.TransactionBase64, built.LastValidBlockHeight, w.BuiltValidHeight, s.now())
 	if err != nil {
 		return "", err
 	}
@@ -517,12 +425,12 @@ func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collecti
 }
 
 // solanaWatch is the Solana Pay collection's watch as it stands.
-func (s *CollectionService) solanaWatch(ctx context.Context, collectionID uuid.UUID) (solanamodule.Watch, error) {
+func (s *Collector) solanaWatch(ctx context.Context, collectionID uuid.UUID) (solanamodule.Watch, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return solanamodule.Watch{}, err
 	}
-	row, err := s.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: collectionID})
+	row, err := s.deps.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: collectionID})
 	if err != nil {
 		return solanamodule.Watch{}, err
 	}
@@ -531,34 +439,34 @@ func (s *CollectionService) solanaWatch(ctx context.Context, collectionID uuid.U
 
 // watchSolanaReference puts the session's bound reference under watch from
 // its credit deadline.
-func (s *CollectionService) watchSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *models.Collection) error {
-	if s.db == nil || session.Reference == nil || session.ExpiresAt == nil {
+func (s *Collector) watchSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *models.Collection) error {
+	if s.deps.db == nil || session.Reference == nil || session.ExpiresAt == nil {
 		return fmt.Errorf("%w: solana pay service unavailable", ErrCollectionValidation)
 	}
-	if err := solanamodule.StartWatch(ctx, s.db, kind, session.ID, strings.TrimSpace(*session.Reference), *session.ExpiresAt, s.now()); err != nil {
+	if err := solanamodule.StartWatch(ctx, s.deps.db, kind, session.ID, strings.TrimSpace(*session.Reference), *session.ExpiresAt, s.now()); err != nil {
 		return fmt.Errorf("%w: watch solana pay reference: %v", ErrCollectionConflict, err)
 	}
 	return nil
 }
 
-func (s *CollectionService) getCollectionByID(ctx context.Context, id uuid.UUID) (*models.Collection, error) {
+func (s *Collector) getCollectionByID(ctx context.Context, id uuid.UUID) (*models.Collection, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: id})
+	row, err := s.deps.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: id})
 	if err != nil {
 		return nil, err
 	}
 	return models.CollectionFromGen(row)
 }
 
-func (s *CollectionService) saveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
+func (s *Collector) saveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	n, err := s.db.Gen(ctx).SaveSolanaSubscriptionPDA(ctx, gen.SaveSolanaSubscriptionPDAParams{
+	n, err := s.deps.db.Gen(ctx).SaveSolanaSubscriptionPDA(ctx, gen.SaveSolanaSubscriptionPDAParams{
 		MerchantID: mid.UUID(), ID: id, Reference: reference, Wallet: wallet, SubscriptionPda: pda, UpdatedAt: now,
 	})
 	if err == nil && n != 1 {
@@ -570,7 +478,7 @@ func (s *CollectionService) saveSolanaSubscriptionPDA(ctx context.Context, id uu
 // bindSolanaTransactionRequest binds the collection's reference and the wallet
 // that asked for its transaction (bound: payer, and a subscribe's
 // subscriber_wallet), leaving the rest of its state as it is.
-func (s *CollectionService) bindSolanaTransactionRequest(ctx context.Context, session *models.Collection, bound map[string]any, now time.Time) error {
+func (s *Collector) bindSolanaTransactionRequest(ctx context.Context, session *models.Collection, bound map[string]any, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -594,7 +502,7 @@ func (s *CollectionService) bindSolanaTransactionRequest(ctx context.Context, se
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Gen(ctx).BindSolanaCollection(ctx, gen.BindSolanaCollectionParams{
+	rows, err := s.deps.db.Gen(ctx).BindSolanaCollection(ctx, gen.BindSolanaCollectionParams{
 		MerchantID: mid.UUID(),
 		ID:         session.ID,
 		Reference:  &ref,
@@ -653,8 +561,8 @@ func solanaBuildRequestFromSession(session *models.Collection, account, tokenSym
 // with the reference injected, and tracks the init→subscribe step on
 // RailState so a first-timer's second POST (after init lands) returns the
 // subscribe tx. The poller mirrors the confirmed subscribe via ConfirmEnrollment.
-func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context, session *models.Collection, account string) (*solanamodule.PayTransactionResponse, error) {
-	if s.solanaPrepareSubscribe == nil || s.solanaEnroll == nil {
+func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session *models.Collection, account string) (*solanamodule.PayTransactionResponse, error) {
+	if s.deps.solanaPrepareSubscribe == nil || s.deps.solanaEnroll == nil {
 		return nil, fmt.Errorf("%w: solana recurring billing is not configured", ErrCollectionValidation)
 	}
 	if session.RailState == nil {
@@ -695,7 +603,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 		return nil, err
 	}
 
-	res, err := s.solanaPrepareSubscribe.Prepare(ctx, recurring.PrepareSubscribeInput{
+	res, err := s.deps.solanaPrepareSubscribe.Prepare(ctx, recurring.PrepareSubscribeInput{
 		MerchantID:       tid,
 		SubscriberWallet: account,
 		PlanID:           terms.planID,
@@ -736,7 +644,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 // first payment. A transaction not yet readable stays pending; one that is not
 // the payment is refused and the poller moves on to the reference's other
 // signatures. A settled attempt confirms again as a no-op.
-func (s *CollectionService) ConfirmSolanaSubscribeSession(ctx context.Context, attemptID uuid.UUID, signature string) error {
+func (s *Collector) ConfirmSolanaSubscribeSession(ctx context.Context, attemptID uuid.UUID, signature string) error {
 	attempt, err := s.getCollectionByID(ctx, attemptID)
 	if err != nil {
 		return ErrCollectionNotFound
