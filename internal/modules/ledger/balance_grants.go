@@ -76,9 +76,6 @@ type Issue struct {
 	// EffectiveAt zero is now; ExpiresAt nil never lapses.
 	EffectiveAt time.Time
 	ExpiresAt   *time.Time
-	// Carried is set on a credit allowance's grant: what of Amount the
-	// window before carried over.
-	Carried *int64
 }
 
 // priority is the grant's spending priority.
@@ -110,8 +107,6 @@ func (in Issue) validate() error {
 		return fmt.Errorf("balance: a %s grant is paid only when it was bought", in.Funding)
 	case in.Source == "" || in.Invoker == "":
 		return fmt.Errorf("balance: a grant needs its source and invoker")
-	case in.Carried != nil && (*in.Carried < 0 || *in.Carried > in.Amount || in.Funding != Grant):
-		return fmt.Errorf("balance: a credit allowance's grant is given, and carries over at most its amount")
 	}
 	return nil
 }
@@ -208,7 +203,7 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 		MerchantID: b.merchant, CustomerID: in.Customer, Currency: in.Currency, UnitScale: int16(scale), Amount: in.Amount, // #nosec G115 -- a scale is at most 18
 		Priority: int16(in.priority()), FundingSource: string(in.Funding), PaidAmount: in.PaidAmount, PaidCurrency: in.PaidCurrency, // #nosec G115 -- validated 0 to 255
 		Source: in.Source, SourceID: sourceID, Invoker: in.Invoker, ProductID: in.Product, InvoiceLineID: in.InvoiceLine,
-		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt, CarriedAmount: in.Carried,
+		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt,
 	})
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the grant: %w", err)
@@ -390,24 +385,14 @@ func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 	if err := b.IssueCredit(ctx, customer, currency, false); err != nil {
 		return 0, err
 	}
-	expired, err := b.expireLapsedBy(ctx, customer, currency, by)
-	if err != nil || expired == 0 {
-		return expired, err
-	}
-	// A window's lapse settles what the window after it carries over.
-	return expired, b.issueCredit(ctx, customer, currency, false, true)
+	return b.expireLapsedBy(ctx, customer, currency, by)
 }
 
 // IssueCredit issues what the customer's credit allowances in currency owe it
 // now (Service.IssueAllowanceCredit through the usage ledger bound to the
 // transaction): the windows its usage was stamped in, and with current the
-// window now falls in and what windows already issued carry over, as a read
-// or spend of its wallet does.
+// window now falls in, as the customer's own read or a spend does.
 func (b *Book) IssueCredit(ctx context.Context, customer uuid.UUID, currency string, current bool) error {
-	return b.issueCredit(ctx, customer, currency, current, current)
-}
-
-func (b *Book) issueCredit(ctx context.Context, customer uuid.UUID, currency string, current, carries bool) error {
 	if !unit.IsUnitCode(currency) {
 		return nil
 	}
@@ -415,7 +400,7 @@ func (b *Book) issueCredit(ctx context.Context, customer uuid.UUID, currency str
 	if l == nil {
 		return nil
 	}
-	return l.IssueAllowanceCredit(ctx, b.q, b.merchant, customer, currency, b.now(), current, carries)
+	return l.IssueAllowanceCredit(ctx, b.q, b.merchant, customer, currency, b.now(), current)
 }
 
 // settleBefore posts the customer's usage before at: each grant that lapsed

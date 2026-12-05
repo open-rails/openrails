@@ -140,28 +140,23 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	return out, nil
 }
 
-// ListWalletGrants lists wallet grants, newest first. A customer's listing
-// reads its wallets: their credit allowances issue what they owe first.
+// ListWalletGrants lists wallet grants, newest first: those written. A staff
+// or host read issues nothing a credit allowance owes.
 func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) (billing.ListPage[billing.WalletGrant], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	defer release()
-	if params.IDs == nil && !params.CustomerID.IsZero() {
-		unit := strings.ToUpper(strings.TrimSpace(string(params.Currency)))
-		if err := s.issueWalletCredit(ctx, params.CustomerID, unit); err != nil {
-			return billing.ListPage[billing.WalletGrant]{}, err
-		}
-	}
 	return s.ledgerService().ListWalletGrants(ctx, params)
 }
 
 // issueWalletCredit issues, in a transaction of its own, what the customer's
-// credit allowances in unit ("": every unit one names) owe it now: a read of
-// its wallet uses the window now falls in (ledger.Book.IssueCredit). What is
-// owed is read first without writing or locking, so a read that owes
-// nothing, as most do, takes no spend lock and queues behind no posting.
+// credit allowances in unit ("": every unit one names) owe it now: the
+// customer's own read of its wallet uses the window now falls in
+// (ledger.Book.IssueCredit). What is owed is read first without writing or
+// locking, so a read that owes nothing, as most do, takes no spend lock and
+// queues behind no posting. The units lock comes before the customer's.
 func (s *Service) issueWalletCredit(ctx context.Context, customer billing.CustomerID, unit string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -181,11 +176,11 @@ func (s *Service) issueWalletCredit(ctx context.Context, customer billing.Custom
 	now := s.now()
 	var owed []string
 	for _, u := range units {
-		owes, err := s.ledgerService().OwesCredit(ctx, customer, u, now)
+		amount, err := s.ledgerService().OwedCredit(ctx, customer, u, now)
 		if err != nil {
 			return err
 		}
-		if owes {
+		if amount > 0 {
 			owed = append(owed, u)
 		}
 	}
@@ -194,6 +189,11 @@ func (s *Service) issueWalletCredit(ctx context.Context, customer billing.Custom
 	}
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		book := ledger.NewBook(gen.New(tx), mid.UUID(), s.now)
+		for _, u := range owed {
+			if _, err := book.UnitScale(ctx, u); err != nil {
+				return err
+			}
+		}
 		for _, u := range owed {
 			if err := book.IssueCredit(ctx, customer.UUID(), u, true); err != nil {
 				return err

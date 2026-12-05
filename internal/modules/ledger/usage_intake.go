@@ -474,8 +474,8 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usageP
 // derive each grant's balance from its lines, and a fold burns them into it
 // once their window closes. What it counts of a meter an allowance with
 // overage charge includes is placed once more on the meter's charged usage
-// (chargeLimits). An item priced in the unit of a credit allowance the
-// customer holds marks the allowance's window used (allowances.CreditKey).
+// (chargeLimits). An item priced in the unit of a credit allowance marks the
+// allowance's window used (allowances.CreditKey).
 func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []allowances.Definition, stamped []stampedItem) error {
 	lines := map[uuid.UUID]map[string]bool{}
 	amounts := map[uuid.UUID]map[string]int64{}
@@ -508,9 +508,11 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 			switch {
 			case def.Credit():
 				// Priced in a credit allowance's unit, it uses the window it
-				// falls in: the posting due at its end issues its grant. No
-				// meter counts toward one, so its units are none.
-				if !credited || def.Currency != it.Currency || amounts[customer][def.Key] <= 0 {
+				// falls in, whatever the customer's level when it syncs: the
+				// posting due at its end issues the window's grant at the
+				// most its levels gave it there. No meter counts toward one,
+				// so its units are none.
+				if !credited || def.Currency != it.Currency {
 					continue
 				}
 				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)

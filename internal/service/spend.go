@@ -20,7 +20,8 @@ import (
 )
 
 // GetWallet returns a customer's wallet in one currency, with what it owes
-// there.
+// there. A staff or host read issues nothing: in a unit its balance counts
+// what credit allowances owe the customer and have not issued, as views do.
 func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Wallet, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {
@@ -29,8 +30,9 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
 	}
+	var owed int64
 	if ledger.IsMerchantUnit(currency) {
-		if err := s.issueWalletCredit(ctx, customer, currency); err != nil {
+		if owed, err = s.ledgerService().OwedCredit(ctx, customer, currency, s.now()); err != nil {
 			return nil, err
 		}
 	}
@@ -52,8 +54,11 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 			}
 			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: due}
 		}
-		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable)
-		return err
+		if out, err = s.ledgerService().PublicWallet(ctx, bal, receivable); err != nil {
+			return err
+		}
+		out.Balance, out.AvailableAmount = out.Balance+owed, out.AvailableAmount+owed
+		return nil
 	})
 	if err != nil {
 		return nil, err

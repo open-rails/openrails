@@ -253,13 +253,17 @@ func idPrefix(search string) (lo, hi uuid.UUID, ok bool) {
 }
 
 // GetCustomerAccount is the customer's own summary. A customer never billed
-// has no money yet: empty lists, not a refusal.
+// has no money yet: empty lists, not a refusal. Its own read issues what its
+// credit allowances owe first.
 func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.CustomerID) (*billing.CustomerAccount, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
+		return nil, err
+	}
 	money, err := s.ledgerService().CustomersMoney(ctx, []uuid.UUID{customer.UUID()})
 	if err != nil {
 		return nil, err

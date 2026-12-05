@@ -4,7 +4,7 @@ sql:
     queries: "internal/db/queries"
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
-      - "internal/migrate/postgres/0002_wallet_grant_carry.up.sql"
+      - "internal/migrate/postgres/0002_wallet_grant_allowance_index.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
