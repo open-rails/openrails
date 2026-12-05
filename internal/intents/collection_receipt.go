@@ -69,7 +69,7 @@ type collectedTerms struct {
 
 func decodeCollectedTerms(in gen.BillingProviderIntent) (collectedTerms, error) {
 	switch in.IntentType {
-	case payments.TypeNMISale:
+	case payments.TypeCardSale:
 		p, err := payments.DecodeNMISalePayload(in)
 		if err != nil {
 			return collectedTerms{}, err
@@ -225,7 +225,7 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 	}
 	p, _ := decodeCollectedTerms(in)
 	if p.Rail == "stripe" {
-		if in.IntentType == subscriptions.TypeInitialMembership || in.IntentType == subscriptions.TypeSubscriptionCollection || in.IntentType == payments.TypeNMISale {
+		if in.IntentType == subscriptions.TypeInitialMembership || in.IntentType == subscriptions.TypeSubscriptionCollection || in.IntentType == payments.TypeCardSale {
 			if r.data.StripeEngine == nil || r.data.Stripe != nil || r.data.NMI != nil {
 				return errors.New("qualified engine receipt has wrong provider family")
 			}

@@ -17,10 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// TypeNMISale is the one-time card sale on a saved PSP-held card, on every
-// card rail that charges a saved method directly (NMI vault sale, Stripe
-// engine PaymentIntent).
-const TypeNMISale = "nmi_sale"
+// TypeCardSale is the one-time card sale on every rail that charges a card
+// directly (NMI vault or token sale, a custodian proxy's sale, Stripe engine
+// PaymentIntent). Its stored value is a matched spelling: never renamed.
+const TypeCardSale = "nmi_sale"
 
 // saleRails are the rails whose one-time sale charges a saved PSP card.
 var saleRails = map[string]bool{"nmi": true, "stripe": true}
@@ -140,7 +140,7 @@ func boundTo(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID)
 
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
 func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
-	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeNMISale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
+	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeCardSale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
 		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")

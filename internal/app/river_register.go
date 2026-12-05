@@ -376,7 +376,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
 		// operation of an unregistered kind would never run.
-		checkout.NewNMISaleIntentHandler(r.Log, r.Collector),
+		checkout.NewCardSaleIntentHandler(r.Log, r.Collector),
 		checkout.NewInitialMembershipIntentHandler(r.Log, r.Collector, r.Rails),
 		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules, and
