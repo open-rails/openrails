@@ -39,29 +39,28 @@
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react.js"
     },
+    "./wire": {
+      "types": "./dist/wire.d.ts",
+      "import": "./dist/wire.js"
+    },
     "./locales/*": {
       "types": "./dist/locales/*.d.ts",
       "import": "./dist/locales/*.js"
     },
     "./styles.css": "./dist/styles.css",
-    "./package.json": "./package.json",
-    "./admin": {
-      "types": "./dist/admin/index.d.ts",
-      "import": "./dist/admin.js"
-    },
-    "./admin.css": "./dist/admin.css"
+    "./package.json": "./package.json"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "style": "./dist/styles.css",
   "scripts": {
-    "build": "vite build && vite build --config vite.admin.config.ts && node tooling/check-admin-entry.mjs",
+    "build": "vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "pnpm critical:build && cd ../../critical && GOWORK=off go test -tags=integration -count=1 -p 2 -timeout 6m -run '^TestPublicSDK$' .",
     "test:e2e": "pnpm test",
-    "critical:build": "pnpm build && vite build --config critical/vite.config.ts && vite build --config critical/hosted/vite.config.ts && vite build --config critical/invoice/vite.config.ts && vite build --config critical/admin/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",
+    "critical:build": "pnpm build && vite build --config critical/vite.config.ts && vite build --config critical/hosted/vite.config.ts && vite build --config critical/invoice/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",
     "critical:static": "pnpm typecheck && pnpm lint && tsc --noEmit --project critical/tsconfig.json && node critical/check-package.mjs",
     "contract": "cd ../.. && go -C tools run ./contracts -write",
     "contract:check": "cd ../.. && go -C tools run ./contracts",
@@ -74,10 +73,8 @@
     "provenance": true
   },
   "peerDependencies": {
-    "react": ">=19 <20",
-    "react-dom": ">=19 <20",
-    "@tanstack/react-query": ">=5 <6",
-    "@openrails/auth-ui": ">=1.56.0 <2"
+    "react": ">=18 <20",
+    "react-dom": ">=18 <20"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -87,15 +84,7 @@
     "@stripe/stripe-js": "^9.17.0",
     "class-variance-authority": "^0.7.1",
     "cn": "0.4.0",
-    "zod": "^4.6.6",
-    "@tanstack/react-form": "^1.33.3",
-    "@tanstack/react-table": "^8.21.3",
-    "clsx": "^2.1.1",
-    "lucide-react": "^1.23.0",
-    "react-grid-layout": "^2.2.3",
-    "recharts": "^3.9.2",
-    "sonner": "^2.0.7",
-    "tailwind-merge": "^3.6.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -122,17 +111,6 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.66.0",
     "vite": "^8.2.6",
-    "vite-plugin-dts": "^5.0.3",
-    "@tanstack/react-query": "^5.101.4",
-    "@openrails/auth-ui": "1.60.0",
-    "react-router-dom": "7.18.7"
-  },
-  "peerDependenciesMeta": {
-    "@tanstack/react-query": {
-      "optional": true
-    },
-    "@openrails/auth-ui": {
-      "optional": true
-    }
+    "vite-plugin-dts": "^5.0.3"
   }
 }

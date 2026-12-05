@@ -388,7 +388,7 @@ func checkSpan(idx *Index, d *doc, s span, bad func(class, format string, args .
 		}
 		return
 	}
-	if strings.HasPrefix(file, "web/billing-ui/") {
+	if strings.HasPrefix(file, "web/billing-ui/") || strings.HasPrefix(file, "web/billing-admin/") {
 		return
 	}
 	checkIdent(idx, file, text, idx.Go.subjectOf(d, s), bad, uses)

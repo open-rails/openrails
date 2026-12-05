@@ -11,7 +11,13 @@ RUN npm install -g --ignore-scripts pnpm@11.0.0
 WORKDIR /src/web/billing-ui
 COPY web/billing-ui/ ./
 RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm --config.verify-deps-before-run=false run build
-FROM billing-ui AS console
+
+FROM billing-ui AS billing-admin
+WORKDIR /src/web/billing-admin
+COPY web/billing-admin/ ./
+RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm --config.verify-deps-before-run=false run build
+
+FROM billing-admin AS console
 WORKDIR /src/web/console
 COPY web/console/ ./
 RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm --config.verify-deps-before-run=false run build

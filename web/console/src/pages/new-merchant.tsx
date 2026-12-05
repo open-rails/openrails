@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
-import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
+import type { BillingAdminMerchant } from "@openrails/billing-admin"
 import { consoleURL } from "@/lib/session"
 
 // useConfigurationEdits reports whether merchant configuration can change

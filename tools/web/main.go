@@ -64,12 +64,17 @@ func run(args []string) error {
 	return errors.New(usage)
 }
 
-// app builds billing-ui and then dir's application into out. fresh reinstalls
-// dir's packages: a path dependency is copied in at install, and pnpm keeps a
-// copy it thinks current.
+// app builds billing-ui (and billing-admin for console) and then dir's
+// application into out. fresh reinstalls dir's packages: a path dependency is
+// copied in at install, and pnpm keeps a copy it thinks current.
 func app(dir, out string, fresh bool) error {
 	if err := billingUI(); err != nil {
 		return err
+	}
+	if dir == "web/console" {
+		if err := billingAdmin(); err != nil {
+			return err
+		}
 	}
 	if fresh {
 		if err := os.RemoveAll(filepath.Join(dir, "node_modules")); err != nil {
@@ -100,9 +105,17 @@ func billingUI() error {
 	return pnpm("web/billing-ui", "run", "build")
 }
 
-// release builds billing-ui once, both applications from it in a frozen
-// checkout (a release never ships a console-only binary), and writes
-// openrails-billing-ui-VERSION.tgz and openrails-pay-VERSION.tar.gz to dir.
+func billingAdmin() error {
+	if err := pnpm("web/billing-admin", "install", "--frozen-lockfile", "--ignore-scripts"); err != nil {
+		return err
+	}
+	return pnpm("web/billing-admin", "run", "build")
+}
+
+// release builds billing-ui and billing-admin once, both applications from them
+// in a frozen checkout (a release never ships a console-only binary), and writes
+// openrails-billing-ui-VERSION.tgz, openrails-billing-admin-VERSION.tgz, and
+// openrails-pay-VERSION.tar.gz to dir.
 func release(version, dir string) error {
 	frozen := func() error {
 		if exec.Command("git", "diff", "--quiet", "HEAD", "--", "web").Run() != nil {
@@ -114,6 +127,9 @@ func release(version, dir string) error {
 		return err
 	}
 	if err := billingUI(); err != nil {
+		return err
+	}
+	if err := billingAdmin(); err != nil {
 		return err
 	}
 	for _, app := range []string{"web/console", "web/pay"} {
@@ -138,29 +154,66 @@ func release(version, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, entry := range []string{"index.js", "client.js", "admin.js", "index.d.ts"} {
+	for _, entry := range []string{"index.js", "client.js", "wire.js", "index.d.ts"} {
 		if info, err := os.Stat(filepath.Join("web/billing-ui/dist", entry)); err != nil || info.Size() == 0 {
 			return fmt.Errorf("billing-ui built no %s", entry)
 		}
 	}
-	// npm version stamps package.json for the pack; the checkout keeps its own.
-	manifest, err := os.ReadFile("web/billing-ui/package.json")
-	if err != nil {
+	for _, entry := range []string{"index.js", "styles.css", "index.d.ts"} {
+		if info, err := os.Stat(filepath.Join("web/billing-admin/dist", entry)); err != nil || info.Size() == 0 {
+			return fmt.Errorf("billing-admin built no %s", entry)
+		}
+	}
+	if err := packPackage("web/billing-ui", "openrails-billing-ui-"+version+".tgz", version, dir, nil, "package/dist/index.js"); err != nil {
 		return err
 	}
-	defer os.WriteFile("web/billing-ui/package.json", manifest, 0o644)
-	if err := run1("web/billing-ui", "npm", "version", version, "--no-git-tag-version", "--allow-same-version"); err != nil {
-		return err
+	rewriteAdminDep := func(raw []byte) ([]byte, error) {
+		replaced := strings.Replace(string(raw), `"@openrails/billing-ui": "link:../billing-ui"`, `"@openrails/billing-ui": "`+version+`"`, 1)
+		if replaced == string(raw) {
+			return nil, errors.New("web/billing-admin/package.json missing link:../billing-ui dependency")
+		}
+		return []byte(replaced), nil
 	}
-	if err := run1("web/billing-ui", "pnpm", "pack", "--pack-destination", dir); err != nil {
-		return err
-	}
-	if err := hasEntry(filepath.Join(dir, "openrails-billing-ui-"+version+".tgz"), "package/dist/index.js"); err != nil {
+	if err := packPackage("web/billing-admin", "openrails-billing-admin-"+version+".tgz", version, dir, rewriteAdminDep, "package/dist/index.js", "package/dist/styles.css"); err != nil {
 		return err
 	}
 	// The payment page for hosts that build their own binary on server: its
 	// files at the archive's root are Deps.CheckoutAssets.
 	return archive("web/pay/dist", filepath.Join(dir, "openrails-pay-"+version+".tar.gz"))
+}
+
+// packPackage stamps package.json with version (and any optional rewrite) for
+// pnpm pack, restores the checkout's package.json afterward, and checks that
+// every required entry is in the produced tarball.
+func packPackage(pkgDir, archiveName, version, outDir string, rewrite func([]byte) ([]byte, error), requiredEntries ...string) error {
+	manifestPath := filepath.Join(pkgDir, "package.json")
+	manifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return err
+	}
+	defer os.WriteFile(manifestPath, manifest, 0o644)
+	if rewrite != nil {
+		updated, err := rewrite(manifest)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(manifestPath, updated, 0o644); err != nil {
+			return err
+		}
+	}
+	if err := run1(pkgDir, "npm", "version", version, "--no-git-tag-version", "--allow-same-version"); err != nil {
+		return err
+	}
+	if err := run1(pkgDir, "pnpm", "pack", "--pack-destination", outDir); err != nil {
+		return err
+	}
+	tgz := filepath.Join(outDir, archiveName)
+	for _, entry := range requiredEntries {
+		if err := hasEntry(tgz, entry); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // archive writes src's files to a gzipped tar at path, rooted at src.

@@ -60,6 +60,7 @@ release:
   prerelease: auto
   extra_files:
     - glob: build/billing-ui/openrails-billing-ui-{{ .Version }}.tgz
+    - glob: build/billing-ui/openrails-billing-admin-{{ .Version }}.tgz
     - glob: build/billing-ui/openrails-pay-{{ .Version }}.tar.gz
   footer: |
     **CLI:** the `openrails` archives below, or the Docker image

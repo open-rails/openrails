@@ -197,13 +197,13 @@ jobs:
               - "**/{go.mod,go.sum,package.json,pnpm-lock.yaml,package-lock.json,yarn.lock,Chart.lock}"
               - "web/billing-ui/src/{client,api,types,hooks}/**"
               - web/billing-ui/src/index.ts
-              - "web/{billing-ui,pay,console}/src/**/{api,client,types,hooks,services,store,stores}/**"
-              - "web/{billing-ui,pay,console}/src/**/*{[aA][pP][iI],[cC][lL][iI][eE][nN][tT],[rR][eE][qQ][uU][eE][sS][tT],[fF][eE][tT][cC][hH]}*"
+              - "web/{billing-ui,billing-admin,pay,console}/src/**/{api,client,types,hooks,services,store,stores}/**"
+              - "web/{billing-ui,billing-admin,pay,console}/src/**/*{[aA][pP][iI],[cC][lL][iI][eE][nN][tT],[rR][eE][qQ][uU][eE][sS][tT],[fF][eE][tT][cC][hH]}*"
               - "!web/**/*.md"
             # Browser and security only.
             isolated:
-              - "web/{billing-ui,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
-              - "web/{billing-ui,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "web/{billing-ui,billing-admin,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "web/{billing-ui,billing-admin,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
             # Core, browser and security.
             examples:
               - "examples/**"
@@ -220,8 +220,8 @@ jobs:
               - "!web/**/*.md"
               - "!compatibility/**/*.md"
               - "!.claude/CLAUDE.md"
-              - "!web/{billing-ui,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
-              - "!web/{billing-ui,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "!web/{billing-ui,billing-admin,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "!web/{billing-ui,billing-admin,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
               - "!examples/**"
               - "!deploy/helm/openrails/**"
       - name: Select the suites and the critical runs
@@ -554,6 +554,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             web/billing-ui/pnpm-lock.yaml
+            web/billing-admin/pnpm-lock.yaml
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
             examples/*/web/pnpm-lock.yaml
@@ -664,6 +665,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             web/billing-ui/pnpm-lock.yaml
+            web/billing-admin/pnpm-lock.yaml
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
       # The browser job checks them; the journeys load the builds.

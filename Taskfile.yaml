@@ -153,30 +153,27 @@ tasks:
       - printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n merchant  sandbox\n The first sign-in enrolls an authenticator app.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
 
   dev:console:
-    desc: The merchant console's Vite dev server on :3054, proxying the API on :3053 (builds billing-ui first; `task dev:billing-ui` rebuilds it live)
+    desc: The merchant console's Vite dev server on :3054, proxying the API on :3053 (builds billing-ui and billing-admin first; `task dev:billing-admin` rebuilds admin live)
     dir: web/console
     cmds:
       - pnpm --dir ../billing-ui install --frozen-lockfile --prefer-offline
       - pnpm --dir ../billing-ui --config.verify-deps-before-run=false run build
+      - pnpm --dir ../billing-admin install --frozen-lockfile --prefer-offline
+      - pnpm --dir ../billing-admin --config.verify-deps-before-run=false run build
       - pnpm install --frozen-lockfile --prefer-offline
       - pnpm --config.verify-deps-before-run=false dev
 
   dev:billing-ui:
-    desc: Rebuild billing-ui on every change, so the running console picks up edits to its admin components
-    dir: web/billing-ui
-    deps: [dev:billing-ui:lib, dev:billing-ui:admin]
-
-  dev:billing-ui:lib:
-    internal: true
+    desc: Rebuild billing-ui on every change
     dir: web/billing-ui
     cmds:
       - pnpm --config.verify-deps-before-run=false exec vite build --watch --no-emptyOutDir
 
-  dev:billing-ui:admin:
-    internal: true
-    dir: web/billing-ui
+  dev:billing-admin:
+    desc: Rebuild billing-admin on every change, so the running console picks up edits to its admin components
+    dir: web/billing-admin
     cmds:
-      - pnpm --config.verify-deps-before-run=false exec vite build --config vite.admin.config.ts --watch
+      - pnpm --config.verify-deps-before-run=false exec vite build --watch --no-emptyOutDir
 
   sqlc:
     desc: Generate SQL bindings and prepare every query against a disposable migrated database
@@ -294,10 +291,12 @@ tasks:
           BASH
 
   check:browser-build:
-    desc: Build billing-ui once and the console and payment page from it; E2E behaviour runs only in critical/public_sdk_test.go
+    desc: Build billing-ui and billing-admin once, then the console and payment page from them; E2E behaviour runs only in critical/public_sdk_test.go
     cmds:
       - pnpm --dir web/billing-ui install --frozen-lockfile --ignore-scripts
       - pnpm --dir web/billing-ui critical:build
+      - pnpm --dir web/billing-admin install --frozen-lockfile --ignore-scripts
+      - pnpm --dir web/billing-admin critical:build
       - pnpm --dir web/console install --frozen-lockfile --ignore-scripts
       - pnpm --dir web/console build
       - test -f web/console/dist/index.html
@@ -306,10 +305,11 @@ tasks:
       - test -f web/pay/dist/index.html
 
   check:browser:
-    desc: The browser build, billing-ui's static checks and wire contract, the console's lint and the example frontends' typecheck against the built billing-ui
+    desc: The browser build, billing-ui and billing-admin static checks and wire contract, the console's lint and the example frontends' typecheck against the built billing-ui
     cmds:
       - task: check:browser-build
       - pnpm --dir web/billing-ui critical:static
+      - pnpm --dir web/billing-admin critical:static
       - pnpm --dir web/billing-ui contract:check
       - git diff --exit-code -- web/console/dist/.gitkeep web/pay/dist/.gitkeep
       - pnpm --dir web/console lint

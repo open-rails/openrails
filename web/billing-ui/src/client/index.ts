@@ -93,12 +93,22 @@ export type {
   UsageSeries,
 } from "./types"
 export {
+  absDecimal,
   addDecimals,
   compareDecimals,
   decimalToMinorUnits,
+  decimalToScaled,
   formatAmount,
+  formatScaled,
+  intlFormatsDecimalStringsExactly,
   isAmount,
+  isNegativeDecimal,
+  isPositiveDecimal,
+  isUnitDecimals,
+  isZeroDecimal,
+  negateDecimal,
   parseAmount,
   subDecimals,
   type Amount,
 } from "../lib/money"
+export { cardBrandLabel, resolveCardBrand, type CardBrand } from "../lib/card-brands"

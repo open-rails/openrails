@@ -39,6 +39,31 @@ try {
       )
   }
   check(manifest.exports)
+  assert.equal("./admin" in manifest.exports, false, "admin entry moved to @openrails/billing-admin")
+  assert.equal("./admin.css" in manifest.exports, false, "admin.css moved to @openrails/billing-admin")
+  assert.equal(manifest.peerDependencies?.react, ">=18 <20")
+  assert.equal(manifest.peerDependencies?.["react-dom"], ">=18 <20")
+  assert.equal("@openrails/auth-ui" in (manifest.peerDependencies ?? {}), false)
+  assert.equal("@tanstack/react-query" in (manifest.peerDependencies ?? {}), false)
+  for (const adminDep of [
+    "@openrails/auth-ui",
+    "@tanstack/react-form",
+    "@tanstack/react-query",
+    "@tanstack/react-table",
+    "lucide-react",
+    "react-grid-layout",
+    "recharts",
+    "sonner",
+  ]) {
+    assert.equal(
+      adminDep in (manifest.dependencies ?? {}),
+      false,
+      `buyer @openrails/billing-ui must not depend on ${adminDep}`
+    )
+  }
+  const stylesCss = fs.readFileSync(path.join(packed, "dist/styles.css"), "utf8")
+  assert.ok(stylesCss.includes(".orck"), "buyer stylesheet must be scoped under .orck")
+  assert.equal(stylesCss.includes(".orba"), false, "buyer stylesheet must not contain admin .orba rules")
   assert.ok(
     !fs.existsSync(path.join(packed, "critical")),
     "fixture drivers must not enter the published artifact"
@@ -48,6 +73,10 @@ try {
     path.join(packed, "node_modules"),
     "dir"
   )
+  const wire = await import(
+    pathToFileURL(path.join(packed, "dist/wire.js")).href
+  )
+  assert.equal(wire.OPENRAILS_CURRENCY_SCALES.USD, 6)
   const client = await import(
     pathToFileURL(path.join(packed, "dist/client.js")).href
   )

@@ -105,7 +105,7 @@ func consoleOperator(t *testing.T, a *authorityWorld, more ...billing.Permission
 // real router and counted by method and path, which it returns.
 func consoleBrowser(t *testing.T, a *authorityWorld, config map[string]any, actions map[string]consoleAction, cases ...string) map[string]int {
 	t.Helper()
-	directory, err := filepath.Abs("../web/billing-ui")
+	directory, err := filepath.Abs("../web/billing-admin")
 	require.NoError(t, err)
 	app := filepath.Join(directory, "test-results", "admin-app")
 	_, err = os.Stat(filepath.Join(app, "app.js"))
@@ -135,7 +135,7 @@ func consoleBrowser(t *testing.T, a *authorityWorld, config map[string]any, acti
 		_ = json.NewEncoder(w).Encode(out)
 	})
 	mux.HandleFunc("GET /__admin/admin.css", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, filepath.Join(directory, "dist", "admin.css"))
+		http.ServeFile(w, r, filepath.Join(directory, "dist", "styles.css"))
 	})
 	mux.Handle("GET /__admin/", http.StripPrefix("/__admin/", http.FileServer(http.Dir(app))))
 	mux.HandleFunc("GET /console/", func(w http.ResponseWriter, r *http.Request) {

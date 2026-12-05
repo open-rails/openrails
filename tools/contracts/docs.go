@@ -139,6 +139,7 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 		fmt.Fprintln(os.Stderr, "docs: AuthKit's source is not in the module cache; its names count as dead")
 	}
 	idx.Go.addTSExports(readAll(filepath.Join(root, "web", "billing-ui", "src"), "index.ts")...)
+	idx.Go.addTSExports(readAll(filepath.Join(root, "web", "billing-admin", "src"), "index.ts")...)
 	if idx.Coverage, err = buildCoverage(root, string(goTxt)); err != nil {
 		return nil, err
 	}

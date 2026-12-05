@@ -1,7 +1,7 @@
 import { StrictMode, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { BrowserRouter } from "react-router-dom"
-import "@openrails/billing-ui/admin.css"
+import "@openrails/billing-admin/styles.css"
 import "./style.css"
 import { bootstrapURL } from "./lib/mount"
 import { ConsoleApp, ConsoleBoot } from "./app"

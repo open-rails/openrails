@@ -23,7 +23,6 @@ const EXTERNAL = [
   "cn",
   "react",
   "react-dom",
-  "recharts",
   "zod",
 ]
 
@@ -62,6 +61,7 @@ export default defineConfig({
         index: src("index.ts"),
         client: src("client/index.ts"),
         react: src("react/index.ts"),
+        wire: src("wire.ts"),
         ...Object.fromEntries(
           LOCALES.map((l) => [`locales/${l}`, src(`locales/${l}.ts`)])
         ),

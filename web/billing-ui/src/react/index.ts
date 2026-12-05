@@ -39,3 +39,10 @@ export {
   type SubscriptionsState,
   type UsageSeriesState,
 } from "./hooks"
+export {
+  appearanceStyle,
+  appearanceTheme,
+  type BillingAppearance,
+  type BillingTheme,
+  type BillingVariables,
+} from "../appearance"

@@ -13,7 +13,7 @@ import {
   type AdminNavSection,
   type AdminShellProps,
   type BillingAdminMerchant,
-} from "@openrails/billing-ui/admin"
+} from "@openrails/billing-admin"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { useIdentity } from "./lib/identity"
 import { useMerchantDirectory } from "./lib/directory"

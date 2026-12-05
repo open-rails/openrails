@@ -1,0 +1,301 @@
+import * as React from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useAdminServices } from "#orba/context"
+import { useMerchantConfigEdits } from "#orba/lib/capabilities"
+import { Badge } from "#orba/components/ui/badge"
+import { Button } from "#orba/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "#orba/components/ui/dialog"
+import { Input } from "#orba/components/ui/input"
+import { Label } from "#orba/components/ui/label"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "#orba/components/ui/table"
+import { DIALOG_FORM } from "#orba/lib/dialog-width"
+import { formatDate } from "#orba/lib/format"
+import {
+  credentialLabel,
+  environmentLabel,
+  toneClass,
+  type Tone,
+} from "#orba/lib/psp-words"
+import type { Custodian } from "@openrails/billing-ui/wire"
+
+// vaultStatus is what the vault's configuration lets it do.
+function vaultStatus(vault: Custodian): { label: string; tone: Tone } {
+  if (vault.archived) return { label: "Archived", tone: "muted" }
+  const missing = Object.values(vault.credentials ?? {}).some(
+    (c) => c.required && !c.configured
+  )
+  if (missing) return { label: "Not configured", tone: "held" }
+  return { label: "Active", tone: "settled" }
+}
+
+// The merchant's own card vaults. Each card PSP names where it stores new
+// cards in its Edit dialog.
+export function CustodySettings() {
+  const services = useAdminServices()
+  const client = useQueryClient()
+  const edits = useMerchantConfigEdits()
+  const custodians = useQuery(services.adminQueries.custodians())
+  const [editing, setEditing] = React.useState<Custodian | "new" | null>(null)
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: services.queryKeys.settings() })
+  if (!custodians.data) return null
+  return (
+    <section className="grid gap-5" aria-label="Card vaults">
+      <div>
+        <h2 className="text-base font-semibold">Card vaults</h2>
+        <p className="text-sm text-muted-foreground">
+          Basis Theory vaults a card PSP can store its new cards in, chosen in
+          the PSP's Edit dialog. Existing cards and subscriptions keep where
+          they are.
+        </p>
+      </div>
+      {custodians.data.data.length > 0 && (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              {["Vault", "Environment", "Credentials", "Status", ""].map(
+                (h, i) => (
+                  <TableHead key={i} className="text-muted-foreground">
+                    {h}
+                  </TableHead>
+                )
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {custodians.data.data.map((vault) => {
+              const status = vaultStatus(vault)
+              return (
+                <TableRow key={vault.key} data-vault={vault.key}>
+                  <TableCell className="py-3">
+                    <span className="block font-medium">{vault.key}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Basis Theory · Tenant {vault.account_id}
+                    </span>
+                  </TableCell>
+                  <TableCell className="py-3">
+                    {environmentLabel(vault.environment)}
+                  </TableCell>
+                  <TableCell className="py-3">
+                    <span className="flex flex-wrap gap-1">
+                      {Object.entries(vault.credentials ?? {}).map(
+                        ([name, c]) => (
+                          <Badge
+                            key={name}
+                            variant="secondary"
+                            className={
+                              c.configured ? "" : "bg-held-surface text-held"
+                            }
+                          >
+                            {credentialLabel(name)}:{" "}
+                            {c.configured ? "Set" : "Not set"}
+                          </Badge>
+                        )
+                      )}
+                    </span>
+                  </TableCell>
+                  <TableCell className="py-3">
+                    <Badge variant="secondary" className={toneClass[status.tone]}>
+                      {status.label}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="py-3 text-right">
+                    {edits && !vault.archived && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setEditing(vault)}
+                      >
+                        Edit
+                      </Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </Table>
+      )}
+      {edits && (
+        <Button
+          className="justify-self-start"
+          variant="outline"
+          onClick={() => setEditing("new")}
+        >
+          Add Basis Theory vault
+        </Button>
+      )}
+      {editing && (
+        <CustodianDialog
+          key={editing === "new" ? "new" : `${editing.key}:${editing.revision}`}
+          current={editing === "new" ? undefined : editing}
+          close={() => setEditing(null)}
+          saved={refresh}
+        />
+      )}
+    </section>
+  )
+}
+
+// CustodianDialog adds or edits a Basis Theory vault as a PSP is edited: its
+// identity entered on add and fixed after, its public key shown and editable,
+// its private key write-only. Basis Theory checks a new key before anything
+// is saved, so one it refuses changes nothing.
+function CustodianDialog({
+  current,
+  close,
+  saved,
+}: {
+  current?: Custodian
+  close: () => void
+  saved: () => Promise<unknown>
+}) {
+  const services = useAdminServices()
+  const [merchant] = React.useState(() => services.selectedMerchant())
+  const apiKey = current?.credentials?.api_key
+  const mutation = useMutation({
+    mutationFn: async (form: FormData) => {
+      if (merchant !== services.selectedMerchant())
+        throw new Error("Merchant changed; reopen this form")
+      const secret = String(form.get("private_key") ?? "").trim()
+      return services.putCustodian(
+        current?.key ?? String(form.get("key") ?? "").trim(),
+        {
+          expected_revision: current?.revision ?? 0,
+          kind: "basis_theory",
+          environment:
+            current?.environment ??
+            (String(
+              form.get("environment") ?? "test"
+            ) as Custodian["environment"]),
+          account_id:
+            current?.account_id ?? String(form.get("account_id") ?? "").trim(),
+          settings: {
+            ...(current?.settings ?? {}),
+            public_api_key: String(form.get("public_key") ?? "").trim(),
+          },
+          ...(secret ? { credentials: { api_key: secret } } : {}),
+        }
+      )
+    },
+    onSuccess: async () => {
+      services.toast.success(current ? `${current.key} saved` : "Vault added")
+      await saved()
+      close()
+    },
+    onError: (error) => services.toastApiError(error, "Save vault"),
+  })
+  return (
+    <Dialog open onOpenChange={(open) => !open && !mutation.isPending && close()}>
+      <DialogContent className={DIALOG_FORM}>
+        <DialogHeader>
+          <DialogTitle>
+            {current ? `Edit ${current.key}` : "Add Basis Theory vault"}
+          </DialogTitle>
+          <DialogDescription>
+            A new key is checked with Basis Theory before anything is saved; if
+            the check fails, nothing changes.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          id="custodian-form"
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            mutation.mutate(new FormData(e.currentTarget))
+          }}
+        >
+          {current ? (
+            <section className="grid gap-2" data-testid="vault-identity">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                <dt className="text-muted-foreground">Vault key</dt>
+                <dd className="font-mono">{current.key}</dd>
+                <dt className="text-muted-foreground">Environment</dt>
+                <dd>{environmentLabel(current.environment)}</dd>
+                <dt className="text-muted-foreground">Basis Theory tenant ID</dt>
+                <dd className="font-mono break-all">{current.account_id}</dd>
+              </dl>
+              <p className="text-xs text-muted-foreground">
+                To use a different tenant, add a new vault.
+              </p>
+            </section>
+          ) : (
+            <>
+              <Label className="grid gap-1">
+                Vault key
+                <Input name="key" required pattern="[a-z0-9_-]{1,63}" />
+              </Label>
+              <Label className="grid gap-1">
+                Environment
+                <select
+                  name="environment"
+                  className="rounded border bg-background p-2"
+                >
+                  <option value="test">Test</option>
+                  <option value="live">Live</option>
+                </select>
+              </Label>
+              <Label className="grid gap-1">
+                Basis Theory tenant ID
+                <Input name="account_id" required />
+              </Label>
+            </>
+          )}
+          <Label className="grid gap-1">
+            Public collection key
+            <Input
+              name="public_key"
+              required
+              defaultValue={String(current?.settings?.public_api_key ?? "")}
+            />
+          </Label>
+          <Label className="grid gap-1">
+            Private API key
+            <span className="text-xs font-normal text-muted-foreground">
+              {apiKey?.configured ? "Set" : "Not set"}
+              {apiKey?.validated_at &&
+                `; Basis Theory last accepted it ${formatDate(apiKey.validated_at)}`}
+            </span>
+            <Input
+              type="password"
+              name="private_key"
+              autoComplete="new-password"
+              placeholder={apiKey?.configured ? "Leave blank to keep" : ""}
+              required={!apiKey?.configured}
+            />
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            Use a key that can read its application, manage the merchant’s card
+            tokens and invoke the proxy. Saved values are never shown.
+          </p>
+        </form>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form="custodian-form"
+            disabled={mutation.isPending}
+          >
+            {mutation.isPending ? "Checking…" : "Save"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
