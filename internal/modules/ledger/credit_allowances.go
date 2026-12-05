@@ -152,8 +152,18 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	} else if err != nil {
 		return err
 	}
+	// Stamped usage not yet posted queues its account: every posting issues
+	// its windows first, so an account not queued has none left to issue.
 	stamps := map[string][]time.Time{}
-	if store := svc.eventStore(q); store != nil {
+	_, err = q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: unit})
+	queued := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !queued && !current {
+		return nil
+	}
+	if store := svc.eventStore(q); store != nil && queued {
 		rows, err := store.CreditUsage(ctx, []billing.CustomerID{billing.CustomerID(customer)}, now.Add(-creditLookback))
 		if err != nil {
 			return err

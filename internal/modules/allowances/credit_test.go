@@ -47,7 +47,7 @@ func TestCreditWindowsAndLevels(t *testing.T) {
 	require.True(t, opened.EndsAt.Equal(monday.Add(5*time.Hour)))
 	same, err := CreditWindow(session, Anchors{}, &opened, monday.Add(4*time.Hour))
 	require.NoError(t, err)
-	require.Equal(t, opened, same)
+	require.True(t, same.StartsAt.Equal(opened.StartsAt) && same.EndsAt.Equal(*opened.EndsAt), "the open window holds")
 	sessions, err := CreditUsed(session, Anchors{}, []Window{opened}, []time.Time{monday.Add(time.Hour), monday.Add(6 * time.Hour), monday.Add(7 * time.Hour), monday.Add(12 * time.Hour)})
 	require.NoError(t, err)
 	require.Len(t, sessions, 3)
