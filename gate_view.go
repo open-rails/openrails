@@ -31,12 +31,21 @@ type viewKey struct {
 	currency string
 }
 
-// customerViews owns the local quota state shared by a customer's currency
-// views. Its lock makes each request take from every allowance or from none.
+// customerViews is everything a gate decides one customer's requests on:
+// its currency views and the quota state they share, its allowance sets by
+// request attributes, its pricing, and the unit scales its answers were read
+// at. Its lock makes each request take from every allowance or from none, and
+// a sync replaces all it answered of the customer at once under it.
 type customerViews struct {
+	id         billing.CustomerID
 	mu         sync.Mutex
-	currencies map[string]*custView // guarded by gateState.vmu
+	currencies map[string]*custView
 	quotas     map[quotaKey]*lineState
+	sets       map[string]*parsedAllowanceSet
+	prices     map[priceKey]*pricing
+	scales     map[string]int
+	// dropped is a customer evict let go: a decision holding it finds no view.
+	dropped bool
 }
 
 type quotaKey struct{ allowance, unit, meter string }
@@ -50,6 +59,10 @@ type custView struct {
 	visible []string
 	// probing is a stale view deciding its one request until a sync answers.
 	probing bool
+	// tickets counts its open tickets, whose takes may sit in a window an
+	// answer has since moved its line out of: evict keeps the view while any
+	// is open.
+	tickets int
 	used    time.Time
 	// malformed is why the last answer could not be read: it decides nothing
 	// until an answer reads.
@@ -198,8 +211,9 @@ func takeOf(l *lineState, s *span, cost int64) take {
 	return take{line: l, span: s, cost: cost, allowance: l.key, unit: l.unit, scale: l.line.Scale}
 }
 
-func newCustomerViews() *customerViews {
-	return &customerViews{currencies: map[string]*custView{}, quotas: map[quotaKey]*lineState{}}
+func newCustomerViews(id billing.CustomerID) *customerViews {
+	return &customerViews{id: id, currencies: map[string]*custView{}, quotas: map[quotaKey]*lineState{},
+		sets: map[string]*parsedAllowanceSet{}, prices: map[priceKey]*pricing{}, scales: map[string]int{}}
 }
 
 func (c *customerViews) view(k viewKey) *custView {
@@ -335,19 +349,18 @@ func included(lines []*lineState, spans []*span, now time.Time) free {
 	}
 }
 
-// decide takes a request's costs from every allowance its set claims, or from
-// none, against the view less what the gate holds: an allowance refuses
-// a request that does not fit it, and the first refusal in the set's order
-// wins; one with overage charge refuses nothing, and its money costs only
-// what is past it. Nothing is decided on the server, so what other gates admit unseen
-// may take an allowance past its line, by about what they admit in four sync
-// intervals. Offline, an allowance fits only within the gate's share of it, of a
-// view answered about when the outage began. A stale view decides one
-// request (probe) and holds the rest for a sync.
-func (v *custView) decide(set parsedAllowanceSet, price pricer, now time.Time, down outage) decision {
+// decideLocked takes a request's costs from every allowance its set claims,
+// or from none, against the view less what the gate holds: an allowance
+// refuses a request that does not fit it, and the first refusal in the set's
+// order wins; one with overage charge refuses nothing, and its money costs
+// only what is past it. Nothing is decided on the server, so what other gates
+// admit unseen may take an allowance past its line, by about what they admit
+// in four sync intervals. Offline, an allowance fits only within the gate's
+// share of it, of a view answered about when the outage began. A stale view
+// decides one request (probe) and holds the rest for a sync. The customer's
+// lock is held.
+func (v *custView) decideLocked(set parsedAllowanceSet, price pricer, now time.Time, down outage) decision {
 	offline := down.on()
-	v.mu.Lock()
-	defer v.mu.Unlock()
 	v.used = now
 	if v.malformed != nil {
 		return decision{err: v.malformed}
@@ -418,6 +431,7 @@ func (v *custView) decide(set parsedAllowanceSet, price pricer, now time.Time, d
 	for _, t := range out.takes {
 		t.span.open = satAdd(t.span.open, t.cost)
 	}
+	v.tickets++
 	return out
 }
 
@@ -454,28 +468,43 @@ func ceilSeconds(d time.Duration) int64 {
 	return s
 }
 
-// apply takes in a sync's answer for the view: its view, sent at sent by the
-// gate's clock. A line keeps its window (and what the gate has in it) while
-// the answer names the same one; a tile or session the gate already moved
-// into becomes the answered window. An answer with an amount it cannot read
-// is taken whole or not at all: the view then decides nothing until one
-// reads.
-func (v *custView) apply(view billing.View, sent time.Time, unitScales map[string]int) {
+// parsedView is an answer's view read at its units' scales, before any
+// lock; err is why it could not be read.
+type parsedView struct {
+	lines []parsedViewAllowance
+	err   error
+}
+
+// parseView reads an answer's view whole, or not at all.
+func parseView(view billing.View, unitScales map[string]int) parsedView {
+	out := parsedView{lines: make([]parsedViewAllowance, len(view.Allowances))}
+	for i, raw := range view.Allowances {
+		var err error
+		if out.lines[i], err = parseViewAllowance(raw, unitScales); err != nil {
+			return parsedView{err: err}
+		}
+	}
+	return out
+}
+
+// apply takes in a sync's answer for the view, read by parseView, sent at
+// sent by the gate's clock. A line keeps its window (and what the gate has in
+// it) while the answer names the same one; a tile or session the gate already
+// moved into becomes the answered window. An answer with an amount it cannot
+// read is taken whole or not at all: the view then decides nothing until one
+// reads. The customer's lock is held.
+func (v *custView) apply(view parsedView, sent time.Time) {
 	v.probing = false
 	if v.used.IsZero() {
 		v.used = sent
 	}
-	parsed := make([]parsedViewAllowance, len(view.Allowances))
-	for i, raw := range view.Allowances {
-		var err error
-		if parsed[i], err = parseViewAllowance(raw, unitScales); err != nil {
-			v.malformed = err
-			return
-		}
+	if view.err != nil {
+		v.malformed = view.err
+		return
 	}
 	v.malformed = nil
 	v.visible = v.visible[:0]
-	for _, nl := range parsed {
+	for _, nl := range view.lines {
 		key := quotaKey{allowance: nl.Allowance, unit: nl.Unit, meter: nl.Meter}
 		var l *lineState
 		if nl.Allowance == catalog.BalanceAllowance {
@@ -518,12 +547,10 @@ func sameTime(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// freeOf is what the charge lines among lines still include of each meter's
-// usage, as the view stands now, with what own (a ticket's takes) holds of
-// each given back.
-func (v *custView) freeOf(lines []*lineState, now time.Time, own []take) free {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+// freeOfLocked is what the charge lines among lines still include of each
+// meter's usage, as the view stands now, with what own (a ticket's takes)
+// holds of each given back. The customer's lock is held.
+func (v *custView) freeOfLocked(lines []*lineState, now time.Time, own []take) free {
 	rooms := map[string]int64{}
 	found := map[string]bool{}
 	for _, l := range lines {

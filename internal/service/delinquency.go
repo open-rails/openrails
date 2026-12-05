@@ -10,13 +10,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 )
 
-func (s *Service) delinquencyService() *delinquency.Service {
-	if s == nil || s.rt == nil || s.rt.DB == nil {
-		return nil
-	}
-	return delinquency.NewService(s.rt.DB, s.rt.Clock)
-}
-
 // overdue is a usage invoice still owed past its due date.
 func overdue(o *billing.Invoice, now time.Time) bool {
 	return o.Usage != nil && o.Status == billing.InvoiceOpen && o.Usage.AmountDue.Sign() > 0 && o.Usage.DueAt.Before(now)

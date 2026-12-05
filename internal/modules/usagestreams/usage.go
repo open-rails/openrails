@@ -2,7 +2,6 @@ package usagestreams
 
 import (
 	"context"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -88,17 +87,12 @@ func (u *storeUsage) Capacity(_ context.Context, customer uuid.UUID, currency st
 // readHolds reads, in one call to the admission store, what other live
 // streams hold of every viewed customer. A store out of reach leaves the
 // views without them.
-func (u *storeUsage) readHolds(ctx context.Context, keys []viewKey) {
+func (u *storeUsage) readHolds(ctx context.Context) {
 	if u.admission == nil {
 		return
 	}
 	v := u.v
-	var customers []uuid.UUID
-	for _, k := range keys {
-		if !slices.Contains(customers, k.customer) {
-			customers = append(customers, k.customer)
-		}
-	}
+	customers := v.customers
 	reqs := make([]admissionstate.ReadRequest, len(customers))
 	for i, c := range customers {
 		reqs[i] = admissionstate.ReadRequest{Merchant: v.run.merchant, Customer: c, Except: v.run.stream.ID}
@@ -133,7 +127,7 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 		return u.balances[customer], u.uses[customer], nil
 	}
 	r := u.v.run
-	ids := u.viewed(customer)
+	ids := u.v.customers
 	balances, err := allowances.LoadBalances(ctx, u.v.q, r.merchant, ids)
 	if err != nil {
 		return nil, nil, err
@@ -150,22 +144,6 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 	return balances[customer], uses[customer], nil
 }
 
-// viewed are the customers the sync's views name that it may read, and
-// customer.
-func (u *storeUsage) viewed(customer uuid.UUID) []uuid.UUID {
-	r := u.v.run
-	var ids []uuid.UUID
-	for _, vp := range r.p.Views {
-		if c := vp.CustomerID.UUID(); !vp.CustomerID.IsZero() && (r.Allows == nil || r.Allows(vp.CustomerID)) && !slices.Contains(ids, c) {
-			ids = append(ids, c)
-		}
-	}
-	if !slices.Contains(ids, customer) {
-		ids = append(ids, customer)
-	}
-	return ids
-}
-
 // chargeStandings are where a viewed customer's allowances with overage
 // charge stand now, by key: billing's own walk of their meters, every viewed
 // customer's read at once, so a gate prices what billing bills.
@@ -174,7 +152,7 @@ func (u *storeUsage) chargeStandings(ctx context.Context, customer uuid.UUID) (m
 		return u.charges[customer], nil
 	}
 	r := u.v.run
-	charges, err := u.v.ledger.ChargeStandings(ctx, u.v.q, r.merchant, u.viewed(customer), r.now)
+	charges, err := u.v.ledger.ChargeStandings(ctx, u.v.q, r.merchant, u.v.customers, r.now)
 	if err != nil {
 		return nil, err
 	}

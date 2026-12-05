@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -57,22 +58,33 @@ type viewBuild struct {
 	spendRates map[string]float64
 }
 
-// viewing is what one sync's views read, in their snapshot.
+// viewing is what one sync's views read, in their snapshot: every read but
+// the event store's runs once for all the views' customers, never once a
+// view.
 type viewing struct {
 	run    *syncRun
 	ctx    context.Context
+	db     *db.DB
 	q      *gen.Queries
 	ledger *ledger.Service
 	usage  *storeUsage
 	defs   []allowances.Definition
 	meters map[string]allowances.Meter
-	builds map[viewKey]*viewBuild
-	rates  map[viewKey]int64
-	spends map[uuid.UUID]allowances.SpendFunc
+	// customers are the customers of the views that may be answered, each
+	// once, in the order asked.
+	customers []uuid.UUID
+	builds    map[viewKey]*viewBuild
+	rates     map[viewKey]int64
+	spends    map[uuid.UUID]allowances.SpendFunc
 	// ownLimits are the viewed customers' own amounts on the merchant's
-	// limits, and suspended those whose usage is suspended, each read once.
-	ownLimits map[uuid.UUID]map[string]int64
-	suspended map[uuid.UUID]bool
+	// limits, entitled what their allowances' levels read, suspended those
+	// whose usage is suspended, and delinquency their overdue accounts' states
+	// (undecided, those whose policy did not read), each read once.
+	ownLimits   map[uuid.UUID]map[string]int64
+	entitled    map[uuid.UUID]allowances.Entitled
+	suspended   map[uuid.UUID]bool
+	delinquency map[delinquency.Key]delinquency.Status
+	undecided   map[delinquency.Key]error
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -113,7 +125,7 @@ func (r *syncRun) views(ctx context.Context) error {
 			return err
 		}
 		d := r.DB.NewWithPgxTx(tx)
-		v := &viewing{run: r, ctx: ctx, q: q, ledger: r.Ledger.WithDatabase(d),
+		v := &viewing{run: r, ctx: ctx, db: d, q: q, ledger: r.Ledger.WithDatabase(d),
 			builds: map[viewKey]*viewBuild{}}
 		v.usage = &storeUsage{v: v, admission: r.Ledger.Admission()}
 		return v.answer()
@@ -145,24 +157,32 @@ func (v *viewing) answer() error {
 		}
 	}
 	var keys []viewKey
+	seen, named := map[viewKey]bool{}, map[uuid.UUID]bool{}
 	for _, vp := range r.p.Views {
-		if r.checkView(vp) == nil {
-			if k := (viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}); !slices.Contains(keys, k) {
-				keys = append(keys, k)
-			}
+		if r.checkView(vp) != nil {
+			continue
+		}
+		k := viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+		if !named[k.customer] {
+			named[k.customer] = true
+			v.customers = append(v.customers, k.customer)
 		}
 	}
 	if err := v.usage.prefetch(ctx, keys); err != nil {
 		return err
 	}
-	if err := v.loadRates(keys); err != nil {
+	if err := v.loadRates(); err != nil {
 		return err
 	}
 	if err := v.loadCustomers(keys, len(limits) > 0); err != nil {
 		return err
 	}
-	v.usage.readHolds(ctx, keys)
-	prices, err := v.prices(keys)
+	v.usage.readHolds(ctx)
+	prices, err := v.prices()
 	if err != nil {
 		return err
 	}
@@ -287,23 +307,17 @@ func (r *syncRun) unitScales(view billing.View) map[string]int {
 
 // prices are the cards in force for every customer and event type the views
 // ask for, read once before any is answered.
-func (v *viewing) prices(keys []viewKey) (*ledger.PricesInForce, error) {
-	var customers []uuid.UUID
-	for _, k := range keys {
-		if !slices.Contains(customers, k.customer) {
-			customers = append(customers, k.customer)
-		}
-	}
+func (v *viewing) prices() (*ledger.PricesInForce, error) {
 	var eventTypes []string
 	for _, vp := range v.run.p.Views {
 		if et := strings.TrimSpace(deref(vp.EventType)); et != "" && !slices.Contains(eventTypes, et) {
 			eventTypes = append(eventTypes, et)
 		}
 	}
-	if len(customers) == 0 || len(eventTypes) == 0 {
+	if len(v.customers) == 0 || len(eventTypes) == 0 {
 		return nil, nil
 	}
-	return v.ledger.PricesInForce(v.ctx, v.q, customers, eventTypes)
+	return v.ledger.PricesInForce(v.ctx, v.q, v.customers, eventTypes)
 }
 
 // reply is what a sync's answer takes of billing.MaxSyncResponseBytes: its
@@ -344,17 +358,11 @@ type pricingKey struct {
 
 // rates are what the viewed customers' running charges accrue per hour, by
 // currency.
-func (v *viewing) loadRates(keys []viewKey) error {
-	var customers []uuid.UUID
-	for _, k := range keys {
-		if !slices.Contains(customers, k.customer) {
-			customers = append(customers, k.customer)
-		}
-	}
-	if len(customers) == 0 {
+func (v *viewing) loadRates() error {
+	if len(v.customers) == 0 {
 		return nil
 	}
-	rows, err := v.q.ListRunningRatesOf(v.ctx, gen.ListRunningRatesOfParams{MerchantID: v.run.merchant, CustomerIds: customers})
+	rows, err := v.q.ListRunningRatesOf(v.ctx, gen.ListRunningRatesOfParams{MerchantID: v.run.merchant, CustomerIds: v.customers})
 	if err != nil {
 		return err
 	}
@@ -418,7 +426,8 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		if err != nil {
 			return nil, err
 		}
-		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
+		entitled := v.entitled[k.customer]
+		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer, Entitled: &entitled,
 			Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses, OwnLimits: v.ownLimits[k.customer],
 			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
@@ -475,15 +484,11 @@ func viewLine(reg currency.Registry, l allowances.Line) (billing.ViewAllowance, 
 }
 
 // loadCustomers reads, once for every viewed customer, whose usage is
-// suspended and, with limits, their own amounts on them.
+// suspended, which accounts are delinquent and, with allowances that make
+// lines, what their levels read and their own amounts on the limits.
 func (v *viewing) loadCustomers(keys []viewKey, limits bool) error {
-	var customers []uuid.UUID
-	for _, k := range keys {
-		if !slices.Contains(customers, k.customer) {
-			customers = append(customers, k.customer)
-		}
-	}
 	v.suspended = map[uuid.UUID]bool{}
+	customers := v.customers
 	if len(customers) == 0 {
 		return nil
 	}
@@ -494,6 +499,19 @@ func (v *viewing) loadCustomers(keys []viewKey, limits bool) error {
 	for _, r := range rows {
 		v.suspended[r.CustomerID] = true
 	}
+	accounts := make([]delinquency.Key, len(keys))
+	for i, k := range keys {
+		accounts[i] = delinquency.Key{CustomerID: k.customer, Currency: k.currency}
+	}
+	if v.delinquency, v.undecided, err = delinquency.Statuses(v.ctx, v.db, accounts, v.run.now); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(v.defs, func(d allowances.Definition) bool { return !d.Credit() }) {
+		return nil
+	}
+	if v.entitled, err = allowances.LoadEntitled(v.ctx, v.q, v.run.merchant, v.run.now, customers); err != nil {
+		return err
+	}
 	if limits {
 		v.ownLimits, err = allowances.LoadOwnLimits(v.ctx, v.q, v.run.merchant, customers)
 	}
@@ -503,13 +521,14 @@ func (v *viewing) loadCustomers(keys []viewKey, limits bool) error {
 // allowanceSet selects the built view's allowances which measure this request.
 func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
 	var refusal *billing.Refusal
-	if v.suspended[vp.CustomerID.UUID()] {
+	account := delinquency.Key{CustomerID: b.key.customer, Currency: b.key.currency}
+	switch {
+	case v.suspended[vp.CustomerID.UUID()]:
 		refusal = &billing.Refusal{DenyCode: billing.DenyUsageSuspended}
-	} else {
-		var err error
-		if refusal, err = v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency); err != nil {
-			return nil, err
-		}
+	case v.undecided[account] != nil:
+		return nil, v.undecided[account]
+	case v.delinquency[account].State == delinquency.StateDelinquent:
+		refusal = &billing.Refusal{DenyCode: billing.DenyDelinquentUnpaidInvoice}
 	}
 	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
 		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}, CreditLine: "0"}

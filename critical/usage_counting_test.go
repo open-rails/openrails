@@ -52,16 +52,35 @@ type statementCounter struct {
 }
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(ctx, data.SQL, data.Args)
+	return ctx
+}
+
+// A statement scoped to a merchant outside a transaction is sent in a batch
+// behind the setting that scopes it: the statement is counted, its setting
+// is not.
+func (c *statementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (c *statementCounter) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if !strings.Contains(data.SQL, "set_config(") {
+		c.count(ctx, data.SQL, data.Args)
+	}
+}
+
+func (c *statementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (c *statementCounter) count(ctx context.Context, sql string, args []any) {
 	if want := c.request.Load(); want != nil && history.RequestIDFrom(ctx) == *want {
-		name := statementName(data.SQL)
+		name := statementName(sql)
 		c.mu.Lock()
 		c.ran[name]++
-		if marker := c.marker.Load(); marker != nil && (strings.Contains(data.SQL, *marker) || slices.ContainsFunc(data.Args, func(v any) bool { return carries(v, *marker) })) {
+		if marker := c.marker.Load(); marker != nil && (strings.Contains(sql, *marker) || slices.ContainsFunc(args, func(v any) bool { return carries(v, *marker) })) {
 			c.carried[name] = true
 		}
 		c.mu.Unlock()
 	}
-	return ctx
 }
 
 // carries reports a statement argument holding text.
@@ -377,9 +396,9 @@ func TestUsageCounting(t *testing.T) {
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
-		// The settings, receivables, collection agreements, unposted usage
-		// and credit allowances' grants and levels the lines read are read
-		// once for every customer.
+		// The settings, receivables, collection agreements, unposted usage,
+		// overdue invoices and credit allowances' grants and levels the
+		// lines read are read once for every customer.
 		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
 			"views of ten customers and of a thousand run the same statements")
 	})
@@ -416,6 +435,35 @@ func TestUsageCounting(t *testing.T) {
 		ranFew, _ := syncStatements(t, w, counter, few)
 		ranMany, _ := syncStatements(t, w, counter, many)
 		require.Empty(t, statementsDiff(ranFew, ranMany), "a sync of one customer and of twenty run the same statements")
+	})
+
+	t.Run("OR-J24-S245/views-on-an-allowance-with-levels-run-the-same-statements-for-two-customers-as-for-twenty", func(t *testing.T) {
+		counter := &statementCounter{}
+		w := newWorld(t, traced(t, counter))
+		applyAllowances(t, w.alpha, weeklyCompute)
+		customers := make([]billing.CustomerID, 21)
+		views := make([]billing.ViewParams, len(customers))
+		for i := range customers {
+			customers[i] = clearCustomer(t, w.clock.Now(), time.Hour, "1 week")
+			grantAllowanceProduct(t, w.alpha, customers[i], "plan", 24)
+			settleUsage(t, w.alpha, newStream(), usageInput(customers[i], "first-use", 1))
+			views[i] = billing.ViewParams{CustomerID: customers[i], Invoker: customers[i].String(), Currency: "USD", EventType: ptr("compute")}
+		}
+		// The levels, grants and unfolded usage each line reads are read
+		// once for every customer.
+		viewStatements(t, w, counter, views[20:])
+		ranFew := viewStatements(t, w, counter, views[:2])
+		warmReplica(t, w, views[0])
+		out, ranMany, _ := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Views: views[:20]})
+		require.Empty(t, out.RefusedViews)
+		require.Len(t, out.Views, 20)
+		require.Equal(t, 1, ranFew["ListCustomersLevelEntitlements"], "the levels of two customers are read once")
+		require.Equal(t, 1, ranMany["ListCustomersLevelEntitlements"], "the levels of twenty customers are read once")
+		require.Empty(t, statementsDiff(ranFew, ranMany), "views of two customers and of twenty run the same statements")
+		// Each line has the amount the customer's level gives, not the base.
+		for _, customer := range customers[:20] {
+			require.Equal(t, decQty(1_000_000*catalog.Unit), lineOf(t, viewOf(t, &out, customer), "weekly").Capacity, "the line has the level's amount")
+		}
 	})
 
 	t.Run("OR-J24-S240/syncs-of-calls-a-credit-allowance-with-levels-stamps-run-the-same-statements-for-one-customer-as-for-twenty", func(t *testing.T) {

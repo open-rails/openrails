@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 )
 
@@ -32,7 +31,5 @@ func (s *Service) CreateUsageEvents(ctx context.Context, params billing.CreateUs
 }
 
 func (s *Service) usageSyncer(allows func(billing.CustomerID) bool) usagestreams.Syncer {
-	adm := admission.NewAdmitter().
-		WithDelinquency(s.delinquencyService())
-	return usagestreams.Syncer{DB: s.rt.DB, Ledger: s.ledgerService(), Admitter: adm, FX: s.rt.FXProvider, Allows: allows, Now: s.now}
+	return usagestreams.Syncer{DB: s.rt.DB, Ledger: s.ledgerService(), FX: s.rt.FXProvider, Allows: allows, Now: s.now}
 }

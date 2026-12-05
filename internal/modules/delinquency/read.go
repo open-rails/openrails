@@ -93,6 +93,21 @@ func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s m
 	if len(accounts) == 0 {
 		return nil, nil
 	}
+	invalid, err := bindPolicies(ctx, q, merchantID, s, accounts)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range accounts {
+		if err := invalid[a.Key]; err != nil {
+			return nil, err
+		}
+	}
+	return accounts, nil
+}
+
+// bindPolicies binds each account's policy in one read, but an invalid one's,
+// which is in invalid.
+func bindPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, accounts []*account) (invalid map[Key]error, err error) {
 	customers := make([]uuid.UUID, len(accounts))
 	for i, a := range accounts {
 		customers[i] = a.CustomerID
@@ -117,11 +132,15 @@ func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s m
 			}
 		}
 		if err := p.Validate(); err != nil {
-			return nil, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
+			if invalid == nil {
+				invalid = map[Key]error{}
+			}
+			invalid[a.Key] = fmt.Errorf("%w: %w", errPolicyUnavailable, err)
+			continue
 		}
 		a.policy = p
 	}
-	return accounts, nil
+	return invalid, nil
 }
 
 // loadInvoices is one customer's account in a currency at at, its policy
@@ -195,6 +214,71 @@ func Read(ctx context.Context, d *db.DB, customers []uuid.UUID, at time.Time) (m
 		out[a.Key] = a.at(at)
 	}
 	return out, nil
+}
+
+// Statuses is the delinquency at at of accounts, read in d, as admission
+// reads it for a sync's views: one read of their customers' overdue usage
+// invoices, and the policies only when one is overdue. An account absent
+// owes nothing overdue; one whose policy cannot be read is in failed alone.
+func Statuses(ctx context.Context, d *db.DB, accounts []Key, at time.Time) (map[Key]Status, map[Key]error, error) {
+	if len(accounts) == 0 {
+		return nil, nil, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	asked := make(map[Key]bool, len(accounts))
+	named := map[uuid.UUID]bool{}
+	var customers []uuid.UUID
+	for _, k := range accounts {
+		asked[k] = true
+		if !named[k.CustomerID] {
+			named[k.CustomerID] = true
+			customers = append(customers, k.CustomerID)
+		}
+	}
+	q := d.Gen(ctx)
+	rows, err := q.ListOverdueUsageInvoices(ctx, gen.ListOverdueUsageInvoicesParams{MerchantID: mid.UUID(), CustomerIds: customers, At: at})
+	if err != nil {
+		return nil, nil, err
+	}
+	var owing []*account
+	for _, r := range rows {
+		key := Key{r.CustomerID, r.Currency}
+		if !asked[key] {
+			continue
+		}
+		if len(owing) == 0 || owing[len(owing)-1].Key != key {
+			owing = append(owing, &account{Key: key})
+		}
+		a := owing[len(owing)-1]
+		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt, Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt})
+	}
+	if len(owing) == 0 {
+		return nil, nil, nil
+	}
+	failed := map[Key]error{}
+	s, err := settings(ctx, d)
+	if err != nil {
+		for _, a := range owing {
+			failed[a.Key] = err
+		}
+		return nil, failed, nil
+	}
+	invalid, err := bindPolicies(ctx, q, mid.UUID(), s, owing)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make(map[Key]Status, len(owing))
+	for _, a := range owing {
+		if err := invalid[a.Key]; err != nil {
+			failed[a.Key] = err
+			continue
+		}
+		out[a.Key] = a.at(at)
+	}
+	return out, failed, nil
 }
 
 // Delinquent lists statuses' delinquent customers, currencies and onsets
