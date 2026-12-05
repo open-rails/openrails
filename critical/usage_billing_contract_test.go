@@ -588,7 +588,11 @@ func TestUsageBillingContracts(t *testing.T) {
 		postUsageMonth(t, a.world, fleet)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+unscheduledAgreement(t, a).ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceOpen }, 15*time.Second, 50*time.Millisecond,
+		// The invoice is open while its collection runs too, and the pass tells
+		// none with a collection in flight: wait for the collection's outcome.
+		eventually(t, func() bool {
+			return operationsIdle(t, fleet) && oneUsageInvoice(t, a, customer).Status == billing.InvoiceOpen
+		}, 15*time.Second, 50*time.Millisecond,
 			"the declined collection leaves the invoice open")
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
