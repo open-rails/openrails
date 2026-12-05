@@ -110,8 +110,9 @@ type Deps struct {
 	// rather than here: any host's process may run a notice's job.
 	Notifications NotificationChannels
 
-	// DeploymentNotifications is where the deployment's own incidents (no
-	// merchant's) are told. Nil tells no one.
+	// DeploymentNotifications is where the deployment's own incidents, and
+	// merchants' incidents only the deployment can fix, are told. Nil tells no
+	// one.
 	DeploymentNotifications *DeploymentNotifications
 
 	// CheckoutAssets is the built payment page (web/pay) rooted at

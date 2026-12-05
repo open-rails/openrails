@@ -712,7 +712,7 @@ An incident is a problem OpenRails sees, one per type and subject, with the item
 
 ### Notices
 
-An incident that needs a person is told to the merchant's operators as a notice through the notice inbox (`NotificationChannel.Publisher`, to the users in `NotificationChannel.Operators` or the merchant document's `notifications.operators`), and withdrawn when it closes. Each notice links to the incident and names the actions available. The deployment's own incidents go to `Deps.DeploymentNotifications`.
+An incident that needs a person is told to the merchant's operators as a notice through the notice inbox (`NotificationChannel.Publisher`, to the users in `NotificationChannel.Operators` or the merchant document's `notifications.operators`), and withdrawn when it closes. Each notice links to the incident and names the actions available. The deployment's own incidents, and merchants' incidents only the deployment can fix, go to `Deps.DeploymentNotifications`.
 
 ### Destructive holds
 

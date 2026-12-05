@@ -26,6 +26,14 @@ func TestRegistryIsComplete(t *testing.T) {
 		if typ.Audience == AudienceOps && len(typ.Actions) > 0 {
 			t.Errorf("%s has AudienceOps but declares actions %v", typ.Name, typ.Actions)
 		}
+		if typ.Audience == AudienceOps && strings.HasPrefix(typ.Fix, operator) {
+			t.Errorf("%s has AudienceOps, so no merchant sees it, but its fix is the merchant's operator's", typ.Name)
+		}
+		// The deployment's inbox takes every merchant's ops notices: a grouped
+		// notice's key names no merchant.
+		if typ.Audience == AudienceOps && typ.Grouped {
+			t.Errorf("%s has AudienceOps but is grouped", typ.Name)
+		}
 		for _, a := range typ.Actions {
 			spec, ok := Spec(a)
 			m, r := string(spec.Merchant), string(spec.Root)

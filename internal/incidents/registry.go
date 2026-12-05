@@ -46,16 +46,17 @@ func (s Severity) Graver(o Severity) bool { return s.Rank() < o.Rank() }
 // Valid reports a known severity.
 func (s Severity) Valid() bool { return s == Critical || s == High || s == Medium || s == Low }
 
-// Audience is who an incident type is for: a merchant's operators, or the
-// deployment's ops/SRE staff.
+// Audience is who an incident type is for: whoever can act on it, a
+// merchant's operators or the deployment's.
 type Audience string
 
 const (
-	// AudienceMerchant: merchant-actionable incidents visible on standard
-	// merchant REST responses.
+	// AudienceMerchant: the merchant acts on it; its staff read and work it,
+	// its operators are told and its event stream records it.
 	AudienceMerchant Audience = "merchant"
-	// AudienceOps: deployment/SRE/infrastructure incidents gated off standard
-	// merchant REST responses and visible only to root/operator callers.
+	// AudienceOps: only the deployment can act on it, even when it is a
+	// merchant's: only root callers read or work it, the deployment's
+	// operators are told, and no merchant event records it.
 	AudienceOps Audience = "ops"
 )
 

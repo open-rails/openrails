@@ -56,12 +56,12 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 
 	// Interleave ops and merchant incidents across severity ranks and timestamps
 	// so pagination must skip ops rows without producing short pages or broken cursors.
-	opsCritical := makeRow(incidents.ConfigForeignDatabase, incidents.Critical, 1*time.Minute)
+	opsCritical := makeRow(incidents.ErasuresHeld, incidents.Critical, 1*time.Minute)
 	merchCritical := makeRow(incidents.AccessMissing, incidents.Critical, 2*time.Minute)
 	opsHigh1 := makeRow(incidents.ReplicasDisagree, incidents.High, 3*time.Minute)
 	merchHigh1 := makeRow(incidents.ConfigInvalid, incidents.High, 4*time.Minute)
 	opsHigh2 := makeRow(incidents.UsageStoreBehind, incidents.High, 5*time.Minute)
-	merchHigh2 := makeRow(incidents.RenewalStalled, incidents.High, 6*time.Minute)
+	merchHigh2 := makeRow(incidents.UsageBatchExpired, incidents.High, 6*time.Minute)
 
 	allRows := []gen.BillingIncident{opsCritical, merchCritical, opsHigh1, merchHigh1, opsHigh2, merchHigh2}
 	allItems := make([]gen.BillingIncidentItem, 0, len(allRows))
@@ -79,6 +79,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 
 	allowRoot := func(*httprequest.Request) error { return nil }
 	denyRoot := func(*httprequest.Request) error { return billingauth.Refusal(billing.CodePermissionRequired) }
+	rootDown := func(*httprequest.Request) error { return errors.New("authorization outage") }
 
 	newReq := func(tx *fakeIncidentTx, method, target, body string) (*httptest.ResponseRecorder, *httprequest.Request) {
 		rec := httptest.NewRecorder()
@@ -97,7 +98,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		tx := &fakeIncidentTx{rows: slices.Clone(allRows), items: slices.Clone(allItems)}
 
 		// Page 1 (limit=2): must return a full page of 2 merchant incidents + next cursor.
-		rec, r := newReq(tx, http.MethodGet, "/v1/merchant/incidents?limit=2", "")
+		rec, r := newReq(tx, http.MethodGet, "/v1/incidents?limit=2", "")
 		ListIncidents(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, incidents.OpsTypes(), tx.lastExcludeTypes)
@@ -110,7 +111,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		require.NotEmpty(t, page1.Next, "must include next cursor for remaining merchant incident")
 
 		// Page 2 using cursor from page 1: must return the 3rd merchant incident and end pagination.
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents?limit=2&cursor="+url.QueryEscape(page1.Next), "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents?limit=2&cursor="+url.QueryEscape(page1.Next), "")
 		ListIncidents(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
@@ -127,7 +128,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		var collected []billing.IncidentID
 		cursor := ""
 		for {
-			q := "/v1/merchant/incidents?limit=2"
+			q := "/v1/incidents?limit=2"
 			if cursor != "" {
 				q += "&cursor=" + url.QueryEscape(cursor)
 			}
@@ -160,7 +161,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		tx := &fakeIncidentTx{rows: slices.Clone(allRows), items: slices.Clone(allItems)}
 		idsParam := billing.IncidentID(opsHigh1.ID).String() + "," + billing.IncidentID(merchHigh1.ID).String()
 
-		rec, r := newReq(tx, http.MethodGet, "/v1/merchant/incidents?ids="+url.QueryEscape(idsParam), "")
+		rec, r := newReq(tx, http.MethodGet, "/v1/incidents?ids="+url.QueryEscape(idsParam), "")
 		ListIncidents(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var merchPage billing.ListPage[billing.Incident]
@@ -168,7 +169,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		require.Len(t, merchPage.Items, 1)
 		require.Equal(t, billing.IncidentID(merchHigh1.ID), merchPage.Items[0].ID)
 
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents?ids="+url.QueryEscape(idsParam), "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents?ids="+url.QueryEscape(idsParam), "")
 		ListIncidents(allowRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var rootPage billing.ListPage[billing.Incident]
@@ -181,29 +182,52 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 	t.Run("ListIncidents type wildcard excludes ops incidents for non-root", func(t *testing.T) {
 		tx := &fakeIncidentTx{rows: slices.Clone(allRows), items: slices.Clone(allItems)}
 
-		// config.* matches ConfigForeignDatabase (ops) and ConfigInvalid (merchant).
-		rec, r := newReq(tx, http.MethodGet, "/v1/merchant/incidents?limit=10&type=config.*", "")
+		// usage.* matches UsageStoreBehind (ops) and UsageBatchExpired (merchant).
+		rec, r := newReq(tx, http.MethodGet, "/v1/incidents?limit=10&type=usage.*", "")
 		ListIncidents(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var merchPage billing.ListPage[billing.Incident]
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &merchPage))
 		require.Len(t, merchPage.Items, 1)
-		require.Equal(t, incidents.ConfigInvalid, merchPage.Items[0].Type)
+		require.Equal(t, incidents.UsageBatchExpired, merchPage.Items[0].Type)
 
 		// Exact ops type returns empty for non-root, and returns the incident for root.
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents?limit=10&type="+incidents.ReplicasDisagree, "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents?limit=10&type="+incidents.ReplicasDisagree, "")
 		ListIncidents(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &merchPage))
 		require.Empty(t, merchPage.Items)
 
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents?limit=10&type="+incidents.ReplicasDisagree, "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents?limit=10&type="+incidents.ReplicasDisagree, "")
 		ListIncidents(allowRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var rootPage billing.ListPage[billing.Incident]
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rootPage))
 		require.Len(t, rootPage.Items, 1)
 		require.Equal(t, billing.IncidentID(opsHigh1.ID), rootPage.Items[0].ID)
+	})
+
+	t.Run("an authorization outage answers 503 rather than hiding ops incidents", func(t *testing.T) {
+		tx := &fakeIncidentTx{rows: slices.Clone(allRows), items: slices.Clone(allItems)}
+		opsID, merchID := billing.IncidentID(opsHigh2.ID).String(), billing.IncidentID(merchHigh1.ID).String()
+		for _, c := range []struct{ target, id string }{{"/v1/incidents?limit=10", ""}, {"/v1/incidents/" + opsID, opsID}} {
+			rec, r := newReq(tx, http.MethodGet, c.target, "")
+			handler := ListIncidents(rootDown)
+			if c.id != "" {
+				r.Request.SetPathValue("id", c.id)
+				handler = GetIncident(rootDown)
+			}
+			handler(r)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			var errResp api.ErrorResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+			require.Equal(t, billing.CodeAuthorizationUnavailable, errResp.Error.Code)
+		}
+		// A merchant-audience incident asks nothing of root.
+		rec, r := newReq(tx, http.MethodGet, "/v1/incidents/"+merchID, "")
+		r.Request.SetPathValue("id", merchID)
+		GetIncident(rootDown)(r)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
 
 	t.Run("single-incident endpoints return 404 for ops incidents to non-root and succeed for root", func(t *testing.T) {
@@ -224,13 +248,13 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 			body    string
 			handler func(RootCan) func(*httprequest.Request)
 		}{
-			{"GetIncident", http.MethodGet, "/v1/merchant/incidents/" + opsID, "", "", GetIncident},
-			{"ListIncidentItems", http.MethodGet, "/v1/merchant/incidents/" + opsID + "/items", "", "", ListIncidentItems},
-			{"AcknowledgeIncident", http.MethodPost, "/v1/merchant/incidents/" + opsID + "/acknowledge", "", "", AcknowledgeIncident},
-			{"SnoozeIncident", http.MethodPost, "/v1/merchant/incidents/" + opsID + "/snooze", "", `{"until":"` + futureUntil + `"}`, SnoozeIncident},
-			{"DismissIncident", http.MethodPost, "/v1/merchant/incidents/" + opsID + "/dismiss", "", `{"reason":"test"}`, DismissIncident},
-			{"ResolveIncident", http.MethodPost, "/v1/merchant/incidents/" + opsID + "/resolve", "", `{"reason":"test"}`, func(rc RootCan) func(*httprequest.Request) { return ResolveIncident(rc, noopHold) }},
-			{"ActOnIncident", http.MethodPost, "/v1/merchant/incidents/" + opsID + "/actions/refund_charge", string(incidents.ActionRefundCharge), `{"reason":"test"}`, func(rc RootCan) func(*httprequest.Request) { return ActOnIncident(rc, noopPerm, noopStaff) }},
+			{"GetIncident", http.MethodGet, "/v1/incidents/" + opsID, "", "", GetIncident},
+			{"ListIncidentItems", http.MethodGet, "/v1/incidents/" + opsID + "/items", "", "", ListIncidentItems},
+			{"AcknowledgeIncident", http.MethodPost, "/v1/incidents/" + opsID + "/acknowledge", "", "", AcknowledgeIncident},
+			{"SnoozeIncident", http.MethodPost, "/v1/incidents/" + opsID + "/snooze", "", `{"until":"` + futureUntil + `"}`, SnoozeIncident},
+			{"DismissIncident", http.MethodPost, "/v1/incidents/" + opsID + "/dismiss", "", `{"reason":"test"}`, DismissIncident},
+			{"ResolveIncident", http.MethodPost, "/v1/incidents/" + opsID + "/resolve", "", `{"reason":"test"}`, func(rc RootCan) func(*httprequest.Request) { return ResolveIncident(rc, noopHold) }},
+			{"ActOnIncident", http.MethodPost, "/v1/incidents/" + opsID + "/actions/refund_charge", string(incidents.ActionRefundCharge), `{"reason":"test"}`, func(rc RootCan) func(*httprequest.Request) { return ActOnIncident(rc, noopPerm, noopStaff) }},
 		} {
 			t.Run("non-root/"+tc.name, func(t *testing.T) {
 				tx := &fakeIncidentTx{rows: slices.Clone(allRows), items: slices.Clone(allItems)}
@@ -249,7 +273,7 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 
 		// Non-root can still read merchant-audience incidents and their items.
 		tx := &fakeIncidentTx{rows: slices.Clone(allRows), items: slices.Clone(allItems)}
-		rec, r := newReq(tx, http.MethodGet, "/v1/merchant/incidents/"+merchID, "")
+		rec, r := newReq(tx, http.MethodGet, "/v1/incidents/"+merchID, "")
 		r.Request.SetPathValue("id", merchID)
 		GetIncident(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -257,20 +281,20 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		require.Equal(t, billing.IncidentID(merchHigh1.ID), got.ID)
 
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents/"+merchID+"/items", "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents/"+merchID+"/items", "")
 		r.Request.SetPathValue("id", merchID)
 		ListIncidentItems(denyRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		// Root can read, list items, acknowledge, snooze, and reach action dispatch on ops incidents.
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents/"+opsID, "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents/"+opsID, "")
 		r.Request.SetPathValue("id", opsID)
 		GetIncident(allowRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		require.Equal(t, billing.IncidentID(opsHigh2.ID), got.ID)
 
-		rec, r = newReq(tx, http.MethodGet, "/v1/merchant/incidents/"+opsID+"/items", "")
+		rec, r = newReq(tx, http.MethodGet, "/v1/incidents/"+opsID+"/items", "")
 		r.Request.SetPathValue("id", opsID)
 		ListIncidentItems(allowRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -278,17 +302,17 @@ func TestIncidentAudienceFiltering(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &itemsPage))
 		require.Len(t, itemsPage.Items, 1)
 
-		rec, r = newReq(tx, http.MethodPost, "/v1/merchant/incidents/"+opsID+"/acknowledge", "")
+		rec, r = newReq(tx, http.MethodPost, "/v1/incidents/"+opsID+"/acknowledge", "")
 		r.Request.SetPathValue("id", opsID)
 		AcknowledgeIncident(allowRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-		rec, r = newReq(tx, http.MethodPost, "/v1/merchant/incidents/"+opsID+"/snooze", `{"until":"`+futureUntil+`"}`)
+		rec, r = newReq(tx, http.MethodPost, "/v1/incidents/"+opsID+"/snooze", `{"until":"`+futureUntil+`"}`)
 		r.Request.SetPathValue("id", opsID)
 		SnoozeIncident(allowRoot)(r)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-		rec, r = newReq(tx, http.MethodPost, "/v1/merchant/incidents/"+opsID+"/actions/refund_charge", `{"reason":"test"}`)
+		rec, r = newReq(tx, http.MethodPost, "/v1/incidents/"+opsID+"/actions/refund_charge", `{"reason":"test"}`)
 		r.Request.SetPathValue("id", opsID)
 		r.Request.SetPathValue("action", string(incidents.ActionRefundCharge))
 		ActOnIncident(allowRoot, noopPerm, noopStaff)(r)
