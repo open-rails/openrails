@@ -348,7 +348,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{}, err
 	}
 	stored := c.Balances
-	if c, defs, err = c.Resolved(ctx, defs); err != nil {
+	if c, _, err = c.Resolved(ctx, defs); err != nil {
 		return Consumed{}, err
 	}
 	lines, err := c.Standings(ctx, counting)
