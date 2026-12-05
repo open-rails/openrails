@@ -382,7 +382,7 @@ func voidThenWinKept(t *testing.T) {
 	chargeback, err := service.Refund(ctx, payment.UUID(), "s74-chargeback", 30_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
 	reopened := chargebackInvoice(t, a, customer)
-	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", reopened.ID)
+	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", reopened.ID)
 	require.NoError(t, err)
 	owedIsReceivable(t, a, customer, 0)
 	win(t, w, service, payment, chargeback.ID, 30_000_000, "s74-won")
@@ -449,8 +449,12 @@ func lineGrowthByMonth(t *testing.T) {
 	require.Equal(t, closedDue, held(t, a.alpha, "usage_receivable", "USD", month), "and so does what was owed at its end")
 	next := revenueIn(t, a.alpha, instants(monthEnd, monthEnd.AddDate(0, 1, 0)), "USD")["usage_revenue"]
 	require.Positive(t, next, "what accrued after the month's end is the next month's")
+	// Below the minimum invoice, the period's end carries the draft into
+	// the next period: the line grew there.
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+	require.NoError(t, err)
 	lines := 0
-	for _, row := range usageInvoices(t, a.alpha, customer) {
+	for _, row := range rows.Items {
 		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
 		require.NoError(t, err)
 		for _, l := range invoice.Lines {
@@ -478,7 +482,7 @@ func creditsBesideVoidedWin(t *testing.T) {
 	require.NoError(t, err)
 	reopened := chargebackInvoice(t, a, customer)
 	require.Equal(t, map[string]int64{"chargeback": 30_000_000}, usageLines(reopened), "the reopened debt is an invoice of its own")
-	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", reopened.ID)
+	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", reopened.ID)
 	require.NoError(t, err)
 	nextMonth(w)
 	require.False(t, runPass(t, fleet))
@@ -511,7 +515,7 @@ func twoPaymentsOneRefund(t *testing.T) {
 	require.NoError(t, err)
 	two, err := service.Refund(ctx, second.UUID(), "s78-second", 20_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
-	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", reopenedOf(t, a, customer, 20_000_000).ID)
+	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", reopenedOf(t, a, customer, 20_000_000).ID)
 	require.NoError(t, err)
 	runUsageDue(t, fleet)
 	eventually(t, func() bool { return reopenedOf(t, a, customer, 30_000_000).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond,

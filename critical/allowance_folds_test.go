@@ -433,9 +433,9 @@ allowances:
   weekly: {meter: work, amount: "100", usage_period: {interval: "1 week"}}
   seats: {meter: seats, amount: "1000000"}
 `)
-		// Two thousand customers hold a window that never ends; one a week
-		// that ends on Monday.
-		seats := make([]billing.UsageEvent, 2000)
+		// Four thousand customers hold a window that never ends, four
+		// granules of limit_usage; one a week that ends on Monday.
+		seats := make([]billing.UsageEvent, 4000)
 		for i := range seats {
 			c := billing.CustomerID(uuid.New())
 			seats[i] = billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "seat",
@@ -448,7 +448,10 @@ allowances:
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
 		ageUsage(t, w, "1", 5*time.Minute)
 		rollUp(t, w)
-		require.EqualValues(t, 2001, storeCount(t, w, "SELECT count() FROM (SELECT customer_id, limit_key FROM {db}.limit_usage FINAL WHERE ingest_window = 0 AND merchant_id = {m} GROUP BY customer_id, limit_key)"))
+		require.EqualValues(t, 4001, storeCount(t, w, "SELECT count() FROM (SELECT customer_id, limit_key FROM {db}.limit_usage FINAL WHERE ingest_window = 0 AND merchant_id = {m} GROUP BY customer_id, limit_key)"))
+		// One part, so its granules are known: each rollup pass's part
+		// holds the mark row every read takes, in its first granule.
+		storeExec(t, w, "OPTIMIZE TABLE {db}.limit_usage FINAL")
 
 		monday := mondayAfter(start)
 		w.clock.advanceTo(monday.Add(ledger.AllowanceFoldDelay + time.Minute))
@@ -459,7 +462,9 @@ allowances:
 		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))
 
 		// The read of the windows that ended skips the granules holding none
-		// (by_window_end), and reads fewer rows than the merchant keeps.
+		// (by_window_end): it reads the mark's granule and the ended
+		// window's, at most two of limit_usage's 1024 rows, of the
+		// merchant's four.
 		storeExec(t, w, "SYSTEM FLUSH LOGS")
 		rows := storeRows(t, w, fmt.Sprintf(`SELECT toString(read_rows)
 FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limit_usage') AND match(query, 'window_ends_at > ')
@@ -467,7 +472,7 @@ FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND h
 		require.Len(t, rows, 1, "one read of the windows that ended")
 		read, err := strconv.Atoi(rows[0][0])
 		require.NoError(t, err)
-		require.Less(t, read, 2001, "fewer rows than the merchant's windows")
+		require.LessOrEqual(t, read, 2*1024, "the mark's granule and the ended window's, not the merchant's four")
 	})
 
 	t.Run("OR-J24-S196/an-allowance-whose-synced-usage-is-not-folded-keeps-its-meter-and-usage-period", func(t *testing.T) {

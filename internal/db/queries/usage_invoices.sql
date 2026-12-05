@@ -342,6 +342,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND amount_paid + sqlc.arg(amount)::bigint <= total
 RETURNING *;
 
+-- name: WriteDownChargebackLine :execrows
+-- What a won dispute took off a reopened debt, off its chargeback line, as
+-- one dated posting: an update, so the line never reads below zero.
+WITH line AS (
+  UPDATE billing.invoice_lines
+  SET unit_amount = amount - sqlc.arg(amount)::bigint, amount = amount - sqlc.arg(amount)::bigint
+  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND source = 'chargeback'
+  RETURNING id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT sqlc.arg(merchant_id)::uuid, line.id, -sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
+
 -- name: WriteDownReopenedInvoice :one
 -- What a won dispute recovered off a chargeback's reopened debt still due:
 -- its total falls with what it has due; nothing due ends its collection.

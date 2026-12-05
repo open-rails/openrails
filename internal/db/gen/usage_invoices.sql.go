@@ -2502,6 +2502,39 @@ func (q *Queries) VoidUsageInvoice(ctx context.Context, arg VoidUsageInvoicePara
 	return result.RowsAffected(), nil
 }
 
+const writeDownChargebackLine = `-- name: WriteDownChargebackLine :execrows
+WITH line AS (
+  UPDATE billing.invoice_lines
+  SET unit_amount = amount - $2::bigint, amount = amount - $2::bigint
+  WHERE merchant_id = $1::uuid AND invoice_id = $4::uuid AND source = 'chargeback'
+  RETURNING id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, -$2::bigint, $3::timestamptz FROM line
+`
+
+type WriteDownChargebackLineParams struct {
+	MerchantID uuid.UUID
+	Amount     int64
+	Now        time.Time
+	InvoiceID  uuid.UUID
+}
+
+// What a won dispute took off a reopened debt, off its chargeback line, as
+// one dated posting: an update, so the line never reads below zero.
+func (q *Queries) WriteDownChargebackLine(ctx context.Context, arg WriteDownChargebackLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeDownChargebackLine,
+		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
+		arg.InvoiceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const writeDownReopenedInvoice = `-- name: WriteDownReopenedInvoice :one
 UPDATE billing.invoices
 SET total = total - $1::bigint,

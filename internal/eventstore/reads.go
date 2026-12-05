@@ -390,6 +390,9 @@ GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, in
 	return s.buckets(ctx, "read usage events", f, sql)
 }
 
+// buckets reads sql's rows as UsageBuckets: customer_id, bucket, currency,
+// event_type, meter, cell, price_id, period_starts_at, invoker, requests,
+// quantity, stated and failed requests, in that order.
 func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql string) ([]UsageBucket, error) {
 	var out []UsageBucket
 	err := s.query(ctx, what, sql, func(rows interface{ Scan(...any) error }) error {
@@ -499,7 +502,7 @@ func (s *Store) ChargeSpans(ctx context.Context, customer billing.CustomerID, qu
 	quarter, e := "toDateTime64(toStartOfFifteenMinutes(occurred_at), 6, 'UTC')", "["+list(edges)+"]"
 	sql := fmt.Sprintf(`SELECT customer_id, greatest(%[1]s, arrayElement(%[2]s, arrayCount(x -> x <= occurred_at, %[2]s))) AS b, currency, '',
        charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', toInt64(count()),
-       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0)
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE merchant_id = %[3]s AND customer_id = %[4]s AND occurred_at >= %[5]s AND occurred_at < %[6]s AND %[1]s IN (%[7]s) AND outcome != 'refused'
 GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,

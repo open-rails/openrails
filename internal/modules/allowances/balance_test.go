@@ -106,6 +106,20 @@ func TestSettleResets(t *testing.T) {
 	require.True(t, ok)
 	require.EqualValues(t, 2, next)
 
+	// A resize moves the open window's end: lengthened, the window runs on
+	// from its start; shortened past now, it has ended and resets.
+	twoDays, hour := daily, daily
+	twoDays.UsagePeriod.Interval, hour.UsagePeriod.Interval = "2 days", "1 hour"
+	held := &Stored{Key: "daily", Terms: daily.Terms(), Balance: 1, Window: opened.Window}
+	longer := settle(twoDays, held, wednesday.Add(30*time.Hour))
+	require.True(t, longer.Window.EndsAt.Equal(opened.Window.StartsAt.Add(48*time.Hour)), "%s", longer.Window.EndsAt)
+	require.EqualValues(t, 1, longer.Balance, "the same window")
+	require.True(t, longer.Moved, "the new end is stored")
+	shorter := settle(hour, held, wednesday.Add(3*time.Hour))
+	require.False(t, shorter.Window.Open)
+	require.True(t, shorter.Window.StartsAt.Equal(opened.Window.StartsAt.Add(time.Hour)), "closed at its new end")
+	require.EqualValues(t, 2, shorter.Balance)
+
 	// An allowance that never resets never refreshes.
 	ever := Definition{Key: "ever", Amount: 5}
 	require.EqualValues(t, 2, settle(ever, &Stored{Key: "ever", Terms: ever.Terms(), Balance: 2, Window: Window{StartsAt: Epoch, Open: true}}, monday.AddDate(1, 0, 0)).Balance)
