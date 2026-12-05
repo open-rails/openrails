@@ -484,9 +484,9 @@ func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	balanceIn(t, client, customer, "USD", available, pending, posted)
 }
 
-// dollars asserts a dollar customer's reads: no wallet holds dollars, so
-// what it may spend is minus its pending usage, nothing is posted, and what
-// it was charged is owed on its receivable.
+// dollars asserts the reads of a dollar customer with no dollar credit: what
+// it may spend is minus its pending usage, nothing is posted, and what it was
+// charged is owed on its receivable.
 func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID, pending, owes int64) {
 	t.Helper()
 	balance(t, client, customer, -pending, pending, 0)
@@ -497,6 +497,15 @@ func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID
 func walletBalance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
 	balanceIn(t, client, customer, walletUnit, available, pending, posted)
+}
+
+// overdraftIn is what the customer's usage in currency took beyond its
+// grants.
+func overdraftIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string) int64 {
+	t.Helper()
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
+	require.NoError(t, err)
+	return b.OverdraftAmount
 }
 
 func balanceIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string, available, pending, posted int64) {
@@ -511,8 +520,8 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 }
 
 // walletUnit is the unit every world's merchants declare by default, and
-// creditsUnit its declaration: no wallet holds a real currency, so scenarios
-// fund wallets in it.
+// creditsUnit its declaration: scenarios fund wallets in it, and grant
+// dollars where credit in a currency is what they prove.
 const walletUnit = "CREDITS"
 
 var creditsUnit = billing.MerchantCurrency{Code: walletUnit, Name: "Credits", Scale: 2}

@@ -18,6 +18,9 @@ type MoneyBalance struct {
 	Currency   string    `json:"currency"`
 	// Balance is what the customer's live and lapsed-unposted grants hold.
 	Balance int64 `json:"balance"`
+	// Overdraft is what a unit's usage took beyond its grants, which its
+	// next grants settle; 0 in a currency.
+	Overdraft int64 `json:"overdraft"`
 	// Pending is usage not yet posted, at its provisional prices.
 	Pending int64 `json:"pending"`
 	// Accrued is what running charges accrued since their last posting, as
@@ -31,8 +34,8 @@ type MoneyBalance struct {
 // Unposted is what the balance has not taken: pending usage and accrual.
 func (b MoneyBalance) Unposted() int64 { return addSat(b.Pending, b.Accrued) }
 
-// Available is the balance less what it has not taken.
-func (b MoneyBalance) Available() int64 { return subSat(b.Balance, b.Unposted()) }
+// Available is the balance less overdraft and what it has not taken.
+func (b MoneyBalance) Available() int64 { return subSat(subSat(b.Balance, b.Overdraft), b.Unposted()) }
 
 func addSat(a, b int64) int64 {
 	if b > 0 && a > math.MaxInt64-b {

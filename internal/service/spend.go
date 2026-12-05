@@ -20,8 +20,8 @@ import (
 )
 
 // GetWallet returns a customer's wallet in one currency, with what it owes
-// there. A staff or host read issues nothing: in a unit its balance counts
-// what credit allowances owe the customer and have not issued, as views do.
+// there. A staff or host read issues nothing: its balance counts what credit
+// allowances owe the customer and have not issued, as views do.
 func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Wallet, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {

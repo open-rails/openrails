@@ -112,7 +112,7 @@ func mustAllowances(t *testing.T, client *openrails.Client, customer billing.Cus
 
 // allowanceKeys are the keys of the declared allowances among lines, in
 // their order. Balance lines are left out: a customer has one for each
-// wallet, real-currency account and unit it uses or can buy on account.
+// wallet, real-currency account and unit it uses.
 func allowanceKeys(lines []billing.CustomerAllowance) []string {
 	out := []string{}
 	for _, l := range lines {

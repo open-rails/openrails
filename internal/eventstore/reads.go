@@ -232,8 +232,7 @@ const HistoryBucket = 15 * time.Minute
 // they took of one meter cell under one price version in one pricing period
 // (Requests, Quantity, Stated). The store keeps quantities only: Amount, and
 // Discount where a volume tier's price fell, are what the money service
-// prices a row at when it reads it; Forgiven is what a posting in a
-// merchant's unit forgave (ledger.Service.UsageForgiveness).
+// prices a row at when it reads it.
 // BucketAt is the bucket's start, or read in a zone the first instant of the
 // zone's day (calendarutil.DayStart). Read from raw events by invoker
 // (UsageEvents), a row is one invoker's events of one type, or what they
@@ -248,7 +247,6 @@ type UsageBucket struct {
 	Invoker                    string
 	Requests, Quantity, Stated int64
 	Amount, Discount           int64
-	Forgiven                   int64
 }
 
 // Cost is what a row's usage cost: its charges priced, less the volume

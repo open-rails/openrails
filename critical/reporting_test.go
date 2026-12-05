@@ -511,7 +511,7 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 }
 
 // A USD membership and a EUR sale, and credit held in two of the merchant's
-// units: no wallet holds a real currency.
+// units.
 func moneyPerCurrency(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) {
 		alpha := cfgMerchant(w.cfg, "alpha")

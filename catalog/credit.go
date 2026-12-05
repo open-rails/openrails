@@ -6,21 +6,21 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/open-rails/openrails/internal/currency"
 )
 
-// CreditGrantSpec describes the credit a successful payment delivers: an
-// amount of one of the merchant's units (Currency), never a real currency.
-// Exactly one of Amount (a pack) and FromPayment (a top-up of any amount) is
-// required; a top-up names UnitPrice, the price of one unit in a real
-// currency, and grants what was paid divided by it. Amount counts native
-// units of Currency at the unit's declared scale, except in a document's
-// declaration (ApplyProduct), where it counts millionths (UnitScale) until
-// units count millionths everywhere. The accepted terms are frozen at
-// purchase; later catalog edits do not alter a purchased grant. Expiry
-// starts when the credits become available.
+// CreditGrantSpec describes the credit a successful payment delivers, in a
+// registry currency (Currency) or one of the merchant's units. Exactly one of
+// Amount (a pack) and FromPayment (a top-up of any amount) is required. A
+// unit's top-up names UnitPrice, the price of one unit in a real currency,
+// and grants what was paid divided by it; a currency's grants what was paid,
+// in the same currency, and names none. Amount counts native units of
+// Currency at its scale, except a unit's in a document's declaration
+// (ApplyProduct), which counts millionths (UnitScale) until units count
+// millionths everywhere. The accepted terms are frozen at purchase; later catalog edits
+// do not alter a purchased grant. Expiry starts when the credits become
+// available.
 type CreditGrantSpec struct {
 	Currency    Currency `json:"currency"`
 	Amount      *int64   `json:"amount,omitempty,string"`
@@ -91,10 +91,9 @@ func (c *CustomerAmount) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// creditGrantDocument is a credit grant as a document writes it. Credits are
-// the merchant's own unit, never a currency: a grant's amount is written in
-// one ("500 CREDITS"), which gives its currency, or, granting what was paid,
-// it names its currency, from_payment and the unit's price in a currency
+// creditGrantDocument is a credit grant as a document writes it: a pack's
+// amount names its currency ("100 USD", "500 CREDITS"); a top-up names its
+// currency and from_payment, and in a unit the unit's price in a currency
 // (unit_price: "1 USD").
 type creditGrantDocument struct {
 	Currency         Field[Currency] `json:"currency,omitzero"`
@@ -104,17 +103,12 @@ type creditGrantDocument struct {
 	ExpiresAfterDays *int            `json:"expires_after_days,omitempty"`
 }
 
-// spec reads the grant as written. What a document may not declare (a grant
-// in a currency, which only an earlier build or the API made) still reads, so
-// a written catalog always decodes; validate refuses it, naming the fix.
+// spec reads the grant as written.
 func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 	cur := d.Currency
 	spec := CreditGrantSpec{FromPayment: d.FromPayment, ExpiresAfterDays: d.ExpiresAfterDays}
 	if present(d.Amount) {
 		amount, err := readWritten("credit_grant.amount", "credit grant", d.Amount, &cur)
-		if _, registered := d.Currency.Value.Units(); err != nil && d.Currency.Set && registered {
-			return spec, fmt.Errorf("credit_grant: credits are the merchant's own unit, never a currency (%s): declare one in the merchant configuration's currencies and write the grant's amount in it, as in \"100 CREDITS\"", d.Currency.Value)
-		}
 		if err != nil {
 			return spec, fmt.Errorf("%w, with no separate currency", err)
 		}
@@ -138,20 +132,20 @@ func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 	return spec, nil
 }
 
-// validate refuses what a document may not declare: credits are the
-// merchant's own unit, never a currency, and a grant of what was paid names
-// what one unit costs, in a currency a price may be in.
+// validate refuses what a document may not declare: a currency neither
+// registered nor a unit's, and a unit_price anywhere but a unit's top-up,
+// which names one in a currency a price may be in.
 func (c CreditGrantSpec) validate() error {
-	if _, registered := c.Currency.Units(); registered {
-		if c.Amount != nil {
-			written := Amount{Value: *c.Amount, Currency: c.Currency}.String()
-			return fmt.Errorf("credit_grant.amount %q: credits are the merchant's own unit, never a currency: declare one in the merchant configuration's currencies and write its amount in it, as in \"%s CREDITS\"", written, strings.TrimSuffix(written, " "+string(c.Currency)))
-		}
-		return fmt.Errorf("credit_grant: credits are the merchant's own unit, never a currency (%s): declare one in the merchant configuration's currencies and grant it, as in {currency: CREDITS, from_payment: true, unit_price: \"1 %s\"}", c.Currency, c.Currency)
+	_, registered := c.Currency.Units()
+	if !registered && !currency.IsUnitCode(string(c.Currency)) {
+		return fmt.Errorf("credit_grant.currency %q must be a registered currency or a declared merchant unit", c.Currency)
 	}
 	if p := c.UnitPrice; p != nil {
 		if !c.FromPayment {
 			return fmt.Errorf("credit_grant.unit_price: only a from_payment grant takes one: it prices the units a payment buys")
+		}
+		if registered {
+			return fmt.Errorf("credit_grant.unit_price: a %s top-up grants what was paid and takes no unit_price", c.Currency)
 		}
 		written := Amount{Value: p.Amount, Currency: p.Currency}.String()
 		if currency.IsUnitCode(string(p.Currency)) {
@@ -164,8 +158,8 @@ func (c CreditGrantSpec) validate() error {
 			return fmt.Errorf("credit_grant.unit_price must be positive")
 		}
 	}
-	if c.FromPayment && c.UnitPrice == nil {
-		return fmt.Errorf("credit_grant: a from_payment grant names what one unit costs, as in unit_price: \"1 USD\"")
+	if c.FromPayment && !registered && c.UnitPrice == nil {
+		return fmt.Errorf("credit_grant: a from_payment grant in a unit names what one unit costs, as in unit_price: \"1 USD\"")
 	}
 	return nil
 }

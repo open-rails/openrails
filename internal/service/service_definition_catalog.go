@@ -321,9 +321,6 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		SetOwnership: req.SetOwnership,
 		Archived:     req.Archived,
 	})
-	if conflict := listPriceConflict(err); conflict != nil {
-		return nil, conflict
-	}
 	if err != nil {
 		return nil, productLookup(err)
 	}

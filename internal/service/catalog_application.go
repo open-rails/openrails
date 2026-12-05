@@ -278,12 +278,7 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 		cursor = page.Next
 	}
-	// A product giving up a unit's list price is written before the one
-	// taking it: the database holds one live list price at a time.
 	keys := slices.Sorted(maps.Keys(params.Products))
-	slices.SortStableFunc(keys, func(a, b string) int {
-		return releasesListPrice(existing[b], params.Products[b]) - releasesListPrice(existing[a], params.Products[a])
-	})
 	written := map[string]*billing.Product{}
 	for _, key := range keys {
 		decl := params.Products[key]
@@ -327,28 +322,6 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 	}
 	return nil
-}
-
-// releasesListPrice is 1 when writing decl gives up the live list price p
-// holds (it archives p or declares other credit), else 0.
-func releasesListPrice(p *billing.Product, decl catalogwire.ApplyProduct) int {
-	if p == nil || p.Archived {
-		return 0
-	}
-	held, ok := listPriceKey(p.CreditGrant)
-	switch {
-	case !ok:
-		return 0
-	case decl.Archived.Value, decl.CreditGrant.Set && decl.CreditGrant.Null:
-		return 1
-	case !decl.CreditGrant.Set:
-		return 0
-	}
-	next, err := normalizeCreditGrant(&decl.CreditGrant.Value)
-	if k, ok := listPriceKey(next); err == nil && ok && k == held {
-		return 0
-	}
-	return 1
 }
 
 // archiveUndeclared archives the live products and price keys the document

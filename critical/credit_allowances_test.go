@@ -53,6 +53,21 @@ products:
       calls: {kind: metered, currency: CREDITS, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '1 CREDITS'}}}}
 `
 
+// dollarCredits is apiCredits in dollars: Pro's week holds $25 and a call
+// costs $1.
+const dollarCredits = `schema_version: 1
+meters:
+  calls: {event_type: api, value_property: calls, aggregation: sum}
+allowances:
+  api-credits: {usage_period: {interval: "1 week"}, amount: "0 USD", levels: [{entitlement: pro, amount: "25 USD"}]}
+products:
+  pro: {display_name: Pro, entitlements: [pro]}
+  api:
+    display_name: API
+    prices:
+      calls: {kind: metered, currency: USD, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '1 USD'}}}}
+`
+
 // credit is one credit in CREDITS' native units.
 var credit = amount("1 CREDITS")
 
@@ -628,15 +643,36 @@ func TestCreditAllowanceUse(t *testing.T) {
 		require.EqualValues(t, 40*credit, issued[0].spent)
 		require.EqualValues(t, 60*credit, issued[0].expired)
 
-		// The month's bill: the 40 calls cost 40 credits, all paid, none
-		// forgiven or bought on account.
+		// The month's bill: the 40 calls cost 40 credits, all paid by the
+		// week's grant, nothing overdrawn.
 		nextMonth(w)
 		require.False(t, runPass(t, fleet))
-		require.Equal(t, []lineForgiveness{{"calls", 40 * credit, 0}}, creditForgiveness(t, w, customer))
-		for _, g := range grants(t, w.alpha, customer, walletUnit) {
-			require.NotEqual(t, billing.WalletFundingPurchase, g.FundingSource, "nothing bought on account")
-		}
+		require.Equal(t, []lineAmount{{"calls", 40 * credit}}, creditInvoiceLines(t, w, customer))
+		require.Zero(t, overdraftIn(t, w.alpha, customer, walletUnit))
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the week's grant paid, not the pack")
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S173/a-dollar-credit-allowance-pays-dollar-calls-and-the-rest-is-owed", func(t *testing.T) {
+		w, week := creditsWorld(t, dollarCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		use := callUse(customer, "s173-calls", 40)
+		use.Currency = "USD"
+		settleUsage(t, w.alpha, newStream(), use)
+		line := balanceLineOf(t, w, newStream(), billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("api")})
+		require.EqualValues(t, -amount("15 USD"), line.Remaining, "the week's $25, unissued, less the $40 pending")
+
+		// Minutes after the week ends its calls post: the week's grant pays
+		// $25 and the $15 left is owed.
+		w.clock.advanceTo(week.AddDate(0, 0, 7).Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 1)
+		requireWeek(t, issued[0], week, amount("25 USD"))
+		require.EqualValues(t, amount("25 USD"), issued[0].spent)
+		require.EqualValues(t, amount("15 USD"), owed(t, w.alpha, customer))
 		booksAudited(t, w)
 	})
 
@@ -1010,15 +1046,15 @@ func packLeft(t *testing.T, w *world, customer billing.CustomerID, id string) in
 	return left
 }
 
-// creditForgiveness are the customer's CREDITS usage invoices' metered
-// lines: meter, amount and what was forgiven.
-func creditForgiveness(t *testing.T, w *world, customer billing.CustomerID) []lineForgiveness {
+// creditInvoiceLines are the customer's CREDITS usage invoices' metered lines:
+// meter and amount.
+func creditInvoiceLines(t *testing.T, w *world, customer billing.CustomerID) []lineAmount {
 	t.Helper()
-	var out []lineForgiveness
+	var out []lineAmount
 	for _, invoice := range periodUsageInvoices(t, w.alpha, customer) {
 		if invoice.Currency == walletUnit {
 			for _, l := range meteredLines(t, invoice) {
-				out = append(out, lineForgiveness{l.meter, l.amount, l.forgiven})
+				out = append(out, lineAmount{l.meter, l.amount})
 			}
 		}
 	}

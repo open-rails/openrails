@@ -51,15 +51,15 @@ INSERT INTO billing.invoices (
 -- period, added to the draft's line for it.
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
+      price_id, cell, period_starts_at, period_ends_at, metered_quantity, created_at)
   VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
       sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text,
       sqlc.arg(price_id)::uuid, sqlc.narg(cell)::text, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
-      sqlc.arg(quantity)::bigint, sqlc.arg(forgiven)::bigint, sqlc.arg(now)::timestamptz)
+      sqlc.arg(quantity)::bigint, sqlc.arg(now)::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
-      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, forgiven = l.forgiven + EXCLUDED.forgiven
+      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity
   RETURNING l.id
 )
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
@@ -97,9 +97,9 @@ WITH line AS (
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
 SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
 
--- name: AddUsageUnitsLine :exec
--- A merchant's units a posting bought on account, at their list price: a
--- line of their own on the customer's draft in the policy currency.
+-- name: AddUsagePriceDropLine :exec
+-- A price fall's line: positive on the draft it moves off, negative on each
+-- issued invoice it comes off.
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
   VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
@@ -145,32 +145,6 @@ SET status = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'paid'
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft'
 RETURNING *;
-
--- name: SumUsagePeriodForgiveness :many
--- What a customer's usage invoices in a currency forgave, net, of each of
--- some pricing periods.
-SELECT l.period_starts_at::timestamptz AS period_starts_at, sum(l.forgiven)::bigint AS forgiven
-FROM billing.invoice_lines l
-JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
-WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.customer_id = sqlc.arg(customer_id)::uuid
-  AND l.forgiven <> 0 AND l.period_starts_at = ANY(sqlc.arg(periods)::timestamptz[])
-  AND i.origin = 'usage' AND i.currency = sqlc.arg(currency)::text
-GROUP BY 1;
-
--- name: ListForgivenUsageLines :many
--- The lines of the merchant's issued usage invoices ending after one instant
--- and through another that forgave usage or took forgiveness back, with the
--- event type their meter counts.
-SELECT l.customer_id, i.currency, i.period_ends_at::timestamptz AS period_ends_at,
-       p.meter_key::text AS meter_key, COALESCE(NULLIF(m.event_type, ''), m.key)::text AS event_type, l.cell, l.forgiven::bigint AS forgiven
-FROM billing.invoices i
-JOIN billing.invoice_lines l ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
-JOIN billing.prices p ON p.merchant_id = l.merchant_id AND p.id = l.price_id
-JOIN billing.catalog_meters m ON m.merchant_id = p.merchant_id AND m.key = p.meter_key
-WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.origin = 'usage' AND i.status <> 'draft'
-  AND i.period_ends_at > sqlc.arg(after)::timestamptz AND i.period_ends_at <= sqlc.arg(through)::timestamptz
-  AND l.forgiven <> 0
-ORDER BY i.period_ends_at, i.id, l."position";
 
 -- name: ListDueUsageCollections :many
 -- CROSS-MERCHANT: open usage and merchant invoices collected automatically

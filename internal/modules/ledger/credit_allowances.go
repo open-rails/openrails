@@ -196,9 +196,6 @@ func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Wi
 // customer's and its usage account's (Service.lockUsage), and reads the
 // event store's stamps under them.
 func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) error {
-	if !IsMerchantUnit(unit) {
-		return nil
-	}
 	if _, bound := merchant.FromContext(ctx); !bound {
 		ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	}
@@ -398,7 +395,7 @@ func (s *Service) issueCreditGrant(ctx context.Context, q *gen.Queries, book *Bo
 // as held until the customer's own read, a spend or a posting issues it.
 func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, unit string, now time.Time) (map[uuid.UUID]int64, error) {
 	out := make(map[uuid.UUID]int64, len(customers))
-	if !IsMerchantUnit(unit) || len(customers) == 0 {
+	if len(customers) == 0 {
 		return out, nil
 	}
 	defs, err := allowances.Definitions(ctx, q, merchantID)
@@ -478,9 +475,6 @@ func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID
 // locking: a staff or host read counts it as held, and the customer's own
 // read issues only when it is owed.
 func (s *Service) OwedCredit(ctx context.Context, customer billing.CustomerID, unit string, now time.Time) (int64, error) {
-	if !IsMerchantUnit(unit) {
-		return 0, nil
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return 0, err
@@ -498,9 +492,6 @@ func (s *Service) OwedCredit(ctx context.Context, customer billing.CustomerID, u
 // (heldCredit): AllowanceFoldDelay after the earliest one ends; nil with
 // none.
 func (s *Service) creditDue(ctx context.Context, q *gen.Queries, a *usageAccount) (*time.Time, error) {
-	if !IsMerchantUnit(a.currency) {
-		return nil, nil
-	}
 	defs, err := allowances.Definitions(ctx, q, a.merchant)
 	if err != nil {
 		return nil, err

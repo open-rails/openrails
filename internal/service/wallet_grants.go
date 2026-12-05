@@ -10,8 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	currencyunit "github.com/open-rails/openrails/internal/currency"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -83,9 +81,6 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		}
 		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > ledger.MaxPriority) {
 			return nil, apperr.Invalidf("priority must be 0 to %d", ledger.MaxPriority).WithParam(param("priority"))
-		}
-		if code := strings.ToUpper(strings.TrimSpace(string(item.Currency))); !currencyunit.IsUnitCode(code) {
-			return nil, apperr.Invalidf("currency %s is a real currency, which no wallet holds: declare a unit in settings.currencies (for example CREDITS) and grant that", code).WithParam(param("currency"))
 		}
 		currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
 		if err != nil {

@@ -8,11 +8,11 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// A credit allowance (an amount in a declared unit, no meter) issues a
-// customer a wallet grant for each window of its usage period the customer
-// uses: its own read or a spend of the unit's wallet, or usage priced in the
-// unit (stamped in its window, CreditKey). Its windows are the customer's
-// own fixed windows (Locate); it never rolls over. The grant is free,
+// A credit allowance (an amount in a currency or a declared unit, no meter)
+// issues a customer a wallet grant for each window of its usage period the
+// customer uses: its own read or a spend of that wallet, or usage priced in
+// its currency or unit (stamped in its window, CreditKey). Its windows are
+// the customer's own fixed windows (Locate); it never rolls over. The grant is free,
 // effective at the window's start and expiring at its end, and holds the
 // largest amount the customer's levels gave it at any instant of the window
 // so far (CreditLevel). A raise inside the window issues the difference as a

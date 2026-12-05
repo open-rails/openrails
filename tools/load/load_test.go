@@ -275,17 +275,14 @@ func TestABacklogBelowZeroSettles(t *testing.T) {
 	}
 }
 
-// Wallets hold only a merchant's units: every load merchant declares the one
-// its usage is priced in, and at the price the worlds were built on.
-func TestLoadMerchantsPriceTheirDeclaredUnit(t *testing.T) {
-	if _, ok := currency.Lookup(string(loadUnit.Code)); ok || !currency.IsUnitCode(string(loadUnit.Code)) {
-		t.Fatalf("%s is a registry currency, which no wallet holds", loadUnit.Code)
+// Every load merchant prices its usage in the currency its customers' credit
+// is in, at the price the worlds were built on, and declares nothing more.
+func TestLoadMerchantsPriceTheirCreditCurrency(t *testing.T) {
+	if _, ok := currency.Lookup(string(loadCurrency)); !ok {
+		t.Fatalf("%s is not a registry currency", loadCurrency)
 	}
 	cfg := embeddedConfig("load_x", "load_x", []string{"hot", "n1"})
 	for _, m := range cfg.Merchants {
-		if !slices.Contains(m.Currencies, loadUnit) {
-			t.Errorf("%s declares %v, not %s", m.Slug, m.Currencies, loadUnit.Code)
-		}
 		if _, refused := merchantbootstrap.ScopeDeclaration(&cfg, m.MerchantDocument); len(refused) > 0 {
 			t.Errorf("%s's declaration is refused: %v", m.Slug, refused)
 		}
@@ -295,13 +292,13 @@ func TestLoadMerchantsPriceTheirDeclaredUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	price := doc.Products["usage-compute"].Prices["compute"]
-	if price.Currency.Value != loadUnit.Code {
-		t.Errorf("usage is priced in %s, not %s", price.Currency.Value, loadUnit.Code)
+	if price.Currency.Value != loadCurrency {
+		t.Errorf("usage is priced in %s, not %s", price.Currency.Value, loadCurrency)
 	}
-	if got := (catalog.Amount{Value: price.Metered.Pricing.PerUnit.UnitAmount, Currency: price.Currency.Value}).String(); got != "0.001 CREDITS" {
-		t.Errorf("a unit of compute costs %s, not 0.001 CREDITS", got)
+	if got := (catalog.Amount{Value: price.Metered.Pricing.PerUnit.UnitAmount, Currency: price.Currency.Value}).String(); got != "0.001 USD" {
+		t.Errorf("a unit of compute costs %s, not 0.001 USD", got)
 	}
-	if got := credits(defaultPlan().DrainFunding); got != "10 CREDITS" {
+	if got := credits(defaultPlan().DrainFunding); got != "10 USD" {
 		t.Errorf("a draining customer is funded %s", got)
 	}
 }

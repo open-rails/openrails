@@ -82,6 +82,7 @@ func (q *Queries) ChooseReceivableBillingMode(ctx context.Context, arg ChooseRec
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
@@ -103,6 +104,7 @@ type GetAdmissionCapacityParams struct {
 
 type GetAdmissionCapacityRow struct {
 	Balance     int64
+	Overdraft   int64
 	Queued      bool
 	BillingMode string
 	CreditLimit int64
@@ -119,6 +121,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 	var i GetAdmissionCapacityRow
 	err := row.Scan(
 		&i.Balance,
+		&i.Overdraft,
 		&i.Queued,
 		&i.BillingMode,
 		&i.CreditLimit,
@@ -340,6 +343,10 @@ FROM (
     SELECT customer_id, currency FROM billing.receivables
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
       AND (billing_mode IS NOT NULL OR amount_due > 0)
+    UNION ALL
+    SELECT customer_id, currency FROM billing.usage_accounts
+    WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+      AND (opened_at IS NOT NULL OR post_due_at IS NOT NULL)
 ) currencies
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -356,9 +363,8 @@ type ListCustomersBalanceCurrenciesRow struct {
 	Currency   string
 }
 
-// Every currency each customer holds a wallet, owes, or has settings in: at
-// most two rows per customer and registered currency, which bounds
-// row_limit.
+// Every currency each customer holds a wallet, owes, has settings or uses
+// in: one row per customer and currency or unit, which bounds row_limit.
 func (q *Queries) ListCustomersBalanceCurrencies(ctx context.Context, arg ListCustomersBalanceCurrenciesParams) ([]ListCustomersBalanceCurrenciesRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersBalanceCurrencies, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
 	if err != nil {
@@ -580,6 +586,7 @@ const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
@@ -603,6 +610,7 @@ type ListViewCapacitiesParams struct {
 type ListViewCapacitiesRow struct {
 	CustomerID  uuid.UUID
 	Balance     int64
+	Overdraft   int64
 	Queued      bool
 	BillingMode string
 	CreditLimit int64
@@ -623,6 +631,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Balance,
+			&i.Overdraft,
 			&i.Queued,
 			&i.BillingMode,
 			&i.CreditLimit,

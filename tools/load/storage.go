@@ -133,7 +133,7 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 			for range plan.StoragePerDay {
 				invoker := invokers[ci][rng.IntN(len(invokers[ci]))]
 				units := plan.Units[0] + rng.Int64N(plan.Units[1]-plan.Units[0]+1)
-				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageEvent{CustomerID: cu, Invoker: invoker, Currency: loadUnit.Code,
+				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageEvent{CustomerID: cu, Invoker: invoker, Currency: loadCurrency,
 					EventType: "compute", Properties: billing.UsageProperties{"units": units, "model": models[rng.IntN(len(models))], "region": regions[rng.IntN(len(regions))]},
 					Source: "api", ID: uuid.NewString(), Timestamp: day.Add(time.Duration(rng.Int64N(int64(end.Sub(day)))))})
 			}

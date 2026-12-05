@@ -2367,7 +2367,6 @@ pkg openrails/billing, type InvoiceLine struct, Usage *InvoiceLineUsage `json:"u
 pkg openrails/billing, type InvoiceLineID [16]byte
 pkg openrails/billing, type InvoiceLineUsage struct
 pkg openrails/billing, type InvoiceLineUsage struct, Cell *string `json:"cell"`
-pkg openrails/billing, type InvoiceLineUsage struct, Forgiven int64 `json:"forgiven,string"`
 pkg openrails/billing, type InvoiceLineUsage struct, MeterKey *string `json:"meter_key"`
 pkg openrails/billing, type InvoiceLineUsage struct, PeriodEndsAt time.Time `json:"period_ends_at"`
 pkg openrails/billing, type InvoiceLineUsage struct, PeriodStartsAt time.Time `json:"period_starts_at"`
@@ -4169,6 +4168,7 @@ pkg openrails/billing, type Wallet struct, Balance int64 `json:"balance,string"`
 pkg openrails/billing, type Wallet struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Wallet struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type Wallet struct, DepletesAt *time.Time `json:"depletes_at"`
+pkg openrails/billing, type Wallet struct, OverdraftAmount int64 `json:"overdraft_amount,string"`
 pkg openrails/billing, type Wallet struct, PendingAmount int64 `json:"pending_amount,string"`
 pkg openrails/billing, type Wallet struct, Receivable *Receivable `json:"receivable"`
 pkg openrails/billing, type Wallet struct, Unit *MerchantCurrency `json:"unit"`

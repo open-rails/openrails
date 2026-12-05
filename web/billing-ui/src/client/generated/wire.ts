@@ -1247,7 +1247,6 @@ export type InvoiceLineUsage = {
   meter_key: string | null
   cell: string | null
   quantity: string | null
-  forgiven: string
   running_charge_id: string | null
   period_starts_at: string
   period_ends_at: string
@@ -3081,6 +3080,7 @@ export type Wallet = {
   currency: string
   unit: MerchantCurrency | null
   balance: string
+  overdraft_amount: string
   pending_amount: string
   accrued_amount: string
   available_amount: string

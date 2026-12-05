@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
@@ -242,63 +240,6 @@ func historyBucketEnd(f eventstore.HistoryFilter, at time.Time) time.Time {
 	}
 	day := at.In(f.Zone).AddDate(0, 0, 1)
 	return calendarutil.DayStart(day.Year(), day.Month(), day.Day(), f.Zone).UTC()
-}
-
-// UsageForgiveness is what the usage invoices issued ending in (from, to]
-// forgave of usage in a merchant's unit, as rows of the bucket each ended in,
-// from each line's forgiven: by event type (the meter's) and meter cell, with
-// no invoker. Forgiven, and the same taken out of Amount, what was charged. A
-// period whose price fell takes forgiveness back: negative.
-func (s *Service) UsageForgiveness(ctx context.Context, from, to time.Time) ([]eventstore.UsageBucket, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Gen(ctx).ListForgivenUsageLines(ctx, gen.ListForgivenUsageLinesParams{MerchantID: mid.UUID(), After: from, Through: to})
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	out := make([]eventstore.UsageBucket, 0, len(rows))
-	for _, r := range rows {
-		cell := ""
-		if r.Cell != nil {
-			cell = *r.Cell
-		}
-		out = append(out, eventstore.UsageBucket{CustomerID: billing.CustomerID(r.CustomerID), BucketAt: r.PeriodEndsAt.Add(-time.Microsecond).UTC().Truncate(eventstore.HistoryBucket),
-			Currency: r.Currency, EventType: r.EventType, Meter: r.MeterKey, Cell: cell, Amount: -r.Forgiven, Forgiven: r.Forgiven})
-	}
-	return out, nil
-}
-
-// largestRemainder splits a nonnegative amount across positive weights: each
-// part is its exact share's floor, and what the floors leave goes one at a
-// time to the largest fractions, earlier first on a tie.
-func largestRemainder(amount int64, weights []int64) []int64 {
-	out := make([]int64, len(weights))
-	var total big.Int
-	for _, w := range weights {
-		total.Add(&total, big.NewInt(w))
-	}
-	if total.Sign() <= 0 {
-		return out
-	}
-	a := big.NewInt(amount)
-	fractions := make([]*big.Int, len(weights))
-	left := amount
-	for i, w := range weights {
-		q, r := new(big.Int).QuoRem(new(big.Int).Mul(a, big.NewInt(w)), &total, new(big.Int))
-		out[i], fractions[i] = q.Int64(), r
-		left -= out[i]
-	}
-	order := make([]int, len(weights))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(x, y int) int { return fractions[y].Cmp(fractions[x]) })
-	for _, i := range order[:left] {
-		out[i]++
-	}
-	return out
 }
 
 // LocalDays are the instants that bound zone's days overlapping [from, to),

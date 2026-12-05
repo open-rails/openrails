@@ -261,10 +261,7 @@ func (s *Service) requestUsageBilling(ctx context.Context, q *gen.Queries, custo
 	if err != nil {
 		return err
 	}
-	terms, err := s.resolveUsageTerms(ctx, q, row, cur)
-	if err != nil {
-		return err
-	}
+	terms := resolveUsageTerms(row, cur)
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -398,10 +395,7 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 			return err
 		}
 		due := row.UsageNextBillAt != nil && !row.UsageNextBillAt.After(now)
-		terms, err := svc.resolveUsageTerms(ctx, q, row, cur)
-		if err != nil {
-			return err
-		}
+		terms := resolveUsageTerms(row, cur)
 		// The check posts the period so far first: a threshold is judged on
 		// what is owed now, and past it the period so far is billed, unless
 		// below the minimum invoice.
@@ -542,44 +536,27 @@ func (s *Service) GetAdmissionBillingMode(ctx context.Context, customer billing.
 // under the merchant's usage_billing terms, its billing mode: arrears while
 // the customer can be collected from, else prepaid. Without terms the
 // customer's own mode stands, and a prepaid customer's line is unread. A
-// customer that revoked collection is prepaid in every currency. In a
-// merchant's unit, nothing is owed: the line is the units the customer may
-// buy on account (unitOnAccount), and none leaves it prepaid; its balance
-// counts what its credit allowances owe it this window. A real
-// currency's line is shared with the units bought on account in it: their
-// shortfalls hold part of it (lineLeft).
+// customer that revoked collection is prepaid in every currency. Its balance
+// counts what its credit allowances owe it this window. In a merchant's unit
+// nothing is owed: it is prepaid.
 func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return capacity, err
 	}
-	reads, err := s.newLineReads(ctx, q, mid.UUID(), []uuid.UUID{customer.UUID()})
+	return s.admissionCapacity(ctx, q, s.newLineReads(mid.UUID(), []uuid.UUID{customer.UUID()}), customer, currency, capacity)
+}
+
+// admissionCapacity is usageAdmissionCapacity over reads, the sync's batched
+// receivable and collection-agreement reads.
+func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
+	credit, err := reads.unissued(ctx, s, q, customer.UUID(), currency)
 	if err != nil {
 		return capacity, err
 	}
-	return s.admissionCapacity(ctx, q, reads, customer, currency, capacity, "")
-}
-
-// admissionCapacity is usageAdmissionCapacity over reads, the sync's reads
-// of its customers' unit shortfalls, for spending in spend: the currency
-// itself (""), or a unit buying on account in it, whose own shortfall is
-// what it buys and never held against it.
-func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity, spend string) (AdmissionCapacity, error) {
+	capacity.Balance = satAdd(capacity.Balance, credit)
 	if IsMerchantUnit(currency) {
-		account, err := s.unitOnAccount(ctx, q, reads, customer.UUID(), currency)
-		if err != nil {
-			return capacity, err
-		}
-		// What its credit allowances owe it this window counts as held.
-		credit, err := reads.unissued(ctx, s, q, customer.UUID(), currency)
-		if err != nil {
-			return capacity, err
-		}
-		capacity.Balance = satAdd(capacity.Balance, credit)
 		capacity.BillingMode, capacity.CreditLimit, capacity.OutstandingOwed = BillingModePrepaid, 0, 0
-		if account.units > 0 {
-			capacity.BillingMode, capacity.CreditLimit = BillingModeArrears, account.units
-		}
 		return capacity, nil
 	}
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
@@ -608,13 +585,10 @@ func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *
 	if err != nil {
 		return capacity, err
 	}
-	terms, err := s.usageTermsOf(ctx, q, reads, row, cur)
-	if err != nil {
-		return capacity, err
-	}
+	terms := resolveUsageTerms(row, cur)
 	capacity.CreditLimit = terms.creditLimit
 	if cfg == nil {
-		return s.unitsHold(ctx, q, reads, customer, currency, capacity, spend)
+		return capacity, nil
 	}
 	if terms.creditLimit > 0 && terms.minimum > terms.creditLimit {
 		return capacity, fmt.Errorf("usage minimum invoice exceeds the credit limit for %s", currency)
@@ -629,20 +603,6 @@ func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *
 		capacity.BillingMode = BillingModePrepaid
 		return capacity, nil
 	}
-	return s.unitsHold(ctx, q, reads, customer, currency, capacity, spend)
-}
-
-// unitsHold takes off capacity's credit line what the customer's units but
-// spend hold of it.
-func (s *Service) unitsHold(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity, spend string) (AdmissionCapacity, error) {
-	if capacity.CreditLimit <= 0 {
-		return capacity, nil
-	}
-	holds, err := reads.in(ctx, s, q, currency)
-	if err != nil {
-		return capacity, err
-	}
-	capacity.CreditLimit = lineLeft(capacity.CreditLimit, holds[customer.UUID()], spend)
 	return capacity, nil
 }
 
@@ -664,10 +624,7 @@ func (s *Service) ValidateUsageBillingAccountTx(ctx context.Context, q *gen.Quer
 	if err != nil {
 		return err
 	}
-	terms, err := s.resolveUsageTerms(ctx, q, row, cur)
-	if err != nil {
-		return err
-	}
+	terms := resolveUsageTerms(row, cur)
 	if terms.creditLimit > 0 && terms.minimum > terms.creditLimit {
 		return fmt.Errorf("minimum_invoice_amount cannot exceed the credit limit")
 	}
@@ -680,15 +637,10 @@ type usageTerms struct{ creditLimit, minimum, threshold int64 }
 // minimum invoice and its collection threshold once: each its own, else the
 // merchant's. A collection threshold changes when to invoice, never how
 // much is owed. cur is nil without usage terms.
-func (s *Service) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
-	return s.usageTermsOf(ctx, q, &lineReads{merchant: row.MerchantID, customers: []uuid.UUID{row.CustomerID}}, row, cur)
-}
-
-// usageTermsOf is resolveUsageTerms of row.
-func (s *Service) usageTermsOf(_ context.Context, _ *gen.Queries, _ *lineReads, row gen.BillingReceivable, cur *billing.UsageBillingCurrency) (usageTerms, error) {
+func resolveUsageTerms(row gen.BillingReceivable, cur *billing.UsageBillingCurrency) usageTerms {
 	terms := usageTerms{minimum: usageMinimumInvoice(row, cur), creditLimit: creditLimit(row.CreditLimit, cur)}
 	terms.threshold = collectionThreshold(row.UsageCollectionThreshold, cur, terms.creditLimit)
-	return terms, nil
+	return terms
 }
 
 // WakeUsageBillingTx rechecks a customer's changed settings in the same commit.
@@ -712,10 +664,7 @@ func (s *Service) usagePolicySettings(ctx context.Context, row gen.BillingReceiv
 	if cfg == nil && out.BillingMode != BillingModeArrears {
 		return out, nil
 	}
-	terms, err := s.resolveUsageTerms(ctx, s.db.Gen(ctx), row, cur)
-	if err != nil {
-		return nil, err
-	}
+	terms := resolveUsageTerms(row, cur)
 	out.CreditLimit = terms.creditLimit
 	if cfg == nil {
 		return out, nil

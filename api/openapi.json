@@ -21811,10 +21811,6 @@
               }
             ]
           },
-          "forgiven": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "running_charge_id": {
             "oneOf": [
               {
@@ -21838,7 +21834,6 @@
           "meter_key",
           "cell",
           "quantity",
-          "forgiven",
           "running_charge_id",
           "period_starts_at",
           "period_ends_at"
@@ -31162,6 +31157,10 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
+          "overdraft_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
           "pending_amount": {
             "type": "string",
             "description": "A number as a decimal string."
@@ -31209,6 +31208,7 @@
           "currency",
           "unit",
           "balance",
+          "overdraft_amount",
           "pending_amount",
           "accrued_amount",
           "available_amount",

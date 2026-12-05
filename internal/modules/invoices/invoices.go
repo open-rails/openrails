@@ -271,9 +271,6 @@ func usageLine(l gen.BillingInvoiceLine) *billing.InvoiceLineUsage {
 			out.MeterKey = &meter
 		}
 	}
-	if l.Forgiven != nil {
-		out.Forgiven = *l.Forgiven
-	}
 	if l.RunningChargeID != nil {
 		id := billing.RunningChargeID(*l.RunningChargeID)
 		out.RunningChargeID = &id

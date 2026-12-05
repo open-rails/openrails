@@ -230,7 +230,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
 
-	t.Run("OR-J24-S71/usage-past-the-balance-is-pending-and-what-the-wallet-cannot-pay-is-forgiven", func(t *testing.T) {
+	t.Run("OR-J24-S71/usage-past-the-balance-is-pending-and-what-the-wallet-cannot-pay-is-its-overdraft", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 100)
@@ -242,17 +242,17 @@ func TestUsageStreamSyncs(t *testing.T) {
 		view.Currency = walletUnit
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
-		// The period's end posting takes the balance and forgives the rest:
-		// nothing is owed in a unit.
+		// The period's end posting takes the balance and overdraws the wallet
+		// the rest: nothing is owed in a unit.
 		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		walletBalance(t, w.alpha, customer, 0, 0, 0)
+		walletBalance(t, w.alpha, customer, -500, 0, 0)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1, "the grant's spend")
 		require.EqualValues(t, -1000, deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
-		require.Equal(t, [2]any{int64(1000), int64(0)}, [2]any{invoice.Total, invoice.Usage.AmountDue}, "500 forgiven")
+		require.Equal(t, [2]any{int64(1500), int64(0)}, [2]any{invoice.Total, invoice.Usage.AmountDue}, "billed in full, the 500 overdrawn")
 	})
 
 	t.Run("OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled", func(t *testing.T) {
@@ -368,7 +368,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		applyAllowances(t, w.alpha, "schema_version: 1\nproducts:\n  gold: {display_name: Gold, entitlements: [gold]}\n")
 		setTierSpendAllowance(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		// Spend limits convert real money: these customers spend dollars,
-		// which no wallet holds.
+		// with no dollar credit.
 		plain, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		grantGoldEntitlement(t, w, gold)
 		settleUsage(t, w.alpha, newStream(), usageInput(plain, "plain", 1))
@@ -480,5 +480,5 @@ func pendingUSD(t *testing.T, w *world, customer billing.CustomerID, pending int
 	b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, pending, b.PendingAmount)
-	require.Zero(t, b.Balance, "no wallet holds dollars")
+	require.Zero(t, b.Balance, "no dollar credit")
 }

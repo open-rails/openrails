@@ -24,6 +24,7 @@ ORDER BY currency;
 -- customer has neither a wallet nor a receivable in the currency.
 SELECT
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
@@ -42,6 +43,7 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_i
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
@@ -162,9 +164,8 @@ WHERE COALESCE(i.due, 0) <> COALESCE(r.amount_due, 0)
 ORDER BY 2, 1;
 
 -- name: ListCustomersBalanceCurrencies :many
--- Every currency each customer holds a wallet, owes, or has settings in: at
--- most two rows per customer and registered currency, which bounds
--- row_limit.
+-- Every currency each customer holds a wallet, owes, has settings or uses
+-- in: one row per customer and currency or unit, which bounds row_limit.
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
 FROM (
     SELECT customer_id, currency FROM billing.wallets
@@ -174,6 +175,10 @@ FROM (
     SELECT customer_id, currency FROM billing.receivables
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
       AND (billing_mode IS NOT NULL OR amount_due > 0)
+    UNION ALL
+    SELECT customer_id, currency FROM billing.usage_accounts
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+      AND (opened_at IS NOT NULL OR post_due_at IS NOT NULL)
 ) currencies
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;

@@ -249,8 +249,13 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 			adms := byCustomer[c.String()]
 			sort.Slice(adms, func(i, j int) bool { return adms[i].At < adms[j].At })
 			bound, gates := overshootBound(adms, boundWindow, e.plan.maxCost())
+			// What usage took beyond the credit is owed once it posts.
+			available := b.AvailableAmount
+			if b.Receivable != nil {
+				available -= b.Receivable.AmountDue
+			}
 			co := CustomerOvershoot{Merchant: slug, Customer: c.String(), Funding: e.plan.DrainFunding, Captured: w.amounts[slug][c.String()],
-				Available: b.AvailableAmount, Overshoot: max(0, -b.AvailableAmount), Bound: bound, Gates: gates, Admitted: len(adms)}
+				Available: available, Overshoot: max(0, -available), Bound: bound, Gates: gates, Admitted: len(adms)}
 			for _, a := range adms {
 				if a.Path == "server" {
 					co.Server++
@@ -419,7 +424,6 @@ type QueryStats struct {
 const queryKinds = `multiIf(
   query_kind = 'Insert' AND match(query, '(?i)^\\s*INSERT INTO \\S*usage_events'), 'insert_usage',
   query_kind = 'Insert', 'insert_rollups',
-  query ILIKE '%usage_events FINAL ARRAY JOIN%', 'forgiveness_shares',
   query ILIKE '%usage_events%', 'usage_events',
   query ILIKE '%limit_usage%', 'view_limit_usage',
   query ILIKE '%usage_periods%', 'usage_periods',

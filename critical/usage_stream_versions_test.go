@@ -333,13 +333,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, b.Balance, "the grant paid for the usage before it lapsed and expired with the rest")
 		require.Zero(t, owedOf(b), "nothing is owed in a unit")
-		var forgiven int64
-		for _, invoice := range periodUsageInvoices(t, w.alpha, customer) {
-			for _, l := range meteredLines(t, invoice) {
-				forgiven += l.forgiven
-			}
-		}
-		require.EqualValues(t, 300, forgiven, "usage after the lapse is forgiven, never drawn from the lapsed grant")
+		require.EqualValues(t, 300, b.OverdraftAmount, "usage after the lapse is overdrawn, never drawn from the lapsed grant")
 	})
 
 	t.Run("OR-J24-S23/a-resend-of-a-refused-event-answers-the-same-refusal-and-the-store-keeps-it-once-with-its-code", func(t *testing.T) {
