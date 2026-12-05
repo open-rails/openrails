@@ -166,6 +166,8 @@ usage_billing:
       minimum_invoice_amount: 0 USD
       # CollectionThreshold invoices arrears in the currency once they reach it, before the credit limit: nil is the credit limit.
       collection_threshold: 0 USD
+      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days; nil is 14.
+      delinquency_grace_days: 0
       # DelinquencyFloor is the smallest overdue balance in the currency that can make a customer delinquent: nil is one unit of the currency, 0 delinquent once anything is overdue.
       delinquency_floor: 0 USD
 # Profile is what customers see of the merchant: its links, mailbox, logo and statement name.
@@ -194,8 +196,6 @@ reprice_notice_window_days: 0
 provider_refund_access: ""
 # FraudWarningRefund decides what an actionable early fraud warning does: FraudWarningRefundCharge (default) or FraudWarningRecord.
 fraud_warning_refund: ""
-# ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-arrears_grace_days: 0
 # PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 psp_routing:
     # Match is the purchases the rule applies to; empty matches every one.
@@ -254,28 +254,6 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# BillingPolicy sets arrears and collection terms, for every customer and by level; a patch replaces it whole.
-billing_policy:
-  # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
-  outstanding_cap_amount: 0 USD
-  # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
-  collection_threshold_amount: 0 USD
-  # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-  delinquency_grace_days: 0
-  # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
-  delinquency_amount_floor: 0 USD
-  # Levels are the terms of customers holding an entitlement, applied in list order.
-  levels:
-      # Entitlement is the entitlement a matched customer holds.
-    - entitlement: ""
-      # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
-      outstanding_cap_amount: 0 USD
-      # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
-      collection_threshold_amount: 0 USD
-      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-      delinquency_grace_days: 0
-      # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
-      delinquency_amount_floor: 0 USD
 # Currencies are the merchant's own units (MerchantCurrency), at most 32.
 currencies:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.
@@ -286,6 +264,21 @@ currencies:
     symbol: ""
     # Scale is its decimal places: 0 counts whole units, at most 6.
     scale: 0
+# Limits are the abuse limits every customer is held to, by key; a patch replaces them whole.
+limits:
+  <key>:
+    # Meter is the meter it counts, which the catalog declares, or rated-spend.
+    meter: ""
+    # Amount is the most each window admits: the meter's units ("100"), or spend in a real currency ("50 USD").
+    amount: ""
+    # UsagePeriod is its window: on a meter at most a day, on the clock, rolling or at a rate.
+    usage_period:
+      # Interval is how long a window lasts, in words ("1 minute", "1 month"), or billing_period.
+      interval: ""
+      # Anchor is where windows start: calendar (the default), subscription or first_use.
+      anchor: ""
+      # Kind is the window's shape: fixed (the default), rolling or rate.
+      kind: ""
 # Messages is the merchant's messages document: which event types send its customers a message.
 messages:
   # Events are the settings of each event type, by event type.
