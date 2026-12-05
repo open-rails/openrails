@@ -529,6 +529,26 @@ func (s *Service) unissuedCredit(ctx context.Context, q *gen.Queries, merchantID
 	return out, nil
 }
 
+// OwesCredit reports whether the customer's credit allowances in unit owe
+// it anything for the window now falls in (unissuedCredit), read in one
+// snapshot without writing or locking: a read of the wallet issues only
+// then.
+func (s *Service) OwesCredit(ctx context.Context, customer billing.CustomerID, unit string, now time.Time) (bool, error) {
+	if !IsMerchantUnit(unit) {
+		return false, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	var owed map[uuid.UUID]int64
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		owed, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).unissuedCredit(ctx, gen.New(tx), mid.UUID(), []uuid.UUID{customer.UUID()}, unit, now.UTC().Truncate(time.Microsecond))
+		return err
+	})
+	return owed[customer.UUID()] > 0, err
+}
+
 // unissuedUse reports, for the customers whose carry may read back through
 // a window that issued nothing (a rollover allowance whose current window
 // and the one before issued nothing), which windows hold usage stamped but

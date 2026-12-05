@@ -159,7 +159,9 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 
 // issueWalletCredit issues, in a transaction of its own, what the customer's
 // credit allowances in unit ("": every unit one names) owe it now: a read of
-// its wallet uses the window now falls in (ledger.Book.IssueCredit).
+// its wallet uses the window now falls in (ledger.Book.IssueCredit). What is
+// owed is read first without writing or locking, so a read that owes
+// nothing, as most do, takes no spend lock and queues behind no posting.
 func (s *Service) issueWalletCredit(ctx context.Context, customer billing.CustomerID, unit string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -175,13 +177,24 @@ func (s *Service) issueWalletCredit(ctx context.Context, customer billing.Custom
 			units = append(units, d.Currency)
 		}
 	}
-	if len(units) == 0 {
+	slices.Sort(units)
+	now := s.now()
+	var owed []string
+	for _, u := range units {
+		owes, err := s.ledgerService().OwesCredit(ctx, customer, u, now)
+		if err != nil {
+			return err
+		}
+		if owes {
+			owed = append(owed, u)
+		}
+	}
+	if len(owed) == 0 {
 		return nil
 	}
-	slices.Sort(units)
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		book := ledger.NewBook(gen.New(tx), mid.UUID(), s.now)
-		for _, u := range units {
+		for _, u := range owed {
 			if err := book.IssueCredit(ctx, customer.UUID(), u, true); err != nil {
 				return err
 			}
