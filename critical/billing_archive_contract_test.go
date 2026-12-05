@@ -422,9 +422,14 @@ func TestBillingArchive(t *testing.T) {
 		gotPrice, err := invoke[*billing.Price](t.Context(), target, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 10_000_000, gotPrice.UnitAmount)
+		// The target's log holds only what it raised since: its incidents about
+		// the merchant it does not declare yet, as its configuration loads.
 		events, err := invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, events.Events, "deployment event-log rows are not portable billing records")
+		for _, event := range events.Events {
+			require.True(t, strings.HasPrefix(event.Type, "incident."), "deployment event-log rows are not portable billing records: %s", event.Type)
+			require.False(t, slices.ContainsFunc(before.Events, func(e billing.Event) bool { return e.ID == event.ID }), "no source event is copied")
+		}
 		_, err = invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
 		var expired *billing.StatusError
 		require.ErrorAs(t, err, &expired)
