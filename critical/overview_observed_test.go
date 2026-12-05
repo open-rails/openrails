@@ -283,9 +283,9 @@ func membersByState(t *testing.T) {
 	require.Equal(t, map[string]int64{"new": 2, "leaving": 1, "at_risk": 1}, daily[first.Format(time.RFC3339)], "as the day they subscribed ended")
 	require.Empty(t, daily[first.Add(-day).Format(time.RFC3339)], "nobody held access as the day before ended")
 
-	// The overview leads with the owner's tiles in his order, then Members
-	// (the breakdown, today's and each day's), then Revenue. Over its range,
-	// the last 30 days, all but Erin are new customers and Carol came back.
+	// The overview leads with the owner's eight executive tiles in his order,
+	// then Members and revenue, then Retention. Over its range, the last 30
+	// days, all but Erin are new customers and Carol came back.
 	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	var sections, ids []string
@@ -295,27 +295,25 @@ func membersByState(t *testing.T) {
 			sections = append(sections, w.Title)
 		}
 	}
-	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers", "kpi-reactivated-customers",
-		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk"}, ids[:10])
+	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers",
+		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk"}, ids[:8])
 	require.NotContains(t, ids, "kpi-unconfirmed-mrr", "unconfirmed MRR is added, not a default")
-	require.Equal(t, []string{"Members", "Revenue", "Retention"}, sections[:3])
-	// Revenue is the churn already scheduled; Retention the cohorts and NRR.
-	require.Equal(t, []string{"scheduled-mrr"}, sectionWidgets(board, "Revenue"))
-	require.Equal(t, []string{"cohort-retention", "revenue-retention"}, sectionWidgets(board, "Retention"))
-	for _, w := range board.Widgets {
-		if w.ID == "revenue-retention" {
-			require.Equal(t, []string{"nrr"}, w.Query.Measures, "net revenue retention alone")
-		}
-	}
+	require.Equal(t, []string{"Members and revenue", "Retention"}, sections[:2])
+	require.Equal(t, []string{"members-by-day", "scheduled-mrr"}, sectionWidgets(board, "Members and revenue"))
+	require.Equal(t, []string{"cohort-retention"}, sectionWidgets(board, "Retention"))
 	require.NotContains(t, ids, "kpi-subscribers", "Members replaces the subscribers tile")
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.EqualValues(t, 6, whole(t, only(t, answers["kpi-members"])["members"]), "the states' sum")
 	require.NotContains(t, ids, "members-by-state", "Members now is the total; no tile repeats it")
-	require.Equal(t, want, byState(answers["members-today"]))
-	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members-at-risk"])["members"]), "Dave")
 	require.EqualValues(t, 5, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]), "Alice, Bob, Carol, Dave and Frank")
-	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-reactivated-customers"])["subscriber_movements"]), "Carol")
-	for _, id := range []string{"kpi-at-risk", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "customers-gained-by-day", "scheduled-mrr"} {
+	// Finer breakdown metrics remain queryable directly even though they are not default tiles.
+	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"members"}, Filters: map[string][]string{"member_state": {"at_risk"}}, Range: &billing.MetricsRange{Last: "30d"},
+	}))["members"]), "Dave")
+	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"subscriber_movements"}, Filters: map[string][]string{"movement": {"reactivation"}}, Range: &billing.MetricsRange{Last: "30d"},
+	}))["subscriber_movements"]), "Carol")
+	for _, id := range []string{"kpi-at-risk", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "scheduled-mrr"} {
 		require.Contains(t, answers, id)
 	}
 }

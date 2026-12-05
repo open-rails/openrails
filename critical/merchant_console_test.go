@@ -1105,7 +1105,8 @@ func TestMerchantConsoleLists(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
-		a, _ := newPaymentWorld(t)
+		a, p := newPaymentWorld(t)
+		buyMembership(t, a, a.alpha, p, 24)
 		staff := consoleStaff(t, a, "console-shell", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-sidebar-is-the-viewports-height-whatever-the-page")

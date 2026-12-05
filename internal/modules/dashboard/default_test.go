@@ -31,7 +31,48 @@ func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
 					t.Errorf("%+v %s: %s overlaps or precedes %s", p, basis, w.ID, prev.ID)
 				}
 			}
+			// Every chart row spans the full 12-column grid with no orphan 6-col gap.
+			chartWidthByRow := map[int]int{}
+			for _, w := range widgets {
+				if w.Viz != Heading && w.Viz != "kpi" && w.Viz != Forecast && w.Viz != "stat" {
+					chartWidthByRow[w.Grid.Y] += w.Grid.W
+				}
+			}
+			for y, width := range chartWidthByRow {
+				if width != cols {
+					t.Errorf("%+v %s: chart row at y=%d spans %d of %d cols", p, basis, y, width, cols)
+				}
+			}
 		}
+	}
+}
+
+func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
+	empty := DefaultWidgets(Profile{}, billing.AccountingAccrual)
+	if len(empty) != 4 {
+		t.Fatalf("empty merchant: got %d widgets, want 4", len(empty))
+	}
+	for i, wantID := range []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers"} {
+		if empty[i].ID != wantID {
+			t.Errorf("empty[%d]: got %s, want %s", i, empty[i].ID, wantID)
+		}
+		if empty[i].Grid.Y != 0 || empty[i].Grid.W != tileW {
+			t.Errorf("empty[%d] (%s): got grid %+v, want Y=0 W=%d", i, empty[i].ID, empty[i].Grid, tileW)
+		}
+	}
+
+	subCard := DefaultWidgets(Profile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
+	if subCard[0].ID != "kpi-expected-renewals" || subCard[0].Grid.W != tileW {
+		t.Fatalf("expected renewals tile: got %s W=%d, want W=%d", subCard[0].ID, subCard[0].Grid.W, tileW)
+	}
+	var content int
+	for _, w := range subCard {
+		if w.Viz != Heading {
+			content++
+		}
+	}
+	if content != 20 {
+		t.Errorf("subscriptions+cards default overview: got %d content widgets, want 20", content)
 	}
 }
 

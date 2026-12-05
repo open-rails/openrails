@@ -165,9 +165,9 @@ const CHURN_WORDS: Record<string, [string, string]> = {
   chargeback: ["Chargebacks", "Customers lost to a chargeback."],
 }
 
-// isTile: a widget drawn as one figure (a kpi or a stat).
+// isTile: a widget drawn as one figure (a kpi, forecast, or stat).
 export const isTile = (widget: Widget) =>
-  widget.viz === "kpi" || widget.viz === "stat"
+  widget.viz === "kpi" || widget.viz === "forecast" || widget.viz === "stat"
 
 function HeadingTile({ widget, editable = true, onEdit, onDelete }: TileProps) {
   return (
@@ -321,9 +321,7 @@ function QueryTile({
             <span
               className={cn(
                 "line-clamp-2",
-                isTile(widget) ||
-                  widget.viz === "forecast" ||
-                  widget.viz === "breakdown"
+                isTile(widget) || widget.viz === "breakdown"
                   ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
                   : "text-sm font-medium"
               )}

@@ -105,7 +105,7 @@ func netExpansion(t *testing.T) {
 	require.Empty(t, plans(), "one recurring plan and a one-off price: no Plans section")
 
 	basic, pro := tierPlans(t, a, 720)
-	require.Equal(t, []string{"section-plans", "kpi-net-expansion", "kpi-net-expansion-rate", "kpi-entry-arpa", "kpi-first-upgrade", "plan-moves", "entry-plans", "net-expansion"}, plans())
+	require.Equal(t, []string{"section-plans", "kpi-net-expansion", "kpi-entry-arpa", "plan-moves", "entry-plans", "net-expansion"}, plans())
 	token := func() string { return signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken }
 	carolToken, daveToken, erinToken, fayToken := token(), token(), token(), token()
 	alice := buyAs(t, a, p, a.aliceToken, basic, 10_000_000, "plans-alice")
@@ -228,26 +228,27 @@ func netExpansion(t *testing.T) {
 		Filters: map[string][]string{"currency": {"USD"}, "product_id": {productOf(t, a, pro)}}}), "net_expansion_mrr"))
 
 	// The section's tiles read the same over the range, against nothing
-	// the period before.
+	// the period before; rate and time-to-first-upgrade remain queryable directly.
 	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	for id, want := range map[string]float64{"kpi-net-expansion": -15_000_000, "kpi-net-expansion-rate": -15.0 / 85, "kpi-entry-arpa": 10_000_000, "kpi-first-upgrade": 10} {
+	for id, want := range map[string]int64{"kpi-net-expansion": -15_000_000, "kpi-entry-arpa": 10_000_000} {
 		q := widget(t, board.Widgets, id).Query
 		q.Range = late
-		if id != "kpi-first-upgrade" {
-			q.Filters = usd
-		}
+		q.Filters = usd
 		now, before := compared(t, a.alpha, q)
 		measure := q.Measures[0]
-		switch measure {
-		case "net_expansion_mrr", "entry_arpa":
-			require.EqualValues(t, want, whole(t, now[measure]), id)
-		default:
-			require.InDelta(t, want, fraction(t, now[measure]), 1e-6, id)
-		}
+		require.EqualValues(t, want, whole(t, now[measure]), id)
 		if measure == "net_expansion_mrr" {
 			require.Zero(t, whole(t, before[measure]), "%s: nothing moved before day 5", id)
 		}
+	}
+	for measure, want := range map[string]float64{"net_expansion_rate": -15.0 / 85, "first_upgrade_days": 10} {
+		q := billing.QueryMetricsParams{Measures: []string{measure}, Range: late, Compare: "previous_period"}
+		if measure == "net_expansion_rate" {
+			q.Filters = usd
+		}
+		now, _ := compared(t, a.alpha, q)
+		require.InDelta(t, want, fraction(t, now[measure]), 1e-6, measure)
 	}
 	moves := widget(t, board.Widgets, "plan-moves")
 	require.Equal(t, "matrix", moves.Viz)
