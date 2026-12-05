@@ -60,10 +60,13 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if strings.TrimSpace(item.SourceID) == "" || len(item.SourceID) > maxSourceIDBytes {
 			return nil, apperr.Invalidf("source_id must contain 1 to %d bytes", maxSourceIDBytes).WithParam(param("source_id"))
 		}
-		// A credit allowance's grants are the system's: a caller's never
-		// takes their source or key.
+		// A credit allowance's grants and usage given back are the system's:
+		// a caller's never takes their source or an allowance's key.
 		if strings.EqualFold(strings.TrimSpace(item.Source), allowances.CreditSource) {
 			return nil, apperr.Invalidf("source %q is reserved for the grants credit allowances issue", allowances.CreditSource).WithParam(param("source"))
+		}
+		if strings.EqualFold(strings.TrimSpace(item.Source), ledger.UsageReversal) {
+			return nil, apperr.Invalidf("source %q is reserved for the usage given back to a customer", ledger.UsageReversal).WithParam(param("source"))
 		}
 		if strings.HasPrefix(strings.TrimSpace(item.SourceID), allowances.CreditSource+":") {
 			return nil, apperr.Invalidf("source_id prefix %q is reserved for the grants credit allowances issue", allowances.CreditSource+":").WithParam(param("source_id"))

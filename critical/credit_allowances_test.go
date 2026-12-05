@@ -1290,4 +1290,19 @@ func TestCreditAllowanceGuards(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
 		require.Len(t, issuedCredits(t, w, customer), 1, "the week stays issued once")
 	})
+
+	t.Run("OR-J23-S170/a-staff-grant-naming-the-usage-reversal-source-is-refused", func(t *testing.T) {
+		w, _ := creditsWorld(t, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		// Usage given back is the system's: a caller's grant naming its
+		// source would read as usage given back.
+		for _, source := range []string{"usage_reversal", "Usage_Reversal"} {
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: credit,
+				Source: source, SourceID: "s170-" + source}})
+			failure := requireCode(t, err, billing.CodeInvalidParam)
+			require.NotNil(t, failure.Param, source)
+			require.Equal(t, "items[0].source", *failure.Param)
+		}
+		require.Zero(t, walletRows(t, w, customer), "nothing was granted")
+	})
 }
