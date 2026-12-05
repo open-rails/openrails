@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +25,13 @@ import (
 // ErrHeld is a publication a destination that keeps its notices' state
 // holds while the merchant's writes are readonly (notice.Delivery.ReadOnly).
 var ErrHeld = errors.New("customer notice held")
+
+// WaitState is recorded as a waiting customer notice job's River output so
+// circuit recovery and endpoint reconfiguration wake only the jobs waiting on
+// the affected endpoint(s).
+type WaitState struct {
+	Endpoint string `json:"endpoint,omitempty"`
+}
 
 // EndpointError is one of a merchant's destinations not taking a notice:
 // Endpoint and Digest name it (config.NotificationChannel). Called: the
@@ -160,11 +168,12 @@ func (r router) to(ctx context.Context, recipient string, publication bool, call
 	}
 	// It answered: a refusal is the notice's own fault, not the endpoint's.
 	closed, closeErr := q.CloseNoticeCircuit(ctx, gen.CloseNoticeCircuitParams{MerchantID: r.merchant.UUID(), Endpoint: ch.Endpoint, Digest: digestOf(ch)})
+	mctx := merchant.WithID(ctx, r.merchant)
 	if closeErr == nil && closed > 0 {
-		closeErr = wakeIn(ctx, r.db)
+		closeErr = wakeIn(mctx, r.db, ch.Endpoint)
 	}
 	if closeErr == nil {
-		closeErr = incidents.ClearOn(ctx, r.db, incidents.NoticesEndpoint, "", ch.Endpoint)
+		closeErr = incidents.ClearOn(mctx, r.db, incidents.NoticesEndpoint, "", ch.Endpoint)
 	}
 	return errors.Join(err, closeErr)
 }
@@ -210,7 +219,7 @@ func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig)
 	current := digests(n)
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		woken := false
+		var woken []string
 		for _, row := range rows {
 			if row.Endpoint == HostEndpoint {
 				continue
@@ -222,12 +231,14 @@ func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig)
 			if err != nil {
 				return err
 			}
-			woken = woken || deleted > 0
+			if deleted > 0 {
+				woken = append(woken, row.Endpoint)
+			}
 		}
-		if !woken {
+		if len(woken) == 0 {
 			return nil
 		}
-		return wake(ctx, q, mid.UUID())
+		return wake(ctx, q, mid.UUID(), woken...)
 	})
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return nil
@@ -235,24 +246,62 @@ func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig)
 	return err
 }
 
-// wakeIn wakes the waiting notices of ctx's merchant in a transaction of
-// d's. Should it fail, they wake within a day all the same, their longest
-// sleep.
-func wakeIn(ctx context.Context, d *db.DB) error {
+// wakeIn wakes the scheduled notice jobs of ctx's merchant waiting on any of
+// endpoints in a transaction of d's. Should it fail, they wake on their snooze
+// schedule all the same.
+func wakeIn(ctx context.Context, d *db.DB, endpoints ...string) error {
+	targets := normalizeEndpoints(endpoints)
+	if len(targets) == 0 {
+		return nil
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return wake(ctx, gen.New(tx), mid.UUID()) })
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return wake(ctx, gen.New(tx), mid.UUID(), targets...)
+	})
 }
 
-// wake makes merchant's waiting notice jobs run now, in q's transaction,
-// which a process binding no River producer refuses
+// wake makes merchant's scheduled notice jobs waiting on any of endpoints run
+// now, in q's transaction, which a process binding no River producer refuses
 // (db.ErrNoRiverProducer).
-func wake(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
-	params := river.NewJobListParams().Kinds(notice.JobKind).States(rivertype.JobStateScheduled).
-		Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchant.String()})
+func wake(ctx context.Context, q *gen.Queries, merchant uuid.UUID, endpoints ...string) error {
+	params, ok := wakeParams(merchant, endpoints...)
+	if !ok {
+		return nil
+	}
 	return db.WakeRiverJobsWith(ctx, q, params, func(*rivertype.JobRow) error { return nil })
+}
+
+// wakeParams builds the River listing filter for merchant's scheduled notice
+// jobs waiting on any of endpoints. It returns false when merchant is nil or
+// endpoints names none.
+func wakeParams(merchant uuid.UUID, endpoints ...string) (*river.JobListParams, bool) {
+	if merchant == uuid.Nil {
+		return nil, false
+	}
+	targets := normalizeEndpoints(endpoints)
+	if len(targets) == 0 {
+		return nil, false
+	}
+	return river.NewJobListParams().Kinds(notice.JobKind).States(rivertype.JobStateScheduled).
+		Where("args->>'merchant_id' = @merchant_id AND metadata->'output'->>'endpoint' = ANY(@endpoints::text[])",
+			river.NamedArgs{"merchant_id": merchant.String(), "endpoints": targets}), true
+}
+
+func normalizeEndpoints(endpoints []string) []string {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		if ep == "" || slices.Contains(out, ep) {
+			continue
+		}
+		out = append(out, ep)
+	}
+	return out
 }
 
 // issuer is the recipient customer's issuer; "" for the host's own users or
