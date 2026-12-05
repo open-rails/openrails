@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,17 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	for _, change := range configure {
 		change(w)
 	}
+	// Where Vault holds merchant configuration a declaration names only its
+	// slug: its units are written to Vault once the engine runs.
+	vaultUnits := map[string][]billing.MerchantCurrency{}
+	if w.cfg.Vault.KVMount != "" {
+		for i := range w.cfg.Merchants {
+			if units := w.cfg.Merchants[i].Currencies; len(units) > 0 {
+				vaultUnits[w.cfg.Merchants[i].Slug] = units
+			}
+			w.cfg.Merchants[i].Currencies = nil
+		}
+	}
 	w.deps.Logger = census.logger(w.deps.Logger)
 	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
@@ -135,6 +147,12 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
 	require.NoError(t, err)
+	for _, slug := range slices.Sorted(maps.Keys(vaultUnits)) {
+		client, err := declaredMerchant(w.engine, slug)
+		require.NoError(t, err)
+		_, err = client.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{Currencies: vaultUnits[slug]}})
+		require.NoError(t, err, "%s's units in Vault", slug)
+	}
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
 		// the world's posture. Scenarios build their catalogs through the
