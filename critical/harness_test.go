@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -515,3 +517,41 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 const walletUnit = "CREDITS"
 
 var creditsUnit = billing.MerchantCurrency{Code: walletUnit, Name: "Credits", Scale: 2}
+
+// amount is a written amount in native units, as a catalog document writes
+// it: "40 USD" is 40_000_000 and "1.5 CREDITS" 150. A currency counts at
+// OpenRails' registry's scale; a merchant's unit at its declaration's, from
+// units or else the suite's (creditsUnit, goldUnit).
+func amount(written string, units ...billing.MerchantCurrency) int64 {
+	value, code, ok := strings.Cut(strings.TrimSpace(written), " ")
+	if !ok {
+		panic(fmt.Sprintf("amount %q: write a decimal and its currency, as in \"40 USD\"", written))
+	}
+	for _, unit := range append(units, creditsUnit, goldUnit) {
+		if string(unit.Code) == code {
+			n, err := catalog.AllowanceAmount(value).Native(unit.Scale)
+			if err != nil {
+				panic(fmt.Sprintf("amount %q: %v", written, err))
+			}
+			return n
+		}
+	}
+	if _, ok := currency.Lookup(code); !ok {
+		panic(fmt.Sprintf("amount %q: %s is no currency; pass its unit's declaration", written, code))
+	}
+	a, err := catalog.ParseAmount(written)
+	if err != nil {
+		panic(fmt.Sprintf("amount %q: %v", written, err))
+	}
+	return a.Value
+}
+
+// qty is a meter quantity written in the meter's unit, in micro-units, as a
+// document writes it: "7" is 7_000_000 and "0.25" 250_000.
+func qty(written string) int64 {
+	n, err := catalog.ParseQuantity(written)
+	if err != nil {
+		panic(fmt.Sprintf("qty %q: %v", written, err))
+	}
+	return n
+}

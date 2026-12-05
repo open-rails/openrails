@@ -220,8 +220,8 @@ func TestUsageRecovery(t *testing.T) {
 		lines, ok := behind[0].Evidence["lines"].([]any)
 		require.True(t, ok)
 		require.Len(t, lines, 1)
-		require.EqualValues(t, 2*catalog.Unit, lines[0].(map[string]any)["quantity"])
-		require.EqualValues(t, 3*catalog.Unit, lines[0].(map[string]any)["posted_quantity"])
+		require.EqualValues(t, qty("2"), lines[0].(map[string]any)["quantity"])
+		require.EqualValues(t, qty("3"), lines[0].(map[string]any)["posted_quantity"])
 		// Once the total passes what posted, the rest is pending and posts.
 		more := walletInput(customer, "past-what-posted", 2)
 		more.Timestamp = day.Add(2 * time.Minute)
@@ -267,7 +267,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR properties != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
-		require.Equal(t, [2]int64{2, 5 * catalog.Unit}, before, "each event once, quantities once, in micro-units")
+		require.Equal(t, [2]int64{2, qty("5")}, before, "each event once, quantities once, in micro-units")
 		walletBalance(t, a.alpha, customer, 500, 500, 1000)
 	})
 
@@ -312,7 +312,7 @@ func TestUsageRecovery(t *testing.T) {
 		// once, priced from the period's start, as if the failed sync never
 		// ran, and the store counts each once.
 		resendUsage(t, w.alpha, stream, items...)
-		require.Equal(t, billedUsage{Requests: 251, Quantity: 251 * catalog.Unit, PeriodQuantity: 251 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()))
+		require.Equal(t, billedUsage{Requests: 251, Quantity: qty("251"), PeriodQuantity: qty("251")}, readUsage(t, w, w.alpha.MerchantID()))
 		walletBalance(t, w.alpha, customer, 649, 351, 1000)
 		fleet := quietFleet(t, w)
 		nextDay(w)

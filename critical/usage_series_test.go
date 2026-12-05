@@ -305,7 +305,7 @@ func TestUsageSeries(t *testing.T) {
 		// Usage admitted now counts in the week it is in: the store keeps each
 		// week's units, which the balance is derived from.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Equal(t, 2, limitRows(), "each use counts in its own week's row")
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})

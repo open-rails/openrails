@@ -54,7 +54,7 @@ func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusin
 
 // quotaCapacity is computeQuota's, in micro-units: a million units, more
 // than any scenario uses and within billing.MaxUsageValue.
-const quotaCapacity = 1_000_000 * catalog.Unit
+var quotaCapacity = qty("1000000")
 
 // computeQuota gives every customer an allowance of compute units that
 // never resets: a sync stamps its usage in the event store, and the
@@ -191,7 +191,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		together(unitItems(customer, 4, 2))
 		require.Equal(t, [3]uint64{5, 5, 5}, counted())
 		balance(t, w.alpha, customer, -5, 5, 0)
-		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
+		require.EqualValues(t, qty("5"), quotaUsed(t, w, customer), "the customer's quota is taken once")
 	})
 
 	t.Run("OR-J24-S96/a-retry-hours-after-its-first-attempt-reached-the-store-counts-once", func(t *testing.T) {
@@ -319,7 +319,7 @@ func TestUsageRefusedItems(t *testing.T) {
 		storedAgo(t, w, idle, stale)
 		settleUsage(t, w.alpha, idle, walletInput(customer, "fresh", 1))
 		walletBalance(t, w.alpha, customer, 600, 400, 1000)
-		require.Equal(t, billedUsage{Requests: 4, Quantity: 4 * catalog.Unit, PeriodQuantity: 4 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "the expired events count nowhere")
+		require.Equal(t, billedUsage{Requests: 4, Quantity: qty("4"), PeriodQuantity: qty("4")}, readUsage(t, w, w.alpha.MerchantID()), "the expired events count nowhere")
 		require.Len(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""), 1)
 	})
 
@@ -348,8 +348,8 @@ func TestUsageRefusedItems(t *testing.T) {
 		counted := func(what string) {
 			t.Helper()
 			walletBalance(t, w.alpha, customer, 800, 200, 1000)
-			require.Equal(t, billedUsage{Requests: 1, Quantity: 2 * catalog.Unit, PeriodQuantity: 2 * catalog.Unit, Units: 2 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), what)
-			require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer), "%s: only the settled item took from the quota", what)
+			require.Equal(t, billedUsage{Requests: 1, Quantity: qty("2"), PeriodQuantity: qty("2"), Units: qty("2")}, readUsage(t, w, w.alpha.MerchantID()), what)
+			require.EqualValues(t, qty("2"), quotaUsed(t, w, customer), "%s: only the settled item took from the quota", what)
 			now := w.clock.Now()
 			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker,
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})

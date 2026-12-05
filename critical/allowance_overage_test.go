@@ -149,7 +149,6 @@ func modelUse(customer billing.CustomerID, id, model string, n int64) billing.Us
 }
 
 func TestAllowanceOverage(t *testing.T) {
-	const u = catalog.Unit
 	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-owed", func(t *testing.T) {
 		// Alice can owe: the merchant's dollar usage terms collect from her
 		// card, and the policy caps her line at $5.
@@ -165,13 +164,13 @@ func TestAllowanceOverage(t *testing.T) {
 		// Sixty of the five hours' hundred and the week's 250: free.
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "first", 60))
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
-		require.EqualValues(t, 40*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, qty("40"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		// Seventy more: forty fit the five hours, thirty are past them.
 		at(30 * time.Minute)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "second", 70))
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
-		require.EqualValues(t, -30*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "what is past it continues")
-		require.EqualValues(t, 120*u, customerAllowance(t, w.alpha, customer, "weekly").Remaining, "the week counts all of it")
+		require.EqualValues(t, -qty("30"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "what is past it continues")
+		require.EqualValues(t, qty("120"), customerAllowance(t, w.alpha, customer, "weekly").Remaining, "the week counts all of it")
 
 		// Six hours on, a fresh five hours: ninety fit both.
 		at(6 * time.Hour)
@@ -183,7 +182,7 @@ func TestAllowanceOverage(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 300, 700, 1000)
 		// Another five hours on, the week is spent: forty are past it.
 		at(12 * time.Hour)
-		require.EqualValues(t, 100*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, qty("100"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "fifth", 40))
 		require.EqualValues(t, 1100, pendingCredits(t, w.alpha, customer), "the 110 tokens past the allowances")
 
@@ -194,7 +193,7 @@ func TestAllowanceOverage(t *testing.T) {
 		postDays(t, fleet)
 		lines := creditUsageLines(t, w.alpha, customer)
 		require.Len(t, lines, 1)
-		require.Equal(t, [3]any{"tokens", 110 * u, int64(1100)}, [3]any{lines[0].meter, lines[0].quantity, lines[0].amount})
+		require.Equal(t, [3]any{"tokens", qty("110"), int64(1100)}, [3]any{lines[0].meter, lines[0].quantity, lines[0].amount})
 		require.EqualValues(t, 1_000_000, owed(t, w.alpha, customer), "a credit's dollar owed")
 		walletBalance(t, w.alpha, customer, 0, 0, 0)
 	})
@@ -231,7 +230,7 @@ func TestAllowanceOverage(t *testing.T) {
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
 		require.NoError(t, err)
 		customer := proCustomer(t, w, 1000)
-		require.EqualValues(t, 100*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, qty("100"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 
 		// Forty tokens fit the five hours, free, and not the minute.
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, tokensAdmission(customer, "burst", 40)), "per-minute")
@@ -239,7 +238,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.True(t, fits.Allowed(), "%+v", fits.Refusal())
 		fits.release(t)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
-		require.EqualValues(t, 100*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "the refused request took nothing")
+		require.EqualValues(t, qty("100"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "the refused request took nothing")
 	})
 
 	t.Run("OR-J24-S206/a-view-a-sync-answer-and-the-history-show-what-is-included-and-what-is-paid-as-the-posting-bills-it", func(t *testing.T) {
@@ -256,12 +255,12 @@ func TestAllowanceOverage(t *testing.T) {
 		view := viewOf(t, out, customer)
 		five := lineOf(t, view, "five-hours")
 		require.Equal(t, catalog.OverageCharge, five.Overage)
-		require.EqualValues(t, -30*u, five.Remaining)
-		require.EqualValues(t, 120*u, lineOf(t, view, "weekly").Remaining)
+		require.EqualValues(t, -qty("30"), five.Remaining)
+		require.EqualValues(t, qty("120"), lineOf(t, view, "weekly").Remaining)
 		require.Equal(t, catalog.OverageRefuse, lineOf(t, view, catalog.BalanceAllowance).Overage)
 		require.EqualValues(t, 300, lineOf(t, view, catalog.BalanceAllowance).Used)
 		require.EqualValues(t, 700, lineOf(t, view, catalog.BalanceAllowance).Remaining)
-		require.EqualValues(t, -30*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, -qty("30"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 
 		// The usage report prices the 130 tokens at what they cost: 300.
@@ -276,7 +275,7 @@ func TestAllowanceOverage(t *testing.T) {
 		postDays(t, fleet)
 		lines := creditUsageLines(t, w.alpha, customer)
 		require.Len(t, lines, 1)
-		require.Equal(t, [2]int64{30 * u, 300}, [2]int64{lines[0].quantity, lines[0].amount})
+		require.Equal(t, [2]int64{qty("30"), 300}, [2]int64{lines[0].quantity, lines[0].amount})
 		walletBalance(t, w.alpha, customer, 700, 0, 700)
 	})
 
@@ -302,7 +301,7 @@ func TestAllowanceOverage(t *testing.T) {
 		late.Timestamp = monday.Add(time.Minute)
 		settleUsage(t, w.alpha, newStream(), late)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
-		require.EqualValues(t, 160*u, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
+		require.EqualValues(t, qty("160"), customerAllowance(t, w.alpha, customer, "weekly").Remaining)
 		// It counts in its five hours: of a second late report, ten fit and
 		// ten are past them.
 		later := tokenUse(customer, "later", 20)
@@ -316,7 +315,7 @@ func TestAllowanceOverage(t *testing.T) {
 		billNow(t, w, customer, walletUnit)
 		lines := creditUsageLines(t, w.alpha, customer)
 		require.Len(t, lines, 1)
-		require.Equal(t, [2]int64{10 * u, 100}, [2]int64{lines[0].quantity, lines[0].amount})
+		require.Equal(t, [2]int64{qty("10"), 100}, [2]int64{lines[0].quantity, lines[0].amount})
 		walletBalance(t, w.alpha, customer, 900, 0, 900)
 	})
 
@@ -384,7 +383,7 @@ func TestAllowanceOverage(t *testing.T) {
 		for _, l := range creditUsageLines(t, w.alpha, customer) {
 			quantity, amount = quantity+l.quantity, amount+l.amount
 		}
-		require.Equal(t, [2]int64{600 * u, 6000}, [2]int64{quantity, amount}, "both weeks billed whole")
+		require.Equal(t, [2]int64{qty("600"), 6000}, [2]int64{quantity, amount}, "both weeks billed whole")
 		require.Empty(t, incidentsOf(t, w.alpha, incidentStoreBehind, "", billing.IncidentOpen), "the store holds all that posted")
 	})
 
@@ -408,26 +407,26 @@ func TestAllowanceOverage(t *testing.T) {
 		w.clock.advanceTo(opened.Add(4*time.Hour + 56*time.Minute))
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "inside", 60))
 		five := fiveHours()
-		require.EqualValues(t, -20*u, five.Remaining)
+		require.EqualValues(t, -qty("20"), five.Remaining)
 		sameInstant(t, opened, *five.WindowStartsAt)
 		sameInstant(t, opened.Add(5*time.Hour), *five.WindowEndsAt)
-		require.EqualValues(t, -20*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, -qty("20"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// 19:21 opens the next five hours, which include its thirty.
 		w.clock.advanceTo(opened.Add(5*time.Hour + time.Minute))
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "next", 30))
 		five = fiveHours()
-		require.EqualValues(t, 70*u, five.Remaining)
+		require.EqualValues(t, qty("70"), five.Remaining)
 		sameInstant(t, opened.Add(5*time.Hour), *five.WindowStartsAt)
-		require.EqualValues(t, 70*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, qty("70"), customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// The posting bills the twenty.
 		billNow(t, w, customer, walletUnit)
 		lines := creditUsageLines(t, w.alpha, customer)
 		require.Len(t, lines, 1)
-		require.Equal(t, [2]int64{20 * u, 200}, [2]int64{lines[0].quantity, lines[0].amount})
+		require.Equal(t, [2]int64{qty("20"), 200}, [2]int64{lines[0].quantity, lines[0].amount})
 		walletBalance(t, w.alpha, customer, 800, 0, 800)
 	})
 
@@ -463,7 +462,7 @@ func TestAllowanceOverage(t *testing.T) {
 		}
 		lines := creditUsageLines(t, w.alpha, customer)
 		require.Len(t, lines, 1)
-		require.Equal(t, [2]int64{50 * u, 500}, [2]int64{lines[0].quantity, lines[0].amount})
+		require.Equal(t, [2]int64{qty("50"), 500}, [2]int64{lines[0].quantity, lines[0].amount})
 		overbilled := incidentsOf(t, w.alpha, "usage.overbilled", customer.String(), billing.IncidentOpen)
 		require.Len(t, overbilled, 1)
 		require.Equal(t, "medium", overbilled[0].Severity)
@@ -472,7 +471,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.Len(t, evidence, 1)
 		line, ok := evidence[0].(map[string]any)
 		require.True(t, ok)
-		require.Equal(t, [4]any{"large", strconv.FormatInt(50*u, 10), "0", strconv.FormatInt(40*u, 10)},
+		require.Equal(t, [4]any{"large", strconv.FormatInt(qty("50"), 10), "0", strconv.FormatInt(qty("40"), 10)},
 			[4]any{line["cell"], line["posted_quantity"], line["owed_quantity"], line["overbilled_quantity"]})
 	})
 

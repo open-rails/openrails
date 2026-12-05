@@ -148,7 +148,7 @@ func periodBilledOnce(t *testing.T) {
 	require.EqualValues(t, 500, invoice.Total)
 	require.Equal(t, [2]int64{500, 0}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the calendar month: %s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
-	same(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: 5 * catalog.Unit, amount: 500}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: qty("5"), amount: 500}}, meteredLines(t, invoice))
 	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID), "the grant it drew names the invoice")
 	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grant.ID)
 	require.NoError(t, err)
@@ -182,8 +182,8 @@ func priceVersionSplit(t *testing.T) {
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)
-	same(t, []meteredLine{{meter: "compute", price: first, period: month, quantity: 2 * catalog.Unit, amount: 200},
-		{meter: "compute", price: next.ID, period: month, quantity: 3 * catalog.Unit, amount: 450}}, sortedLines(meteredLines(t, invoices[0])),
+	same(t, []meteredLine{{meter: "compute", price: first, period: month, quantity: qty("2"), amount: 200},
+		{meter: "compute", price: next.ID, period: month, quantity: qty("3"), amount: 450}}, sortedLines(meteredLines(t, invoices[0])),
 		"each version bills the usage it was in force for")
 	require.EqualValues(t, 650, invoices[0].Total)
 }
@@ -237,7 +237,7 @@ func lapseOnTheDraft(t *testing.T) {
 	require.EqualValues(t, 85, invoice.Total)
 	lines := meteredLines(t, invoice)
 	require.Len(t, lines, 1, "the line grew")
-	require.Equal(t, [2]int64{85 * catalog.Unit, 85}, [2]int64{lines[0].quantity, lines[0].amount})
+	require.Equal(t, [2]int64{qty("85"), 85}, [2]int64{lines[0].quantity, lines[0].amount})
 	require.ElementsMatch(t, []int64{-60, -25}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID))
 	g, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lasting.ID)
 	require.NoError(t, err)
@@ -261,7 +261,7 @@ func runningChargeLine(t *testing.T) {
 	require.Len(t, invoices, 1)
 	invoice := invoices[0]
 	charged := int64(end.Sub(started)/time.Hour) * 60
-	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2 * catalog.Unit, amount: 200}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: qty("2"), amount: 200}}, meteredLines(t, invoice))
 	var line *billing.InvoiceLine
 	for i, l := range invoice.Lines {
 		if l.Usage != nil && l.Usage.RunningChargeID != nil {
@@ -320,7 +320,7 @@ func lateFallLine(t *testing.T) {
 	postDays(t, fleet)
 	first := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, first, 1)
-	require.Equal(t, [2]int64{8 * catalog.Unit, 80}, [2]int64{meteredLines(t, first[0])[0].quantity, first[0].Total})
+	require.Equal(t, [2]int64{qty("8"), 80}, [2]int64{meteredLines(t, first[0])[0].quantity, first[0].Total})
 
 	// Four more of October, reported late, bring its price to 12 at 5: 20
 	// less than billed. November's storage costs 15.
@@ -339,9 +339,9 @@ func lateFallLine(t *testing.T) {
 	require.True(t, second.Usage.PeriodStartsAt.Equal(november), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
 	lines := sortedLines(meteredLines(t, second))
 	require.Len(t, lines, 2)
-	require.Equal(t, [4]any{"compute", october, 4 * catalog.Unit, int64(-20)}, [4]any{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount},
+	require.Equal(t, [4]any{"compute", october, qty("4"), int64(-20)}, [4]any{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount},
 		"October's late usage is a negative line naming its own period")
-	require.Equal(t, [4]any{"storage", november, 5 * catalog.Unit, int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
+	require.Equal(t, [4]any{"storage", november, qty("5"), int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
 	require.EqualValues(t, -5, second.Total, "the fall exceeds the rise")
 	require.Equal(t, billing.InvoicePaid, second.Status, "nothing is due")
 	require.Equal(t, int64(-5), invoicePaidAmount(t, w.alpha, second.ID), "invoice.paid tells the host the credit")
@@ -364,7 +364,7 @@ func postpaidCollected(t *testing.T, manual bool) {
 	invoice := invoices[0]
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
 	require.EqualValues(t, 20_000_000, invoice.Usage.AmountDue)
-	same(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: 2 * catalog.Unit, amount: 20_000_000}},
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: qty("2"), amount: 20_000_000}},
 		meteredLines(t, invoice))
 	require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
 	require.Empty(t, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "no wallet holds dollars: the invoice is what is owed")

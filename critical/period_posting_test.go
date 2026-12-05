@@ -248,7 +248,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "%s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	require.Equal(t, 200+charged, invoice.Total)
-	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2 * catalog.Unit, amount: 200}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: qty("2"), amount: 200}}, meteredLines(t, invoice))
 	lines := chargeLines(invoice)
 	require.Len(t, lines, 1)
 	require.Equal(t, charge.ID, *lines[0].Usage.RunningChargeID)
@@ -361,7 +361,7 @@ func invoiceNetsAFall(t *testing.T) {
 	require.True(t, second.Usage.PeriodStartsAt.Equal(november), "%s", second.Usage.PeriodStartsAt)
 	lines := sortedLines(meteredLines(t, second))
 	require.Len(t, lines, 2)
-	require.Equal(t, [2][4]any{{"compute", october, 4 * catalog.Unit, int64(-20)}, {"storage", november, 10 * catalog.Unit, int64(30)}},
+	require.Equal(t, [2][4]any{{"compute", october, qty("4"), int64(-20)}, {"storage", november, qty("10"), int64(30)}},
 		[2][4]any{{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount}, {lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount}})
 	require.EqualValues(t, 10, second.Total)
 	require.Equal(t, billing.InvoicePaid, second.Status)
