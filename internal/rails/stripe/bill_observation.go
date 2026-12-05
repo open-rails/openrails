@@ -221,7 +221,7 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 		return observed.Result{}, err
 	}
 	if bill.Kind == "initial" {
-		if id := invoice.Metadata["order_id"]; id != "" {
+		if id := stripeMetadataInvoiceID(invoice.Metadata); id != "" {
 			parsed, err := uuid.Parse(id)
 			if err != nil {
 				return observed.Result{}, errors.New("Stripe initial invoice has invalid accepted invoice identity")

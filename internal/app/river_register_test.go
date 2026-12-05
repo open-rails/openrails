@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	"github.com/open-rails/openrails/internal/retention"
@@ -149,4 +150,25 @@ func TestOutboxIntentTypesHaveHandlers(t *testing.T) {
 	}
 	require.Contains(t, registered, intents.TypePriceMigrationPush)
 	require.Contains(t, registered, intents.TypePriceMigrationRelease)
+}
+
+func TestBuildIntentRegistryRegistersCardSaleAndLegacyNMISaleAlias(t *testing.T) {
+	r := &Runtime{Log: slog.Default(), DB: &db.DB{Log: slog.Default()}, Collector: checkout.NewCollector(checkout.Deps{DB: &db.DB{Log: slog.Default()}}), CollectionResolver: &checkout.MerchantCollectionAdapterBuilder{}}
+	reg := r.buildIntentRegistry(clockwork.NewFakeClock())
+
+	canonical := reg.Lookup(payments.TypeCardSale)
+	legacy := reg.Lookup(payments.TypeNMISale)
+	require.NotNil(t, canonical, "card_sale must be registered")
+	require.NotNil(t, legacy, "legacy nmi_sale alias must remain registered")
+	require.Same(t, canonical, legacy, "nmi_sale must resolve directly to CardSaleIntentHandler")
+
+	h, ok := canonical.(*checkout.CardSaleIntentHandler)
+	require.True(t, ok, "expected *checkout.CardSaleIntentHandler, got %T", canonical)
+	require.Equal(t, payments.TypeCardSale, h.Type())
+	require.True(t, h.CommitsTerminalOutcome())
+	keepPayload, keepEvidence := h.PrunePolicy()
+	require.True(t, keepPayload)
+	require.True(t, keepEvidence)
+	_, resolvable := legacy.(intents.OperatorResolver)
+	require.True(t, resolvable, "legacy alias must preserve OperatorResolver optional interface")
 }

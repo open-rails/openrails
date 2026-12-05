@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/psphold"
 )
 
@@ -206,6 +207,18 @@ func (r *Registry) Register(h Handler) {
 	r.handlers[h.Type()] = h
 }
 
+// RegisterAlias maps an alternate (e.g. 1-release legacy) intent type directly
+// to an existing handler so optional handler interfaces remain intact on Lookup.
+func (r *Registry) RegisterAlias(intentType string, h Handler) {
+	if h == nil {
+		panic("intents: RegisterAlias(nil handler)")
+	}
+	if _, dup := r.handlers[intentType]; dup {
+		panic("intents: duplicate handler for intent type " + intentType)
+	}
+	r.handlers[intentType] = h
+}
+
 // Lookup returns the handler for the type, or nil.
 func (r *Registry) Lookup(intentType string) Handler {
 	if r == nil {
@@ -248,7 +261,7 @@ func hasSubmissionEvidence(in gen.BillingProviderIntent) (bool, error) {
 	switch in.IntentType {
 	case "initial_membership":
 		key = "initial_submitted"
-	case "nmi_sale":
+	case payments.TypeCardSale, payments.TypeNMISale:
 		key = "sale_submitted"
 	case TypeRefund:
 		key = refundSentKey

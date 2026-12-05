@@ -23,7 +23,7 @@ import (
 )
 
 // chargeTypes are the rail-independent operations that take a customer's money.
-var chargeTypes = append([]string{payments.TypeNMISale, subscriptions.TypeInitialMembership}, intents.RebillTypes()...)
+var chargeTypes = append([]string{payments.TypeCardSale, payments.TypeNMISale, subscriptions.TypeInitialMembership}, intents.RebillTypes()...)
 
 func isChargeIntent(in gen.BillingProviderIntent) bool {
 	return slices.Contains(chargeTypes, in.IntentType) ||

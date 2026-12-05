@@ -87,6 +87,10 @@ func TestCreateHostedCheckoutSendsAllLinesAndQuantities(t *testing.T) {
 	form := sent[0].Form
 	require.Equal(t, "cus_123", form.Get("customer"))
 	require.Empty(t, form.Get("customer_email"), "resolved customer takes precedence over customer_email")
+	require.Equal(t, "in_multi_line", form.Get("metadata[invoice_id]"))
+	require.Equal(t, "in_multi_line", form.Get("metadata[order_id]"))
+	require.NotEmpty(t, form.Get("metadata[operation_id]"))
+	require.Equal(t, form.Get("metadata[operation_id]"), form.Get("metadata[order_attempt_id]"))
 
 	require.Equal(t, "usd", form.Get("line_items[0][price_data][currency]"))
 	require.Equal(t, "500", form.Get("line_items[0][price_data][unit_amount]"))
