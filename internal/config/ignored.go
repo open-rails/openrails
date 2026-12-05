@@ -27,11 +27,18 @@ var RemovedMerchantKeys = map[string]string{
 	"billing_policy.bad_spend_windows":          failedUsageRemoved,
 	"billing_policy.levels[].bad_spend_windows": failedUsageRemoved,
 	"delegated_invoker_wasted_spend_limits":     failedUsageRemoved,
+	"trust_tiers":                               trustTiersRemoved,
+	"billing_policy.levels[].tier":              trustTiersRemoved,
 }
 
 // failedUsageRemoved is why failed usage's grace and cutoff windows refuse a
 // document: OpenRails neither bills failed usage nor cuts off an invoker.
 const failedUsageRemoved = "OpenRails no longer bills failed usage or cuts off delegated invokers; refuse abusive usage in the host"
+
+// trustTiersRemoved is why trust tiers refuse a document: OpenRails earns no
+// tier from what a customer paid; a trust system outside it sets each
+// customer's own limits.
+const trustTiersRemoved = "OpenRails has no trust tiers: a level names an entitlement, and a trust system outside OpenRails sets each customer's own limits"
 
 // GuardedTypes are the configuration types whose empty object means
 // "everything": a psp_routing rule's match. A document whose match a dropped

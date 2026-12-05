@@ -67,6 +67,8 @@ allowances:
 		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                                              "no list or product grants",
 		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                   "no list or product grants",
 		"default_entitlements: null\n": "default_entitlements must be a string list",
+		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: trusted, amount: \"2\"}]}\n": "trust tiers are gone",
+		"tier_entitlements: {trusted: [perks]}\n":                                                     "trust tiers are gone",
 	} {
 		_, err := ParseApplicationYAML([]byte("schema_version: 1\n" + document))
 		require.Error(t, err, document)

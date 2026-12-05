@@ -307,11 +307,11 @@ type AllowanceLevel struct {
 	MinRolloverAmount *AllowanceAmount `json:"min_rollover_amount"`
 }
 
-// UnmarshalJSON refuses unknown fields.
+// UnmarshalJSON refuses unknown fields, naming what replaced a retired one.
 func (l *AllowanceLevel) UnmarshalJSON(raw []byte) error {
 	type plain AllowanceLevel
 	var v plain
-	if err := strictDecode(raw, &v, nil); err != nil {
+	if err := strictDecode(raw, &v, retiredLevelFields); err != nil {
 		return err
 	}
 	*l = AllowanceLevel(v)
@@ -349,6 +349,13 @@ func (l *ApplyAllowance) UnmarshalJSON(raw []byte) error {
 	*l = ApplyAllowance(v)
 	return nil
 }
+
+var retiredLevelFields = map[string]string{
+	"tier": trustTiersRemoved,
+}
+
+// trustTiersRemoved is why a declaration naming a trust tier is refused.
+const trustTiersRemoved = "trust tiers are gone: a level names an entitlement, and a trust system outside OpenRails sets a customer's own limits"
 
 var retiredAllowanceFields = map[string]string{
 	"unit":              `unit is gone: an allowance on a meter counts its meter's units, and a credit allowance names its unit in amount ("10 CREDITS")`,
