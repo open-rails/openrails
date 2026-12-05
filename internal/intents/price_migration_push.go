@@ -66,6 +66,10 @@ func (h *PriceMigrationPushHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
+// PrunePolicy keeps a succeeded push's evidence: a cancel reads its
+// schedule_tagged.
+func (h *PriceMigrationPushHandler) PrunePolicy() (bool, bool) { return false, true }
+
 func (h *PriceMigrationPushHandler) move(intent gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
 	var p PriceMigrationPushPayload
 	if err := json.Unmarshal(intent.Payload, &p); err != nil || p.PriceMigrationID == uuid.Nil || intent.SubscriptionID == nil {
