@@ -526,7 +526,8 @@ func TestMerchantConfigEdits(t *testing.T) {
 		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
 		require.NoError(t, err)
 		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
-		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
+		// The staff's write: the harness declared alpha's units as the host.
+		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change' AND origin='staff'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
