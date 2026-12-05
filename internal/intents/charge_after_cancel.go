@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -123,7 +123,7 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 		return nil, nil
 	}
 	if payment.Rail == models.RailStripe {
-		if _, err := subscriptions.ResolveStripeRefundTarget(payment); err != nil {
+		if _, err := rails.ResolveStripeRefundTarget(payment); err != nil {
 			return nil, nil
 		}
 	}
@@ -178,7 +178,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 	target, transaction := payment.TransactionID, ""
 	switch payment.Rail {
 	case models.RailStripe:
-		if target, err = subscriptions.ResolveStripeRefundTarget(payment); err != nil {
+		if target, err = rails.ResolveStripeRefundTarget(payment); err != nil {
 			return "", uuid.Nil, err
 		}
 	case models.RailCCBill:

@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -11,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -80,15 +83,25 @@ type HTTPStripeLivenessProber struct {
 	HTTPClient *http.Client
 }
 
+func (p *HTTPStripeLivenessProber) httpClient() *http.Client {
+	if p.HTTPClient != nil {
+		return p.HTTPClient
+	}
+	return stripeapi.ReadOnlyClient(30 * time.Second)
+}
+
 // NewStripeLivenessProber builds a prober from the ctx merchant's armed
 // Stripe account, reusing RequireStripeSecretKey for auth. Returns an error
 // when Stripe is not armed — callers skip the Stripe slice of the cohort.
-func NewStripeLivenessProber(ctx context.Context, src railresolve.Source) (*HTTPStripeLivenessProber, error) {
+func NewStripeLivenessProber(ctx context.Context, src railresolve.Source, clients *stripeapi.Factory) (*HTTPStripeLivenessProber, error) {
 	_, secretKey, err := RequireStripeSecretKey(ctx, src)
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPStripeLivenessProber{SecretKey: secretKey}, nil
+	return &HTTPStripeLivenessProber{
+		SecretKey:  secretKey,
+		HTTPClient: clients.ReadOnlyClient(30 * time.Second),
+	}, nil
 }
 
 type stripeLivenessSubscriptionEnvelope struct {
@@ -239,22 +252,17 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 		return StripeLivenessRecord{}, errors.New("stripe secret key is required")
 	}
 
-	client := p.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-
 	values := url.Values{}
 	values.Add("expand[]", "latest_invoice")
 	values.Add("expand[]", "latest_invoice.payments")
-	reqURL := stripeAPIBase + "/v1/subscriptions/" + url.PathEscape(id) + "?" + values.Encode()
+	reqURL := stripeapi.APIBase + "/v1/subscriptions/" + url.PathEscape(id) + "?" + values.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return StripeLivenessRecord{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.SecretKey)
 
-	resp, err := client.Do(req)
+	resp, err := p.httpClient().Do(req)
 	if err != nil {
 		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed: %w", err)
 	}
@@ -290,4 +298,143 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 	}
 	rec.LatestBill = &bill
 	return rec, nil
+}
+
+// StripeRemoteStatus maps a Stripe-owned subscription's status. Stripe runs
+// the retries of the subscriptions it owns, so its word is final: unpaid
+// grants nothing, and past_due is live only while Stripe will still retry the
+// open invoice.
+func StripeRemoteStatus(status string, retryExhausted bool) reconcile.SubscriptionStatus {
+	switch status {
+	case "active", "trialing":
+		return reconcile.SubscriptionStatusActive
+	case "canceled":
+		return reconcile.SubscriptionStatusCanceled
+	case "incomplete_expired", "unpaid":
+		return reconcile.SubscriptionStatusExpired
+	case "past_due":
+		if retryExhausted {
+			return reconcile.SubscriptionStatusExpired
+		}
+		return reconcile.SubscriptionStatusPastDue
+	default: // incomplete, anything new
+		return reconcile.SubscriptionStatusUnknown
+	}
+}
+
+// StripeCancelKind is why Stripe says a subscription ended, in OpenRails'
+// cancel vocabulary; "" when it does not say.
+func StripeCancelKind(reason string) string {
+	switch reason {
+	case "cancellation_requested":
+		return string(models.CancelTypeUser)
+	case "payment_failed":
+		return string(models.CancelTypeExpired)
+	case "payment_disputed":
+		return string(models.CancelTypeChargeback)
+	}
+	return ""
+}
+
+// StripeBillFact is the invoice obligation, separate from its real captures.
+// A retry counter or paid flag without a verified invoice is not this fact.
+func StripeBillFact(bill StripeBill) reconcile.RemoteTransaction {
+	var start, end time.Time
+	for _, line := range bill.Lines {
+		if !line.PeriodStart.IsZero() && line.PeriodEnd.After(line.PeriodStart) {
+			if start.IsZero() || line.PeriodStart.Before(start) {
+				start = line.PeriodStart
+			}
+			if line.PeriodEnd.After(end) {
+				end = line.PeriodEnd
+			}
+		}
+	}
+	fact := reconcile.RemoteTransaction{
+		TransactionID:   bill.ID,
+		SubscriptionID:  bill.SubscriptionID,
+		Type:            reconcile.TransactionTypeSettlement,
+		Success:         bill.Status == "paid" && bill.AmountRemaining == 0,
+		Currency:        bill.Currency,
+		OccurredAt:      start,
+		ProviderBill:    &bill,
+		BillPeriodStart: &start,
+		BillPeriodEnd:   &end,
+	}
+	// An adjustment never grants another subscription period.
+	if bill.Reason != "subscription_create" && bill.Reason != "subscription_cycle" {
+		fact.SubscriptionID = ""
+	}
+	return fact
+}
+
+// StripeSnapshotFromLiveness maps one fetched Stripe subscription record onto a
+// narrow RemoteSnapshot for the decider. Shared by the Verifier's probe and
+// the webhook fetch-and-converge path.
+func StripeSnapshotFromLiveness(railSubID string, rec StripeLivenessRecord, now time.Time) *reconcile.RemoteSnapshot {
+	snap := &reconcile.RemoteSnapshot{
+		Provider:  reconcile.ProviderStripe,
+		FetchedAt: now,
+		// Found=false is Stripe's resource_missing: exhaustive for this subject.
+		Coverage:     reconcile.SnapshotCoverage{SubscriptionsExhaustive: true},
+		Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: true},
+	}
+	if !rec.Found {
+		return snap
+	}
+	sub := reconcile.RemoteSubscription{
+		RailSubscriptionID: railSubID,
+		Status:             StripeRemoteStatus(rec.Status, rec.LatestInvoiceRetryExhausted),
+		RawStatus:          rec.Status,
+		Paused:             rec.Status == "paused",
+		CustomerID:         rec.CustomerID,
+		PlanID:             rec.PriceID,
+	}
+	if !rec.CurrentPeriodEnd.IsZero() {
+		end := rec.CurrentPeriodEnd
+		sub.NextBillingAt = &end
+	}
+	if !rec.CurrentPeriodStart.IsZero() {
+		start := rec.CurrentPeriodStart
+		sub.PeriodStart = &start
+	}
+	if !rec.StartedAt.IsZero() {
+		began := rec.StartedAt
+		sub.StartedAt = &began
+	}
+	// Only a subscription Stripe ended states its cancel, as the full read
+	// does: whose and when.
+	if rec.Status == "canceled" || rec.Status == "incomplete_expired" {
+		if !rec.CanceledAt.IsZero() {
+			at := rec.CanceledAt
+			sub.CanceledAt = &at
+		}
+		sub.CancelKind = StripeCancelKind(rec.CancellationReason)
+	}
+	snap.Subscriptions = []reconcile.RemoteSubscription{sub}
+	// Invoice settlement is an obligation fact, not a fabricated Charge.
+	// Actual cash is verified and recorded from each invoice payment.
+	if rec.LatestBill != nil {
+		snap.Transactions = append(snap.Transactions, StripeBillFact(*rec.LatestBill))
+	}
+	// Stripe's failed collection attempt on the latest invoice is decline
+	// evidence and the cycle's attempt history, dated by the invoice and named
+	// by its charge, else its invoice. It is never money. A dead
+	// subscription's failed invoice is no decline in progress, and an unpaid
+	// proration (a tier change) is no declined renewal.
+	attempt := normalize.FirstNonEmpty(rec.LatestInvoiceTransactionID, rec.LatestInvoiceID)
+	if rec.LatestInvoiceCollectionFailed && rec.LatestInvoiceAmountDue > 0 && sub.Status != reconcile.SubscriptionStatusExpired &&
+		!strings.EqualFold(rec.LatestInvoiceBillingReason, "subscription_update") &&
+		attempt != "" && !rec.LatestInvoiceCreated.IsZero() {
+		snap.Transactions = append(snap.Transactions, reconcile.RemoteTransaction{
+			TransactionID:  "failed:" + attempt,
+			SubscriptionID: railSubID,
+			Type:           reconcile.TransactionTypeDecline,
+			AmountCents:    rec.LatestInvoiceAmountDue,
+			Currency:       rec.LatestInvoiceCurrency,
+			OccurredAt:     rec.LatestInvoiceCreated,
+		})
+	}
+
+	return snap
 }
