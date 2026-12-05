@@ -159,7 +159,7 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 
 // lockUsageDraft takes the customer's lock and its draft usage invoice in
 // currency, but not the account's posting queue: what bills the draft
-// outside a posting (a failed usage charge, in a sync) never waits on the
+// outside a posting (units bought on account, a reopened chargeback) never waits on the
 // syncs that hold the account by key share.
 func (s *Service) lockUsageDraft(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
 	a := &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: s.now()}

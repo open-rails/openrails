@@ -500,7 +500,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCatalogApplyFailed, 422, invalid, "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed."},
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
-	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."},
+	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows and usage history are off."},
 	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
 	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},

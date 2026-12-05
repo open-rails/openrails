@@ -147,7 +147,7 @@ func Schema() SchemaDoc {
 			},
 		},
 		{
-			Intent: "one customer's usage this month by rate card and charge (failed usage forgiven apart)",
+			Intent: "one customer's usage this month by rate card and charge (forgiven usage apart)",
 			Query: Query{
 				Measures: []string{"usage_charged"},
 				By:       []string{"rate_card", "charge"},

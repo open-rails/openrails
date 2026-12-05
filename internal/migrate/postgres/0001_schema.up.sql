@@ -2214,7 +2214,7 @@ CREATE TABLE billing.usage_line_postings (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT usage_line_postings_line_id_fkey FOREIGN KEY (merchant_id, line_id) REFERENCES billing.invoice_lines (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.usage_line_postings IS 'What each write added to a usage invoice line (a posting, failed usage''s included, a reopened chargeback), at its instant: the line''s amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.';
+COMMENT ON TABLE billing.usage_line_postings IS 'What each write added to a usage invoice line (a posting, a reopened chargeback), at its instant: the line''s amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.';
 COMMENT ON COLUMN billing.usage_line_postings.posted_at IS 'When the write added it: its usage accrued then, or at its line''s period end if that is earlier.';
 CREATE INDEX usage_line_postings_posted_at_idx ON billing.usage_line_postings (merchant_id, posted_at);
 CREATE INDEX usage_line_postings_line_id_idx ON billing.usage_line_postings (merchant_id, line_id);

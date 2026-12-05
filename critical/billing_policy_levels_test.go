@@ -25,6 +25,7 @@ func TestBillingPolicyLevels(t *testing.T) {
 	t.Run("OR-J23-S100/a-customers-own-credit-limit-wins-over-the-policy", ownCreditLimitWins)
 	t.Run("OR-J23-S102/a-customer-whose-entitlement-ends-falls-back-to-its-tier-level", entitlementEnds)
 	t.Run("OR-J23-S103/a-level-overrides-only-the-terms-it-names", levelMergesFieldByField)
+	t.Run("OR-J23-S127/a-document-naming-failed-usage-windows-is-refused-as-removed", failedUsageWindowsRemoved)
 }
 
 // levelsPolicy lends a new customer nothing, tier-1 $50 and tier-2 $500,
@@ -95,6 +96,35 @@ func basePolicyTerms(t *testing.T) {
 		}
 	}
 	require.Contains(t, reason, "billing_policies: removed: one billing_policy replaces them")
+}
+
+// Failed usage's grace windows and delegated invokers' cutoffs are gone: a
+// document naming them, at the root or in a level, is refused rather than
+// loaded without the abuse limits it declares.
+func failedUsageWindowsRemoved(t *testing.T) {
+	for _, key := range []string{
+		"billing_policy: {bad_spend_windows: [{key: hour, window_seconds: 3600, limit: 1 USD}]}",
+		"billing_policy: {levels: [{tier: t, bad_spend_windows: []}]}",
+		"delegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]",
+	} {
+		_, _, err := openrails.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\n" + key + "\n"))
+		require.ErrorContains(t, err, "removed: OpenRails no longer bills failed usage", key)
+	}
+
+	// In Vault too: the document is refused, the previous revision serving.
+	v, _ := newPSPWorld(t)
+	servedMerchantDoc(t, v)
+	editVaultDoc(t, v, "merchant", func(doc map[string]any) {
+		doc["billing_policy"] = map[string]any{"bad_spend_windows": []any{map[string]any{"key": "hour", "window_seconds": 3600, "limit": "1 USD"}}}
+	})
+	eventuallyRefused(t, v, "merchant")
+	var reason string
+	for _, f := range incidentsOf(t, v.alphaRemote, incidents.ConfigInvalid, merchantdocs.RefusedDocument, "") {
+		if f.Subject == merchantdocs.RefusedDocument+"merchant" && f.Action != nil {
+			reason = *f.Action
+		}
+	}
+	require.Contains(t, reason, "billing_policy.bad_spend_windows: removed: OpenRails no longer bills failed usage")
 }
 
 // tier-1's level lends $50 and tier-2's, listed after, $500.

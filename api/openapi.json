@@ -31807,7 +31807,7 @@
     "event_store_required": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."
+      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows and usage history are off."
     },
     "expected_count_mismatch": {
       "status": 409,
