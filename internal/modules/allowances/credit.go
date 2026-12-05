@@ -78,7 +78,5 @@ func (c Customer) CreditLevel(def Definition, versions []Version, h History, w W
 			best = s
 		}
 	}
-	reader := c
-	reader.Tiers = h.tiersAt(best.At, c.Tiers)
-	return reader.resolve(inForce(def, versions, best.At), h.entitledAt(best.At, reader.Tiers))
+	return c.resolve(inForce(def, versions, best.At), h.entitledAt(best.At))
 }
