@@ -1,13 +1,15 @@
 package main
 
 import (
+	"go/ast"
+	"go/token"
 	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 )
 
-// adapterboundary enforces two strict import boundaries:
+// adapterboundary enforces three strict boundaries:
 //
 //  1. Concrete rail and custodian adapters under internal/rails/<concrete> and
 //     internal/custodians/<concrete> are imported only by the composition roots
@@ -18,14 +20,26 @@ import (
 //     their owning adapter/mock packages (and explicit documented NMI-proxy and
 //     Vault-Transit edges), composition roots, critical integration suites,
 //     tests, and the integration package itself.
+//  3. Raw vendor API host literals (api.stripe.com, secure.nmi.com,
+//     datalink.ccbill.com) are forbidden outside internal/rails,
+//     internal/custodians, internal/integrations, critical, and tests.
 //
 // Core internal/rails, internal/custodians, and shared non-vendor integrations
 // (fx, pyth, vault) remain freely importable everywhere. This rule is strict:
 // no //openrails: exception is accepted.
 var adapterboundary = &analysis.Analyzer{
 	Name: "adapterboundary",
-	Doc:  "concrete adapters and vendor integration clients are imported only by their owners, composition roots, critical, or tests",
+	Doc:  "concrete adapters, vendor integration clients, and raw vendor API URLs are confined to their owners, composition roots, critical, or tests",
 	Run:  runAdapterBoundary,
+}
+
+var vendorAPIHosts = []string{
+	"api.stripe.com",
+	"secure.nmi.com",
+	"secure.networkmerchants.com",
+	"sandbox.nmi.com",
+	"datalink.ccbill.com",
+	"api.ccbill.com",
 }
 
 // vendorIntegrationOwners maps each restricted vendor integration under
@@ -67,7 +81,12 @@ var vendorIntegrationOwners = map[string][]string{
 }
 
 func runAdapterBoundary(pass *analysis.Pass) (any, error) {
-	if strings.HasSuffix(pass.Pkg.Path(), ".test") || under(pass, "internal/app", "internal/merchantbootstrap", "critical") {
+	if strings.HasSuffix(pass.Pkg.Path(), ".test") || under(pass, "critical") {
+		return nil, nil
+	}
+	checkImports := !under(pass, "internal/app", "internal/merchantbootstrap")
+	checkVendorURLs := !under(pass, "internal/rails", "internal/custodians", "internal/integrations", "tools/lint")
+	if !checkImports && !checkVendorURLs {
 		return nil, nil
 	}
 	pkg := strings.TrimSuffix(pass.Pkg.Path(), "_test")
@@ -75,21 +94,46 @@ func runAdapterBoundary(pass *analysis.Pass) (any, error) {
 		if isTest(pass, f) {
 			continue
 		}
-		for _, spec := range f.Imports {
-			path, _ := strconv.Unquote(spec.Path.Value)
-			if root := concreteAdapterRoot(path); root != "" {
-				if pkg == root || strings.HasPrefix(pkg, root+"/") {
+		if checkImports {
+			for _, spec := range f.Imports {
+				path, _ := strconv.Unquote(spec.Path.Value)
+				if root := concreteAdapterRoot(path); root != "" {
+					if pkg == root || strings.HasPrefix(pkg, root+"/") {
+						continue
+					}
+					pass.Reportf(spec.Pos(), "imports concrete adapter %s: dispatch through internal/rails or internal/custodians capabilities instead", path)
 					continue
 				}
-				pass.Reportf(spec.Pos(), "imports concrete adapter %s: dispatch through internal/rails or internal/custodians capabilities instead", path)
-				continue
-			}
-			if vendor, root := vendorIntegrationRoot(path); vendor != "" {
-				if pkg == root || strings.HasPrefix(pkg, root+"/") || under(pass, vendorIntegrationOwners[vendor]...) {
-					continue
+				if vendor, root := vendorIntegrationRoot(path); vendor != "" {
+					if pkg == root || strings.HasPrefix(pkg, root+"/") || under(pass, vendorIntegrationOwners[vendor]...) {
+						continue
+					}
+					pass.Reportf(spec.Pos(), "imports vendor integration %s: go through the owning adapter in internal/rails or internal/custodians instead", path)
 				}
-				pass.Reportf(spec.Pos(), "imports vendor integration %s: go through the owning adapter in internal/rails or internal/custodians instead", path)
 			}
+		}
+		if checkVendorURLs {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if _, ok := n.(*ast.ImportSpec); ok {
+					return false
+				}
+				lit, ok := n.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return true
+				}
+				s, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					return true
+				}
+				lower := strings.ToLower(s)
+				for _, host := range vendorAPIHosts {
+					if strings.Contains(lower, host) {
+						pass.Reportf(lit.Pos(), "contains raw vendor API URL literal %q: route vendor HTTP through internal/rails, internal/custodians, or internal/integrations instead", host)
+						break
+					}
+				}
+				return true
+			})
 		}
 	}
 	return nil, nil

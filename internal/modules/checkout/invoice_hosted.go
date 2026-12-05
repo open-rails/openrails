@@ -188,7 +188,7 @@ func (s *CollectionService) createStripeHostedSession(ctx context.Context, mid b
 	}
 	pspCtx := db.WithPSPID(ctx, pspID)
 	customerID := ""
-	if vault, ok := rails.As[rails.CardVaultAdapter](purchase.RailsRegistry, models.RailStripe); ok {
+	if setup, ok := rails.As[rails.CardSetupAdapter](purchase.RailsRegistry, models.RailStripe); ok {
 		user := in.User
 		if user == nil {
 			user = &CustomerIdentity{ID: target.customer.String()}
@@ -197,7 +197,7 @@ func (s *CollectionService) createStripeHostedSession(ctx context.Context, mid b
 			cp.ID = target.customer.String()
 			user = &cp
 		}
-		resolved, err := resolveStripeCustomerWith(pspCtx, s.db, vault, rails.PSPTarget{MerchantID: mid, ID: pspID, Rail: models.RailStripe}, user)
+		resolved, err := resolveStripeCustomerWith(pspCtx, s.db, setup, rails.PSPTarget{MerchantID: mid, ID: pspID, Rail: models.RailStripe}, user)
 		if err != nil {
 			return stripeCheckoutSession{}, err
 		}

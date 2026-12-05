@@ -207,7 +207,13 @@ func actOnItems(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, 
 		if work == nil {
 			continue
 		}
+		// What the work commits can end the item's condition, and a converge
+		// it sets off can run before Acted: each operation it queues records
+		// the approval on the item first (incidents.Queued).
+		bound := r.Request
+		r.Request = bound.WithContext(incidents.Approving(bound.Context(), row.ID, items[i].Key, action, actor))
 		out, err := work()
+		r.Request = bound
 		if err != nil {
 			refuseAction(r, row, mid, action, actor, items[i].Key, err, ran, done[:i])
 			return nil, false

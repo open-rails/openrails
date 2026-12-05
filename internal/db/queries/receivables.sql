@@ -55,13 +55,6 @@ LEFT JOIN billing.receivables r
   ON r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.customer_id = c.id AND r.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = c.id;
 
--- name: LockReceivable :one
--- Never FOR UPDATE: that would wait on the intakes holding the row by key
--- share.
-SELECT * FROM billing.receivables
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency)
-FOR NO KEY UPDATE;
-
 -- name: ChooseReceivableBillingMode :execrows
 -- Opens the receivable in the given billing mode, or gives an open one
 -- without a mode that mode; no-op when it has one.

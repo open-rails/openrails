@@ -28,22 +28,6 @@ func (r *Rail) PushPriceMigration(ctx context.Context, _ rails.PSPTarget, req ra
 	return pushNMIPlanAmount(ctx, r.armer(), req.Subscription, req.TargetCurrency, req.TargetAmountNative)
 }
 
-// NMIPlanPusher pushes a migration's move to an NMI gateway schedule.
-type NMIPlanPusher struct {
-	resolver NMIClientResolver
-}
-
-// NewNMIPlanPusher builds the pusher over the merchant's NMI client resolver.
-func NewNMIPlanPusher(resolver NMIClientResolver) *NMIPlanPusher {
-	return &NMIPlanPusher{resolver: resolver}
-}
-
-// PushPlanAmount sets the remote record's plan_amount to amountNative,
-// preserving plan_payments and read-back verifying convergence.
-func (p *NMIPlanPusher) PushPlanAmount(ctx context.Context, sub *models.Subscription, currency string, amountNative int64) error {
-	return pushNMIPlanAmount(ctx, p.resolver, sub, currency, amountNative)
-}
-
 func pushNMIPlanAmount(ctx context.Context, resolver NMIClientResolver, sub *models.Subscription, currency string, amountNative int64) error {
 	if sub == nil {
 		return fmt.Errorf("nmi push: subscription is nil")

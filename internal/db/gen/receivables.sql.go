@@ -644,47 +644,6 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 	return items, nil
 }
 
-const lockReceivable = `-- name: LockReceivable :one
-SELECT merchant_id, customer_id, currency, amount_due, billing_mode, credit_limit, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, due_alert_amount, due_alerted_at, created_at, updated_at FROM billing.receivables
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
-FOR NO KEY UPDATE
-`
-
-type LockReceivableParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Never FOR UPDATE: that would wait on the intakes holding the row by key
-// share.
-func (q *Queries) LockReceivable(ctx context.Context, arg LockReceivableParams) (BillingReceivable, error) {
-	row := q.db.QueryRow(ctx, lockReceivable, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i BillingReceivable
-	err := row.Scan(
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.AmountDue,
-		&i.BillingMode,
-		&i.CreditLimit,
-		&i.AssignedTier,
-		&i.EarnedTier,
-		&i.TierNextAt,
-		&i.TierRulesGeneration,
-		&i.UsageBillingAnchor,
-		&i.UsageNextBillAt,
-		&i.UsagePeriodStartsAt,
-		&i.UsageMinimumInvoiceAmount,
-		&i.UsageDueAt,
-		&i.DueAlertAmount,
-		&i.DueAlertedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const moveReceivable = `-- name: MoveReceivable :one
 UPDATE billing.receivables
 SET amount_due = amount_due + $1::bigint, updated_at = $2::timestamptz

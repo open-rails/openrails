@@ -21,11 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -161,6 +161,10 @@ func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req bi
 		defer cancel()
 		return nil, false, errors.Join(err, s.rt.DestructiveAdmissions.Finish(writeCtx, action.MerchantID, action.ID, outcome, ""))
 	}
+	// Its reservation and operation committed; it has not run.
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: intents.TypeRefund, Operation: prepared.intentID}); err != nil {
+		return nil, false, err
+	}
 	return s.issuePreparedRefund(ctx, prepared)
 }
 
@@ -274,7 +278,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	}
 	var stripeRefundTargetID string
 	if payment.Rail == models.RailStripe {
-		refundTargetID, err := subscriptions.ResolveStripeRefundTarget(payment)
+		refundTargetID, err := rails.ResolveStripeRefundTarget(payment)
 		if err != nil {
 			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment cannot be refunded: "+err.Error())
 		}

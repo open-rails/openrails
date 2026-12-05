@@ -133,7 +133,7 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 			}
 			units, err := allowances.Units(def, p.meters, *r.usage)
 			if err != nil {
-				return nil, statusOf(err)
+				return nil, statusOf(allowances.UnderUsage(err))
 			}
 			out[i] = units
 			continue
@@ -173,7 +173,7 @@ func (p *pricing) moneyCost(r request, included free) (int64, error) {
 	for _, mc := range p.money {
 		q, cell, counted, err := allowances.Measure(mc.meter, mc.card, *r.usage)
 		if err != nil {
-			return 0, statusOf(err)
+			return 0, statusOf(allowances.UnderUsage(err))
 		}
 		if !counted {
 			continue

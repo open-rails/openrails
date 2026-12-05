@@ -28,7 +28,7 @@ import (
 var (
 	_ rails.RefundReadinessChecker    = (*Rail)(nil)
 	_ rails.WriteReadinessChecker     = (*Rail)(nil)
-	_ rails.CardVaultAdapter          = (*Rail)(nil)
+	_ rails.CardSetupAdapter          = (*Rail)(nil)
 	_ rails.CardEngineAdapter         = (*Rail)(nil)
 	_ rails.HostedCheckoutAdapter     = (*Rail)(nil)
 	_ rails.SubscriptionChangeAdapter = (*Rail)(nil)
@@ -111,17 +111,9 @@ func (r *Rail) CheckWritable(ctx context.Context, target rails.PSPTarget) error 
 	return nil
 }
 
-// CardVaultAdapter
+// CardSetupAdapter
 
-func (r *Rail) CreateVaultedCard(context.Context, rails.PSPTarget, rails.CardVaultBilling) (rails.VaultedCardResult, error) {
-	return rails.VaultedCardResult{}, errors.New("stripe cards are saved through Stripe SetupIntent, not a server vault call")
-}
-
-func (r *Rail) DeleteEphemeralVault(context.Context, rails.PSPTarget, string) error {
-	return nil
-}
-
-func (r *Rail) ReadVaultedCard(ctx context.Context, target rails.PSPTarget, methodRef string) (rails.VaultedCardResult, bool, error) {
+func (r *Rail) ReadPaymentMethodCard(ctx context.Context, target rails.PSPTarget, methodRef string) (rails.VaultedCardResult, bool, error) {
 	svc, err := r.accountService(ctx, target)
 	if err != nil {
 		return rails.VaultedCardResult{}, false, err
@@ -144,10 +136,6 @@ func (r *Rail) ReadVaultedCard(ctx context.Context, target rails.PSPTarget, meth
 		BillingCountry: state.BillingCountry,
 		CardCountry:    state.CardCountry,
 	}, true, nil
-}
-
-func (r *Rail) VerifyStoredCredential(context.Context, rails.PSPTarget, string, string, string, bool) (string, error) {
-	return "", errors.New("stripe uses VerifyPaymentMethod SetupIntent for stored-credential verification")
 }
 
 func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, _, methodRef string, expMonth, expYear int, details *billing.BillingDetails, idempotencyKey string) error {

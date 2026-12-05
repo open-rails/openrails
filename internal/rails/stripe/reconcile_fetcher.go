@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
@@ -104,9 +103,9 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 		snap.Transactions = append(snap.Transactions, normalizeStripeCharge(obj))
 	}
 
-	reader := &subscriptions.HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
+	reader := &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
 	for _, subscription := range snap.Subscriptions {
-		if err := reader.VisitSubscriptionBills(ctx, subscription.RailSubscriptionID, func(bill subscriptions.StripeBill) error {
+		if err := reader.VisitSubscriptionBills(ctx, subscription.RailSubscriptionID, func(bill StripeBill) error {
 			if bill.CustomerID != subscription.CustomerID {
 				return fmt.Errorf("Stripe invoice %s belongs to another customer", bill.ID)
 			}
@@ -114,11 +113,11 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 				for i := range snap.Transactions {
 					if payment.ChargeID != "" && snap.Transactions[i].TransactionID == payment.ChargeID {
 						copy := bill
-						snap.Transactions[i].StripeBill = &copy
+						snap.Transactions[i].ProviderBill = &copy
 					}
 				}
 			}
-			snap.Transactions = append(snap.Transactions, reconcile.StripeBillFact(bill))
+			snap.Transactions = append(snap.Transactions, StripeBillFact(bill))
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
@@ -413,7 +412,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (reconcile.RemoteSubscript
 
 	sub := reconcile.RemoteSubscription{
 		RailSubscriptionID: s.ID,
-		Status:             reconcile.StripeRemoteStatus(s.Status, stripeInvoiceRetryExhausted(s.LatestInvoice)),
+		Status:             StripeRemoteStatus(s.Status, stripeInvoiceRetryExhausted(s.LatestInvoice)),
 		RawStatus:          s.Status,
 		Paused:             s.Status == "paused",
 		CustomerID:         s.Customer,
@@ -435,7 +434,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (reconcile.RemoteSubscript
 			at := time.Unix(s.CanceledAt, 0).UTC()
 			sub.CanceledAt = &at
 		}
-		sub.CancelKind = reconcile.StripeCancelKind(s.CancellationDetails.Reason)
+		sub.CancelKind = StripeCancelKind(s.CancellationDetails.Reason)
 	}
 	periodStart, periodEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
 	sub.Items = len(s.Items.Data)
@@ -619,8 +618,8 @@ func Charges(charges, refunds []json.RawMessage) []reconcile.RemoteTransaction {
 }
 
 // Bills is the fetcher's invoice reader.
-func (f *Fetcher) Bills() *subscriptions.HTTPStripeLivenessProber {
-	return &subscriptions.HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
+func (f *Fetcher) Bills() *HTTPStripeLivenessProber {
+	return &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
 }
 
 // OperationOf reads the metadata of a Stripe charge's PaymentIntent, which
@@ -640,7 +639,7 @@ func (f *Fetcher) OperationOf(ctx context.Context, t *reconcile.RemoteTransactio
 	if err := json.Unmarshal(body, &intent); err != nil {
 		return uuid.Nil, err
 	}
-	id, err := uuid.Parse(strings.TrimSpace(intent.Metadata[subscriptions.StripeOperationMetadata]))
+	id, err := uuid.Parse(strings.TrimSpace(intent.Metadata[StripeOperationMetadata]))
 	if err != nil {
 		return uuid.Nil, nil
 	}

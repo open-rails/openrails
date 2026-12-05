@@ -18,9 +18,6 @@ import (
 // operation.
 const StripeTierChangeKeyMetadata = "openrails_tier_change"
 
-// ErrStripeTierChangeMismatch aliases rails.ErrTierChangeMismatch.
-var ErrStripeTierChangeMismatch = rails.ErrTierChangeMismatch
-
 type (
 	StripeSubscriptionState    = rails.StripeSubscriptionState
 	StripePriceChangeParams    = rails.StripePriceChangeParams

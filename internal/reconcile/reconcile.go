@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -158,15 +158,24 @@ type RemoteSubscription struct {
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
 
+// ProviderBill is a finalized provider-side invoice attached to a remote
+// transaction (such as a Stripe invoice). Implementations live in their owning
+// rail package so core reconciliation does not depend on provider wire formats.
+type ProviderBill interface {
+	BillSubscriptionID() string
+	Observe(ctx context.Context, d *db.DB, sub *models.Subscription) (observed.Bill, []*models.Payment, error)
+	Record(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (observed.Result, error)
+}
+
 // RemoteTransaction is one charge-level event as the rail declares it.
 type RemoteTransaction struct {
 	ObservedBill *observed.Bill `json:"-"`
 	// PlacedInvoice is the cycle invoice a backfill placed the receipt on:
 	// its attempt names it, so a replay binds it there.
-	PlacedInvoice                  *uuid.UUID                `json:"-"`
-	StripeBill                     *subscriptions.StripeBill `json:"stripe_bill,omitempty"`
-	NextBillingAt                  *time.Time                `json:"next_billing_at,omitempty"`
-	BillPeriodStart, BillPeriodEnd *time.Time                `json:"-"`
+	PlacedInvoice                  *uuid.UUID   `json:"-"`
+	ProviderBill                   ProviderBill `json:"-"`
+	NextBillingAt                  *time.Time   `json:"next_billing_at,omitempty"`
+	BillPeriodStart, BillPeriodEnd *time.Time   `json:"-"`
 	// PaymentMetadata annotates the payment a backfill records.
 	PaymentMetadata map[string]any `json:"-"`
 	// TransactionID is the rail transaction identifier (NMI

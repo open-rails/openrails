@@ -141,7 +141,7 @@ func restoresCreditBooks(t *testing.T) {
 	for _, c := range []*openrails.Client{a.alpha, client} {
 		require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, c, window(w), "USD"), "the restore reads the same revenue")
 		require.EqualValues(t, 40_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)), "44 credits at $50/55; the gift has no money")
-		require.EqualValues(t, 46_000_000, held(t, c, "customer_units", "USD", window(w)))
+		require.EqualValues(t, 46_000_000, held(t, c, "customer_units", walletUnit, window(w)), "credit held is in its unit, at face")
 	}
 }
 
@@ -340,7 +340,7 @@ func packsMoveByArchive(t *testing.T) {
 	for _, c := range []*openrails.Client{a.alpha, client} {
 		require.EqualValues(t, 100_000_000, creditsSoldIn(t, c, window(w), "USD"))
 		require.EqualValues(t, 100_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)))
-		require.EqualValues(t, 110_000_000, held(t, c, "customer_units", "USD", window(w)))
+		require.EqualValues(t, 110_000_000, held(t, c, "customer_units", walletUnit, window(w)), "credit held is in its unit, at face")
 		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, walletUnit))
 	}
 }

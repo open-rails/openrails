@@ -247,113 +247,6 @@ func (s *StripeService) ListActiveSubscriptionsForCustomer(ctx context.Context, 
 	return summaries, nil
 }
 
-func (s *StripeService) GetSubscriptionItemID(ctx context.Context, subscriptionID string) (string, error) {
-	_, secretKey, err := RequireStripeSecretKey(ctx, s.Rails)
-	if err != nil {
-		return "", err
-	}
-	subscriptionID = strings.TrimSpace(subscriptionID)
-	if subscriptionID == "" {
-		return "", errors.New("subscription_id is required")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.stripe.com/v1/subscriptions/"+subscriptionID, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+secretKey)
-
-	client := s.StripeClients.Client(0)
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("stripe subscription fetch failed: %w", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("read stripe subscription response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("stripe subscription fetch failed (%d)", resp.StatusCode)
-		}
-		return "", errors.New(msg)
-	}
-	var out struct {
-		Items struct {
-			Data []struct {
-				ID    string `json:"id"`
-				Price struct {
-					ID string `json:"id"`
-				} `json:"price"`
-			} `json:"data"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return "", fmt.Errorf("stripe subscription parse failed: %w", err)
-	}
-	if len(out.Items.Data) == 0 || strings.TrimSpace(out.Items.Data[0].ID) == "" {
-		return "", errors.New("stripe subscription item not found")
-	}
-	return out.Items.Data[0].ID, nil
-}
-
-// UpdateSubscriptionPrice swaps the subscription's line-item price and, when
-// internalPriceID is non-empty, rewrites metadata[internal_price_id] to it.
-// Every invoice Stripe emits (proration and renewals) carries that metadata,
-// and invoice.paid resolves the price from it first: stale metadata would fail
-// the amount check and drop those invoices.
-func (s *StripeService) UpdateSubscriptionPrice(ctx context.Context, subscriptionID, itemID, newPriceID, internalPriceID, prorationBehavior, billingAnchor string) error {
-	_, secretKey, err := RequireStripeSecretKey(ctx, s.Rails)
-	if err != nil {
-		return err
-	}
-	subscriptionID = strings.TrimSpace(subscriptionID)
-	itemID = strings.TrimSpace(itemID)
-	newPriceID = strings.TrimSpace(newPriceID)
-	if subscriptionID == "" || itemID == "" || newPriceID == "" {
-		return errors.New("subscription_id, item_id, and price_id are required")
-	}
-	values := url.Values{}
-	values.Set("items[0][id]", itemID)
-	values.Set("items[0][price]", newPriceID)
-	if internalPriceID = strings.TrimSpace(internalPriceID); internalPriceID != "" {
-		values.Set("metadata[internal_price_id]", internalPriceID)
-	}
-	if strings.TrimSpace(prorationBehavior) != "" {
-		values.Set("proration_behavior", prorationBehavior)
-	}
-	if strings.TrimSpace(billingAnchor) != "" {
-		values.Set("billing_cycle_anchor", billingAnchor)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stripeapi.APIBase+"/v1/subscriptions/"+subscriptionID, strings.NewReader(values.Encode()))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+secretKey)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	client := s.StripeClients.Client(0)
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("stripe subscription update failed: %w", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read stripe subscription update response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("stripe subscription update failed (%d)", resp.StatusCode)
-		}
-		return errors.New(msg)
-	}
-	return nil
-}
-
 // ScheduleSubscriptionPriceChange plants a schedule that keeps the current
 // price and seats until the current period ends, then bills newPriceID for
 // the same seats and releases. key (the move's id) makes both writes
@@ -410,7 +303,7 @@ func (s *StripeService) CancelSubscription(ctx context.Context, subscriptionID s
 	values := url.Values{}
 	values.Set("cancel_at_period_end", "true")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.stripe.com/v1/subscriptions/"+subscriptionID, strings.NewReader(values.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stripeapi.APIBase+"/v1/subscriptions/"+subscriptionID, strings.NewReader(values.Encode()))
 	if err != nil {
 		return err
 	}
@@ -449,7 +342,7 @@ func (s *StripeService) EndSubscription(ctx context.Context, subscriptionID stri
 	if subscriptionID == "" {
 		return errors.New("subscription_id is required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "https://api.stripe.com/v1/subscriptions/"+url.PathEscape(subscriptionID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, stripeapi.APIBase+"/v1/subscriptions/"+url.PathEscape(subscriptionID), nil)
 	if err != nil {
 		return err
 	}
