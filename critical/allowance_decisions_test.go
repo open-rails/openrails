@@ -15,8 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// tokenPlan has a first-use five hours and a first-use week of input tokens
-// at pro's level, each on a meter of its own (two balances never share one).
+// tokenPlan has five hours (a counter) and a week (a balance) of input
+// tokens at pro's level, each on a meter of its own, in the customer's own
+// windows.
 const tokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
@@ -26,13 +27,13 @@ allowances:
     amount: "0"
     levels: [{entitlement: pro, amount: "1000"}]
     meter: input-tokens
-    usage_period: {interval: "5 hours", anchor: first_use}
+    usage_period: {interval: "5 hours"}
     overrun: admit_while_positive
   weekly:
     amount: "0"
     levels: [{entitlement: pro, amount: "1500"}]
     meter: week-tokens
-    usage_period: {interval: "1 week", anchor: first_use}
+    usage_period: {interval: "1 week"}
     overrun: admit_while_positive
 products:
   pro: {display_name: Pro, entitlements: [pro]}
@@ -47,7 +48,7 @@ products:
           pricing: {model: dynamic}
 `
 
-// unitPlan counts work units toward a first-use daily quota, plan's level,
+// unitPlan counts work units toward a weekly quota, plan's level, a balance
 // that admits only whole estimates.
 const unitPlan = `schema_version: 1
 meters:
@@ -57,7 +58,7 @@ allowances:
     amount: "0"
     levels: [{entitlement: plan, amount: "100"}]
     meter: work
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 week"}
 products:
   plan: {display_name: Plan, entitlements: [plan]}
   metered:
@@ -257,23 +258,25 @@ func TestAllowanceDecisions(t *testing.T) {
 			require.EqualValues(t, 4500, monthly.Remaining)
 		}
 	})
-	t.Run("OR-J23-S13/a-first-use-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-it-resets", func(t *testing.T) {
+	t.Run("OR-J23-S13/a-five-hour-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-the-customers-window-resets", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, tokenPlan)
-		customer := billing.CustomerID(uuid.New())
+		customer := clearCustomer(t, w.clock.Now(), time.Hour, "5 hours", "1 week")
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
-		require.Nil(t, customerAllowance(t, w.alpha, customer, "five_hour").WindowStartsAt, "no use, no session")
+		fiveStarts, fiveEnds := customerWindow(t, customer, "5 hours", w.clock.Now())
+		weekStarts, _ := customerWindow(t, customer, "1 week", w.clock.Now())
+		same(t, &fiveStarts, customerAllowance(t, w.alpha, customer, "five_hour").WindowStartsAt, "the customer's own five hours, before any use")
 
 		first := admitOne(t, w.alpha, chatAdmission(customer, "first", "large", 500))
 		require.True(t, first.Allowed(), "the initial 500 tokens fit")
 		first.capture(t, chatUsage("large", 500))
 		five := customerAllowance(t, w.alpha, customer, "five_hour")
-		require.NotNil(t, five.WindowStartsAt, "first use opens the session")
-		require.True(t, five.WindowStartsAt.Add(5*time.Hour).Equal(*five.ResetsAt))
+		same(t, &fiveStarts, five.WindowStartsAt, "a use opens no window of its own")
+		same(t, &fiveEnds, five.ResetsAt)
 		require.EqualValues(t, qty("500"), five.Used)
 		require.EqualValues(t, qty("500"), five.Remaining)
 		weekly := customerAllowance(t, w.alpha, customer, "weekly")
-		require.NotNil(t, weekly.WindowStartsAt, "the weekly window is anchored at the first use")
+		same(t, &weekStarts, weekly.WindowStartsAt, "the customer's own week")
 		require.EqualValues(t, qty("1000"), weekly.Remaining)
 
 		second := admitOne(t, w.alpha, chatAdmission(customer, "second", "small", 400))
@@ -281,7 +284,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		second.capture(t, chatUsage("small", 400))
 		require.EqualValues(t, qty("100"), customerAllowance(t, w.alpha, customer, "five_hour").Remaining)
 
-		// The session has 100 left: the crossing request is admitted while
+		// The five hours have 100 left: the crossing request is admitted while
 		// any capacity remains and settles in full.
 		crossing := admitOne(t, w.alpha, chatAdmission(customer, "crossing", "large", 500))
 		require.True(t, crossing.Allowed(), "admit_while_positive admits while any capacity remains")
@@ -294,7 +297,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		next := admitOne(t, w.alpha, chatAdmission(customer, "next", "small", 10))
 		refusal := requireAllowanceExhausted(t, next, "five_hour")
 		require.NotNil(t, refusal.ResetsAt)
-		require.True(t, five.ResetsAt.Equal(*refusal.ResetsAt), "the session resets five hours after its first use")
+		require.True(t, five.ResetsAt.Equal(*refusal.ResetsAt), "the cap resets as the customer's five hours end")
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
 		require.EqualValues(t, qty("1400"), customerAllowance(t, w.alpha, customer, "five_hour").Used, "a refusal takes nothing")
@@ -473,23 +476,21 @@ func TestAllowanceDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S75/rated-spend-counts-what-usage-cost-in-every-reset-to-the-instant", func(t *testing.T) {
-		t.Run("a-fixed-window-tiled-from-the-epoch-counts-its-priced-usage-and-a-first-use-window-is-refused", func(t *testing.T) {
+		t.Run("the-customers-own-hour-counts-its-priced-usage-and-a-session-kind-is-refused", func(t *testing.T) {
 			w := newWorld(t)
-			setTierSpendAllowance(t, w.alpha, "hour", "free", "USD", 500, catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorSubscription})
+			setTierSpendAllowance(t, w.alpha, "hour", "free", "USD", 500, catalog.UsagePeriod{Interval: "1 hour"})
 			usageMeter(t, w.alpha, 100)
-			customer := billing.CustomerID(uuid.New())
+			customer := clearCustomer(t, w.clock.Now(), 10*time.Minute, "1 hour")
 			onCredit(t, w.alpha, customer)
 			settleUsage(t, w.alpha, newStream(), usageInput(customer, "in-the-hour", 5))
 			hour := customerAllowance(t, w.alpha, customer, "hour")
 			require.EqualValues(t, 500, hour.Used)
-			epoch := time.Unix(0, 0).UTC()
-			same(t, ptr(epoch.Add(w.clock.Now().Sub(epoch)/time.Hour*time.Hour)), hour.WindowStartsAt)
+			starts, _ := customerWindow(t, customer, "1 hour", w.clock.Now())
+			same(t, &starts, hour.WindowStartsAt)
 			requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "hour")
-			// Rated spend keeps no window start of its own: no first-use window.
-			for _, reset := range []catalog.UsagePeriod{{Interval: "1 hour", Kind: "session"}, {Interval: "1 hour", Anchor: catalog.AnchorFirstUse}} {
-				_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "session", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: "0.0005 USD", UsagePeriod: &reset})
-				requireCode(t, err, billing.CodeInvalidParam)
-			}
+			reset := catalog.UsagePeriod{Interval: "1 hour", Kind: "session"}
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "session", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: "0.0005 USD", UsagePeriod: &reset})
+			requireCode(t, err, billing.CodeInvalidParam)
 		})
 		t.Run("a-rate-limit-drains-as-time-passes", func(t *testing.T) {
 			w := newWorld(t)

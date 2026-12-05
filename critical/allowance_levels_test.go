@@ -84,7 +84,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.EqualValues(t, 20, got["uploads"], "trusted's level is listed after premium's")
 
 		// The level binds: the hundred-and-first call of a minute is refused.
-		startOfHour(w)
+		startOfWindow(w, customer, "1 minute")
 		for i := range 100 {
 			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("call-%d", i), "api-call").Refusal, "call %d", i)
 		}
@@ -122,7 +122,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.EqualValues(t, 200, got["api-calls-per-hour"])
 		require.EqualValues(t, 1, got["downloads"])
 		require.EqualValues(t, 1, got["uploads"])
-		startOfHour(w)
+		startOfWindow(w, customer, "1 minute")
 		for i := range 10 {
 			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("call-%d", i), "api-call").Refusal, "call %d", i)
 		}
@@ -133,7 +133,9 @@ func TestAllowanceLevels(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, levelsCatalog)
 		customer := billing.CustomerID(uuid.New())
-		hour := startOfHour(w)
+		// A second into the customer's hour; its minutes turn at their own
+		// second, one between each of the instants a minute apart below.
+		hour := startOfWindow(w, customer, "1 hour").Add(time.Second)
 		// Ten in the minute, then the minute's own bound refuses.
 		for i := range 10 {
 			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("first-minute-%d", i), "api-call").Refusal, "call %d", i)
@@ -141,7 +143,8 @@ func TestAllowanceLevels(t *testing.T) {
 		minute := consumeOne(t, w.alpha, customer, "first-minute-10", "api-call").Refusal
 		require.NotNil(t, minute)
 		require.Equal(t, ptr("api-calls-per-minute"), minute.Allowance)
-		same(t, ptr(hour.Truncate(time.Minute).Add(time.Minute)), minute.ResetsAt, "the calendar minute's end")
+		_, minuteEnd := customerWindow(t, customer, "1 minute", hour)
+		same(t, ptr(minuteEnd), minute.ResetsAt, "the customer's minute's end")
 
 		// Ten a minute for twenty minutes fills the hour's two hundred: the
 		// next minute has room, and the hour refuses.
@@ -160,7 +163,7 @@ func TestAllowanceLevels(t *testing.T) {
 		hourly := consumeOne(t, w.alpha, customer, "past-the-hour", "api-call").Refusal
 		require.NotNil(t, hourly)
 		require.Equal(t, ptr("api-calls-per-hour"), hourly.Allowance)
-		same(t, ptr(hour.Truncate(time.Hour).Add(time.Hour)), hourly.ResetsAt, "the calendar hour's end")
+		same(t, ptr(hour.Add(time.Hour-time.Second)), hourly.ResetsAt, "the customer's hour's end")
 	})
 
 	t.Run("OR-J23-S121/a-meter-allowance-declaring-unit-and-a-credit-allowance-in-a-real-currency-are-refused", func(t *testing.T) {
@@ -202,7 +205,7 @@ func TestAllowanceLevels(t *testing.T) {
 		burst, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "burst", billing.SetAllowanceParams{Meter: "api-calls", Amount: "5",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
 		require.NoError(t, err)
-		require.Equal(t, &catalog.UsagePeriod{Interval: "1 minute", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}, burst.UsagePeriod)
+		require.Equal(t, &catalog.UsagePeriod{Interval: "1 minute", Kind: catalog.PeriodFixed}, burst.UsagePeriod)
 		hourly, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "hourly", billing.SetAllowanceParams{Meter: "api-calls", Amount: "5",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "60 minutes"}})
 		require.NoError(t, err)
@@ -344,7 +347,7 @@ allowances:
   minute-large: {meter: calls, usage_period: {interval: "1 minute"}, amount: "50"}
 `)
 		customer := billing.CustomerID(uuid.New())
-		startOfHour(w)
+		startOfWindow(w, customer, "1 minute")
 		require.Nil(t, consumeOne(t, w.alpha, customer, "one", "call").Refusal)
 		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "minute-small").Used)
 		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "minute-large").Used)
@@ -388,7 +391,7 @@ allowances:
   calls-window: {meter: calls, usage_period: {interval: "1 minute"}, amount: "5"}
 `)
 		customer := billing.CustomerID(uuid.New())
-		startOfHour(w)
+		startOfWindow(w, customer, "1 minute")
 		first := consumeOne(t, w.alpha, customer, "minute", "call")
 		require.Nil(t, first.Refusal)
 		// The window becomes an hour: another counter, which the next call takes.
@@ -413,7 +416,7 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		yesterday := consumeOne(t, w.alpha, customer, "yesterday", "vote")
 		require.Nil(t, yesterday.Refusal)
-		w.clock.advanceTo(w.clock.Now().UTC().Truncate(24 * time.Hour).Add(25 * time.Hour))
+		w.clock.advanceTo(nextReset(t, w, customer, "1 day").Add(time.Hour))
 		require.Nil(t, consumeOne(t, w.alpha, customer, "today", "vote").Refusal)
 		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", yesterday.ID)
 		require.NoError(t, err)

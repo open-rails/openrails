@@ -180,14 +180,13 @@ func countedSync(t *testing.T, w *world, counter *statementCounter, params billi
 	return out, ran, slices.Sorted(maps.Keys(counter.carried))
 }
 
-// weeklyCompute is an allowance of compute units a week at plan's level,
-// tiled from the customer's subscription to a product granting plan;
-// compute is not priced.
+// weeklyCompute is an allowance of compute units a week at plan's level, a
+// balance in each customer's own week; compute is not priced.
 const weeklyCompute = `schema_version: 1
 meters:
   compute: {event_type: compute, value_property: units, aggregation: sum}
 allowances:
-  weekly: {meter: compute, amount: "0", levels: [{entitlement: plan, amount: "1000000"}], usage_period: {interval: "1 week", anchor: subscription}}
+  weekly: {meter: compute, amount: "0", levels: [{entitlement: plan, amount: "1000000"}], usage_period: {interval: "1 week"}}
 products:
   plan: {display_name: Plan, entitlements: [plan]}
 `
@@ -387,10 +386,11 @@ func TestUsageCounting(t *testing.T) {
 
 	t.Run("OR-J24-S238/views-just-after-a-credit-week-ends-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
 		w, counter, views := creditViews(t)
-		// A minute after the week ends, before each customer's posting
-		// issues its grant, every view counts the ended week's credit owed
-		// against its unposted usage: read once for every customer.
-		w.clock.advanceTo(nextWeekday(w, time.Monday).Truncate(24 * time.Hour).Add(time.Minute))
+		// A minute after the first customer's own week ends, before its
+		// posting issues its grant, its view counts the ended week's credit
+		// owed against its unposted usage: read once for every customer,
+		// whatever each one's week.
+		w.clock.advanceTo(nextReset(t, w, views[0].CustomerID, "1 week").Add(time.Minute))
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
 		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
 			"views of ten customers and of a thousand run the same statements")
@@ -402,12 +402,12 @@ func TestUsageCounting(t *testing.T) {
 		applyAllowances(t, w.alpha, weeklyCompute)
 		customers := make([]billing.CustomerID, 20)
 		for i := range customers {
-			customers[i] = billing.CustomerID(uuid.New())
+			customers[i] = clearCustomer(t, w.clock.Now(), time.Hour, "1 week")
 			grantAllowanceProduct(t, w.alpha, customers[i], "plan", 24)
 			settleUsage(t, w.alpha, newStream(), usageInput(customers[i], "first-use", 1))
 		}
 		// Two items a customer, of one customer and of twenty: the
-		// customers' grants, balances and windows' anchors are read once.
+		// customers' grants and balances are read once.
 		few, many := make([]billing.UsageEvent, 2), make([]billing.UsageEvent, 2*len(customers))
 		for i := range many {
 			many[i] = usageInput(customers[i/2], "use-"+strconv.Itoa(i), 1)

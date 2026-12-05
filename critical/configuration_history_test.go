@@ -136,7 +136,7 @@ allowances:
     meter: tokens
     amount: "0"
     levels: [{entitlement: basic, amount: "100"}]
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 day"}
     overrun: admit_while_positive
 products:
   basic:

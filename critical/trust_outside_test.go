@@ -297,8 +297,8 @@ func merchantLimits(t *testing.T) {
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	applyAllowances(t, w.alpha, "schema_version: 1\nmeters:\n  api-calls: {event_type: api-call, aggregation: count}\n")
-	startOfMinute(w)
 	customer := billing.CustomerID(uuid.New())
+	startOfWindow(w, customer, "1 minute")
 	limit := "limit:calls-per-minute"
 	call := func(key string) *billing.Refusal {
 		t.Helper()
@@ -332,11 +332,6 @@ func merchantLimits(t *testing.T) {
 	c, err = w.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Empty(t, c.Settings.Limits)
-}
-
-// startOfMinute moves the clock to a second into the next UTC minute.
-func startOfMinute(w *world) {
-	w.clock.advanceTo(w.clock.Now().UTC().Truncate(time.Minute).Add(time.Minute + time.Second))
 }
 
 // A limit names a meter the catalog declares, or rated-spend, and counts a

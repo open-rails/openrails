@@ -127,13 +127,13 @@ func TestUsageEvents(t *testing.T) {
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "call-1", 4))
 		require.NoError(t, err)
 		gateFlush(t, g)
-		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "daily").Used)
+		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "weekly").Used)
 		// The host's batch job reports the same call.
 		out := createEvents(t, a.alpha, billing.UsageEvent{ID: "call-1", Source: "admit", CustomerID: customer, Invoker: customer.String(),
 			EventType: "work", Currency: "USD", Properties: billing.UsageProperties{"units": 4}, Amount: ptr(int64(0))})
 		require.Empty(t, out.Refused)
 		require.EqualValues(t, 1, storedCopies(t, a.world, "call-1"))
-		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "daily").Used, "it counts once")
+		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "weekly").Used, "it counts once")
 		require.EqualValues(t, 1, readUsage(t, a.world, a.alpha.MerchantID()).Requests)
 	})
 
@@ -259,7 +259,7 @@ func TestUsageEvents(t *testing.T) {
 		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the refusal is acknowledged")
 		require.Equal(t, [][]string{{"refused", "usage_expired"}},
 			storeRows(t, a.world, "SELECT toString(outcome), toString(refusal) FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'old-work'"))
-		require.Zero(t, customerAllowance(t, a.alpha, customer, "daily").Used, "it counts nowhere")
+		require.Zero(t, customerAllowance(t, a.alpha, customer, "weekly").Used, "it counts nowhere")
 		openIncidentAbout(t, a.alpha, incidents.UsageBatchExpired, stream.String()+":old-work..old-work")
 	})
 
@@ -583,7 +583,7 @@ meters:
   tokens: {event_type: chat, aggregation: sum, value_property: $.usage.tokens, dimensions: {model: $.meta.model}}
   votes: {event_type: vote, aggregation: sum, value_property: $.cost.votes}
 allowances:
-  daily-tokens: {meter: tokens, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 day", anchor: first_use}}
+  daily-tokens: {meter: tokens, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 day"}}
   weekly-votes: {meter: votes, amount: "0", levels: [{entitlement: plan, amount: "10"}], usage_period: {interval: "1 week"}}
 products:
   plan: {display_name: Plan, entitlements: [plan]}
@@ -592,7 +592,7 @@ products:
     prices:
       tokens: {kind: metered, currency: USD, metered: {meter: tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '0.000001 USD'}}}}
 `)
-		customer := billing.CustomerID(uuid.New())
+		customer := clearCustomer(t, a.clock.Now(), time.Hour, "1 day", "1 week")
 		onCredit(t, a.alpha, customer)
 		grantAllowanceProduct(t, a.alpha, customer, "plan", 48)
 		chat := func(model string, tokens int64) billing.UsageProperties {

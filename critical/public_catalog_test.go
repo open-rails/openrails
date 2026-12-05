@@ -810,7 +810,7 @@ products:
 			meter.EventType = catalog.Value(event)
 			app.Meters["calls"] = meter
 			limit := app.Allowances["cap"]
-			limit.UsagePeriod = catalog.Value(catalog.UsagePeriod{Interval: window, Anchor: catalog.AnchorFirstUse})
+			limit.UsagePeriod = catalog.Value(catalog.UsagePeriod{Interval: window})
 			app.Allowances["cap"] = limit
 		}
 		replace(newer, "Current", "current-calls", 11_000_000, "1 day")

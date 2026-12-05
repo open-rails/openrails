@@ -735,12 +735,12 @@ func TestUsageStore(t *testing.T) {
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-fixed: {event_type: work, value_property: units, aggregation: sum}
-  work-session: {event_type: work, value_property: units, aggregation: sum}
+  work-week: {event_type: work, value_property: units, aggregation: sum}
   work-period: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  fixed: {meter: work-fixed, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
-  session: {meter: work-session, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "60 minutes", anchor: first_use}}
+  fixed: {meter: work-fixed, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour"}}
+  week: {meter: work-week, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 week"}}
   rolling: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "10 minutes", kind: rolling}}
   rate: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "600"}], usage_period: {interval: "10 minutes", kind: rate}}
   period: {meter: work-period, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: billing_period}}
@@ -748,30 +748,31 @@ allowances:
 products:
   plan: {display_name: Plan, entitlements: [plan]}
 `)
-		customer := billing.CustomerID(uuid.New())
+		customer := clearCustomer(t, w.clock.Now(), 2*time.Hour, "1 week")
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24*90)
 		stream := newStream()
 		admitted := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, workReport(customer, "first", 10))
-		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
+		for _, key := range []string{"fixed", "week", "rolling", "rate", "period", "ever"} {
 			require.EqualValues(t, qty("10"), customerAllowance(t, w.alpha, customer, key).Used, key)
 		}
 		// The metered entitlements read it from the store's windows, one line
-		// each, and PostgreSQL stores nothing of it; the rate allowances
-		// counted it in Redis.
+		// each, and PostgreSQL stores nothing of it; the counters (the hour,
+		// rolling and rate) counted it in Redis.
 		require.Empty(t, storedBalances(t, w, customer))
-		require.EqualValues(t, qty("40"), readUsage(t, w, w.alpha.MerchantID()).Units)
+		require.EqualValues(t, qty("30"), readUsage(t, w, w.alpha.MerchantID()).Units)
 		// The rate allowance drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "rate").Used)
 		require.EqualValues(t, qty("10"), customerAllowance(t, w.alpha, customer, "rolling").Used)
-		// Past the fixed window's end, an item admitted before it is taken in
-		// the window it was admitted in, not from the next one's refill.
+		// Past the customer's hour, an item admitted before it is taken in the
+		// window it was admitted in, not from the next one's refill.
 		w.clock.Advance(time.Hour)
 		before := workReport(customer, "admitted-before-the-reset", 5)
 		before.AdmittedAt = &admitted
 		settleUsage(t, w.alpha, stream, before)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "fixed").Used, "the new window")
+		require.EqualValues(t, qty("15"), customerAllowance(t, w.alpha, customer, "week").Used, "the week it was admitted in")
 		require.EqualValues(t, qty("15"), customerAllowance(t, w.alpha, customer, "ever").Used)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
 	})

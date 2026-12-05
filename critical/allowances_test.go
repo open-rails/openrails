@@ -148,22 +148,17 @@ func aiSpend(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	}
 }
 
-// mondayAfter is the UTC Monday midnight after at.
-func mondayAfter(at time.Time) time.Time {
-	day := at.UTC().Truncate(24 * time.Hour)
-	return day.AddDate(0, 0, 7-(int(day.Weekday())+6)%7)
-}
-
 func TestAllowances(t *testing.T) {
-	t.Run("OR-J23-S60/every-customer-gets-the-base-amount-and-a-second-vote-is-refused-until-monday", func(t *testing.T) {
+	t.Run("OR-J23-S60/every-customer-gets-the-base-amount-and-a-second-vote-is-refused-until-its-week-resets", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alphaRemote, votesCatalog)
-		// A customer OpenRails has never seen gets the base amount.
+		// A customer OpenRails has never seen gets the base amount, in its
+		// own week.
 		customer := billing.CustomerID(uuid.New())
 		line := voteLine(t, a.alphaRemote, customer)
-		reset := mondayAfter(a.clock.Now())
+		start, reset := customerWindow(t, customer, "1 week", a.clock.Now())
 		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: "votes", Meter: "translation-votes", Unit: "translation_votes",
-			Capacity: qty("1"), Remaining: qty("1"), WindowStartsAt: ptr(reset.AddDate(0, 0, -7)), ResetsAt: ptr(reset)}, line)
+			Capacity: qty("1"), Remaining: qty("1"), WindowStartsAt: ptr(start), ResetsAt: ptr(reset)}, line)
 
 		first := vote(t, a.alphaRemote, customer, "vote-1")
 		require.Nil(t, first.Refusal)
@@ -247,23 +242,23 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, ptr("votes"), vote(t, w.alpha, customer, "gift-3").Refusal.Allowance)
 	})
 
-	t.Run("OR-J23-S62/a-weekly-allowance-resets-at-monday-midnight-utc", func(t *testing.T) {
+	t.Run("OR-J23-S62/a-weekly-allowance-resets-at-the-customers-own-instant", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, votesCatalog)
-		monday := mondayAfter(w.clock.Now())
-		w.clock.advanceTo(monday.Add(-time.Second))
 		customer := billing.CustomerID(uuid.New())
-		require.Nil(t, vote(t, w.alpha, customer, "sunday").Refusal)
-		refused := vote(t, w.alpha, customer, "sunday-again")
-		same(t, ptr(monday), refused.Refusal.ResetsAt)
+		reset := nextReset(t, w, customer, "1 week")
+		w.clock.advanceTo(reset.Add(-time.Second))
+		require.Nil(t, vote(t, w.alpha, customer, "last-second").Refusal)
+		refused := vote(t, w.alpha, customer, "last-second-again")
+		same(t, ptr(reset), refused.Refusal.ResetsAt)
 		require.EqualValues(t, 1, *refused.Refusal.RetryAfterSeconds)
 
-		w.clock.advanceTo(monday)
+		w.clock.advanceTo(reset)
 		line := voteLine(t, w.alpha, customer)
-		same(t, ptr(monday), line.WindowStartsAt)
+		same(t, ptr(reset), line.WindowStartsAt)
 		require.Zero(t, line.Used)
-		require.Nil(t, vote(t, w.alpha, customer, "monday").Refusal, "the week turned at Monday 00:00 UTC")
-		same(t, ptr(monday.AddDate(0, 0, 7)), vote(t, w.alpha, customer, "monday-again").Refusal.ResetsAt)
+		require.Nil(t, vote(t, w.alpha, customer, "new-week").Refusal, "the week turned at the customer's own reset")
+		same(t, ptr(reset.AddDate(0, 0, 7)), vote(t, w.alpha, customer, "new-week-again").Refusal.ResetsAt)
 	})
 
 	t.Run("OR-J23-S63/forty-concurrent-votes-take-exactly-ten", func(t *testing.T) {
@@ -433,7 +428,9 @@ func TestAllowances(t *testing.T) {
 
 	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-balance-and-rate-allowance-both-bind", func(t *testing.T) {
 		w := newWorld(t)
-		w.clock.advanceTo(nextWeekday(w, time.Monday))
+		customer := billing.CustomerID(uuid.New())
+		// A second into the customer's week: a day on is the same week.
+		startOfWindow(w, customer, "1 week")
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
@@ -446,7 +443,6 @@ products:
   gold: {display_name: Gold, entitlements: [gold]}
 `)
 		meterForCaptureIn(t, w, "USD")
-		customer := billing.CustomerID(uuid.New())
 		// A rate allowance and an allowance on one meter: the rolling day's two,
 		// then the week's third.
 		require.Equal(t, []string{"spend-everyone", "spend-gold", "votes-daily", "votes-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
@@ -508,7 +504,6 @@ products:
 
 	t.Run("OR-J23-S80/a-rollover-allowance-carries-up-to-its-max-rollover-amount-each-week", func(t *testing.T) {
 		w := newWorld(t)
-		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
@@ -516,6 +511,7 @@ allowances:
   ai-weekly: {meter: ai-requests, amount: "10", usage_period: {interval: "1 week"}, max_rollover_amount: "20"}
 `)
 		customer := billing.CustomerID(uuid.New())
+		reset := func() time.Time { t.Helper(); return nextReset(t, w, customer, "1 week") }
 		line := func() billing.CustomerAllowance {
 			t.Helper()
 			return allowanceLine(t, w.alpha, customer, "ai-weekly")
@@ -536,21 +532,22 @@ allowances:
 		spend("week-one", 4)
 		require.EqualValues(t, qty("6"), line().Remaining)
 
-		// Each Monday carries what is left, up to twenty, and adds ten.
-		w.clock.advanceTo(mondayAfter(w.clock.Now()))
+		// Each of the customer's weeks carries what is left, up to twenty,
+		// and adds ten.
+		w.clock.advanceTo(reset())
 		require.EqualValues(t, qty("16"), line().Remaining, "six carried and ten added")
-		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 7))
+		w.clock.advanceTo(reset().AddDate(0, 0, 7))
 		require.EqualValues(t, qty("30"), line().Remaining, "two more weeks stop at twenty carried and ten added")
-		w.clock.advanceTo(mondayAfter(w.clock.Now()))
+		w.clock.advanceTo(reset())
 		require.EqualValues(t, qty("30"), line().Remaining, "a full allowance refills nothing")
 
-		// Thirty spend; the thirty-first waits for the next Monday's ten.
+		// Thirty spend; the thirty-first waits for the next week's ten.
 		spend("full", 30)
 		refused, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "past", strict(customer, "past", "ai-request"))
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal.DenyCode)
-		same(t, ptr(mondayAfter(w.clock.Now())), refused.Refusal.ResetsAt)
-		w.clock.advanceTo(mondayAfter(w.clock.Now()))
+		same(t, ptr(reset()), refused.Refusal.ResetsAt)
+		w.clock.advanceTo(reset())
 		require.EqualValues(t, qty("10"), line().Remaining)
 
 		// The rollover amounts travel with the declaration, the minimum never
@@ -571,22 +568,21 @@ allowances:
 		// Weeks of reads refill nothing they store.
 		for range 3 {
 			require.EqualValues(t, qty("1"), voteLine(t, w.alpha, customer).Remaining)
-			w.clock.advanceTo(mondayAfter(w.clock.Now()))
+			w.clock.advanceTo(nextReset(t, w, customer, "1 week"))
 		}
 		require.Empty(t, allowanceRows(t, w, customer), "reads write no row")
 
 		require.Nil(t, vote(t, w.alpha, customer, "first").Refusal)
-		monday := mondayAfter(w.clock.Now()).AddDate(0, 0, -7)
-		want := []allowanceRow{{Meter: "translation-votes", Allowance: "votes", Remaining: 0, WindowStartsAt: monday}}
+		week, _ := customerWindow(t, customer, "1 week", w.clock.Now())
+		want := []allowanceRow{{Meter: "translation-votes", Allowance: "votes", Remaining: 0, WindowStartsAt: week}}
 		same(t, want, allowanceRows(t, w, customer), "one row: the balance as of this week's refill")
-		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 14))
+		w.clock.advanceTo(nextReset(t, w, customer, "1 week").AddDate(0, 0, 14))
 		require.EqualValues(t, qty("1"), voteLine(t, w.alpha, customer).Remaining, "two weeks later the read refills it")
 		same(t, want, allowanceRows(t, w, customer), "and still writes nothing")
 	})
 
 	t.Run("OR-J23-S82/one-keys-levels-never-add-up-the-last-qualifying-applies-and-a-second-allowance-on-its-meter-binds-at-its-own-bound", func(t *testing.T) {
 		w := newWorld(t)
-		w.clock.advanceTo(nextWeekday(w, time.Monday))
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
@@ -618,7 +614,6 @@ products:
 
 	t.Run("OR-J23-S83/an-idle-rollover-allowance-banks-nothing-before-its-first-use-and-a-spent-one-banks-its-refills", func(t *testing.T) {
 		w := newWorld(t)
-		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
 		applyAllowances(t, w.alpha, aiPlans)
 		idle, spender := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, idle, "basic", 24*60)
@@ -627,10 +622,10 @@ products:
 		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, idle).Remaining)
 		require.EqualValues(t, qty("9"), aiLine(t, w.alpha, spender).Remaining)
 
-		// Three Mondays later the spender's stored balance has rolled over to
-		// thirty; the idle one, never stored, holds this week's ten: nothing is
-		// banked before a grant's first use.
-		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 14))
+		// Three of the spender's resets later its stored balance has rolled
+		// over to thirty; the idle one, never stored, holds this week's ten:
+		// nothing is banked before a grant's first use.
+		w.clock.advanceTo(nextReset(t, w, spender, "1 week").AddDate(0, 0, 14))
 		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, idle).Remaining, "no refills banked before its first use")
 		require.EqualValues(t, qty("30"), aiLine(t, w.alpha, spender).Remaining)
 		require.Empty(t, allowanceRows(t, w, idle), "and the idle customer still stores nothing")
@@ -641,7 +636,9 @@ products:
 		t0 := nextWeekday(w, time.Wednesday)
 		w.clock.advanceTo(t0)
 		applyAllowances(t, w.alpha, aiPlans)
-		banked, rolled, downgraded := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		// Their weeks start on Sunday (04:00, 19:00, 16:00): Wednesday to
+		// Thursday is one week for each.
+		banked, rolled, downgraded := sundayMorning, sundayEvening, the28th
 		grantAllowanceProduct(t, w.alpha, banked, "basic", 24*60)
 		grantAllowanceProduct(t, w.alpha, rolled, "premium", 24*60)
 		grantAllowanceProduct(t, w.alpha, downgraded, "basic", 24*60)
@@ -661,7 +658,7 @@ products:
 		require.EqualValues(t, qty("30"), aiLine(t, w.alpha, downgraded).Capacity)
 		require.EqualValues(t, qty("9"), aiLine(t, w.alpha, downgraded).Remaining, "the new amount less what the week used")
 
-		// Two Mondays on: the weeks since each balance was stored reset under
+		// Two weeks on: the weeks since each balance was stored reset under
 		// the terms it was stored with, and the current week takes basic's.
 		// Proroll's 19 rolled to 59, held to basic's thirty; premium's 7 reset
 		// to ten each week, never rolling over; banked, never stored, holds
@@ -730,7 +727,8 @@ allowances:
 		line := voteLine(t, a.alpha, customer)
 		require.EqualValues(t, qty("41"), line.Used, "one vote, twenty exact and twenty synced: none lost or taken twice")
 		// The grant holds the exact ones; the synced ones are the store's.
-		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Remaining: qty("979"), WindowStartsAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
+		week, _ := customerWindow(t, customer, "1 week", a.clock.Now())
+		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Remaining: qty("979"), WindowStartsAt: week}},
 			allowanceRows(t, a.world, customer))
 	})
 }
