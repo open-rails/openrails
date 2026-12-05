@@ -146,9 +146,11 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- charge:<meter>, per price line, in its charge grid's buckets) goes 180
 -- days after its bucket ends: billing judges what allowances with overage
 -- charge include over it while a period it holds is read. by_window_end,
--- a minmax of window_ends_at, lets the fold job's read of the windows that
--- ended since its last pass skip the granules holding none: a window that
--- never ends is in no range.
+-- a minmax of merchant_id and window_ends_at, lets the fold job's read of
+-- the windows that ended since its last pass skip the granules holding
+-- none: a window that never ends is in no range, and the merchant lets the
+-- read's other branch, the rollup's mark row (merchant_id zero), be judged
+-- per granule too.
 CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     ingest_window UInt32,
     merchant_id UUID,
@@ -159,7 +161,7 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     units SimpleAggregateFunction(sum, Int128),
     rolled_through SimpleAggregateFunction(max, UInt32),
     checked_through SimpleAggregateFunction(max, UInt32),
-    INDEX by_window_end window_ends_at TYPE minmax GRANULARITY 1
+    INDEX by_window_end (merchant_id, window_ends_at) TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
 TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'cutoff:'),
