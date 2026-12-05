@@ -6,6 +6,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 type invoiceCaptchaSubjectsKey struct{}
@@ -26,7 +27,7 @@ func (r *Runner) recordInvoiceCardDecline(ctx context.Context, in gen.BillingPro
 		return
 	}
 	switch in.IntentType {
-	case "nmi_sale", "subscription_collection", "manual_rebill", TypeInvoiceCollection:
+	case payments.TypeCardSale, payments.TypeNMISale, "subscription_collection", "manual_rebill", TypeInvoiceCollection:
 	default:
 		return
 	}

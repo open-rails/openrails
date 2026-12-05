@@ -87,7 +87,7 @@ func (s *Collector) refuseUnrecordablePage(ctx context.Context, attempt gen.Bill
 			Provider: string(models.RailStripe), Operation: StripeCheckoutUnhonored, TransactionID: transaction,
 			IdempotencyKey: StripeCheckoutUnhonored + ":" + sessionID, Err: refused,
 			Action:   fmt.Sprintf("Stripe Checkout Session %s was paid in a currency OpenRails does not record, so nothing was granted. Refund payment %s in Stripe.", sessionID, transaction),
-			Metadata: map[string]any{"checkout_session_id": sessionID, "order_attempt_id": billing.ProviderIntentID(attempt.ID).String()},
+			Metadata: map[string]any{"checkout_session_id": sessionID, "operation_id": billing.ProviderIntentID(attempt.ID).String(), "order_attempt_id": billing.ProviderIntentID(attempt.ID).String()},
 		}); err != nil {
 			return err
 		}

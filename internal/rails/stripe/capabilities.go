@@ -324,10 +324,13 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", req.UserID)
 	if req.OperationID != uuid.Nil {
-		values.Set("metadata[order_attempt_id]", billing.ProviderIntentID(req.OperationID).String())
+		opID := billing.ProviderIntentID(req.OperationID).String()
+		values.Set("metadata["+StripeMetadataOperationID+"]", opID)
+		values.Set("metadata["+StripeMetadataLegacyOrderAttemptID+"]", opID)
 	}
 	if req.OrderID != "" {
-		values.Set("metadata[order_id]", req.OrderID)
+		values.Set("metadata["+StripeMetadataInvoiceID+"]", req.OrderID)
+		values.Set("metadata["+StripeMetadataLegacyOrderID+"]", req.OrderID)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, stripeapi.APIBase+"/v1/checkout/sessions", strings.NewReader(values.Encode()))

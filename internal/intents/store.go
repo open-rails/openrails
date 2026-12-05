@@ -105,7 +105,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		}
 		return gen.BillingProviderIntent{}, errors.New("custodian deletion requires owned method admission")
 	}
-	if p.IntentType == "nmi_sale" {
+	if payments.IsCardSaleIntentType(p.IntentType) {
 		return s.enqueueSale(ctx, p)
 	}
 	if p.OperationID != uuid.Nil {

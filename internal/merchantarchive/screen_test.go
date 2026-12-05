@@ -183,6 +183,8 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"username": "` + testDigest + `"}`}, false},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "customer_id": customer, "invoice_id": invoice, "idempotency_key": key}, true},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "idempotency_key": "caller:" + testDigest}, false},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"amount": "` + testCard + `", "request_fingerprint": "` + testDigest + `", "billing": {"phone": "+4915112345678"}}`}, true},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"description": "` + testCard + `"}`}, false},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"amount": "` + testCard + `", "request_fingerprint": "` + testDigest + `", "billing": {"phone": "+4915112345678"}}`}, true},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"description": "` + testCard + `"}`}, false},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"billing": {"phone": "+4111111111111111"}}`}, false},
