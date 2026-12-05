@@ -46,6 +46,10 @@ products:
 // of what a week leaves.
 var rolloverCredits = strings.Replace(apiCredits, `amount: "0 CREDITS",`, `amount: "0 CREDITS", max_rollover_amount: "50 CREDITS", min_rollover_amount: "10 CREDITS",`, 1)
 
+// growingRollover is apiCredits keeping up to 150 credits of what a week
+// leaves: more than a week's amount, so unspent weeks add up.
+var growingRollover = strings.Replace(apiCredits, `amount: "0 CREDITS",`, `amount: "0 CREDITS", max_rollover_amount: "150 CREDITS",`, 1)
+
 // credit is one credit in CREDITS' native units.
 var credit = amount("1 CREDITS")
 
@@ -223,6 +227,43 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		booksAudited(t, w)
 	})
 
+	t.Run("OR-J23-S143/an-idle-week-between-two-used-weeks-still-carries-its-rollover", func(t *testing.T) {
+		w, week := creditsWorld(t, growingRollover)
+		fleet := quietFleet(t, w)
+		held, lapsed := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, held, "pro", 24*60)
+		// Pro until the first week ends: none in the second.
+		grantAllowanceProduct(t, w.alpha, lapsed, "pro", int(week.AddDate(0, 0, 7).Sub(w.clock.Now())/time.Hour))
+		for _, c := range []billing.CustomerID{held, lapsed} {
+			walletBalance(t, w.alpha, c, 100*credit, 0, 100*credit)
+			settleUsage(t, w.alpha, newStream(), callUse(c, "s143-"+c.String(), 20))
+		}
+		// The first week posts as it ends, 80 left of each; the second passes
+		// unused.
+		w.clock.advanceTo(week.AddDate(0, 0, 7).Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		w.clock.advanceTo(week.AddDate(0, 0, 14).Add(time.Hour))
+		require.False(t, runPass(t, fleet))
+		grantAllowanceProduct(t, w.alpha, lapsed, "pro", 24*30)
+
+		// Held throughout: the idle week carried 80 and held 180, so the third
+		// carries 150, the most; a view counts it before a read issues it.
+		require.EqualValues(t, 250*credit, creditsLineOf(t, w, held).Remaining)
+		walletBalance(t, w.alpha, held, 250*credit, 0, 250*credit)
+		issued := issuedCredits(t, w, held)
+		require.Len(t, issued, 2, "the idle week issued nothing")
+		require.EqualValues(t, 80*credit, issued[0].expired)
+		requireWeek(t, issued[1], week.AddDate(0, 0, 14), 250*credit, 150*credit)
+
+		// Without Pro the idle week ended with nothing: the third starts at its
+		// amount.
+		require.EqualValues(t, 100*credit, creditsLineOf(t, w, lapsed).Remaining)
+		walletBalance(t, w.alpha, lapsed, 100*credit, 0, 100*credit)
+		issued = issuedCredits(t, w, lapsed)
+		require.Len(t, issued, 2)
+		requireWeek(t, issued[1], week.AddDate(0, 0, 14), 100*credit, 0)
+		booksAudited(t, w)
+	})
 }
 
 func TestCreditAllowanceLevels(t *testing.T) {
