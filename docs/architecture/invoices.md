@@ -1,6 +1,6 @@
 # Invoices
 
-An invoice records an issued bill and its frozen line items. A merchant can issue an open invoice for later payment. A completed [checkout session](checkout.md) issues a numbered, paid invoice. [Subscription renewals](subscriptions.md) and [usage billing](usage-billing.md) also issue invoices. [Collection and dunning](dunning.md) covers recovery of unpaid renewals and usage charges.
+An invoice records an issued bill and its frozen line items. A merchant can issue a numbered, open invoice for later payment. A completed [checkout session](checkout.md) issues a numbered, paid invoice. [Subscription renewals](subscriptions.md) and [usage billing](usage-billing.md) also issue numbered invoices on finalization. [Collection and dunning](dunning.md) covers recovery of unpaid renewals and usage charges.
 
 ## Concepts
 
@@ -12,11 +12,11 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 ## How it works
 
-**Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Its `collection_method` says how it is collected: `send_invoice` (the default) waits for the customer to pay it; `charge_automatically` charges their default card at once and retries a decline on the merchant's dunning policy ([dunning](dunning.md)). One charged automatically is in a card currency, in whole minor units, and sells no recurring price. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
+**Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Every invoice takes its sequential `number` from `invoice_number_seq` on finalization (when issued `open` or `paid`) and keeps that number across subsequent `paid`, `void`, and `uncollectible` transitions; only `draft` usage invoices are unnumbered until issued. Its `collection_method` says how it is collected: `send_invoice` (the default) waits for the customer to pay it; `charge_automatically` charges their default card at once and retries a decline on the merchant's dunning policy ([dunning](dunning.md)). One charged automatically is in a card currency, in whole minor units, and sells no recurring price. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
 
 **Collect.** The customer pays the bill in person on the merchant's site or through an invoice pay link. The payment carries the amount the customer saw and its own idempotency key. After a lost response the application can read the attempt by that key. A challenge asks the customer to authenticate or use a provider's page or wallet before confirming. OpenRails uses provider evidence to finish the attempt. An open bill holds nothing: its payment's start and its settlement follow the [ownership](checkout.md#ownership) rules, and money that lands after the customer owns every line closes the bill `void` holding it for refund.
 
-**Settle.** The payment, numbered invoice, fulfilment, notice and `invoice.paid` event commit together. A recorded off-channel payment must equal the total and is replayed by `transaction_id`. A second payment of an already paid invoice is recorded for refund or review.
+**Settle.** The payment, invoice completion, fulfilment, notice and `invoice.paid` event commit together, preserving the `number` assigned at issue. A recorded off-channel payment must equal the total and is replayed by `transaction_id`. A second payment of an already paid invoice is recorded for refund or review.
 
 **Service.** The service record on each paid line describes when the service was delivered. It can be a subscription period, an access window or delivery at payment. Purchased credit carries its value in the wallet grant. [Revenue and balances](revenue.md) uses the service records and payments to compute revenue.
 

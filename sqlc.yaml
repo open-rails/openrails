@@ -12,6 +12,7 @@ sql:
       - "internal/migrate/postgres/0007_usage_period_anchor_contract.up.sql"
       - "internal/migrate/postgres/0008_subscription_calendar_anchor.up.sql"
       - "internal/migrate/postgres/0009_recurring_credit_grants_contract.up.sql"
+      - "internal/migrate/postgres/0010_invoice_number_on_open.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

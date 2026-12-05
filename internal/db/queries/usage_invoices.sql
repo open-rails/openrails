@@ -131,18 +131,18 @@ SET period_ends_at = sqlc.arg(period_ends_at)::timestamptz, due_at = sqlc.arg(pe
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft';
 
 -- name: IssueUsageInvoice :one
--- Issues a draft at the end of its period (period_ends_at): open with what it
--- has due, first charged at its due date when collected automatically; or
--- paid, numbered, when the balance paid it all.
+-- Issues a draft at the end of its period (period_ends_at): numbered and open
+-- with what it has due, first charged at its due date when collected
+-- automatically; or numbered and paid when the balance paid it all.
 UPDATE billing.invoices
-SET status = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'paid' END,
-    payment_status = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
-    number = sqlc.narg(number)::bigint,
-    completed_at = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN NULL ELSE sqlc.arg(now)::timestamptz END,
+SET status = CASE WHEN sqlc.arg(paid)::boolean THEN 'paid' ELSE 'open' END,
+    payment_status = CASE WHEN sqlc.arg(paid)::boolean THEN 'succeeded' ELSE 'requires_payment_method' END,
+    number = sqlc.arg(number)::bigint,
+    completed_at = CASE WHEN sqlc.arg(paid)::boolean THEN sqlc.arg(now)::timestamptz ELSE NULL END,
     period_ends_at = sqlc.arg(period_ends_at)::timestamptz, due_at = sqlc.arg(due_at)::timestamptz,
     collection_method = sqlc.arg(collection_method)::text, po_number = sqlc.narg(po_number)::text, memo = sqlc.narg(memo)::text,
     tax = sqlc.arg(tax)::jsonb, billing_contacts = sqlc.arg(billing_contacts)::jsonb,
-    next_collection_attempt_at = CASE WHEN sqlc.narg(number)::bigint IS NULL AND sqlc.arg(collection_method)::text = 'charge_automatically'
+    next_collection_attempt_at = CASE WHEN NOT sqlc.arg(paid)::boolean AND sqlc.arg(collection_method)::text = 'charge_automatically'
         THEN sqlc.arg(due_at)::timestamptz END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft'
@@ -317,10 +317,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 RETURNING *;
 
 -- name: CompleteUsageInvoice :execrows
--- A usage invoice paid in full: numbered and complete. payment_id is the
--- payment that completed it, NULL when a funded balance did.
+-- A usage invoice paid in full, preserving the number assigned at issue.
+-- payment_id is the payment that completed it, NULL when a funded balance did.
 UPDATE billing.invoices
-SET status = 'paid', payment_status = 'succeeded', number = sqlc.arg(number)::bigint,
+SET status = 'paid', payment_status = 'succeeded',
     payment_id = COALESCE(sqlc.narg(payment_id)::uuid, payment_id), completed_at = sqlc.arg(now)::timestamptz,
     uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'

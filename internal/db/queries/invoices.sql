@@ -4,12 +4,12 @@
 -- A merchant invoice charged automatically opens its dunning case, its first
 -- charge due at once.
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, number,
     idempotency_key, request_digest, created_at, updated_at, collection_method,
     dunning_declines, dunning_transient_declines, next_collection_attempt_at
 ) SELECT
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
-    'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint,
+    'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(number)::bigint,
     sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
     sqlc.arg(collection_method)::text,
     CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN sqlc.arg(now)::timestamptz END
@@ -67,12 +67,12 @@ RETURNING s.*;
 -- A renewal's invoice, once per subscription and period: zero rows when it
 -- exists. It names the checkout that bought its subscription.
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, number,
     subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_session_id,
     dunning_declines, dunning_transient_declines, collection_method
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'subscription',
-    'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint,
+    'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(number)::bigint,
     sqlc.arg(subscription_id)::uuid, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
     sqlc.arg(due_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'renewal',
     (SELECT s.checkout_session_id FROM billing.subscriptions s
@@ -233,12 +233,13 @@ SET payment_method_id = sqlc.arg(payment_method_id)::uuid, updated_at = sqlc.arg
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: SetInvoicePaid :execrows
--- Paid, its dunning schedule ends; the counts stay as evidence.
+-- Paid, preserving the number assigned when finalized; its dunning schedule
+-- ends and the counts stay as evidence.
 UPDATE billing.invoices
-SET status = 'paid', payment_status = 'succeeded', number = sqlc.arg(number)::bigint, payment_id = sqlc.narg(payment_id)::uuid,
+SET status = 'paid', payment_status = 'succeeded', payment_id = sqlc.narg(payment_id)::uuid,
     completed_at = sqlc.arg(now)::timestamptz, last_payment_error = NULL,
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status NOT IN ('paid', 'void');
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status NOT IN ('draft', 'paid', 'void');
 
 -- name: SetInvoiceLatePayment :execrows
 -- Money moved on a void invoice: the payment is recorded, the invoice stays
@@ -346,7 +347,7 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = now
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
-RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at;
+RETURNING o.id, o.customer_id, o.total, o.currency, o.number, o.voided_at;
 
 -- name: RepointRenewalInvoices :exec
 -- A subscription moved to another PSP: its open engine renewal invoices on the

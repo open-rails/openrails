@@ -432,6 +432,7 @@ func TestSingleOwnership(t *testing.T) {
 		a, p := ownershipWorld(t)
 		product, price := soleProduct(t, a, "billed", amount("5 USD"), nil, nil)
 		bill := billFor(t, a, "billed", price)
+		require.NotNil(t, bill.Number)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
 			billing.PayParams{ExpectedTotal: bill.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "bill-page"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -445,7 +446,7 @@ func TestSingleOwnership(t *testing.T) {
 		closed, err := a.alpha.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, closed.Status, "the bill closes holding its payment")
-		require.Nil(t, closed.Number)
+		require.Equal(t, bill.Number, closed.Number)
 		require.NotNil(t, closed.Payment.PaymentID)
 		awaitStripeRefunds(t, p, 500)
 		lateIncident(t, a, incidents.ChargeLateInvoice, *closed.Payment.PaymentID)

@@ -15,16 +15,16 @@ import (
 const createInvoice = `-- name: CreateInvoice :exec
 
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, number,
     idempotency_key, request_digest, created_at, updated_at, collection_method,
     dunning_declines, dunning_transient_declines, next_collection_attempt_at
 ) SELECT
     $1::uuid, $2::uuid, $3::uuid, $4::text,
-    'open', 'requires_payment_method', $5::text, $6::bigint,
-    $7::text, $8::bytea, $9::timestamptz, $9::timestamptz,
-    $10::text,
-    CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN $9::timestamptz END
-FROM (SELECT $4::text = 'merchant' AND $10::text = 'charge_automatically' AS dunned) c
+    'open', 'requires_payment_method', $5::text, $6::bigint, $7::bigint,
+    $8::text, $9::bytea, $10::timestamptz, $10::timestamptz,
+    $11::text,
+    CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN $10::timestamptz END
+FROM (SELECT $4::text = 'merchant' AND $11::text = 'charge_automatically' AS dunned) c
 `
 
 type CreateInvoiceParams struct {
@@ -34,6 +34,7 @@ type CreateInvoiceParams struct {
 	Origin           string
 	Currency         string
 	Total            int64
+	Number           int64
 	IdempotencyKey   *string
 	RequestDigest    []byte
 	Now              time.Time
@@ -51,6 +52,7 @@ func (q *Queries) CreateInvoice(ctx context.Context, arg CreateInvoiceParams) er
 		arg.Origin,
 		arg.Currency,
 		arg.Total,
+		arg.Number,
 		arg.IdempotencyKey,
 		arg.RequestDigest,
 		arg.Now,
@@ -122,17 +124,17 @@ func (q *Queries) CreateInvoiceLine(ctx context.Context, arg CreateInvoiceLinePa
 
 const createRenewalInvoice = `-- name: CreateRenewalInvoice :execrows
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, number,
     subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_session_id,
     dunning_declines, dunning_transient_declines, collection_method
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, 'subscription',
-    'open', 'requires_payment_method', $4::text, $5::bigint,
-    $6::uuid, $7::timestamptz, $8::timestamptz,
-    $9::timestamptz, $10::timestamptz, $10::timestamptz, 'renewal',
+    'open', 'requires_payment_method', $4::text, $5::bigint, $6::bigint,
+    $7::uuid, $8::timestamptz, $9::timestamptz,
+    $10::timestamptz, $11::timestamptz, $11::timestamptz, 'renewal',
     (SELECT s.checkout_session_id FROM billing.subscriptions s
-     WHERE s.merchant_id = $1::uuid AND s.id = $6::uuid),
-    0, 0, $11::text
+     WHERE s.merchant_id = $1::uuid AND s.id = $7::uuid),
+    0, 0, $12::text
 )
 ON CONFLICT (merchant_id, subscription_id, period_starts_at) WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal' DO NOTHING
 `
@@ -143,6 +145,7 @@ type CreateRenewalInvoiceParams struct {
 	CustomerID       uuid.UUID
 	Currency         string
 	Total            int64
+	Number           int64
 	SubscriptionID   uuid.UUID
 	PeriodStartsAt   time.Time
 	PeriodEndsAt     time.Time
@@ -160,6 +163,7 @@ func (q *Queries) CreateRenewalInvoice(ctx context.Context, arg CreateRenewalInv
 		arg.CustomerID,
 		arg.Currency,
 		arg.Total,
+		arg.Number,
 		arg.SubscriptionID,
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
@@ -1379,24 +1383,23 @@ func (q *Queries) SetInvoiceLineProduced(ctx context.Context, arg SetInvoiceLine
 
 const setInvoicePaid = `-- name: SetInvoicePaid :execrows
 UPDATE billing.invoices
-SET status = 'paid', payment_status = 'succeeded', number = $1::bigint, payment_id = $2::uuid,
-    completed_at = $3::timestamptz, last_payment_error = NULL,
-    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND status NOT IN ('paid', 'void')
+SET status = 'paid', payment_status = 'succeeded', payment_id = $1::uuid,
+    completed_at = $2::timestamptz, last_payment_error = NULL,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND status NOT IN ('draft', 'paid', 'void')
 `
 
 type SetInvoicePaidParams struct {
-	Number     int64
 	PaymentID  *uuid.UUID
 	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// Paid, its dunning schedule ends; the counts stay as evidence.
+// Paid, preserving the number assigned when finalized; its dunning schedule
+// ends and the counts stay as evidence.
 func (q *Queries) SetInvoicePaid(ctx context.Context, arg SetInvoicePaidParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setInvoicePaid,
-		arg.Number,
 		arg.PaymentID,
 		arg.Now,
 		arg.MerchantID,
@@ -1615,7 +1618,7 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = now
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
-RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at
+RETURNING o.id, o.customer_id, o.total, o.currency, o.number, o.voided_at
 `
 
 type VoidEndedRenewalInvoicesParams struct {
@@ -1628,6 +1631,7 @@ type VoidEndedRenewalInvoicesRow struct {
 	CustomerID uuid.UUID
 	Total      int64
 	Currency   string
+	Number     *int64
 	VoidedAt   *time.Time
 }
 
@@ -1647,6 +1651,7 @@ func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRen
 			&i.CustomerID,
 			&i.Total,
 			&i.Currency,
+			&i.Number,
 			&i.VoidedAt,
 		); err != nil {
 			return nil, err

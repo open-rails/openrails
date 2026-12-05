@@ -174,8 +174,12 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		}
 	}
 	id := uuidutil.NewV7()
+	number, err := q.NextInvoiceNumber(ctx)
+	if err != nil {
+		return "", err
+	}
 	n, err := q.CreateCheckoutInvoice(ctx, gen.CreateCheckoutInvoiceParams{
-		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Number: number, Now: now,
 	})
 	if err != nil {
 		return "", err
@@ -196,6 +200,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
 		Total:         models.DerefInt64(row.Total),
 		Currency:      models.DerefStr(row.Currency),
+		Number:        &number,
 	}
 	if err := invoiceevent.Enqueue(ctx, q, &createdInvoice, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
 		return "", err

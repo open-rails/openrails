@@ -25,7 +25,7 @@ func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscri
 	}
 	for _, v := range voided {
 		data, err := json.Marshal(hostevents.Invoice{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
-			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency)})
+			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency), Number: v.Number})
 		if err != nil {
 			return err
 		}

@@ -10,6 +10,7 @@ migration 0006_currency_credits_contract.up.sql sha256:d3539bd75693bee9485bfa5ca
 migration 0007_usage_period_anchor_contract.up.sql sha256:eae682a5e2eb9400a34e3b7e2e6e37299281faba86609aa0323392e9a6b14cce
 migration 0008_subscription_calendar_anchor.up.sql sha256:7e733098eaa2cdca8f49ed78262698ee6322939272faa2d3959c7bc625c26c6f
 migration 0009_recurring_credit_grants_contract.up.sql sha256:37afb49b6ce3f16ac66a7be9c7ccc77bef2082f2a9f76059fcc3549e124356cb
+migration 0010_invoice_number_on_open.up.sql sha256:530eb08bf4747ae56c064cdec53155b004310fd09ab7f14e752c43d942645901
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -924,10 +925,10 @@ table billing.invoices
   constraint invoices_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
   constraint invoices_memo_check CHECK ((memo <> ''::text))
   constraint invoices_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint invoices_number_check CHECK ((number >= 1))
+  constraint invoices_number_check CHECK ((((number IS NULL) OR (number >= 1)) AND ((status <> 'draft'::text) OR (number IS NULL)) AND ((status <> ALL (ARRAY['open'::text, 'paid'::text, 'uncollectible'::text])) OR (number IS NOT NULL))))
   constraint invoices_operation_id_fkey FOREIGN KEY (merchant_id, operation_id) REFERENCES billing.provider_intents(merchant_id, id) ON DELETE SET NULL (operation_id) DEFERRABLE INITIALLY DEFERRED
   constraint invoices_origin_check CHECK ((origin = ANY (ARRAY['checkout'::text, 'merchant'::text, 'subscription'::text, 'usage'::text])))
-  constraint invoices_paid_check CHECK (((status = 'paid'::text) = ((number IS NOT NULL) AND (completed_at IS NOT NULL))))
+  constraint invoices_paid_check CHECK (((status = 'paid'::text) = (completed_at IS NOT NULL)))
   constraint invoices_paid_payment_check CHECK (((status <> 'paid'::text) OR (total = 0) OR (payment_id IS NOT NULL) OR (origin = 'usage'::text) OR (collection_owner <> 'engine'::text) OR (currency <> ALL (ARRAY['AED'::text, 'AUD'::text, 'BRL'::text, 'CAD'::text, 'CHF'::text, 'CNY'::text, 'CZK'::text, 'DKK'::text, 'EUR'::text, 'GBP'::text, 'HKD'::text, 'ILS'::text, 'INR'::text, 'JPY'::text, 'KRW'::text, 'MXN'::text, 'MYR'::text, 'NOK'::text, 'NZD'::text, 'PHP'::text, 'PLN'::text, 'PYUSD'::text, 'SAR'::text, 'SEK'::text, 'SGD'::text, 'SOL'::text, 'THB'::text, 'TRY'::text, 'USD'::text, 'USD1'::text, 'USDC'::text, 'USDG'::text, 'USDT'::text, 'ZAR'::text]))))
   constraint invoices_pay_url_check CHECK ((((pay_url_secret_hash IS NULL) = (pay_url_expires_at IS NULL)) AND ((pay_url_secret_hash IS NULL) = (saved_payment_methods IS NULL)) AND ((pay_url_secret_hash IS NULL) = (embedded IS NULL)) AND ((success_url IS NULL) OR (pay_url_secret_hash IS NOT NULL)) AND ((cancel_url IS NULL) OR (pay_url_secret_hash IS NOT NULL)) AND ((pay_url_secret_hash IS NULL) OR ((octet_length(pay_url_secret_hash) = 32) AND (origin = 'merchant'::text) AND (success_url IS NOT NULL)))))
   constraint invoices_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED

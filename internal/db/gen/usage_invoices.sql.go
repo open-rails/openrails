@@ -281,26 +281,24 @@ func (q *Queries) AddUsagePriceDropLine(ctx context.Context, arg AddUsagePriceDr
 
 const completeUsageInvoice = `-- name: CompleteUsageInvoice :execrows
 UPDATE billing.invoices
-SET status = 'paid', payment_status = 'succeeded', number = $1::bigint,
-    payment_id = COALESCE($2::uuid, payment_id), completed_at = $3::timestamptz,
-    uncollectible_at = NULL, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND origin = 'usage'
+SET status = 'paid', payment_status = 'succeeded',
+    payment_id = COALESCE($1::uuid, payment_id), completed_at = $2::timestamptz,
+    uncollectible_at = NULL, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
   AND status IN ('open', 'uncollectible') AND amount_paid = total
 `
 
 type CompleteUsageInvoiceParams struct {
-	Number     int64
 	PaymentID  *uuid.UUID
 	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// A usage invoice paid in full: numbered and complete. payment_id is the
-// payment that completed it, NULL when a funded balance did.
+// A usage invoice paid in full, preserving the number assigned at issue.
+// payment_id is the payment that completed it, NULL when a funded balance did.
 func (q *Queries) CompleteUsageInvoice(ctx context.Context, arg CompleteUsageInvoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, completeUsageInvoice,
-		arg.Number,
 		arg.PaymentID,
 		arg.Now,
 		arg.MerchantID,
@@ -880,22 +878,23 @@ func (q *Queries) InsertInvoicePayment(ctx context.Context, arg InsertInvoicePay
 
 const issueUsageInvoice = `-- name: IssueUsageInvoice :one
 UPDATE billing.invoices
-SET status = CASE WHEN $1::bigint IS NULL THEN 'open' ELSE 'paid' END,
-    payment_status = CASE WHEN $1::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
-    number = $1::bigint,
-    completed_at = CASE WHEN $1::bigint IS NULL THEN NULL ELSE $2::timestamptz END,
-    period_ends_at = $3::timestamptz, due_at = $4::timestamptz,
-    collection_method = $5::text, po_number = $6::text, memo = $7::text,
-    tax = $8::jsonb, billing_contacts = $9::jsonb,
-    next_collection_attempt_at = CASE WHEN $1::bigint IS NULL AND $5::text = 'charge_automatically'
-        THEN $4::timestamptz END,
-    updated_at = $2::timestamptz
-WHERE merchant_id = $10::uuid AND id = $11::uuid AND origin = 'usage' AND status = 'draft'
+SET status = CASE WHEN $1::boolean THEN 'paid' ELSE 'open' END,
+    payment_status = CASE WHEN $1::boolean THEN 'succeeded' ELSE 'requires_payment_method' END,
+    number = $2::bigint,
+    completed_at = CASE WHEN $1::boolean THEN $3::timestamptz ELSE NULL END,
+    period_ends_at = $4::timestamptz, due_at = $5::timestamptz,
+    collection_method = $6::text, po_number = $7::text, memo = $8::text,
+    tax = $9::jsonb, billing_contacts = $10::jsonb,
+    next_collection_attempt_at = CASE WHEN NOT $1::boolean AND $6::text = 'charge_automatically'
+        THEN $5::timestamptz END,
+    updated_at = $3::timestamptz
+WHERE merchant_id = $11::uuid AND id = $12::uuid AND origin = 'usage' AND status = 'draft'
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key
 `
 
 type IssueUsageInvoiceParams struct {
-	Number           *int64
+	Paid             bool
+	Number           int64
 	Now              time.Time
 	PeriodEndsAt     time.Time
 	DueAt            time.Time
@@ -908,11 +907,12 @@ type IssueUsageInvoiceParams struct {
 	ID               uuid.UUID
 }
 
-// Issues a draft at the end of its period (period_ends_at): open with what it
-// has due, first charged at its due date when collected automatically; or
-// paid, numbered, when the balance paid it all.
+// Issues a draft at the end of its period (period_ends_at): numbered and open
+// with what it has due, first charged at its due date when collected
+// automatically; or numbered and paid when the balance paid it all.
 func (q *Queries) IssueUsageInvoice(ctx context.Context, arg IssueUsageInvoiceParams) (BillingInvoice, error) {
 	row := q.db.QueryRow(ctx, issueUsageInvoice,
+		arg.Paid,
 		arg.Number,
 		arg.Now,
 		arg.PeriodEndsAt,
