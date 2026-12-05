@@ -511,6 +511,279 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
 	})
+	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
+		source, provider := newPaymentWorld(t)
+		input := saleInput(t, source, provider)
+		status, raw := source.request(t, "POST", "/v1/me/checkout-sessions", source.aliceToken, input, map[string]string{"Idempotency-Key": "source-settled"})
+		require.Equal(t, 201, status, string(raw))
+		require.Len(t, provider.effects(t), 1)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source.world)
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, "acct_e2e", psps.Items[0].AccountID)
+		require.False(t, psps.Items[0].Credentials["secret_key"].Configured, "credentials are never copied with the billing archive")
+		// File-owned deployments change credentials through their declaration.
+		require.NoError(t, target.engine.Close(t.Context()))
+		cfg := target.cfg
+		cfg.Merchants = slices.Clone(target.cfg.Merchants)
+		// The restored merchant keeps its issuer: its return URLs' origin.
+		declaration := restoredDeclaration(source.world)
+		declaration.Issuer = alphaSite
+		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		setCfgMerchant(&cfg, "restored-source", declaration)
+		deps := target.deps
+		page := declareCheckoutPage(t, &cfg, &deps)
+		target.engine, err = openrails.New(t.Context(), cfg, deps)
+		require.NoError(t, err)
+		client, err = target.engine.Merchant(source.alpha.MerchantID())
+		require.NoError(t, err)
+		serveCheckoutPage(t, page, target.engine)
+		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
+		request := billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: input.Lines, PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done"}}
+		_, err = client.Checkouts().Create(t.Context(), "destination-checkout", request)
+		var held *billing.StatusError
+		require.ErrorAs(t, err, &held)
+		require.Equal(t, billing.CodeProviderWritesDisabled, held.Code)
+		require.Len(t, provider.effects(t), 1)
+		// Final source writers really stop before the operator authorizes the copy.
+		require.NoError(t, source.engine.Close(context.Background()))
+		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
+		session, err := client.Checkouts().Create(t.Context(), "destination-after-arm", request)
+		require.NoError(t, err)
+		require.NotNil(t, session.PayURL)
+		address, err := url.Parse(*session.PayURL)
+		require.NoError(t, err)
+		payment := billing.PayParams{ExpectedTotal: 30_000_000, Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", address.Fragment, payment, map[string]string{"Idempotency-Key": "after-arm"})
+		require.Equal(t, 200, status, string(raw))
+		completed := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, completed.Status)
+		require.NotNil(t, completed.InvoiceID)
+		require.Len(t, provider.effects(t), 2)
+		require.EqualValues(t, 3000, provider.effects(t)[1].Amount)
+	})
+	t.Run("OR-J31-S04/unresolved-operation-refuses-export-without-changing-custody", func(t *testing.T) {
+		source, provider := newPaymentWorld(t)
+		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		require.NoError(t, err)
+		// A live gate holds usage for an open request.
+		stream := newStream()
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
+		var partial bytes.Buffer
+		err = exportArchive(t.Context(), source.alpha, &partial)
+		require.Error(t, err)
+		require.Empty(t, partial.Bytes())
+		walletBalance(t, source.alpha, customer, 1000, 0, 1000)
+		status, raw := source.request(t, "POST", "/v1/me/checkout-sessions", source.aliceToken, saleInput(t, source, provider), map[string]string{"Idempotency-Key": "after-failed-export"})
+		require.Equal(t, 201, status, string(raw))
+		require.Len(t, provider.effects(t), 1)
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
+		walletBalance(t, source.alpha, customer, 1000, 0, 1000)
+		require.NotEmpty(t, archiveBytes(t, source.alpha))
+	})
+	t.Run("OR-J31-S25/a-stream-lapsed-on-the-business-clock-holds-no-export", func(t *testing.T) {
+		// The business clock leads the database's: a stream lives by the
+		// business clock alone.
+		source, _ := newPaymentWorld(t)
+		source.clock.Advance(24 * time.Hour)
+		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		require.NoError(t, err)
+		stream := newStream()
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
+		var refused *billing.StatusError
+		require.ErrorAs(t, exportArchive(t.Context(), source.alpha, io.Discard), &refused, "a live gate's holds keep the merchant")
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "usage_streams", refused.Metadata["table"])
+		// The gate stops syncing: past its lifetime the stream holds nothing.
+		source.clock.Advance(allowances.StreamLifetime + time.Second)
+		require.NotEmpty(t, archiveBytes(t, source.alpha))
+	})
+	t.Run("OR-J31-S26/a-card-number-in-any-text-refuses-the-export-and-the-restore", func(t *testing.T) {
+		// SAQ A: an archive is one more door into OpenRails' tables, so no card
+		// number or secret goes out or comes in through one, whichever column
+		// holds it.
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "screened"}})
+		require.NoError(t, err)
+		memo := func(v *string) {
+			tag, err := source.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{source.schema, "customers"}.Sanitize()+
+				" SET invoice_collection_method='send_invoice', invoice_net_terms_days=30, invoice_memo=$3 WHERE merchant_id=$1 AND id=$2", source.alpha.MerchantID().UUID(), customer.UUID(), v)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+		}
+		// A card number the source holds refuses its export, which names the
+		// table and never the number.
+		memo(ptr("card 4111 1111 1111 1111"))
+		err = exportArchive(t.Context(), source.alpha, io.Discard)
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusConflict, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "customers", refused.Metadata["table"])
+		require.NotContains(t, refused.Error(), "4111")
+		memo(nil)
+		archive := archiveBytes(t, source.alpha)
+
+		// An archive carrying one is refused whole, however COPY spells it and
+		// whichever key holds it: an exemption is its own column's and path's.
+		// A value of another type is refused before PostgreSQL could quote it
+		// into its log.
+		target, client := archiveTarget(t, source)
+		forgedCustomer := `invoice_collection:customer:` + uuid.NewString() + `:6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50`
+		for _, forged := range []struct{ table, column, value string }{
+			{"customers", "invoice_memo", `card 4111\0401111 1111 1111`},
+			{"customers", "invoice_po_number", `\x34111111111111111`},
+			{"customers", "invoice_billing_contacts", `[{"name": "4111111111111111", "email": "billing@critical.invalid"}]`},
+			{"customers", "invoice_po_number", "sk_live_critical"},
+			{"customers", "invoice_po_number", "rk_live_critical"},
+			{"customers", "invoice_po_number", "whsec_critical"},
+			{"customers", "invoice_po_number", "vault hvs.CAESIcritical"},
+			{"customers", "invoice_tax", `{"amount": "4111111111111111"}`},
+			{"customers", "invoice_tax", `{"n": 4111111111111111}`},
+			{"customers", "invoice_tax", `{"n": 4.111111111111111e15}`},
+			{"customers", "invoice_tax", `{"rail": "solana", "plan_id": "4111111111111111"}`},
+			{"customers", "invoice_tax", `{"request_fingerprint": "4111111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
+			{"customers", "invoice_tax", `{"phone": "+4222222222222"}`},
+			{"customers", "invoice_tax", `{"checkout_url": "https://pay.critical.invalid/?signature=6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50&u=4111 1111 1111 1111"}`},
+			{"customers", "default_payment_method_id", "4111-1111-1111-1111-1111-1111-1111-1111"},
+			{"customers", "created_at", "4111 1111 1111 1111"},
+			{"wallet_transactions", "source_id", forgedCustomer},
+		} {
+			name := forged.table + "." + forged.column + " " + forged.value
+			edited := forgedArchive(t, archive, forged.table, func(row map[string]*string) { row[forged.column] = &forged.value })
+			require.NotEqual(t, archive, edited, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(edited))
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, http.StatusBadRequest, refused.Status, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, forged.table, refused.Metadata["table"], name)
+		}
+		var held int
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customers"}.Sanitize()+" WHERE merchant_id=$1", client.MerchantID().UUID()).Scan(&held))
+		require.Zero(t, held, "a refused archive writes nothing")
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+	})
+	t.Run("OR-J31-S27/an-open-card-capture-refuses-the-export-and-its-secret-the-restore", func(t *testing.T) {
+		// A HyperSwitch card save holds the SDK authorization, sealed for this
+		// deployment, until it completes or expires: it never leaves in an
+		// archive, and none comes in with one.
+		a, _ := newNMIWorld(t, func(w *world) {
+			hyperswitch := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+				http.Error(out, "fixture answers nothing", http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(hyperswitch.Close)
+			w.cfg.HyperSwitch = billing.HyperSwitchConfig{APIBaseURL: hyperswitch.URL, SDKURL: hyperswitch.URL + "/sdk"}
+			merchant := cfgMerchant(w.cfg, "alpha")
+			merchant.Custodians = billing.Custodians{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
+				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
+			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, Custodian: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", merchant)
+		})
+		mid := a.alpha.MerchantID().UUID()
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "captured"}})
+		require.NoError(t, err)
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		var custodian, psp uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("custodians")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("psps")+" WHERE merchant_id=$1 AND key='hs'", mid).Scan(&psp))
+		// The save as the purchase service opens it (CreateCapturedPaymentMethod).
+		capture, err := json.Marshal(models.CardCapture{MerchantID: mid, CustomerID: customer.UUID(), PSPID: psp, CustodianID: custodian, Environment: "test",
+			AccountID: "merchant_critical", ProfileID: "pro_critical", PublicAPIKey: "pk_snd_critical", APIBaseURL: "https://hyperswitch.critical.invalid", SDKURL: "https://hyperswitch.critical.invalid/sdk",
+			VendorCustomerID: "cus_critical", VendorSessionID: "ses_critical", ExpiresAt: a.clock.Now().Add(15 * time.Minute).UTC().Truncate(time.Microsecond), SecretCiphertext: "sealed-sdk-authorization"})
+		require.NoError(t, err)
+		method := uuid.New()
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
+			"VALUES ($1,$2,$3,'nmi','hyperswitch',$4,'pan_proxy','requires_action','ses_critical',$5,now(),now())", method, mid, customer.UUID(), custodian, capture)
+		require.NoError(t, err)
+		err = exportArchive(t.Context(), a.alpha, io.Discard)
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusConflict, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "payment_methods", refused.Metadata["table"])
+
+		// Expired (ExpireCapturedPaymentMethod), its binding moves without the secret.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+table("payment_methods")+" SET status='removed', setup_ref=NULL, capture=capture-'secret_ciphertext' WHERE merchant_id=$1 AND id=$2", mid, method)
+		require.NoError(t, err)
+		archive := archiveBytes(t, a.alpha)
+		require.NotContains(t, string(archive), "sealed-sdk-authorization")
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		for name, edit := range map[string]func(string) string{
+			"secret": func(v string) string {
+				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimPrefix(v, "{")
+			},
+			"unknown key": func(v string) string { return `{"api_key": "snd_critical_private", ` + strings.TrimPrefix(v, "{") },
+			// encoding/json would read the last of these, in any case, as none.
+			"case variant": func(v string) string {
+				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimSuffix(strings.TrimPrefix(v, "{"), "}") + `, "SECRET_CIPHERTEXT": ""}`
+			},
+		} {
+			forged := forgedArchive(t, archive, "payment_methods", func(row map[string]*string) {
+				if v := row["capture"]; v != nil {
+					row["capture"] = new(edit(*v))
+				}
+			})
+			require.NotEqual(t, archive, forged, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(forged))
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, "payment_methods", refused.Metadata["table"], name)
+		}
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		var restored []byte
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT capture FROM "+pgx.Identifier{target.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", mid, method).Scan(&restored))
+		require.Contains(t, string(restored), "ses_critical")
+		require.NotContains(t, string(restored), "secret_ciphertext")
+	})
+	t.Run("OR-J31-S29/a-landed-archive-replays-after-its-schema-moves-and-a-new-one-is-refused", func(t *testing.T) {
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "digest-check"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+
+		// An archive of another schema is refused, and writes nothing.
+		lines := bytes.Split(bytes.TrimSuffix(archive, []byte("\n")), []byte("\n"))
+		var header archivewire.Header
+		require.NoError(t, json.Unmarshal(lines[0], &header))
+		header.SchemaDigest = strings.Repeat("0", 64)
+		lines[0], err = json.Marshal(header)
+		require.NoError(t, err)
+		_, err = importArchive(t.Context(), client, bytes.NewReader(resealedArchive(t, lines)))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusBadRequest, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
+		items, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, items.Items)
+		landed, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+
+		// The destination's schema moves on; the same archive still replays.
+		_, err = target.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{target.schema, "mrr_log"}.Sanitize()+" ADD COLUMN critical_added text")
+		require.NoError(t, err)
+		replay, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		require.True(t, replay.AlreadyImported)
+		require.Equal(t, landed.Digest, replay.Digest)
+	})
+}
+
+// What moves with a merchant's book: each kind of record an archive carries
+// and restores.
+func TestBillingArchiveMoves(t *testing.T) {
 	t.Run("OR-J31-S18/an-incidents-approved-refund-moves-with-the-book-and-the-incident-stays", func(t *testing.T) {
 		// A refund a person approved on an incident: the refund, why, which
 		// incident asked and who approved it are the book's records.
@@ -689,99 +962,6 @@ func TestBillingArchive(t *testing.T) {
 		kept := onlySubscription(t, client, customerOf(buyer))
 		require.Equal(t, member.ID, kept.ID)
 		require.Equal(t, billing.RailCCBill, kept.Rail)
-	})
-	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
-		source, provider := newPaymentWorld(t)
-		input := saleInput(t, source, provider)
-		status, raw := source.request(t, "POST", "/v1/me/checkout-sessions", source.aliceToken, input, map[string]string{"Idempotency-Key": "source-settled"})
-		require.Equal(t, 201, status, string(raw))
-		require.Len(t, provider.effects(t), 1)
-		archive := archiveBytes(t, source.alpha)
-		target, client := archiveTarget(t, source.world)
-		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
-		require.NoError(t, err)
-		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
-		require.NoError(t, err)
-		require.Len(t, psps.Items, 1)
-		require.Equal(t, "acct_e2e", psps.Items[0].AccountID)
-		require.False(t, psps.Items[0].Credentials["secret_key"].Configured, "credentials are never copied with the billing archive")
-		// File-owned deployments change credentials through their declaration.
-		require.NoError(t, target.engine.Close(t.Context()))
-		cfg := target.cfg
-		cfg.Merchants = slices.Clone(target.cfg.Merchants)
-		// The restored merchant keeps its issuer: its return URLs' origin.
-		declaration := restoredDeclaration(source.world)
-		declaration.Issuer = alphaSite
-		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
-		setCfgMerchant(&cfg, "restored-source", declaration)
-		deps := target.deps
-		page := declareCheckoutPage(t, &cfg, &deps)
-		target.engine, err = openrails.New(t.Context(), cfg, deps)
-		require.NoError(t, err)
-		client, err = target.engine.Merchant(source.alpha.MerchantID())
-		require.NoError(t, err)
-		serveCheckoutPage(t, page, target.engine)
-		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
-		request := billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: input.Lines, PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done"}}
-		_, err = client.Checkouts().Create(t.Context(), "destination-checkout", request)
-		var held *billing.StatusError
-		require.ErrorAs(t, err, &held)
-		require.Equal(t, billing.CodeProviderWritesDisabled, held.Code)
-		require.Len(t, provider.effects(t), 1)
-		// Final source writers really stop before the operator authorizes the copy.
-		require.NoError(t, source.engine.Close(context.Background()))
-		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		session, err := client.Checkouts().Create(t.Context(), "destination-after-arm", request)
-		require.NoError(t, err)
-		require.NotNil(t, session.PayURL)
-		address, err := url.Parse(*session.PayURL)
-		require.NoError(t, err)
-		payment := billing.PayParams{ExpectedTotal: 30_000_000, Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", address.Fragment, payment, map[string]string{"Idempotency-Key": "after-arm"})
-		require.Equal(t, 200, status, string(raw))
-		completed := readCheckout(t, raw)
-		require.Equal(t, billing.CheckoutSessionComplete, completed.Status)
-		require.NotNil(t, completed.InvoiceID)
-		require.Len(t, provider.effects(t), 2)
-		require.EqualValues(t, 3000, provider.effects(t)[1].Amount)
-	})
-	t.Run("OR-J31-S04/unresolved-operation-refuses-export-without-changing-custody", func(t *testing.T) {
-		source, provider := newPaymentWorld(t)
-		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
-		require.NoError(t, err)
-		// A live gate holds usage for an open request.
-		stream := newStream()
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
-		var partial bytes.Buffer
-		err = exportArchive(t.Context(), source.alpha, &partial)
-		require.Error(t, err)
-		require.Empty(t, partial.Bytes())
-		walletBalance(t, source.alpha, customer, 1000, 0, 1000)
-		status, raw := source.request(t, "POST", "/v1/me/checkout-sessions", source.aliceToken, saleInput(t, source, provider), map[string]string{"Idempotency-Key": "after-failed-export"})
-		require.Equal(t, 201, status, string(raw))
-		require.Len(t, provider.effects(t), 1)
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
-		walletBalance(t, source.alpha, customer, 1000, 0, 1000)
-		require.NotEmpty(t, archiveBytes(t, source.alpha))
-	})
-	t.Run("OR-J31-S25/a-stream-lapsed-on-the-business-clock-holds-no-export", func(t *testing.T) {
-		// The business clock leads the database's: a stream lives by the
-		// business clock alone.
-		source, _ := newPaymentWorld(t)
-		source.clock.Advance(24 * time.Hour)
-		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "held-work"}})
-		require.NoError(t, err)
-		stream := newStream()
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: 600}}})
-		var refused *billing.StatusError
-		require.ErrorAs(t, exportArchive(t.Context(), source.alpha, io.Discard), &refused, "a live gate's holds keep the merchant")
-		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
-		require.Equal(t, "usage_streams", refused.Metadata["table"])
-		// The gate stops syncing: past its lifetime the stream holds nothing.
-		source.clock.Advance(allowances.StreamLifetime + time.Second)
-		require.NotEmpty(t, archiveBytes(t, source.alpha))
 	})
 	t.Run("OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book", func(t *testing.T) {
 		source, provider, customer := usageBillingWorld(t, false)
@@ -1022,147 +1202,6 @@ func TestBillingArchive(t *testing.T) {
 		// Both renewals' records move again.
 		archiveBytes(t, client)
 	})
-	t.Run("OR-J31-S26/a-card-number-in-any-text-refuses-the-export-and-the-restore", func(t *testing.T) {
-		// SAQ A: an archive is one more door into OpenRails' tables, so no card
-		// number or secret goes out or comes in through one, whichever column
-		// holds it.
-		source := newWorld(t)
-		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "screened"}})
-		require.NoError(t, err)
-		memo := func(v *string) {
-			tag, err := source.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{source.schema, "customers"}.Sanitize()+
-				" SET invoice_collection_method='send_invoice', invoice_net_terms_days=30, invoice_memo=$3 WHERE merchant_id=$1 AND id=$2", source.alpha.MerchantID().UUID(), customer.UUID(), v)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, tag.RowsAffected())
-		}
-		// A card number the source holds refuses its export, which names the
-		// table and never the number.
-		memo(ptr("card 4111 1111 1111 1111"))
-		err = exportArchive(t.Context(), source.alpha, io.Discard)
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, http.StatusConflict, refused.Status)
-		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
-		require.Equal(t, "customers", refused.Metadata["table"])
-		require.NotContains(t, refused.Error(), "4111")
-		memo(nil)
-		archive := archiveBytes(t, source.alpha)
-
-		// An archive carrying one is refused whole, however COPY spells it and
-		// whichever key holds it: an exemption is its own column's and path's.
-		// A value of another type is refused before PostgreSQL could quote it
-		// into its log.
-		target, client := archiveTarget(t, source)
-		forgedCustomer := `invoice_collection:customer:` + uuid.NewString() + `:6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50`
-		for _, forged := range []struct{ table, column, value string }{
-			{"customers", "invoice_memo", `card 4111\0401111 1111 1111`},
-			{"customers", "invoice_po_number", `\x34111111111111111`},
-			{"customers", "invoice_billing_contacts", `[{"name": "4111111111111111", "email": "billing@critical.invalid"}]`},
-			{"customers", "invoice_po_number", "sk_live_critical"},
-			{"customers", "invoice_po_number", "rk_live_critical"},
-			{"customers", "invoice_po_number", "whsec_critical"},
-			{"customers", "invoice_po_number", "vault hvs.CAESIcritical"},
-			{"customers", "invoice_tax", `{"amount": "4111111111111111"}`},
-			{"customers", "invoice_tax", `{"n": 4111111111111111}`},
-			{"customers", "invoice_tax", `{"n": 4.111111111111111e15}`},
-			{"customers", "invoice_tax", `{"rail": "solana", "plan_id": "4111111111111111"}`},
-			{"customers", "invoice_tax", `{"request_fingerprint": "4111111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
-			{"customers", "invoice_tax", `{"phone": "+4222222222222"}`},
-			{"customers", "invoice_tax", `{"checkout_url": "https://pay.critical.invalid/?signature=6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50&u=4111 1111 1111 1111"}`},
-			{"customers", "default_payment_method_id", "4111-1111-1111-1111-1111-1111-1111-1111"},
-			{"customers", "created_at", "4111 1111 1111 1111"},
-			{"wallet_transactions", "source_id", forgedCustomer},
-		} {
-			name := forged.table + "." + forged.column + " " + forged.value
-			edited := forgedArchive(t, archive, forged.table, func(row map[string]*string) { row[forged.column] = &forged.value })
-			require.NotEqual(t, archive, edited, name)
-			_, err = importArchive(t.Context(), client, bytes.NewReader(edited))
-			require.ErrorAs(t, err, &refused, name)
-			require.Equal(t, http.StatusBadRequest, refused.Status, name)
-			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
-			require.Equal(t, forged.table, refused.Metadata["table"], name)
-		}
-		var held int
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customers"}.Sanitize()+" WHERE merchant_id=$1", client.MerchantID().UUID()).Scan(&held))
-		require.Zero(t, held, "a refused archive writes nothing")
-		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
-		require.NoError(t, err)
-	})
-	t.Run("OR-J31-S27/an-open-card-capture-refuses-the-export-and-its-secret-the-restore", func(t *testing.T) {
-		// A HyperSwitch card save holds the SDK authorization, sealed for this
-		// deployment, until it completes or expires: it never leaves in an
-		// archive, and none comes in with one.
-		a, _ := newNMIWorld(t, func(w *world) {
-			hyperswitch := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
-				http.Error(out, "fixture answers nothing", http.StatusServiceUnavailable)
-			}))
-			t.Cleanup(hyperswitch.Close)
-			w.cfg.HyperSwitch = billing.HyperSwitchConfig{APIBaseURL: hyperswitch.URL, SDKURL: hyperswitch.URL + "/sdk"}
-			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.Custodians = billing.Custodians{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
-				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
-			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, Custodian: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
-			setCfgMerchant(&w.cfg, "alpha", merchant)
-		})
-		mid := a.alpha.MerchantID().UUID()
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "captured"}})
-		require.NoError(t, err)
-		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
-		var custodian, psp uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("custodians")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("psps")+" WHERE merchant_id=$1 AND key='hs'", mid).Scan(&psp))
-		// The save as the purchase service opens it (CreateCapturedPaymentMethod).
-		capture, err := json.Marshal(models.CardCapture{MerchantID: mid, CustomerID: customer.UUID(), PSPID: psp, CustodianID: custodian, Environment: "test",
-			AccountID: "merchant_critical", ProfileID: "pro_critical", PublicAPIKey: "pk_snd_critical", APIBaseURL: "https://hyperswitch.critical.invalid", SDKURL: "https://hyperswitch.critical.invalid/sdk",
-			VendorCustomerID: "cus_critical", VendorSessionID: "ses_critical", ExpiresAt: a.clock.Now().Add(15 * time.Minute).UTC().Truncate(time.Microsecond), SecretCiphertext: "sealed-sdk-authorization"})
-		require.NoError(t, err)
-		method := uuid.New()
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
-			"VALUES ($1,$2,$3,'nmi','hyperswitch',$4,'pan_proxy','requires_action','ses_critical',$5,now(),now())", method, mid, customer.UUID(), custodian, capture)
-		require.NoError(t, err)
-		err = exportArchive(t.Context(), a.alpha, io.Discard)
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, http.StatusConflict, refused.Status)
-		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
-		require.Equal(t, "payment_methods", refused.Metadata["table"])
-
-		// Expired (ExpireCapturedPaymentMethod), its binding moves without the secret.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+table("payment_methods")+" SET status='removed', setup_ref=NULL, capture=capture-'secret_ciphertext' WHERE merchant_id=$1 AND id=$2", mid, method)
-		require.NoError(t, err)
-		archive := archiveBytes(t, a.alpha)
-		require.NotContains(t, string(archive), "sealed-sdk-authorization")
-		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
-		for name, edit := range map[string]func(string) string{
-			"secret": func(v string) string {
-				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimPrefix(v, "{")
-			},
-			"unknown key": func(v string) string { return `{"api_key": "snd_critical_private", ` + strings.TrimPrefix(v, "{") },
-			// encoding/json would read the last of these, in any case, as none.
-			"case variant": func(v string) string {
-				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimSuffix(strings.TrimPrefix(v, "{"), "}") + `, "SECRET_CIPHERTEXT": ""}`
-			},
-		} {
-			forged := forgedArchive(t, archive, "payment_methods", func(row map[string]*string) {
-				if v := row["capture"]; v != nil {
-					row["capture"] = new(edit(*v))
-				}
-			})
-			require.NotEqual(t, archive, forged, name)
-			_, err = importArchive(t.Context(), client, bytes.NewReader(forged))
-			require.ErrorAs(t, err, &refused, name)
-			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
-			require.Equal(t, "payment_methods", refused.Metadata["table"], name)
-		}
-		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
-		require.NoError(t, err)
-		var restored []byte
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT capture FROM "+pgx.Identifier{target.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", mid, method).Scan(&restored))
-		require.Contains(t, string(restored), "ses_critical")
-		require.NotContains(t, string(restored), "secret_ciphertext")
-	})
 	t.Run("OR-J31-S28/a-restored-subscription-derives-whether-a-saved-card-pays-it", func(t *testing.T) {
 		// card_subscription follows from a subscription's rail and policy; a
 		// restore sets it as its writers do, not as the source held it.
@@ -1253,40 +1292,6 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT rail_customer_ref, rail_method_ref FROM "+methods(target)+" WHERE merchant_id=$1 AND id=$2",
 			client.MerchantID().UUID(), method.ID.UUID()).Scan(&vault, &billingID))
 		require.Equal(t, []string{derived, derived}, []string{vault, billingID})
-	})
-	t.Run("OR-J31-S29/a-landed-archive-replays-after-its-schema-moves-and-a-new-one-is-refused", func(t *testing.T) {
-		source := newWorld(t)
-		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "digest-check"}})
-		require.NoError(t, err)
-		archive := archiveBytes(t, source.alpha)
-		target, client := archiveTarget(t, source)
-
-		// An archive of another schema is refused, and writes nothing.
-		lines := bytes.Split(bytes.TrimSuffix(archive, []byte("\n")), []byte("\n"))
-		var header archivewire.Header
-		require.NoError(t, json.Unmarshal(lines[0], &header))
-		header.SchemaDigest = strings.Repeat("0", 64)
-		lines[0], err = json.Marshal(header)
-		require.NoError(t, err)
-		_, err = importArchive(t.Context(), client, bytes.NewReader(resealedArchive(t, lines)))
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, http.StatusBadRequest, refused.Status)
-		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
-		items, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
-		require.NoError(t, err)
-		require.Empty(t, items.Items)
-		landed, err := importArchive(t.Context(), client, bytes.NewReader(archive))
-		require.NoError(t, err)
-
-		// The destination's schema moves on; the same archive still replays.
-		_, err = target.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{target.schema, "mrr_log"}.Sanitize()+" ADD COLUMN critical_added text")
-		require.NoError(t, err)
-		replay, err := importArchive(t.Context(), client, bytes.NewReader(archive))
-		require.NoError(t, err)
-		require.True(t, replay.AlreadyImported)
-		require.Equal(t, landed.Digest, replay.Digest)
 	})
 }
 

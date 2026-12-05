@@ -391,6 +391,191 @@ func TestDeclineCauses(t *testing.T) {
 			})
 		}
 	})
+	t.Run("OR-J45-S07/authorization-rates-the-decline-mix-and-their-cuts-read-the-stored-answers", func(t *testing.T) {
+		ctx := t.Context()
+		a, _, sub := nmiMembership(t)
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		listed, err := invoke[*billing.ListPage[billing.PSP]](ctx, a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, listed.Items, 1)
+		merchant, customer, psp := a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), listed.Items[0].ID.UUID()
+		// The stored credential the rebills cite.
+		mandate := uuid.New()
+		_, err = a.pool.Exec(ctx, `INSERT INTO `+table("mandates")+` (id, merchant_id, customer_id, psp_id, rail, kind, status, end_reason, ended_at, accepted_at)
+			VALUES ($1, $2, $3, $4, 'nmi', 'card_on_file', 'ended', 'replaced', now(), now())`, mandate, merchant, customer, psp)
+		require.NoError(t, err)
+		// Two days before the membership began, where nothing else happened.
+		from := a.clock.Now().Add(-72 * time.Hour)
+		window := &billing.MetricsRange{From: from.Format(time.RFC3339), To: from.Add(48 * time.Hour).Format(time.RFC3339)}
+		at := from
+		type answer struct{ outcome, cause, reason, brand, bin, token, issuer, cited string }
+		var (
+			visa       = answer{brand: "visa", bin: "411111", token: "psp_token"}
+			mastercard = answer{brand: "mastercard", bin: "555555", token: "network_token"}
+		)
+		with := func(card answer, outcome, cause, reason, issuer, cited string) answer {
+			card.outcome, card.cause, card.reason, card.issuer, card.cited = outcome, cause, reason, issuer, cited
+			return card
+		}
+		record := func(kind string, due *time.Time, r answer) {
+			t.Helper()
+			at = at.Add(time.Minute)
+			entry, action := "new", ""
+			if due != nil {
+				entry = "saved"
+			}
+			if r.outcome != "approved" {
+				action = "retry"
+			}
+			var cites *uuid.UUID
+			if r.cited != "" {
+				cites = &mandate
+			}
+			sent := ""
+			if r.cited == "sent" {
+				sent = "storing-" + uuid.NewString()
+			}
+			_, err := a.pool.Exec(ctx, `INSERT INTO `+table("payment_attempts")+` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
+				outcome, decline_cause, reason, action, card_brand, card_bin, token_type, issuer_code, renewal_due_at, subscription_id, mandate_id, sent_initial_transaction_id,
+				amount, currency, attempted_at, step)
+				VALUES ($1, $2, $3, 'nmi', $4, 'nmi_schedule', $5, 'openrails', 'response', $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), $10, $11, $12, NULLIF($13, ''),
+				$14, $15, $16, NULLIF($17, ''), 10000000, 'USD', $18, '')`,
+				merchant, customer, psp, kind, entry, r.outcome, r.cause, r.reason, action, r.brand, r.bin, r.token, r.issuer, due, sub.ID.UUID(), cites, sent, at)
+			require.NoError(t, err)
+		}
+		// A renewal is its attempts for one due; a missed one, its recorded
+		// miss.
+		cycle := func(missed bool) *time.Time {
+			t.Helper()
+			at = at.Add(time.Minute)
+			due := at
+			if missed {
+				_, err := a.pool.Exec(ctx, `INSERT INTO `+table("subscription_changes")+` (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at)
+					VALUES ($1, $2, 'renewal_missed', $3, 'provider_stalled', $3)`, merchant, sub.ID.UUID(), due)
+				require.NoError(t, err)
+			}
+			return &due
+		}
+		// New-card sales: six approved, four declined by the customer, the
+		// issuer or fraud, one refused by the gateway, one that errored.
+		for range 4 {
+			record("initial", nil, with(visa, "approved", "", "", "", ""))
+		}
+		for range 2 {
+			record("initial", nil, with(mastercard, "approved", "", "", "", ""))
+		}
+		for range 2 {
+			record("initial", nil, with(visa, "declined", "customer", "insufficient_funds", "51", ""))
+		}
+		record("initial", nil, with(visa, "declined", "issuer", "do_not_honor", "05", ""))
+		record("initial", nil, with(visa, "declined", "fraud", "stolen_card", "43", ""))
+		record("initial", nil, with(visa, "refused", "merchant", "blocked_by_psp", "", ""))
+		record("initial", nil, with(visa, "error", "processing", "processing_error", "", ""))
+		// Renewals: three approved at the first try, one declined then
+		// recovered, one refused, one missed. Those that sent the storing
+		// transaction's id cite it; the others cite the credential without it.
+		record("rebill", cycle(false), with(visa, "approved", "", "", "", "sent"))
+		record("rebill", cycle(false), with(visa, "approved", "", "", "", "sent"))
+		record("rebill", cycle(false), with(mastercard, "approved", "", "", "", "missing"))
+		recovered := cycle(false)
+		record("rebill", recovered, with(visa, "declined", "issuer", "do_not_honor", "05", "sent"))
+		record("dunning_retry", recovered, with(visa, "approved", "", "", "", "sent"))
+		record("rebill", cycle(false), with(visa, "refused", "merchant", "blocked_by_psp", "", "missing"))
+		cycle(true)
+
+		query := func(measures []string, filters map[string][]string, by ...string) []map[string]any {
+			t.Helper()
+			return metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: measures, By: by, Filters: filters, Range: window})
+		}
+		rates := func(rows []map[string]any, dim, measure string) map[string]float64 {
+			t.Helper()
+			out := map[string]float64{}
+			for _, row := range rows {
+				if row[measure] != nil {
+					out[fmt.Sprint(row[dim])] = fraction(t, row[measure])
+				}
+			}
+			return out
+		}
+		near := func(want, got map[string]float64) {
+			t.Helper()
+			require.Len(t, got, len(want), "%v", got)
+			for k, v := range want {
+				require.InDelta(t, v, got[k], 1e-12, k)
+			}
+		}
+		// Of the fifteen authorizations the issuer answered (refusals and
+		// errors are not its answers), ten approved and three were declined
+		// at its discretion: do not honor twice and a stolen card.
+		require.Equal(t, map[string]int64{"approved": 10, "declined": 5, "refused": 2, "error": 1},
+			split(t, query([]string{"attempts"}, nil, "outcome"), "outcome", "attempts"))
+		all := only(t, query([]string{"authorization_rate", "issuer_discretion_decline_rate"}, nil))
+		require.InDelta(t, 10.0/15, fraction(t, all["authorization_rate"]), 1e-12)
+		require.InDelta(t, 3.0/15, fraction(t, all["issuer_discretion_decline_rate"]), 1e-12)
+		byKind := query([]string{"authorization_rate", "issuer_discretion_decline_rate"}, nil, "kind")
+		near(map[string]float64{"initial": 0.6, "rebill": 0.75, "dunning_retry": 1}, rates(byKind, "kind", "authorization_rate"))
+		near(map[string]float64{"initial": 0.2, "rebill": 0.25, "dunning_retry": 0}, rates(byKind, "kind", "issuer_discretion_decline_rate"))
+		// The decline mix, and Visa's category of each declined Visa card.
+		declined := map[string][]string{"outcome": {"declined"}}
+		require.Equal(t, map[string]int64{"customer": 2, "issuer": 2, "fraud": 1},
+			split(t, query([]string{"attempts"}, declined, "decline_cause"), "decline_cause", "attempts"))
+		require.Equal(t, map[string]int64{"1": 1, "2": 2, "4": 2},
+			split(t, query([]string{"attempts"}, declined, "visa_category"), "visa_category", "attempts"))
+		// The cuts: by card, BIN, token type and whether the stored
+		// credential's transaction id was sent.
+		byBrand := query([]string{"authorization_rate", "issuer_discretion_decline_rate"}, nil, "card_brand")
+		near(map[string]float64{"visa": 7.0 / 12, "mastercard": 1}, rates(byBrand, "card_brand", "authorization_rate"))
+		near(map[string]float64{"visa": 0.25, "mastercard": 0}, rates(byBrand, "card_brand", "issuer_discretion_decline_rate"))
+		near(map[string]float64{"411111": 7.0 / 12, "555555": 1}, rates(query([]string{"authorization_rate"}, nil, "card_bin"), "card_bin", "authorization_rate"))
+		near(map[string]float64{"psp_token": 7.0 / 12, "network_token": 1}, rates(query([]string{"authorization_rate"}, nil, "token_type"), "token_type", "authorization_rate"))
+		require.Equal(t, map[string]int64{"none": 12, "sent": 4, "missing": 2},
+			split(t, query([]string{"attempts"}, nil, "network_transaction_id"), "network_transaction_id", "attempts"))
+
+		// First-try rebill approval: three of the five renewals attempted; the
+		// missed one had no first attempt.
+		require.Equal(t, map[string]int64{"approved": 3, "declined": 1, "refused": 1, "missed": 1},
+			split(t, query([]string{"rebills"}, nil, "first_outcome"), "first_outcome", "rebills"))
+		require.InDelta(t, 0.6, fraction(t, only(t, query([]string{"first_try_rebill_approval_rate"}, nil))["first_try_rebill_approval_rate"]), 1e-12)
+		near(map[string]float64{"visa": 0.5, "mastercard": 1},
+			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "card_brand"), "card_brand", "first_try_rebill_approval_rate"))
+		near(map[string]float64{"sent": 2.0 / 3, "missing": 0.5},
+			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "network_transaction_id"), "network_transaction_id", "first_try_rebill_approval_rate"))
+
+		// The overview shows them: the rates as tiles and the cuts in Payment
+		// health, every one answering; the decline mix by reason is Payments >
+		// Health's, which the tiles open.
+		widgets := dashboard.DefaultWidgets(billing.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
+		shown := map[string]billing.DashboardWidget{}
+		for _, w := range widgets {
+			shown[w.ID] = w
+		}
+		for id, measure := range map[string]string{"kpi-authorization-rate": "authorization_rate", "kpi-issuer-discretion": "issuer_discretion_decline_rate", "kpi-first-try-rebill": "first_try_rebill_approval_rate"} {
+			require.Equal(t, "kpi", shown[id].Viz, id)
+			require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
+		}
+		// The first-try tile opens on the renewals paid at the first try and
+		// after retries, which Payment health charts by month; Retention has
+		// no rebill rate of its own.
+		require.NotNil(t, shown["kpi-first-try-rebill"].Chart)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["kpi-first-try-rebill"].Chart.Measures)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["renewals-paid"].Query.Measures)
+		require.NotContains(t, shown, "rebill-rate")
+		require.NotContains(t, shown, "first-try-rebill")
+		answers := overviewAnswers(t, a.alpha, widgets, "")
+		paid := false
+		for _, row := range answers["renewals-paid"] {
+			paid = paid || row["first_try_rebill_approval_rate"] != nil && row["rebill_rate"] != nil
+		}
+		require.True(t, paid, "both rates answer by month")
+		require.NotContains(t, shown, "declines-by-cause", "the decline mix is Payments > Health's alone")
+		for _, id := range []string{"authorization-by-psp", "authorization-by-brand", "authorization-by-bin", "authorization-by-token"} {
+			require.NotEmpty(t, answers[id], id)
+		}
+	})
+}
+
+// An NMI refusal's cause, from the issuer's code or the response text.
+func TestNMIDeclineCauses(t *testing.T) {
 	t.Run("OR-J45-S11/an-engine-nmi-renewal-reads-the-issuers-code", func(t *testing.T) {
 		renew := func(t *testing.T, issuer string, fault func(*nmiJournal)) (*authorityWorld, *billing.Subscription, billing.PaymentAttempt) {
 			t.Helper()
@@ -600,187 +785,6 @@ func TestDeclineCauses(t *testing.T) {
 			require.NotNil(t, waiting.Dunning)
 			require.True(t, waiting.Dunning.WaitingForNewCard)
 		})
-	})
-	t.Run("OR-J45-S07/authorization-rates-the-decline-mix-and-their-cuts-read-the-stored-answers", func(t *testing.T) {
-		ctx := t.Context()
-		a, _, sub := nmiMembership(t)
-		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
-		listed, err := invoke[*billing.ListPage[billing.PSP]](ctx, a.alpha, "ListPSPs", billing.PSPListParams{})
-		require.NoError(t, err)
-		require.Len(t, listed.Items, 1)
-		merchant, customer, psp := a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), listed.Items[0].ID.UUID()
-		// The stored credential the rebills cite.
-		mandate := uuid.New()
-		_, err = a.pool.Exec(ctx, `INSERT INTO `+table("mandates")+` (id, merchant_id, customer_id, psp_id, rail, kind, status, end_reason, ended_at, accepted_at)
-			VALUES ($1, $2, $3, $4, 'nmi', 'card_on_file', 'ended', 'replaced', now(), now())`, mandate, merchant, customer, psp)
-		require.NoError(t, err)
-		// Two days before the membership began, where nothing else happened.
-		from := a.clock.Now().Add(-72 * time.Hour)
-		window := &billing.MetricsRange{From: from.Format(time.RFC3339), To: from.Add(48 * time.Hour).Format(time.RFC3339)}
-		at := from
-		type answer struct{ outcome, cause, reason, brand, bin, token, issuer, cited string }
-		var (
-			visa       = answer{brand: "visa", bin: "411111", token: "psp_token"}
-			mastercard = answer{brand: "mastercard", bin: "555555", token: "network_token"}
-		)
-		with := func(card answer, outcome, cause, reason, issuer, cited string) answer {
-			card.outcome, card.cause, card.reason, card.issuer, card.cited = outcome, cause, reason, issuer, cited
-			return card
-		}
-		record := func(kind string, due *time.Time, r answer) {
-			t.Helper()
-			at = at.Add(time.Minute)
-			entry, action := "new", ""
-			if due != nil {
-				entry = "saved"
-			}
-			if r.outcome != "approved" {
-				action = "retry"
-			}
-			var cites *uuid.UUID
-			if r.cited != "" {
-				cites = &mandate
-			}
-			sent := ""
-			if r.cited == "sent" {
-				sent = "storing-" + uuid.NewString()
-			}
-			_, err := a.pool.Exec(ctx, `INSERT INTO `+table("payment_attempts")+` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
-				outcome, decline_cause, reason, action, card_brand, card_bin, token_type, issuer_code, renewal_due_at, subscription_id, mandate_id, sent_initial_transaction_id,
-				amount, currency, attempted_at, step)
-				VALUES ($1, $2, $3, 'nmi', $4, 'nmi_schedule', $5, 'openrails', 'response', $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), $10, $11, $12, NULLIF($13, ''),
-				$14, $15, $16, NULLIF($17, ''), 10000000, 'USD', $18, '')`,
-				merchant, customer, psp, kind, entry, r.outcome, r.cause, r.reason, action, r.brand, r.bin, r.token, r.issuer, due, sub.ID.UUID(), cites, sent, at)
-			require.NoError(t, err)
-		}
-		// A renewal is its attempts for one due; a missed one, its recorded
-		// miss.
-		cycle := func(missed bool) *time.Time {
-			t.Helper()
-			at = at.Add(time.Minute)
-			due := at
-			if missed {
-				_, err := a.pool.Exec(ctx, `INSERT INTO `+table("subscription_changes")+` (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at)
-					VALUES ($1, $2, 'renewal_missed', $3, 'provider_stalled', $3)`, merchant, sub.ID.UUID(), due)
-				require.NoError(t, err)
-			}
-			return &due
-		}
-		// New-card sales: six approved, four declined by the customer, the
-		// issuer or fraud, one refused by the gateway, one that errored.
-		for range 4 {
-			record("initial", nil, with(visa, "approved", "", "", "", ""))
-		}
-		for range 2 {
-			record("initial", nil, with(mastercard, "approved", "", "", "", ""))
-		}
-		for range 2 {
-			record("initial", nil, with(visa, "declined", "customer", "insufficient_funds", "51", ""))
-		}
-		record("initial", nil, with(visa, "declined", "issuer", "do_not_honor", "05", ""))
-		record("initial", nil, with(visa, "declined", "fraud", "stolen_card", "43", ""))
-		record("initial", nil, with(visa, "refused", "merchant", "blocked_by_psp", "", ""))
-		record("initial", nil, with(visa, "error", "processing", "processing_error", "", ""))
-		// Renewals: three approved at the first try, one declined then
-		// recovered, one refused, one missed. Those that sent the storing
-		// transaction's id cite it; the others cite the credential without it.
-		record("rebill", cycle(false), with(visa, "approved", "", "", "", "sent"))
-		record("rebill", cycle(false), with(visa, "approved", "", "", "", "sent"))
-		record("rebill", cycle(false), with(mastercard, "approved", "", "", "", "missing"))
-		recovered := cycle(false)
-		record("rebill", recovered, with(visa, "declined", "issuer", "do_not_honor", "05", "sent"))
-		record("dunning_retry", recovered, with(visa, "approved", "", "", "", "sent"))
-		record("rebill", cycle(false), with(visa, "refused", "merchant", "blocked_by_psp", "", "missing"))
-		cycle(true)
-
-		query := func(measures []string, filters map[string][]string, by ...string) []map[string]any {
-			t.Helper()
-			return metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: measures, By: by, Filters: filters, Range: window})
-		}
-		rates := func(rows []map[string]any, dim, measure string) map[string]float64 {
-			t.Helper()
-			out := map[string]float64{}
-			for _, row := range rows {
-				if row[measure] != nil {
-					out[fmt.Sprint(row[dim])] = fraction(t, row[measure])
-				}
-			}
-			return out
-		}
-		near := func(want, got map[string]float64) {
-			t.Helper()
-			require.Len(t, got, len(want), "%v", got)
-			for k, v := range want {
-				require.InDelta(t, v, got[k], 1e-12, k)
-			}
-		}
-		// Of the fifteen authorizations the issuer answered (refusals and
-		// errors are not its answers), ten approved and three were declined
-		// at its discretion: do not honor twice and a stolen card.
-		require.Equal(t, map[string]int64{"approved": 10, "declined": 5, "refused": 2, "error": 1},
-			split(t, query([]string{"attempts"}, nil, "outcome"), "outcome", "attempts"))
-		all := only(t, query([]string{"authorization_rate", "issuer_discretion_decline_rate"}, nil))
-		require.InDelta(t, 10.0/15, fraction(t, all["authorization_rate"]), 1e-12)
-		require.InDelta(t, 3.0/15, fraction(t, all["issuer_discretion_decline_rate"]), 1e-12)
-		byKind := query([]string{"authorization_rate", "issuer_discretion_decline_rate"}, nil, "kind")
-		near(map[string]float64{"initial": 0.6, "rebill": 0.75, "dunning_retry": 1}, rates(byKind, "kind", "authorization_rate"))
-		near(map[string]float64{"initial": 0.2, "rebill": 0.25, "dunning_retry": 0}, rates(byKind, "kind", "issuer_discretion_decline_rate"))
-		// The decline mix, and Visa's category of each declined Visa card.
-		declined := map[string][]string{"outcome": {"declined"}}
-		require.Equal(t, map[string]int64{"customer": 2, "issuer": 2, "fraud": 1},
-			split(t, query([]string{"attempts"}, declined, "decline_cause"), "decline_cause", "attempts"))
-		require.Equal(t, map[string]int64{"1": 1, "2": 2, "4": 2},
-			split(t, query([]string{"attempts"}, declined, "visa_category"), "visa_category", "attempts"))
-		// The cuts: by card, BIN, token type and whether the stored
-		// credential's transaction id was sent.
-		byBrand := query([]string{"authorization_rate", "issuer_discretion_decline_rate"}, nil, "card_brand")
-		near(map[string]float64{"visa": 7.0 / 12, "mastercard": 1}, rates(byBrand, "card_brand", "authorization_rate"))
-		near(map[string]float64{"visa": 0.25, "mastercard": 0}, rates(byBrand, "card_brand", "issuer_discretion_decline_rate"))
-		near(map[string]float64{"411111": 7.0 / 12, "555555": 1}, rates(query([]string{"authorization_rate"}, nil, "card_bin"), "card_bin", "authorization_rate"))
-		near(map[string]float64{"psp_token": 7.0 / 12, "network_token": 1}, rates(query([]string{"authorization_rate"}, nil, "token_type"), "token_type", "authorization_rate"))
-		require.Equal(t, map[string]int64{"none": 12, "sent": 4, "missing": 2},
-			split(t, query([]string{"attempts"}, nil, "network_transaction_id"), "network_transaction_id", "attempts"))
-
-		// First-try rebill approval: three of the five renewals attempted; the
-		// missed one had no first attempt.
-		require.Equal(t, map[string]int64{"approved": 3, "declined": 1, "refused": 1, "missed": 1},
-			split(t, query([]string{"rebills"}, nil, "first_outcome"), "first_outcome", "rebills"))
-		require.InDelta(t, 0.6, fraction(t, only(t, query([]string{"first_try_rebill_approval_rate"}, nil))["first_try_rebill_approval_rate"]), 1e-12)
-		near(map[string]float64{"visa": 0.5, "mastercard": 1},
-			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "card_brand"), "card_brand", "first_try_rebill_approval_rate"))
-		near(map[string]float64{"sent": 2.0 / 3, "missing": 0.5},
-			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "network_transaction_id"), "network_transaction_id", "first_try_rebill_approval_rate"))
-
-		// The overview shows them: the rates as tiles and the cuts in Payment
-		// health, every one answering; the decline mix by reason is Payments >
-		// Health's, which the tiles open.
-		widgets := dashboard.DefaultWidgets(billing.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
-		shown := map[string]billing.DashboardWidget{}
-		for _, w := range widgets {
-			shown[w.ID] = w
-		}
-		for id, measure := range map[string]string{"kpi-authorization-rate": "authorization_rate", "kpi-issuer-discretion": "issuer_discretion_decline_rate", "kpi-first-try-rebill": "first_try_rebill_approval_rate"} {
-			require.Equal(t, "kpi", shown[id].Viz, id)
-			require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
-		}
-		// The first-try tile opens on the renewals paid at the first try and
-		// after retries, which Payment health charts by month; Retention has
-		// no rebill rate of its own.
-		require.NotNil(t, shown["kpi-first-try-rebill"].Chart)
-		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["kpi-first-try-rebill"].Chart.Measures)
-		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["renewals-paid"].Query.Measures)
-		require.NotContains(t, shown, "rebill-rate")
-		require.NotContains(t, shown, "first-try-rebill")
-		answers := overviewAnswers(t, a.alpha, widgets, "")
-		paid := false
-		for _, row := range answers["renewals-paid"] {
-			paid = paid || row["first_try_rebill_approval_rate"] != nil && row["rebill_rate"] != nil
-		}
-		require.True(t, paid, "both rates answer by month")
-		require.NotContains(t, shown, "declines-by-cause", "the decline mix is Payments > Health's alone")
-		for _, id := range []string{"authorization-by-psp", "authorization-by-brand", "authorization-by-bin", "authorization-by-token"} {
-			require.NotEmpty(t, answers[id], id)
-		}
 	})
 }
 
