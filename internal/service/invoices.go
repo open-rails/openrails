@@ -628,7 +628,18 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 	if err != nil {
 		return nil, err
 	}
-	return checkout.FilterFallbackOptions(fallbacks, out, keyOf), nil
+	if len(fallbacks) == 0 {
+		return out, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	shown, err := s.rt.Merchants.BrowserPSPs(ctx, mid, PSPArmed(s.rt.RailConfigs))
+	if err != nil {
+		return nil, err
+	}
+	return checkout.FilterFallbackOptions(fallbacks, out, keyOf, shown), nil
 }
 
 // invoiceCustomerAllowed refuses every customer of a merchant whose provider

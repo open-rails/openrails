@@ -21,6 +21,13 @@ func TestFilterFallbackOptions(t *testing.T) {
 		solanaID: "solana",
 	}
 
+	shown := map[billing.PSPID]bool{
+		billing.PSPID(stripeID): true,
+		billing.PSPID(mobiusID): true,
+		billing.PSPID(ccbillID): true,
+		billing.PSPID(solanaID): true,
+	}
+
 	rules := map[string]billing.CheckoutFallback{
 		"ccbill": {For: []string{"stripe"}, AfterFailures: 2},
 	}
@@ -39,7 +46,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(stripeID, billing.RailStripe, 0),
 			opt(ccbillID, billing.RailCCBill, 0),
 		}
-		got := FilterFallbackOptions(nil, in, keyOf)
+		got := FilterFallbackOptions(nil, in, keyOf, shown)
 		require.Equal(t, in, got)
 	})
 
@@ -49,7 +56,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(ccbillID, billing.RailCCBill, 0),
 			opt(solanaID, billing.RailSolana, 0),
 		}
-		got := FilterFallbackOptions(rules, in, keyOf)
+		got := FilterFallbackOptions(rules, in, keyOf, shown)
 		require.Len(t, got, 2)
 		require.Equal(t, billing.PSPID(stripeID), got[0].PSPID)
 		require.False(t, got[0].Fallback)
@@ -62,7 +69,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(stripeID, billing.RailStripe, 1),
 			opt(ccbillID, billing.RailCCBill, 0),
 		}
-		got := FilterFallbackOptions(rules, in, keyOf)
+		got := FilterFallbackOptions(rules, in, keyOf, shown)
 		require.Len(t, got, 1)
 		require.Equal(t, billing.PSPID(stripeID), got[0].PSPID)
 		require.Equal(t, 1, got[0].FailedAttempts)
@@ -73,7 +80,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(stripeID, billing.RailStripe, 2),
 			opt(ccbillID, billing.RailCCBill, 0),
 		}
-		got := FilterFallbackOptions(rules, in, keyOf)
+		got := FilterFallbackOptions(rules, in, keyOf, shown)
 		require.Len(t, got, 2)
 		require.Equal(t, billing.PSPID(stripeID), got[0].PSPID)
 		require.False(t, got[0].Fallback)
@@ -86,7 +93,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(stripeID, billing.RailStripe, 5),
 			opt(ccbillID, billing.RailCCBill, 0),
 		}
-		got := FilterFallbackOptions(rules, in, keyOf)
+		got := FilterFallbackOptions(rules, in, keyOf, shown)
 		require.Len(t, got, 2)
 		require.Equal(t, billing.PSPID(ccbillID), got[1].PSPID)
 		require.True(t, got[1].Fallback)
@@ -97,12 +104,24 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(ccbillID, billing.RailCCBill, 0),
 			opt(solanaID, billing.RailSolana, 0),
 		}
-		got := FilterFallbackOptions(rules, in, keyOf)
+		got := FilterFallbackOptions(rules, in, keyOf, shown)
 		require.Len(t, got, 2)
 		require.Equal(t, billing.PSPID(ccbillID), got[0].PSPID)
 		require.True(t, got[0].Fallback)
 		require.Equal(t, billing.PSPID(solanaID), got[1].PSPID)
 		require.False(t, got[1].Fallback)
+	})
+
+	t.Run("a primary no browser can show reveals fallback", func(t *testing.T) {
+		in := []billing.PaymentOption{
+			opt(stripeID, billing.RailStripe, 0),
+			opt(ccbillID, billing.RailCCBill, 0),
+		}
+		withheld := map[billing.PSPID]bool{billing.PSPID(stripeID): false, billing.PSPID(ccbillID): true}
+		got := FilterFallbackOptions(rules, in, keyOf, withheld)
+		require.Len(t, got, 2)
+		require.Equal(t, billing.PSPID(ccbillID), got[1].PSPID)
+		require.True(t, got[1].Fallback)
 	})
 
 	t.Run("multiple primaries sum failed attempts across offered primaries", func(t *testing.T) {
@@ -115,7 +134,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(mobiusID, billing.RailNMI, 0),
 			opt(ccbillID, billing.RailCCBill, 0),
 		}
-		gotBelow := FilterFallbackOptions(multi, below, keyOf)
+		gotBelow := FilterFallbackOptions(multi, below, keyOf, shown)
 		require.Len(t, gotBelow, 2)
 
 		// 1 failure on stripe, 1 on mobius -> total 2 >= 2 -> revealed.
@@ -124,7 +143,7 @@ func TestFilterFallbackOptions(t *testing.T) {
 			opt(mobiusID, billing.RailNMI, 1),
 			opt(ccbillID, billing.RailCCBill, 0),
 		}
-		gotAt := FilterFallbackOptions(multi, at, keyOf)
+		gotAt := FilterFallbackOptions(multi, at, keyOf, shown)
 		require.Len(t, gotAt, 3)
 		require.Equal(t, billing.PSPID(ccbillID), gotAt[2].PSPID)
 		require.True(t, gotAt[2].Fallback)

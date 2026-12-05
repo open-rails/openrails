@@ -12,13 +12,16 @@ import (
 
 // FilterFallbackOptions applies the merchant's checkout.fallbacks rules to
 // options. A fallback PSP is omitted while at least one primary PSP in its
-// `for` list is present in options and their combined failed attempts are
-// below `after_failures`. Any fallback option that remains is marked Fallback.
-// keyOf maps each option's PSPID to its canonical PSP key.
+// `for` list is offered and their combined failed attempts are below
+// `after_failures`. A primary is offered when it is in options and shown, a
+// browser can pay through it (merchants.Service.BrowserPSPs). Any fallback
+// option that remains is marked Fallback. keyOf maps each option's PSPID to
+// its canonical PSP key.
 func FilterFallbackOptions(
 	fallbacks map[string]billing.CheckoutFallback,
 	options []billing.PaymentOption,
 	keyOf map[uuid.UUID]string,
+	shown map[billing.PSPID]bool,
 ) []billing.PaymentOption {
 	if len(fallbacks) == 0 || len(options) == 0 {
 		return options
@@ -43,7 +46,7 @@ func FilterFallbackOptions(
 		failed := 0
 		for _, other := range options {
 			otherKey := strings.ToLower(strings.TrimSpace(keyOf[other.PSPID.UUID()]))
-			if _, ok := primaries[otherKey]; ok {
+			if _, ok := primaries[otherKey]; ok && shown[other.PSPID] {
 				offered++
 				failed += other.FailedAttempts
 			}
