@@ -158,12 +158,12 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 
 const createObservedInvoiceLine = `-- name: CreateObservedInvoiceLine :exec
 INSERT INTO billing.invoice_lines (merchant_id, id, invoice_id, customer_id, "position", price_id, product_id, description,
-    quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, provider_access_default, subscription_id, source, provider_amount, created_at)
+    quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, provider_access_default, subscription_id, source, provider_amount, created_at)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::int,
     $6::uuid, $7::uuid, $8::text, $9::int,
     $10::bigint, $11::bigint, $12::text, $13::text,
-    $14::int, $15::int, $16::boolean, $17::uuid,
-    $18::text, true, $19::timestamptz)
+    $14::int, $15::int, $16::int, $17::boolean, $18::uuid,
+    $19::text, true, $20::timestamptz)
 `
 
 type CreateObservedInvoiceLineParams struct {
@@ -181,6 +181,7 @@ type CreateObservedInvoiceLineParams struct {
 	Ownership             *string
 	ClaimKey              *string
 	BillingIntervalHours  *int32
+	BillingIntervalMonths *int32
 	AccessDurationHours   *int32
 	ProviderAccessDefault bool
 	SubscriptionID        *uuid.UUID
@@ -204,6 +205,7 @@ func (q *Queries) CreateObservedInvoiceLine(ctx context.Context, arg CreateObser
 		arg.Ownership,
 		arg.ClaimKey,
 		arg.BillingIntervalHours,
+		arg.BillingIntervalMonths,
 		arg.AccessDurationHours,
 		arg.ProviderAccessDefault,
 		arg.SubscriptionID,

@@ -70,15 +70,15 @@ type Bill struct {
 // identity. A source line records an explicit adjustment without pretending
 // it was a catalog price. Amount is authoritative, including seat rounding.
 type Line struct {
-	ProviderAccessDefault                     bool `json:"ProviderAccessDefault,omitempty"`
-	PriceID, ProductID                        *uuid.UUID
-	Description                               string
-	Quantity                                  *int
-	UnitAmount, Amount                        int64
-	Source                                    string
-	BillingIntervalHours, AccessDurationHours *int
-	Ownership, ClaimKey                       string
-	ProviderReference                         string
+	ProviderAccessDefault                                            bool `json:"ProviderAccessDefault,omitempty"`
+	PriceID, ProductID                                               *uuid.UUID
+	Description                                                      string
+	Quantity                                                         *int
+	UnitAmount, Amount                                               int64
+	Source                                                           string
+	BillingIntervalHours, BillingIntervalMonths, AccessDurationHours *int
+	Ownership, ClaimKey                                              string
+	ProviderReference                                                string
 }
 
 // Result distinguishes a replay from new local facts. Completed is true only

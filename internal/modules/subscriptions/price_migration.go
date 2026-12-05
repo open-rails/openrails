@@ -87,7 +87,6 @@ const (
 	migrationBlockedRailPushFailed   = "rail_push_failed"
 	migrationBlockedCurrency         = "price_change_currency_mismatch"
 	migrationBlockedTargetArchived   = "price_change_target_archived"
-	migrationBlockedCalendar         = "calendar_change_unsupported"
 	// An NMI amount update cannot change the billing interval.
 	migrationBlockedNMIIntervalMismatch = "nmi_interval_mismatch"
 	// NMI bills whole minor units.
@@ -350,9 +349,6 @@ func moveOf(source, target *models.Price, rail models.Rail, policy models.Collec
 	case target.Archived:
 		return moveBlocked, migrationBlockedTargetArchived
 	case policy == models.CollectionPolicyEngine:
-		if source.BillingIntervalMonths != nil || target.BillingIntervalMonths != nil {
-			return moveBlocked, migrationBlockedCalendar
-		}
 		return moveRenewal, ""
 	case !railRef:
 		return moveBlocked, migrationBlockedRailUserAction

@@ -128,7 +128,11 @@ func QuoteModelBUpgrade(u ModelBUpgrade, now time.Time) (ModelBUpgradeQuote, err
 	}
 	var newEnd time.Time
 	if u.NewCycleMonths != nil {
-		newEnd = calendarutil.AddMonths(now, *u.NewCycleMonths)
+		var err error
+		newEnd, err = calendarutil.NextBoundary(now, now, *u.NewCycleMonths)
+		if err != nil {
+			return ModelBUpgradeQuote{}, ErrTierChangeCycleUnknown
+		}
 	} else {
 		newEnd = now.Add(time.Duration(*u.NewCycleHours) * time.Hour)
 	}

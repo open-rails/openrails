@@ -10,7 +10,7 @@ Recurring agreements between a customer and one price: start, renewal, cancel an
 - **Status** (`lifecycle.Status`): `pending`, `active`, `past_due`,
   `awaiting_method`, `unverified`, `canceled`; the middle four are live.
 - **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`subscription.terms`, subject `unverified`).
-- **Renewal terms** (`PrepareRenewalTerms`): the subscription's price version (immutable: a terms edit writes the next one) for its seats, at its cadence; an engine renewal keeps the name and credit promise of its latest invoice line and counts a calendar cadence from `started_at`. A due plan change or price migration takes the new price's as they stand.
+- **Renewal terms** (`PrepareRenewalTerms`): the subscription's price version (immutable: a terms edit writes the next one) for its seats, at its cadence; an engine renewal keeps the name and credit promise of its latest invoice line and counts a calendar cadence from the start of its current calendar run (`started_at` when unchanged, or the renewal boundary where a new calendar cadence began). A due plan change or price migration takes the new price's as they stand.
 - **Scheduled change** (the subscription's `pending_` columns): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. Scheduling, canceling and applying it are `subscription_changes` of kind `pending_change`. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).
 - **Engine renewal grace** (`EngineRenewalGrace`): access past the boundary
   while the renewal decides, `min(24h, max(2h, period/10))`.
@@ -70,8 +70,8 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   renewal applies, charging and refunding nothing.
 - Other rails: Stripe and NMI schedules (`tier_change`),
   with no staff upgrade; CCBill and Solana change only by the customer's own step.
-- Seats exist only on engine NMI and Stripe rows; calendar prices refuse
-  changes. One unresolved change owns a subscription: its `Idempotency-Key`
+- Seats exist only on fixed-hour engine NMI and Stripe rows; calendar prices
+  do not support per-seat changes. One unresolved change owns a subscription: its `Idempotency-Key`
   replays it; an unresolved provider outcome answers 202 `processing`, and one
   awaiting the customer `requires_action` (`next_action`), which `/confirm` finishes.
 - The unused credit counts only what the customer kept: refunds and

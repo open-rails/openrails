@@ -37,6 +37,9 @@ func LockSeatMembership(ctx context.Context, d *db.DB, terms InitialMembershipTe
 	if d == nil || d.Pool() != nil || a == nil {
 		return nil, errors.New("seat increase requires its transaction and accepted terms")
 	}
+	if terms.RecurringIntervalMonths != nil {
+		return nil, errors.New("calendar subscription seat changes are not supported")
+	}
 	sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, terms.SubscriptionID)
 	if err != nil {
 		return nil, err

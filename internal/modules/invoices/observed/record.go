@@ -242,6 +242,9 @@ func validate(b Bill) error {
 		if l.ProviderAccessDefault && l.AccessDurationHours != nil {
 			return errors.New("provider-default access contradicts an explicit hourly duration")
 		}
+		if l.BillingIntervalMonths != nil && (l.BillingIntervalHours != nil || *l.BillingIntervalMonths < 1 || *l.BillingIntervalMonths > 1200) {
+			return errors.New("provider line calendar cadence is invalid")
+		}
 		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
 			return errors.New("invalid provider bill line")
 		}

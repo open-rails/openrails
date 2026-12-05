@@ -36,11 +36,15 @@ func initialBill(ctx context.Context, d *db.DB, params *CreateMembershipParams, 
 	if t == nil {
 		return observed.Result{}, errors.New("provider enrollment payment requires verified bill evidence")
 	}
-	interval := int(t.PeriodEnd.Sub(t.PeriodStart) / time.Hour)
-	if t.RecurringIntervalHours != nil {
-		interval = *t.RecurringIntervalHours
+	var interval *int
+	if t.RecurringIntervalMonths == nil {
+		h := int(t.PeriodEnd.Sub(t.PeriodStart) / time.Hour)
+		if t.RecurringIntervalHours != nil {
+			h = *t.RecurringIntervalHours
+		}
+		interval = &h
 	}
-	b := observed.Bill{PSPID: t.PSPID, CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(t.CollectionPolicy), Kind: "initial", SourceKind: "accepted_initial", SourceKey: t.SubscriptionID.String(), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: t.PeriodStart, Payment: p, Settled: true, SettlementSource: "cash", Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.Amount / int64(SeatCount(t.Quantity)), Amount: t.Amount, BillingIntervalHours: &interval, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
+	b := observed.Bill{PSPID: t.PSPID, CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(t.CollectionPolicy), Kind: "initial", SourceKind: "accepted_initial", SourceKey: t.SubscriptionID.String(), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: t.PeriodStart, Payment: p, Settled: true, SettlementSource: "cash", Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.Amount / int64(SeatCount(t.Quantity)), Amount: t.Amount, BillingIntervalHours: interval, BillingIntervalMonths: t.RecurringIntervalMonths, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
 	if b.Lines[0].Description == "" {
 		b.Lines[0].Description = "Subscription enrollment"
 	}
@@ -89,8 +93,12 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return observed.Result{}, err
 	}
-	interval := int(t.PeriodEnd.Sub(t.PeriodStart) / time.Hour)
-	b := observed.Bill{PSPID: renewalPaymentPSPID(params, sub), CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(sub.CollectionPolicy), Kind: "renewal", SourceKind: "accepted_renewal", SourceKey: t.SubscriptionID.String() + ":" + boundary.UTC().Format(time.RFC3339Nano), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: boundary, Payment: p, Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.UnitAmount(), Amount: t.Amount, BillingIntervalHours: &interval, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
+	var interval *int
+	if t.RecurringIntervalMonths == nil {
+		h := int(t.PeriodEnd.Sub(t.PeriodStart) / time.Hour)
+		interval = &h
+	}
+	b := observed.Bill{PSPID: renewalPaymentPSPID(params, sub), CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(sub.CollectionPolicy), Kind: "renewal", SourceKind: "accepted_renewal", SourceKey: t.SubscriptionID.String() + ":" + boundary.UTC().Format(time.RFC3339Nano), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: boundary, Payment: p, Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.UnitAmount(), Amount: t.Amount, BillingIntervalHours: interval, BillingIntervalMonths: t.RecurringIntervalMonths, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
 	if b.Lines[0].Description == "" {
 		b.Lines[0].Description = "Subscription renewal"
 	}
@@ -109,7 +117,7 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 			for _, l := range lines {
 				b.Lines = append(b.Lines, observed.Line{PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: models.DerefIntPtr(l.Quantity),
 					UnitAmount: l.UnitAmount, Amount: l.Amount, Source: models.DerefStr(l.Source), BillingIntervalHours: models.DerefIntPtr(l.BillingIntervalHours),
-					AccessDurationHours: models.DerefIntPtr(l.AccessDurationHours), ProviderAccessDefault: l.ProviderAccessDefault})
+					BillingIntervalMonths: models.DerefIntPtr(l.BillingIntervalMonths), AccessDurationHours: models.DerefIntPtr(l.AccessDurationHours), ProviderAccessDefault: l.ProviderAccessDefault})
 			}
 			b.ExistingInvoiceID, b.Total, b.Currency = &open.ID, open.Total, open.Currency
 		} else if !errors.Is(err, pgx.ErrNoRows) {

@@ -198,9 +198,18 @@ func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *
 	if err != nil {
 		return err
 	}
-	// A calendar schedule has no fixed hourly interval. Its implicit single
-	// catalog unit is still quantified; never turn a month into fixed hours.
-	if quantity == nil && interval == nil && l.Source == "" {
+	months, err := int32Ptr(l.BillingIntervalMonths)
+	if err != nil {
+		return err
+	}
+	if months != nil && (interval != nil || *months > 1200) {
+		return errors.New("provider line calendar cadence is invalid")
+	}
+	// Catalog lines with neither an hourly nor a calendar-month cadence (for
+	// example one-off items or undated provider lines) default to quantity 1 to
+	// satisfy invoice_lines_quantified_check; lines with billing_interval_months
+	// already satisfy that constraint without synthesizing a quantity.
+	if quantity == nil && interval == nil && months == nil && l.Source == "" {
 		quantity = new(int32(1))
 	}
 	access, err := int32Ptr(l.AccessDurationHours)
@@ -211,7 +220,7 @@ func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *
 	if err != nil {
 		return err
 	}
-	return q.CreateObservedInvoiceLine(ctx, gen.CreateObservedInvoiceLineParams{MerchantID: o.MerchantID, ID: uuidutil.NewV7(), InvoiceID: o.ID, CustomerID: o.CustomerID, Position: position32, PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: optional(l.Ownership), ClaimKey: optional(l.ClaimKey), BillingIntervalHours: interval, AccessDurationHours: access, ProviderAccessDefault: l.ProviderAccessDefault, SubscriptionID: sub, Source: optional(l.Source), Now: now})
+	return q.CreateObservedInvoiceLine(ctx, gen.CreateObservedInvoiceLineParams{MerchantID: o.MerchantID, ID: uuidutil.NewV7(), InvoiceID: o.ID, CustomerID: o.CustomerID, Position: position32, PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: optional(l.Ownership), ClaimKey: optional(l.ClaimKey), BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.ProviderAccessDefault, SubscriptionID: sub, Source: optional(l.Source), Now: now})
 }
 
 // freezeLineOwnership resolves ownership once at acceptance. An accepted
@@ -228,7 +237,7 @@ func freezeLineOwnership(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		if err != nil {
 			return err
 		}
-		l.Ownership = string(catalogrules.DeriveOwnership(catalog.Ownership(models.DerefStr(p.Ownership)), len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null", []catalogrules.OwnershipPrice{{Recurring: recurring || l.BillingIntervalHours != nil, AccessDuration: l.AccessDurationHours != nil}}))
+		l.Ownership = string(catalogrules.DeriveOwnership(catalog.Ownership(models.DerefStr(p.Ownership)), len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null", []catalogrules.OwnershipPrice{{Recurring: recurring || l.BillingIntervalHours != nil || l.BillingIntervalMonths != nil, AccessDuration: l.AccessDurationHours != nil}}))
 		if l.Ownership == "unique" {
 			l.ClaimKey = "product:" + p.ID.String()
 			if p.TierGroup != nil && strings.TrimSpace(*p.TierGroup) != "" {
