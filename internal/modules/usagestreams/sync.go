@@ -150,7 +150,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.prepare(ctx, mid.UUID(), p.Events)
+	b, err := s.prepare(ctx, mid.UUID(), p.StreamID.UUID(), p.Events)
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +278,18 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	return r.result, nil
 }
 
+// mintedAt is when a stream id was minted: its UUIDv7 time.
+func mintedAt(id uuid.UUID) time.Time {
+	sec, nsec := id.Time().UnixTime()
+	return time.Unix(sec, nsec).UTC()
+}
+
+// mayBeForgotten reports a stream id older than the replay horizon: with no
+// stream row it names one that may already be forgotten.
+func mayBeForgotten(id uuid.UUID, now time.Time) bool {
+	return mintedAt(id).Before(now.Add(-(retention.UsageStreams - streamIDSkew)))
+}
+
 // lockStream locks the stream, creating it on its first sync, and renews it
 // unless it was closed. An id older than the replay horizon with no stream
 // names one that may already be forgotten: its events are not taken.
@@ -287,11 +299,10 @@ func (r *syncRun) lockStream() error {
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
-		sec, nsec := id.Time().UnixTime()
-		if time.Unix(sec, nsec).Before(r.now.Add(-(retention.UsageStreams - streamIDSkew))) {
+		if mayBeForgotten(id, r.now) {
 			return apperr.New(http.StatusNotFound, billing.CodeUsageStreamNotFound, "the stream is older than the replay horizon and no longer kept").WithParam("stream_id")
 		}
-		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, MintedAt: time.Unix(sec, nsec).UTC()})
+		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, MintedAt: mintedAt(id)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			row, err = r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 		}
