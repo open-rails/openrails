@@ -14,6 +14,11 @@ import {
 export interface AccountBillingProps {
   /** Billing country to preselect when adding a card. */
   defaultCountry?: string
+  /**
+   * Offer a PSP whose `card_entry` is `server` for new cards: raw card numbers
+   * in this page (PCI SAQ D / SAQ A-EP). Default `false`.
+   */
+  serverCardEntry?: boolean
   sendSolanaTransaction?: SendSolanaTransaction
   plansHref?: string
   renderSubscriptionFooter?: SubscriptionsPanelProps["renderSubscriptionFooter"]
@@ -27,6 +32,7 @@ export interface AccountBillingProps {
 /** Subscriptions, payment methods, history and, with `usageCurrency`, usage in one column. */
 export function AccountBilling({
   defaultCountry,
+  serverCardEntry,
   sendSolanaTransaction,
   plansHref,
   renderSubscriptionFooter,
@@ -45,10 +51,12 @@ export function AccountBilling({
         sendSolanaTransaction={sendSolanaTransaction}
         plansHref={plansHref}
         renderSubscriptionFooter={renderSubscriptionFooter}
+        serverCardEntry={serverCardEntry}
         appearance={appearance}
       />
       <PaymentMethodsPanel
         defaultCountry={defaultCountry}
+        serverCardEntry={serverCardEntry}
         appearance={appearance}
       />
       <PaymentHistory pageSize={historyPageSize} appearance={appearance} />

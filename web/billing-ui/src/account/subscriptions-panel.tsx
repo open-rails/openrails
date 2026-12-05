@@ -41,6 +41,11 @@ export interface SubscriptionsPanelProps extends SubscriptionsOptions {
   plansHref?: string
   /** Host content under a row, e.g. a plan-change control. */
   renderSubscriptionFooter?: (subscription: Subscription) => React.ReactNode
+  /**
+   * Offer a PSP whose `card_entry` is `server` for the new card a resume
+   * takes: raw card numbers in this page (PCI SAQ D / SAQ A-EP). Default `false`.
+   */
+  serverCardEntry?: boolean
   appearance?: BillingAppearance
   className?: string
 }
@@ -54,6 +59,7 @@ export function SubscriptionsPanel({
   sendSolanaTransaction,
   plansHref,
   renderSubscriptionFooter,
+  serverCardEntry = false,
   appearance,
   className,
   ...options
@@ -381,6 +387,7 @@ export function SubscriptionsPanel({
         key={`resume-${resuming?.id ?? "closed"}`}
         subscription={resuming && resumesWithCard(resuming) ? resuming : null}
         mode="resume"
+        serverCardEntry={serverCardEntry}
         onOpenChange={(open) => !open && setResuming(null)}
         name={resuming ? subscriptionName(resuming, m) : ""}
         description={

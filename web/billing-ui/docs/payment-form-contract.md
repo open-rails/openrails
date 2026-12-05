@@ -37,12 +37,7 @@ and the outer host page provides stable labelled containers. Verify saved-card
 autofill against the real gateway in each supported browser because a DOM unit
 test cannot inspect or control the cross-origin fields.
 
-A PSP that takes cards on OpenRails itself (`card_entry: server`, PCI SAQ D / SAQ A-EP)
-is disabled by default (SAQ A safe). Hosts must opt in explicitly with
-`serverCardEntry={true}` on `SavePaymentMethod` to render raw-PAN card fields,
-and with `serverCardEntry={true}` on `InvoicePayment` or `CheckoutPayment` to
-offer saved cards on that PSP; invoices take tokens only, so the card is saved
-first (`SavePaymentMethod`).
+A PSP that takes cards on OpenRails itself (`card_entry: server`, PCI SAQ D / SAQ A-EP) takes no new card on an invoice or checkout: those take tokens only, and `InvoicePayment` and `CheckoutPayment` offer such a PSP's saved cards, which pay by reference. The card is saved first with `SavePaymentMethod`, which renders raw-PAN card fields only with `serverCardEntry={true}`; `AccountBilling`, `PaymentMethodsPanel` and `SubscriptionsPanel` pass the same opt-in to it. The default is off (SAQ A).
 
 A new-card payment sends the one-time `token` and its `psp_id` plus
 `billing_details`: `name`, and `address` with the uppercase ISO `country` and

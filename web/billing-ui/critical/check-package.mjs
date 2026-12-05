@@ -700,6 +700,14 @@ try {
     },
   }
   assert.equal(mainEntry.canSavePaymentMethod(serverCardPsp), false)
+  assert.equal(
+    mainEntry.canSavePaymentMethod(serverCardPsp, { serverCardEntry: false }),
+    false
+  )
+  assert.equal(
+    mainEntry.canSavePaymentMethod(serverCardPsp, { serverCardEntry: true }),
+    true
+  )
   assert.equal(mainEntry.canSavePaymentMethod(collectJsPsp), true)
   assert.equal(mainEntry.canSavePaymentMethod(platformPsp), true)
   assert.equal(mainEntry.canSavePaymentMethod(stripePsp), true)
@@ -714,7 +722,10 @@ try {
         headers: { "Content-Type": "application/json" },
       }),
   })
-  const renderInProvider = (element) =>
+  const renderInProvider = (
+    element,
+    psps = [serverCardPsp, collectJsPsp, platformPsp, stripePsp]
+  ) =>
     renderToStaticMarkup(
       React.createElement(
         mainEntry.BillingProvider,
@@ -726,9 +737,7 @@ try {
               display_name: "Test Merchant",
               embed_origins: [],
             },
-            payment: {
-              psps: [serverCardPsp, collectJsPsp, platformPsp, stripePsp],
-            },
+            payment: { psps },
           },
         },
         element
@@ -790,6 +799,25 @@ try {
       html.includes("<form"),
       `SavePaymentMethod must render a setup form for ${tokenizedPsp.key}`
     )
+  }
+
+  // The account panels offer a card_entry: server PSP for new cards only when
+  // the host opts in.
+  for (const component of ["PaymentMethodsPanel", "AccountBilling"]) {
+    for (const serverCardEntry of [undefined, false, true]) {
+      const html = renderInProvider(
+        React.createElement(
+          mainEntry[component],
+          serverCardEntry === undefined ? {} : { serverCardEntry }
+        ),
+        [serverCardPsp]
+      )
+      assert.equal(
+        html.includes("Add card"),
+        serverCardEntry === true,
+        `${component} serverCardEntry=${serverCardEntry} must offer a server card PSP only when opted in`
+      )
+    }
   }
 
   // Client-side fallback helpers are removed: fallback rules are evaluated server-side.

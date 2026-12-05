@@ -60,13 +60,6 @@ interface PaymentFormProps {
   /** Offer the customer's saved cards (GET /me/payment-methods). Default true. */
   savedPaymentMethods?: boolean
   /**
-   * Opt in to offering a PSP whose card entry is `server` (raw PAN posted to
-   * OpenRails; PCI SAQ D / SAQ A-EP). Default `false` (SAQ A safe: tokenized
-   * and hosted flows only). Invoices take tokens only, so even when opted in,
-   * such a PSP is offered for saved cards alone.
-   */
-  serverCardEntry?: boolean
-  /**
    * Offer Apple Pay and Google Pay through a Stripe PSP's Express Checkout
    * Element. The page's host must be a payment-method domain registered on
    * that Stripe account. Default false.
@@ -202,7 +195,6 @@ function CollectionPayment<T extends Payable>({
   client: given,
   returnUrl,
   savedPaymentMethods = true,
-  serverCardEntry = false,
   wallets = false,
   onSettled,
   appearance,
@@ -367,16 +359,14 @@ function CollectionPayment<T extends Payable>({
       )
     )
   })
-  const usable = psps.filter(
-    (psp) => serverCardEntry || cardSetupDriver(psp) !== "card"
-  )
+  // A saved card pays by reference on any PSP, `card_entry: server` included.
   const saved: SavedPaymentMethod[] = methods
     .filter(
       (method) =>
         (method.status ?? "active") === "active" &&
         method.reusable !== false &&
         method.health?.active !== false &&
-        usable.some((psp) =>
+        psps.some((psp) =>
           psp.psp_id === method.psp_id || options.some((option) =>
             option.psp_id === psp.psp_id &&
             option.saved_payment_method_ids?.includes(method.id)

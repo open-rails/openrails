@@ -56,6 +56,8 @@ export interface ChangeCardDialogProps {
   onConfirm: (paymentMethodId: string | null) => Promise<BillingError | null>
   mode?: "change" | "resume"
   description?: string
+  /** Offer a `card_entry: server` PSP for a new card. Default `false`. */
+  serverCardEntry?: boolean
   appearance?: BillingAppearance
 }
 
@@ -67,6 +69,7 @@ export function ChangeCardDialog({
   onConfirm,
   mode = "change",
   description,
+  serverCardEntry = false,
   appearance,
 }: ChangeCardDialogProps) {
   const scope = useScopeProps(appearance)
@@ -93,6 +96,7 @@ export function ChangeCardDialog({
             onConfirm={onConfirm}
             mode={mode}
             description={description}
+            serverCardEntry={serverCardEntry}
             appearance={appearance}
           />
         ) : null}
@@ -110,6 +114,7 @@ function ChangeCardForm({
   onConfirm,
   mode,
   description,
+  serverCardEntry,
   appearance,
 }: {
   subscription: Subscription
@@ -119,6 +124,7 @@ function ChangeCardForm({
   onConfirm: (paymentMethodId: string | null) => Promise<BillingError | null>
   mode: "change" | "resume"
   description?: string
+  serverCardEntry: boolean
   appearance?: BillingAppearance
 }) {
   const m = useMessages()
@@ -179,6 +185,7 @@ function ChangeCardForm({
     list = adding ? (
       <ResumeCardEntry
         subscription={subscription}
+        serverCardEntry={serverCardEntry}
         appearance={appearance}
         onSaved={(id) => {
           setSelected(id)
@@ -325,10 +332,12 @@ function ChangeCardForm({
 
 function ResumeCardEntry({
   subscription,
+  serverCardEntry,
   appearance,
   onSaved,
 }: {
   subscription: Subscription
+  serverCardEntry: boolean
   appearance?: BillingAppearance
   onSaved: (id: string) => void
 }) {
@@ -336,7 +345,7 @@ function ResumeCardEntry({
   const config = useCustomerConfig()
   const available = routedPsps(config.config?.payment.psps ?? []).filter(
     (psp) =>
-      canSavePaymentMethod(psp) &&
+      canSavePaymentMethod(psp, { serverCardEntry }) &&
       (!subscription.psp_id || psp.psp_id === subscription.psp_id) &&
       (!subscription.rail || psp.rail === subscription.rail)
   )
@@ -371,6 +380,7 @@ function ResumeCardEntry({
       <SavePaymentMethod
         key={psp.psp_id}
         psp={psp}
+        serverCardEntry={serverCardEntry}
         appearance={appearance}
         onSaved={onSaved}
       />

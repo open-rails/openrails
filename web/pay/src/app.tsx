@@ -113,7 +113,6 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
   const form = {
     client: client!,
     savedPaymentMethods: payable.saved_payment_methods,
-    serverCardEntry: false,
     wallets: true,
     onSettled: done,
   }

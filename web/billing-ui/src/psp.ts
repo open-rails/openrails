@@ -86,12 +86,18 @@ export function cardSetupDriver(psp: PspConfig): CardSetupDriver | null {
 }
 
 /**
- * Whether a card can be saved with this PSP in the page under the SAQ A
- * default (tokenized and hosted flows only; excludes `card_entry: server`).
+ * Whether a card can be saved with this PSP in the page. A `card_entry: server`
+ * PSP takes raw card numbers, so it counts only with `serverCardEntry`.
  */
-export const canSavePaymentMethod = (psp: PspConfig): boolean => {
+export const canSavePaymentMethod = (
+  psp: PspConfig,
+  options?: { serverCardEntry?: boolean }
+): boolean => {
   const driver = cardSetupDriver(psp)
-  return driver !== null && driver !== "card"
+  return (
+    driver !== null &&
+    (driver !== "card" || options?.serverCardEntry === true)
+  )
 }
 
 /** Whether a pending payment on this PSP can be authenticated in the page. */

@@ -69,7 +69,7 @@ The browser never reads the catalog: your server reads the products it sells
 - `onPaid` receives the completed session, including its `invoice_id`. Grant access from your server's entitlement check or the `invoice.paid` event.
 - `<CheckoutPayment sessionId>` pays a session using the same form as `InvoicePayment`. Pass `session` to show the result of a prior read or creation.
 - `<InvoicePayment invoiceId>` pays an invoice your server created (`Invoices.Create`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
-- `serverCardEntry` defaults to `false` on `InvoicePayment`, `CheckoutPayment`, and `SavePaymentMethod` so hosts stay in PCI SAQ A scope (tokenized and hosted flows only) unless they explicitly opt into `serverCardEntry={true}` for a `card_entry: server` PSP.
+- Saved cards pay by reference on any PSP. A new card on a `card_entry: server` PSP means raw card numbers in your page (PCI SAQ D / SAQ A-EP), so it is offered only with `serverCardEntry` on `SavePaymentMethod`, `PaymentMethodsPanel`, `SubscriptionsPanel` or `AccountBilling`; by default new cards use tokenized and hosted flows only (SAQ A). Invoices and checkouts take tokens only.
 - A rail's next step comes from the bill or checkout's `payment.next_action`. It can be `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with
