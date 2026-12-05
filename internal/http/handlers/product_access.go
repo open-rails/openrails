@@ -6,15 +6,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/productaccess"
 )
-
-func productAccessService(r *httprequest.Request) *productaccess.Service {
-	if r.State == nil {
-		return nil
-	}
-	return r.State.ProductAccessService
-}
 
 // ListProductAccess is one page of product-access windows, newest first:
 // of the customers ?customer_id= and the products ?product_id= name (comma
