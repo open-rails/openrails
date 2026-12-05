@@ -27,12 +27,7 @@ func (r *Runtime) JoinReplicaSet(ctx context.Context, declarations []billing.Mer
 	if r.EventStore != nil {
 		store = r.EventStore.ID().String()
 	}
-	var serving <-chan struct{}
-	if r.AbuseState != nil {
-		serving = r.AbuseState.Serving()
-	}
-	m := replicaset.NewMember(replicaset.Config{Declarations: declarations, VaultSource: vault, Redis: r.RedisClient, EventStore: store, PublicURL: r.Config.PublicURL,
-		Serving: serving, Log: r.Log})
+	m := replicaset.NewMember(replicaset.Config{Declarations: declarations, VaultSource: vault, Redis: r.RedisClient, EventStore: store, PublicURL: r.Config.PublicURL, Log: r.Log})
 	r.replica = m
 	q := r.DB.GenDirectory()
 	if err := m.Beat(ctx, q); err != nil {

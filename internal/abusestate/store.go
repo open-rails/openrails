@@ -43,9 +43,6 @@ type Store struct {
 
 	fallbacks atomic.Int64
 	Log       *slog.Logger
-
-	serving     chan struct{}
-	servingOnce sync.Once
 }
 
 // New is the store over rdb; nil keeps everything in memory.
@@ -53,15 +50,9 @@ func New(logger *slog.Logger, rdb redis.UniversalClient) *Store {
 	return &Store{
 		rdb: rdb, now: time.Now,
 		counts: newTable(tableLimit), holds: newTable(tableLimit), marks: newTable(tableLimit), values: newTable(tableLimit), slots: newTable(tableLimit),
-		Log: logger, serving: make(chan struct{}),
+		Log: logger,
 	}
 }
-
-// MarkServing records that the process serves a route this store protects.
-func (s *Store) MarkServing() { s.servingOnce.Do(func() { close(s.serving) }) }
-
-// Serving is closed once the process served a route this store protects.
-func (s *Store) Serving() <-chan struct{} { return s.serving }
 
 // SetClock replaces the clock (tests).
 func (s *Store) SetClock(now func() time.Time) { s.now = now }

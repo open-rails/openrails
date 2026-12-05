@@ -21,10 +21,10 @@ import (
 
 // Check raises the deployment's replicas.disagree incident while the live
 // replicas disagree deployment-wide (their versions, Redis, the event store)
-// or several run with no Redis, and a merchant's while they disagree on what its provider writes depend on
-// (its configuration), which holds them as its write posture says and is
-// critical; each resolves once they agree. It returns what disagrees
-// deployment-wide ("" when nothing).
+// or several run with no Redis, and a merchant's while they disagree on what
+// its provider writes depend on (its configuration), which holds them as its
+// write posture says and is critical; each resolves once they agree. It
+// returns what differs deployment-wide ("" when nothing).
 func Check(ctx context.Context, d *db.DB) (string, error) {
 	q := d.GenDirectory()
 	set, err := q.ReplicaSetDisagreement(ctx)
@@ -80,7 +80,7 @@ func settleDeployment(ctx context.Context, q *gen.Queries, what string, withoutR
 		actions = append(actions, Action(what, false))
 	}
 	if withoutRedis > 1 {
-		actions = append(actions, NoRedisAction(withoutRedis))
+		actions = append(actions, noRedisAction(withoutRedis))
 	}
 	if len(actions) == 0 {
 		_, err := incidents.Resolve(ctx, q, uuid.Nil, IncidentType, nil, "")

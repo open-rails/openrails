@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -522,37 +521,20 @@ func TestReplicaSet(t *testing.T) {
 		require.Equal(t, 1, leaders)
 	})
 
-	t.Run("OR-J04-S137/serving-replicas-with-no-redis-raise-the-deployments-incident-and-hold-no-write-until-one-serves-or-all-share-redis", func(t *testing.T) {
+	t.Run("OR-J04-S137/replicas-with-no-redis-raise-the-deployments-incident-and-hold-no-write-until-one-runs-or-all-share-redis", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 2, nil)
 		set.start(t, true)
-		set.mount(t, openrails.Routes{Auth: a.auth.Authenticator()})
-		serve := func(r *replica) {
-			res, err := http.Get(r.url + "/v1/config")
-			require.NoError(t, err)
-			require.NoError(t, res.Body.Close())
-			require.Equal(t, http.StatusOK, res.StatusCode)
-		}
-		serving := func() int {
-			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "replicas"}.Sanitize()+" WHERE serves").Scan(&n))
-			return n
-		}
-		// Replica 1 serves no request, as a worker-only process: its memory
-		// limits nothing.
-		serve(set.replicas[0])
-		backdateReplicas(t, a.world, 10*time.Minute)
 		checkReplicaSet(t, set)
 		_, open := replicaIncident(t, a.world, billing.MerchantID{})
-		require.False(t, open, "one serving replica and a worker-only one raise nothing")
-		eventually(t, func() bool { return serving() == 1 }, 10*time.Second, 50*time.Millisecond)
+		require.False(t, open, "replicas younger than a rolling deploy raise nothing")
 
-		serve(set.replicas[1])
-		eventually(t, func() bool { return serving() == 2 }, 10*time.Second, 50*time.Millisecond, "a replica reports it serves at once")
+		// Each keeps its own abuse state, a worker's request pacing too.
+		backdateReplicas(t, a.world, 10*time.Minute)
 		checkReplicaSet(t, set)
 		severity, open := replicaIncident(t, a.world, billing.MerchantID{})
-		require.True(t, open, "each serving replica keeps its own abuse state")
+		require.True(t, open, "each replica keeps its own abuse state")
 		require.Equal(t, "high", severity)
 		var action string
 		var waits bool

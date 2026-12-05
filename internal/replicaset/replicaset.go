@@ -61,10 +61,9 @@ type Member struct {
 	MerchantConfigDefault string
 	PublicURL             string
 
-	vault   string
-	rdb     redis.UniversalClient
-	log     *slog.Logger
-	serving <-chan struct{}
+	vault string
+	rdb   redis.UniversalClient
+	log   *slog.Logger
 
 	mu    sync.Mutex
 	redis *string // the last id read; nil before one is
@@ -82,16 +81,13 @@ type Config struct {
 	// EventStore is the event store's id; empty without one.
 	EventStore string
 	PublicURL  string
-	// Serving is closed once the process serves a route its abuse state
-	// protects; nil never serves.
-	Serving <-chan struct{}
-	Log     *slog.Logger
+	Log        *slog.Logger
 }
 
 // NewMember is this process's member.
 func NewMember(c Config) *Member {
 	m := &Member{ID: uuidutil.NewV7(), Version: Version(), EventStore: c.EventStore, configs: map[string]string{},
-		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), vault: c.VaultSource, rdb: c.Redis, log: logx.Or(c.Log), serving: c.Serving}
+		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), vault: c.VaultSource, rdb: c.Redis, log: logx.Or(c.Log)}
 	if m.EventStore == "" {
 		m.EventStore = none
 	}
@@ -232,26 +228,13 @@ func (m *Member) Beat(ctx context.Context, q *gen.Queries) error {
 		publicURL = &m.PublicURL
 	}
 	if err := q.BeatReplica(ctx, gen.BeatReplicaParams{ID: m.ID, Version: m.Version, Redis: redisID, EventStore: m.EventStore,
-		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault, PublicUrl: publicURL, Serves: m.serves()}); err != nil {
+		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault, PublicUrl: publicURL}); err != nil {
 		return fmt.Errorf("replica heartbeat: %w", err)
 	}
 	if _, err := q.DeleteStaleReplicas(ctx); err != nil {
 		return fmt.Errorf("delete stale replicas: %w", err)
 	}
 	return nil
-}
-
-// serves says whether the process served a route its abuse state protects.
-func (m *Member) serves() bool {
-	if m.serving == nil {
-		return false
-	}
-	select {
-	case <-m.serving:
-		return true
-	default:
-		return false
-	}
 }
 
 func (m *Member) readRedis(ctx context.Context) *string {
@@ -282,23 +265,16 @@ func (m *Member) Leave(ctx context.Context, q *gen.Queries) error {
 	return q.ForgetReplica(ctx, m.ID)
 }
 
-// Run beats every Beat until ctx ends, and at once when the process first
-// serves.
+// Run beats every Beat until ctx ends.
 func (m *Member) Run(ctx context.Context, q *gen.Queries) {
 	t := time.NewTicker(Beat)
 	defer t.Stop()
-	serving := m.serving
-	if m.serves() {
-		serving = nil
-	}
 	failing := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		case <-serving:
-			serving = nil
 		}
 		err := m.Beat(ctx, q)
 		switch {
@@ -383,7 +359,7 @@ func Report(live []gen.BillingReplica, slug string) []map[string]any {
 		if r.Redis != nil {
 			redisID = *r.Redis
 		}
-		out = append(out, map[string]any{"replica": r.ID.String(), "version": r.Version, "redis": redisID, "event_store": r.EventStore, "serves": r.Serves,
+		out = append(out, map[string]any{"replica": r.ID.String(), "version": r.Version, "redis": redisID, "event_store": r.EventStore,
 			"merchant_configuration": configOf(configs, r.MerchantConfigDefault, slug), "started_at": r.StartedAt.UTC(), "seen_at": r.SeenAt.UTC()})
 	}
 	return out
@@ -401,11 +377,11 @@ func Action(what string, held bool) string {
 		"(or stop the one that differs); writes resume once they agree."
 }
 
-// NoRedisAction is the finding's action while n replicas run with no Redis:
-// each keeps its abuse state in its own memory.
-func NoRedisAction(n int) string {
+// noRedisAction is the deployment incident's action while n replicas run
+// with no Redis: each keeps its abuse state in its own memory.
+func noRedisAction(n int) string {
 	return fmt.Sprintf("%d replicas run OpenRails on this billing database with no Redis: each keeps its own rate limits, card-testing counts, "+
-		"captcha challenges and lockouts, so each limit is %d times looser. Give every replica the same Redis (redis.url, or Deps.Redis embedded), or run one replica.", n, n)
+		"captcha challenges, lockouts and provider request pacing, so each limit is %d times looser. Give every replica the same Redis (redis.url, or Deps.Redis embedded), or run one replica.", n, n)
 }
 
 // Joined names what disagrees, in one phrase.

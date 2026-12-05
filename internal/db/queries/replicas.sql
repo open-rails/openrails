@@ -3,15 +3,14 @@
 -- name: BeatReplica :exec
 -- Registers the process or renews its heartbeat; redis_since moves only when
 -- the Redis it reports changes.
-INSERT INTO billing.replicas (id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, public_url, serves, seen_at)
+INSERT INTO billing.replicas (id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, public_url, seen_at)
 VALUES (sqlc.arg(id)::uuid, sqlc.arg(version)::text, sqlc.narg(redis)::text,
     CASE WHEN sqlc.narg(redis)::text IS NULL THEN NULL ELSE now() END,
-    sqlc.arg(event_store)::text, sqlc.arg(merchant_configs)::jsonb, sqlc.arg(merchant_config_default)::text, sqlc.narg(public_url)::text, sqlc.arg(serves)::boolean, now())
+    sqlc.arg(event_store)::text, sqlc.arg(merchant_configs)::jsonb, sqlc.arg(merchant_config_default)::text, sqlc.narg(public_url)::text, now())
 ON CONFLICT (id) DO UPDATE SET
     redis = EXCLUDED.redis,
     redis_since = CASE WHEN billing.replicas.redis IS NOT DISTINCT FROM EXCLUDED.redis THEN billing.replicas.redis_since ELSE EXCLUDED.redis_since END,
     merchant_configs = EXCLUDED.merchant_configs,
-    serves = EXCLUDED.serves,
     seen_at = now();
 
 -- name: ForgetReplica :exec
@@ -30,16 +29,16 @@ SELECT * FROM billing.replicas WHERE seen_at > now() - interval '1 minute' ORDER
 -- What the live replicas disagree on that every merchant's provider writes
 -- depend on ('' when they agree): GetMerchantControls' deployment-wide part.
 -- versions lists their OpenRails versions when they differ, which holds
--- nothing. without_redis counts the settled replicas serving routes with no
--- Redis while no live one has a Redis: each keeps its own abuse state, which
--- holds nothing either (0 when any live replica has a Redis).
+-- nothing. without_redis counts the replicas settled on no Redis while no
+-- live one reports a Redis: each keeps its abuse state in its own memory,
+-- which holds nothing either (0 when any live replica has or may have one).
 SELECT concat_ws(', ',
     CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
     CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement,
     CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1
         THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions,
     CASE WHEN count(*) FILTER (WHERE r.redis IS DISTINCT FROM 'none') = 0
-        THEN count(*) FILTER (WHERE r.serves AND r.started_at <= now() - interval '5 minutes') ELSE 0 END::int AS without_redis
+        THEN count(*) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') ELSE 0 END::int AS without_redis
 FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute';
 
 -- name: ListLivePublicURLs :many
