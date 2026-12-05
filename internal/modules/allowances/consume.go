@@ -343,6 +343,16 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			counting = append(counting, def)
 		}
 	}
+	// Live holds are read before the store's usage: a sync replaces a hold
+	// only once the store has its usage, so a use counts in one or both,
+	// never neither.
+	if c.Holds == nil {
+		holds, err := c.holder().holds(ctx)
+		if err != nil {
+			return Consumed{}, err
+		}
+		c.Holds = holds
+	}
 	c, err := c.loaded(ctx, defs)
 	if err != nil {
 		return Consumed{}, err
