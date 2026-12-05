@@ -45,7 +45,7 @@ func (ph Phase) Offset(seconds int64) time.Duration {
 		return 0
 	}
 	step := phaseStep(seconds)
-	return time.Duration(int64(uint64(ph)%uint64(seconds/step))*step) * time.Second
+	return time.Duration(int64(uint64(ph)%uint64(seconds/step))*step) * time.Second // #nosec G115 -- seconds/step is positive and the remainder is below it
 }
 
 // hoursIn28Days is the hours a monthly phase chooses from: every month has
@@ -56,6 +56,6 @@ const hoursIn28Days = 28 * 24
 // months-long cycle from January 1970, its month, its day (1 to 28) and its
 // hour.
 func (ph Phase) monthOrigin(months int) time.Time {
-	at := uint64(ph) % (uint64(months) * hoursIn28Days)
-	return time.Date(1970, time.Month(1+at/hoursIn28Days), 1+int(at/24%28), int(at%24), 0, 0, 0, time.UTC)
+	at := uint64(ph) % (uint64(months) * hoursIn28Days) // #nosec G115 -- months is a positive period length
+	return time.Date(1970, time.Month(1+at/hoursIn28Days), 1+int(at/24%28), int(at%24), 0, 0, 0, time.UTC) // #nosec G115 -- each value is below its modulus
 }
