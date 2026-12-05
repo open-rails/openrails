@@ -212,7 +212,7 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 | Method | Use it to |
 |---|---|
-| `Get` | read one: settings, balances (available, accrued, rate and when it runs out), arrears, default card, contact |
+| `Get` | read one: settings, balances (available, accrued, rate and when it runs out), arrears, payment summaries, default card, contact |
 | `Ensure` | make customers not billed yet, so they are listed and read like any other; ensuring one again changes nothing |
 | `Update` | set the customer's key, credit limits, invoice profile, low-balance lines and usage-billing overrides; currency settings merge by currency |
 | `Delete` | the account's deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased; its billing stays |
@@ -220,6 +220,8 @@ Never infer access from subscription status. `subscription_canceled` means renew
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
+
+**Trust.** OpenRails earns no trust tier from what a customer paid. A trust system of your own reads each customer's `PaymentSummaries` (per currency, what it paid net of refunds and chargebacks, and when it first paid) and the event log, and sets the customer's own credit limits with `Update`.
 
 **Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant. Set a customer's key before sending usage by it: usage naming a key no customer holds is refused for good (`customer_not_found`), not held until one does. An account deletion (`Delete`) clears the customer's key with its other personal data; when the erasure is held past its budget, the key stays until the hold clears. A merchant purge clears every customer's key.
 

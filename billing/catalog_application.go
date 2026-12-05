@@ -116,10 +116,8 @@ func catalogObjectName(object CatalogObjectKind, key string, productKey *string)
 	switch {
 	case object == CatalogObjectEntitlementReplacements:
 		return "entitlement replacements"
-	case object == CatalogObjectGrant && key == "":
-		return "default entitlements"
 	case object == CatalogObjectGrant:
-		return fmt.Sprintf("tier %s entitlements", key)
+		return "default entitlements"
 	}
 	return fmt.Sprintf("%s %s", object, key)
 }
