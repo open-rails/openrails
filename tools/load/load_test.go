@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
 )
@@ -295,7 +294,7 @@ func TestLoadMerchantsPriceTheirCreditCurrency(t *testing.T) {
 	if price.Currency.Value != loadCurrency {
 		t.Errorf("usage is priced in %s, not %s", price.Currency.Value, loadCurrency)
 	}
-	if got := (catalog.Amount{Value: price.Metered.Pricing.PerUnit.UnitAmount, Currency: price.Currency.Value}).String(); got != "0.001 USD" {
+	if got := string(price.Metered.Pricing.PerUnit.UnitAmount) + " " + string(price.Currency.Value); got != "0.001 USD" {
 		t.Errorf("a unit of compute costs %s, not 0.001 USD", got)
 	}
 	if got := credits(defaultPlan().DrainFunding); got != "10 USD" {

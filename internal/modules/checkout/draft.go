@@ -12,11 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A draft is the customer's cart: one per customer of a merchant, lines the
@@ -29,15 +32,17 @@ var ErrNotDraft = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNot
 // lookup, BeforeComplete once it is written, before it commits.
 const FreezeFailpointKind = "checkout_freeze"
 
-// draftLine is one stored line of a draft.
+// draftLine is one stored line of a draft: Amount, a chosen amount, in
+// native units of its price's currency.
 type draftLine struct {
 	PriceID  uuid.UUID `json:"price_id"`
 	Quantity *int      `json:"quantity,omitempty"`
 	Amount   *int64    `json:"amount,omitempty,string"`
 }
 
-// draftParams are a draft's stored lines as a request names them.
-func draftParams(ctx context.Context, q *gen.Queries, raw []byte) ([]billing.LineParams, error) {
+// draftParams are a draft's stored lines as a request names them, a chosen
+// amount in its price's currency's major units.
+func draftParams(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, raw []byte) ([]billing.LineParams, error) {
 	var lines []draftLine
 	if err := json.Unmarshal(raw, &lines); err != nil {
 		return nil, err
@@ -50,9 +55,23 @@ func draftParams(ctx context.Context, q *gen.Queries, raw []byte) ([]billing.Lin
 	if err != nil {
 		return nil, err
 	}
+	currencies := map[uuid.UUID]string{}
+	if slices.ContainsFunc(lines, func(l draftLine) bool { return l.Amount != nil }) {
+		rows, err := q.ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{MerchantID: merchantID, Ids: ids})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			currencies[row.BillingPrice.ID] = models.DerefStr(row.BillingPrice.Currency)
+		}
+	}
 	out := make([]billing.LineParams, 0, len(lines))
 	for _, l := range lines {
-		out = append(out, billing.LineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: l.Amount})
+		amount, err := moneyutil.FormatMoneyPtr(l.Amount, currencies[l.PriceID])
+		if err != nil {
+			return nil, fmt.Errorf("draft line %s: %w", refs[l.PriceID], err)
+		}
+		out = append(out, billing.LineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: amount})
 	}
 	return out, nil
 }
@@ -83,7 +102,7 @@ func (s *Service) Draft(ctx context.Context, customer uuid.UUID) (*Session, erro
 // SetDraftLine puts price in the customer's draft, starting one when they
 // have none: quantity 0 removes its line, and a price of a product already in
 // the draft takes that line's place. It returns the draft's id.
-func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *int64) (uuid.UUID, error) {
+func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *catalog.Decimal) (uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return uuid.Nil, err
@@ -112,14 +131,25 @@ func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, q
 				return nil, err
 			}
 			productOf := map[uuid.UUID]uuid.UUID{}
+			var priceCurrency string
 			for _, row := range rows {
 				productOf[row.BillingPrice.ID] = row.BillingProduct.ID
+				if row.BillingPrice.ID == price {
+					priceCurrency = models.DerefStr(row.BillingPrice.Currency)
+				}
 			}
 			product, ok := productOf[price]
 			if !ok {
 				return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price not found")
 			}
-			line := draftLine{PriceID: price, Quantity: quantity, Amount: amount}
+			line := draftLine{PriceID: price, Quantity: quantity}
+			if amount != nil {
+				native, err := moneyutil.ParseMoney(priceCurrency, *amount)
+				if err != nil {
+					return nil, apperr.Invalidf("amount: %v", err).WithParam("amount")
+				}
+				line.Amount = &native
+			}
 			at := slices.IndexFunc(lines, func(l draftLine) bool { return l.PriceID == price || productOf[l.PriceID] == product })
 			if at < 0 {
 				if len(lines) >= billing.MaxLines {
@@ -222,7 +252,7 @@ func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in Cre
 			fmt.Sprintf("the draft is at revision %d, not %d: it changed since it was read", row.Revision, in.DraftRevision)).
 			WithMetadata(map[string]any{"revision": row.Revision})
 	}
-	lines, err := draftParams(ctx, q, row.DraftLines)
+	lines, err := draftParams(ctx, q, merchantID, row.DraftLines)
 	if err == nil && len(lines) == 0 {
 		err = apperr.Invalidf("the draft has no lines").WithParam("draft_id")
 	}

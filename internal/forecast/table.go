@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -72,11 +73,14 @@ func deref(s *string) string {
 	return *s
 }
 
-func amount[C ~string](a *int64, c *C) string {
+func amount[C ~string](a *catalog.Decimal, c *C) string {
 	if a == nil || c == nil {
 		return ""
 	}
-	return moneyutil.FormatAmount(*a, string(*c))
+	if cur, ok := moneyutil.LookupCurrency(string(*c)); ok {
+		return moneyutil.FormatDecimalDisplay(*a, cur)
+	}
+	return string(*a) + " " + string(*c)
 }
 
 func card(m *billing.ForecastPaymentMethod) string {

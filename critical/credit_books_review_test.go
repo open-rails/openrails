@@ -36,19 +36,19 @@ func TestCreditBooksEdges(t *testing.T) {
 		price := s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365)
 		payment, grant := s.buy(t, price, 50_000_000, "pack-55")
 		s.spend(t, 55_000_000, "all-of-it")
-		refund, err := a.alphaRemote.Payments().Refund(t.Context(), "spent-pack", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"})
+		refund, err := a.alphaRemote.Payments().Refund(t.Context(), "spent-pack", payment, billing.RefundPaymentParams{Amount: decUSD(25_000_000), Reason: "Refund pack"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
 		require.Empty(t, grantTransactions(t, w, grant, "refund"), "nothing was left to withdraw")
-		require.Zero(t, grantMatchesTransactions(t, w, grant).RefundedAmount)
+		require.Equal(t, decCredits(0), grantMatchesTransactions(t, w, grant).RefundedAmount)
 		walletBalance(t, a.alpha, s.customer, 0, 0, 0)
 
 		_, later := s.buy(t, price, 50_000_000, "later-pack")
 		applyGrantReversal(t, w, payment.UUID(), refund.ID.UUID())
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
 		require.Empty(t, grantTransactions(t, w, later, "refund"), "a retry withdraws nothing from a later purchase")
-		require.EqualValues(t, 55_000_000, grantMatchesTransactions(t, w, later).RemainingAmount)
+		require.Equal(t, decCredits(55_000_000), grantMatchesTransactions(t, w, later).RemainingAmount)
 		walletBalance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 		require.Equal(t, map[string]int64{"usage_revenue": 50_000_000, "refunds": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 			"the spent pack's refund is contra; the later pack is untouched")
@@ -119,7 +119,7 @@ func restoresCreditBooks(t *testing.T) {
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-archive")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(2_000_000), Source: "critical", SourceID: "archived-gift"}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, s.customer, 46_000_000, 0, 46_000_000)
 	booksAudited(t, w)
@@ -206,7 +206,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 		w := s.a.world
 		payment, grant := s.buy(t, s.pack(t, "tiny", 3, amount("1 USD"), 365), 1_000_000, "tiny")
 		for i, cents := range []int64{400_000, 300_000, 300_000} {
-			refund, err := s.a.alpha.Payments().Refund(t.Context(), "piece-"+string(rune('a'+i)), payment, billing.RefundPaymentParams{Amount: cents, Reason: "Piece"})
+			refund, err := s.a.alpha.Payments().Refund(t.Context(), "piece-"+string(rune('a'+i)), payment, billing.RefundPaymentParams{Amount: decUSD(cents), Reason: "Piece"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		}
@@ -325,7 +325,7 @@ func packsMoveByArchive(t *testing.T) {
 		payment, _ := s.buy(t, price, 50_000_000, key)
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
-		require.EqualValues(t, 50_000_000, read.Amount)
+		require.Equal(t, decUSD(50_000_000), read.Amount)
 		bought = append(bought, payment)
 	}
 	walletBalance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)

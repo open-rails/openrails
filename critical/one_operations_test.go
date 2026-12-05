@@ -156,7 +156,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, "nmi_sale", live[0].Type)
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, live[0].Status)
 		require.Equal(t, customerOf(a.alice).UUID(), *live[0].CustomerID)
-		require.EqualValues(t, invoice.Total, *live[0].Amount)
+		require.EqualValues(t, parseUSD(t, invoice.Total), *live[0].Amount)
 
 		// The lock is the schema's: a second live collection of the invoice
 		// is refused however it is written.
@@ -166,7 +166,7 @@ func TestOneOperationsTable(t *testing.T) {
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, customer_id, invoice_id, amount, currency, bound_at)"+
 			" VALUES ($1, 'stripe', 'nmi_sale', 'critical-second-tab', 'pending', now(), 'user', $2, $3, $4, $5, 'USD', now())",
-			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), invoice.Total)
+			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), parseUSD(t, invoice.Total))
 		var pgErr *pgconn.PgError
 		require.True(t, errors.As(err, &pgErr), "a second live collection is refused: %v", err)
 		require.Equal(t, "23505", pgErr.Code)
@@ -207,7 +207,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 		// While the phone's collection is live the laptop waits.
 		laptop := newCheckout(t, a, "laptop", price)
-		owner, hint := heldBy(t)(a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, laptop.Total), map[string]string{"Idempotency-Key": "laptop-early"}))
+		owner, hint := heldBy(t)(a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, laptop.Total)), map[string]string{"Idempotency-Key": "laptop-early"}))
 		require.Equal(t, phone.ID.String(), owner)
 		require.Equal(t, "resume", hint)
 		require.Empty(t, collectionsOf(t, a.world, "checkout_session_id", laptop.ID.UUID()), "a refused payment writes no collection")
@@ -218,7 +218,7 @@ func TestOneOperationsTable(t *testing.T) {
 		closed := collectionsOf(t, a.world, "checkout_session_id", phone.ID.UUID())
 		require.Len(t, closed, 1)
 		require.Equal(t, "expired", closed[0].Status)
-		status, raw = a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, laptop.Total), map[string]string{"Idempotency-Key": "laptop-after"})
+		status, raw = a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, laptop.Total)), map[string]string{"Idempotency-Key": "laptop-after"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 
@@ -228,10 +228,10 @@ func TestOneOperationsTable(t *testing.T) {
 		stalled := newCheckout(t, a, "stalled", other)
 		startHosted(t, a, stalled, "stalled-pay")
 		waiting := newCheckout(t, a, "waiting", other)
-		owner, _ = heldBy(t)(a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, waiting.Total), map[string]string{"Idempotency-Key": "waiting-early"}))
+		owner, _ = heldBy(t)(a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, waiting.Total)), map[string]string{"Idempotency-Key": "waiting-early"}))
 		require.Equal(t, stalled.ID.String(), owner)
 		a.clock.Advance(16 * time.Minute)
-		status, raw = a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, waiting.Total), map[string]string{"Idempotency-Key": "waiting-later"})
+		status, raw = a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, waiting.Total)), map[string]string{"Idempotency-Key": "waiting-later"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "checkout_session_id = $2 AND "+liveCollection, stalled.ID.UUID()),
@@ -253,7 +253,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Len(t, ops, 1)
 		require.Equal(t, "nmi_sale", ops[0].Type)
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, ops[0].Status)
-		require.EqualValues(t, waiting.Total, *ops[0].Amount)
+		require.EqualValues(t, parseUSD(t, waiting.Total), *ops[0].Amount)
 		require.Nil(t, ops[0].PaymentID)
 		read := func() billing.Collection {
 			t.Helper()

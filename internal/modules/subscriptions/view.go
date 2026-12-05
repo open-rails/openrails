@@ -5,32 +5,43 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 // View projects a customer's own subscription onto the shared DTO, with the
 // scheduled plan change and the access it grants. Derived flags are evaluated
 // at the response's read time.
-func (r *CustomerSubscriptionResponse) View() billing.Subscription {
-	out := SubscriptionView(r.Subscription, r.Price, r.Dunning, r.EvaluationTime())
+func (r *CustomerSubscriptionResponse) View() (billing.Subscription, error) {
+	out, err := SubscriptionView(r.Subscription, r.Price, r.Dunning, r.EvaluationTime())
+	if err != nil {
+		return out, err
+	}
 	if out.ScheduledChange != nil {
-		out.ScheduledChange.Price = BuyerPrice(r.ScheduledPrice)
+		if out.ScheduledChange.Price, err = BuyerPrice(r.ScheduledPrice); err != nil {
+			return out, err
+		}
 		out.ScheduledChange.Product = r.ScheduledProduct.Summary()
 	}
 	out.Access = r.Access
-	return out
+	return out, nil
 }
 
 // SubscriptionView is the one projection of a subscription row onto the
 // shared billing.Subscription: the merchant and self routes both serve it.
 // dunning is the case DunningViews read, nil when none.
-func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *billing.SubscriptionDunning, now time.Time) billing.Subscription {
+func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *billing.SubscriptionDunning, now time.Time) (billing.Subscription, error) {
 	var priceID *billing.PriceID
 	if price != nil {
 		id := price.PublicID
 		priceID = &id
+	}
+	buyer, err := BuyerPrice(price)
+	if err != nil {
+		return billing.Subscription{}, err
 	}
 	out := billing.Subscription{
 		CollectionPolicy: string(sub.CollectionPolicy), Dunning: dunning, DeletionScheduledAt: sub.DeletionScheduledAt,
@@ -42,7 +53,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		PaymentMethodID: (*billing.PaymentMethodID)(sub.PaymentMethodID),
 		Resumable:       Resumable(sub, now), CancelScheduled: CancelScheduled(sub, now), CancelMode: string(CancelModeFor(sub, now)),
 		CancelPortalURL: CancelPortalURL(sub, now),
-		Price:           BuyerPrice(price), Product: sub.Product.Summary(), Card: subscriptionCardView(sub.PaymentMethod),
+		Price:           buyer, Product: sub.Product.Summary(), Card: subscriptionCardView(sub.PaymentMethod),
 	}
 	out.ScheduledChange = sub.ScheduledChange.View()
 	out.State = StateOf(sub, now)
@@ -50,7 +61,9 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	if sub.Price != nil {
 		terms = sub.Price
 	}
-	out.Terms = TermsOf(sub, terms)
+	if out.Terms, err = TermsOf(sub, terms); err != nil {
+		return out, err
+	}
 	if sub.CancelType != nil {
 		v := billing.CancelType(*sub.CancelType)
 		out.CancelType = &v
@@ -59,13 +72,14 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		v := billing.UnverifiedReason(*sub.UnverifiedReason)
 		out.UnverifiedReason = &v
 	}
-	return out
+	return out, nil
 }
 
 // TermsOf is what sub bills each cycle: its provider terms on its price, else
 // price's for its seats; nil when neither states them (no price, or one
 // without a cycle). MonthlyAmount counts as mrrhistory.TermsMRR does.
-func TermsOf(sub *models.Subscription, price *models.Price) *billing.SubscriptionTerms {
+func TermsOf(sub *models.Subscription, price *models.Price) (*billing.SubscriptionTerms, error) {
+	var money moneyutil.Wire
 	seats := 1
 	if sub.Quantity != nil && *sub.Quantity > 1 {
 		seats = *sub.Quantity
@@ -74,22 +88,22 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 	var perSeat int64
 	switch t := sub.ProviderTerms; {
 	case t != nil && t.PriceID == sub.PriceID:
-		out = billing.SubscriptionTerms{Amount: t.Amount, Currency: catalog.Currency(t.Currency), IntervalMonths: positive(&t.Months), IntervalHours: positive(&t.Hours), Source: billing.SubscriptionTermsProvider}
+		out = billing.SubscriptionTerms{Amount: money.Amount(t.Amount, t.Currency), Currency: catalog.Currency(t.Currency), IntervalMonths: positive(&t.Months), IntervalHours: positive(&t.Hours), Source: billing.SubscriptionTermsProvider}
 		perSeat = mrrhistory.PerSeat(t.Amount, int64(seats))
 	case price != nil:
-		out = billing.SubscriptionTerms{Amount: price.Amount * int64(seats), Currency: catalog.Currency(price.Currency), IntervalMonths: positive(price.ProviderBillingMonths()), IntervalHours: positive(price.ProviderBillingInterval()), Source: billing.SubscriptionTermsPrice}
+		out = billing.SubscriptionTerms{Amount: money.Amount(price.Amount*int64(seats), price.Currency), Currency: catalog.Currency(price.Currency), IntervalMonths: positive(price.ProviderBillingMonths()), IntervalHours: positive(price.ProviderBillingInterval()), Source: billing.SubscriptionTermsPrice}
 		perSeat = price.Amount
 	default:
-		return nil
+		return nil, nil
 	}
 	if out.IntervalMonths != nil {
 		out.IntervalHours = nil
 	}
 	if out.IntervalMonths == nil && out.IntervalHours == nil {
-		return nil
+		return nil, nil
 	}
-	out.MonthlyAmount = monthly(perSeat, out.IntervalMonths, out.IntervalHours) * int64(seats)
-	return &out
+	out.MonthlyAmount = money.Amount(monthly(perSeat, out.IntervalMonths, out.IntervalHours)*int64(seats), string(out.Currency))
+	return &out, money.Err
 }
 
 // monthly is amount per cycle over a month (mrrhistory.Monthly).
@@ -116,16 +130,19 @@ func positive(v *int) *int {
 
 // BuyerPrice is p as its customer sees it, without provider identifiers;
 // nil for none.
-func BuyerPrice(p *models.Price) *billing.Price {
+func BuyerPrice(p *models.Price) (*billing.Price, error) {
 	if p == nil {
-		return nil
+		return nil, nil
 	}
-	v := p.View()
+	v, err := p.View(currency.Registry{})
+	if err != nil {
+		return nil, err
+	}
 	if v.Provider != nil {
 		v.Provider = &billing.PriceProvider{PSP: v.Provider.PSP, PSPID: v.Provider.PSPID, Rail: v.Provider.Rail, IDs: map[string]string{}, SyncStatus: billing.SyncStatusUnknown, Drift: []billing.DriftField{}}
 	}
 	v.SolanaPlan = nil
-	return &v
+	return &v, nil
 }
 
 // subscriptionCardView is the card on the subscription's payment method, from

@@ -28,11 +28,11 @@ func TestCustomerAddress(t *testing.T) {
 		}
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "addressed-membership", DisplayName: "Addressed membership", Entitlements: []string{"nmi:addressed"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "addressed-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "addressed-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 		require.NoError(t, err)
 
 		// Alice buys in person through a trusted proxy: the sale names her address.
-		buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
+		buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "addressed-purchase", "X-Forwarded-For": "203.0.113.7"})
 		require.Equal(t, http.StatusCreated, status, string(raw))

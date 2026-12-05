@@ -7,6 +7,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -35,7 +36,10 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 		if _, err := currency.ForPrice(code); err != nil {
 			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err)
 		}
-		if price.Amount <= 0 {
+		if _, err := moneyutil.ParseMoney(code, price.Amount); err != nil {
+			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err)
+		}
+		if price.Amount.Sign() <= 0 {
 			return nil, apperr.Invalidf("credit_grant.unit_price must be positive")
 		}
 		out.UnitPrice = &catalogwire.UnitPrice{Amount: price.Amount, Currency: catalogwire.Currency(code)}
@@ -46,8 +50,13 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 		return nil, apperr.Invalidf("credit_grant.from_payment in a unit names what one unit costs in a real currency (unit_price)").WithParam("credit_grant.unit_price")
 	}
 	if out.Amount != nil {
-		if *out.Amount <= 0 {
+		if !out.Amount.Valid() || out.Amount.Sign() <= 0 {
 			return nil, apperr.Invalidf("credit_grant.amount must be positive")
+		}
+		if !isUnit {
+			if _, err := moneyutil.ParseMoney(string(out.Currency), *out.Amount); err != nil {
+				return nil, apperr.Invalidf("credit_grant.amount: %v", err)
+			}
 		}
 		amount := *out.Amount
 		out.Amount = &amount
@@ -63,7 +72,59 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 	return &out, nil
 }
 
-func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.CreatePriceParams) error {
+// creditSale is what a credit product's prices must agree with: its credit's
+// currency, whether it grants what was paid, and the currency a unit's price
+// is in ("" with none).
+type creditSale struct {
+	currency          catalogwire.Currency
+	fromPayment       bool
+	unitPriceCurrency catalogwire.Currency
+}
+
+func storedCreditSale(c *models.CreditGrant) *creditSale {
+	if c == nil {
+		return nil
+	}
+	out := &creditSale{currency: c.Currency, fromPayment: c.FromPayment}
+	if c.UnitPrice != nil {
+		out.unitPriceCurrency = c.UnitPrice.Currency
+	}
+	return out
+}
+
+func wireCreditSale(c *catalogwire.CreditGrantSpec) *creditSale {
+	if c == nil {
+		return nil
+	}
+	out := &creditSale{currency: c.Currency, fromPayment: c.FromPayment}
+	if c.UnitPrice != nil {
+		out.unitPriceCurrency = c.UnitPrice.Currency
+	}
+	return out
+}
+
+// storedCreditGrant validates a product's credit grant and gives it as its
+// row stores it: amounts in native units, a unit's at its declared scale.
+func (s *Service) storedCreditGrant(ctx context.Context, spec *catalogwire.CreditGrantSpec) (*models.CreditGrant, error) {
+	credit, err := normalizeCreditGrant(spec)
+	if err != nil || credit == nil {
+		return nil, err
+	}
+	if err := s.ownUnit(ctx, "credit_grant.currency", string(credit.Currency)); err != nil {
+		return nil, err
+	}
+	reg, err := s.registryFor(ctx, string(credit.Currency))
+	if err != nil {
+		return nil, err
+	}
+	stored, err := models.StoredCreditGrant(reg, credit)
+	if err != nil {
+		return nil, apperr.Invalidf("%v", err).WithParam("credit_grant")
+	}
+	return stored, nil
+}
+
+func validateCreditPrice(credit *creditSale, price billing.CreatePriceParams) error {
 	if price.Archived || price.Metered != nil {
 		return nil
 	}
@@ -84,20 +145,20 @@ func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.Crea
 	}
 	// Credit in a currency is sold in it (no FX); a unit's top-up in its
 	// unit_price's currency, and a unit's pack in any.
-	isUnit := currency.IsUnitCode(string(credit.Currency))
+	isUnit := currency.IsUnitCode(string(credit.currency))
 	if !isUnit {
-		if !strings.EqualFold(string(credit.Currency), string(price.Currency)) {
-			return apperr.Invalidf("a %s credit product is priced in %s", credit.Currency, credit.Currency)
+		if !strings.EqualFold(string(credit.currency), string(price.Currency)) {
+			return apperr.Invalidf("a %s credit product is priced in %s", credit.currency, credit.currency)
 		}
-	} else if credit.FromPayment {
-		if _, code, err := credit.UnitPriceAmount(); err != nil || !strings.EqualFold(string(code), string(price.Currency)) {
+	} else if credit.fromPayment {
+		if credit.unitPriceCurrency == "" || !strings.EqualFold(string(credit.unitPriceCurrency), string(price.Currency)) {
 			return apperr.Invalidf("a credit_grant.from_payment product is sold in its unit_price's currency")
 		}
 	}
-	if price.CustomerAmount != nil && !credit.FromPayment {
+	if price.CustomerAmount != nil && !credit.fromPayment {
 		return apperr.Invalidf("customer_amount requires credit_grant.from_payment")
 	}
-	if price.CustomerAmount == nil && price.UnitAmount <= 0 {
+	if price.CustomerAmount == nil && (!price.UnitAmount.Valid() || price.UnitAmount.Sign() <= 0) {
 		return apperr.Invalidf("purchased credit prices must have a positive amount")
 	}
 	return nil
@@ -105,7 +166,7 @@ func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.Crea
 
 // Validate available prices against the current benefit. Historical prices stay
 // intact; reactivation checks their compatibility before making them available.
-func (s *Service) validateProductCreditUpdate(ctx context.Context, id billing.ProductID, credit *catalogwire.CreditGrantSpec) error {
+func (s *Service) validateProductCreditUpdate(ctx context.Context, id billing.ProductID, credit *creditSale) error {
 	prices, err := s.ListPricesByProduct(ctx, id, true)
 	if err != nil {
 		return err

@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -107,7 +108,10 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 			return nil, err
 		}
 		for _, sub := range page.Items {
-			view := sub.View()
+			view, err := sub.View()
+			if err != nil {
+				return nil, err
+			}
 			subs[view.ID.UUID()] = view
 		}
 	}
@@ -130,7 +134,10 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 			sub, ok := subs[*m.SubscriptionID]
 			terms := &billing.AgreementSubscription{ID: billing.SubscriptionID(*m.SubscriptionID)}
 			if ok {
-				terms.Product, terms.NextChargeAt = agreementTerms(sub, terms)
+				var err error
+				if terms.Product, terms.NextChargeAt, err = agreementTerms(sub, terms); err != nil {
+					return nil, err
+				}
 				if sub.Price != nil {
 					currency := sub.Price.Currency
 					a.Currency = &currency
@@ -145,7 +152,7 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 
 // agreementTerms fills what a subscription charges: its amount every
 // interval, next at its period's end while it renews.
-func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscription) (string, *time.Time) {
+func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscription) (string, *time.Time, error) {
 	product := ""
 	if sub.Product != nil {
 		product = sub.Product.DisplayName
@@ -155,15 +162,22 @@ func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscripti
 		if sub.Quantity != nil && *sub.Quantity > 0 {
 			quantity = int64(*sub.Quantity)
 		}
-		terms.Amount = sub.Price.UnitAmount * quantity
+		code := string(sub.Price.Currency)
+		unit, err := moneyutil.ParseMoney(code, sub.Price.UnitAmount)
+		if err != nil {
+			return "", nil, err
+		}
+		if terms.Amount, err = moneyutil.FormatMoney(unit*quantity, code); err != nil {
+			return "", nil, err
+		}
 		terms.BillingIntervalHours = sub.Price.BillingIntervalHours
 		terms.BillingIntervalMonths = sub.Price.BillingIntervalMonths
 	}
 	if sub.CancelScheduled || sub.Status == billing.SubscriptionCanceled || sub.CurrentPeriodEndsAt == nil {
-		return product, nil
+		return product, nil, nil
 	}
 	next := sub.CurrentPeriodEndsAt.UTC()
-	return product, &next
+	return product, &next, nil
 }
 
 // RevokeAgreement revokes one of the customer's live charge agreements: the
@@ -234,7 +248,10 @@ func (s *Service) revokeRecurring(ctx context.Context, customer billing.Customer
 	if err != nil || len(page.Items) == 0 {
 		return nil, errors.Join(err, errors.New("revoked agreement: subscription not found"))
 	}
-	view := page.Items[0].View()
+	view, err := page.Items[0].View()
+	if err != nil {
+		return nil, err
+	}
 	var currency *catalog.Currency
 	if view.Price != nil {
 		currency = &view.Price.Currency
@@ -314,11 +331,11 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		// The customer hears what it owes in each currency, or, owing
 		// nothing, that the agreement ended.
 		if len(owing) == 0 {
-			return s.recordAgreementRevoked(ctx, q, m, billing.NotificationData{Reason: "agreement_revoked", EffectiveAt: &now}, now)
+			return s.recordAgreementRevoked(ctx, q, m, models.NotificationData{Reason: "agreement_revoked", EffectiveAt: &now}, now)
 		}
 		for _, currency := range owing {
 			d := byCurrency[currency]
-			data := billing.NotificationData{Reason: "agreement_revoked", Currency: catalog.Currency(currency), EffectiveAt: &now, InvoiceID: billing.InvoiceID(d.latest)}
+			data := models.NotificationData{Reason: "agreement_revoked", Currency: catalog.Currency(currency), EffectiveAt: &now, InvoiceID: billing.InvoiceID(d.latest)}
 			if d.due > 0 {
 				due := d.due
 				data.AmountDue = &due
@@ -345,7 +362,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 
 // recordAgreementRevoked tells the customer its unscheduled agreement ended:
 // one fact per currency it owes in (data.Currency), else one.
-func (s *Service) recordAgreementRevoked(ctx context.Context, q *gen.Queries, m gen.BillingMandate, data billing.NotificationData, now time.Time) error {
+func (s *Service) recordAgreementRevoked(ctx context.Context, q *gen.Queries, m gen.BillingMandate, data models.NotificationData, now time.Time) error {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err

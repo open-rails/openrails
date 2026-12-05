@@ -8,31 +8,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/ratecard"
 )
 
 // The tests count whole units: u micro-units each.
 const u = catalog.Unit
 
-func graduated(first, rest int64, upTo int64) catalog.RatePrice {
+func graduated(first, rest int64, upTo int64) ratecard.RatePrice {
 	upTo *= u
-	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+	return ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeGraduated,
+		Tiers: []ratecard.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
 }
 
-func volume(first, rest int64, upTo int64) catalog.RatePrice {
+func volume(first, rest int64, upTo int64) ratecard.RatePrice {
 	upTo *= u
-	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeVolume,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+	return ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeVolume,
+		Tiers: []ratecard.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
 }
 
-func perUnit(amount int64) catalog.RatePrice {
-	return catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}
+func perUnit(amount int64) ratecard.RatePrice {
+	return ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}
 }
 
 // version is the i-th price version of the tests: a, b, ... in order.
 func version(i int) uuid.UUID { return uuid.NewSHA1(uuid.Nil, []byte{byte('a' + i)}) }
 
-func versions(cards ...catalog.RatePrice) priceVersions {
+func versions(cards ...ratecard.RatePrice) priceVersions {
 	out := priceVersions{}
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for i, price := range cards {
@@ -69,7 +70,7 @@ func TestCellPriceIsThePriceOfTheTotal(t *testing.T) {
 	require.EqualValues(t, 550, after[0])
 
 	// A dynamic price charges what was stated.
-	d := versions(catalog.RatePrice{Model: catalog.ModelDynamic})
+	d := versions(ratecard.RatePrice{Model: catalog.ModelDynamic})
 	stated, err := d.cellPrice("", []versionQuantity{{version: version(0), quantity: 7 * u, stated: 450}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{450}, stated)

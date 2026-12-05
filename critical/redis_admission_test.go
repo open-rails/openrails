@@ -98,13 +98,14 @@ func TestRedisAdmission(t *testing.T) {
 			gateFlush(t, g)
 		}
 		line := customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance)
-		require.Zero(t, line.Held, "settled usage took every hold's place")
-		require.Equal(t, admitted.Load(), line.Used, "every admitted job settled once")
+		require.Equal(t, decCredits(0), line.Held, "settled usage took every hold's place")
+		require.Equal(t, decCredits(admitted.Load()), line.Used, "every admitted job settled once")
 		// Overspend is bounded by the sync lag: what the other gate admits
 		// before its holds reach this gate's view, plus one request a gate.
 		bound := int64(len(gates)-1)*10*5*100 + int64(len(gates))*100
-		require.GreaterOrEqual(t, line.Remaining, -bound, "gates on two replicas overspend at most the bound, whatever the jobs run for")
-		require.Less(t, line.Remaining, int64(funded), "they spent the balance")
+		rem := parseCredits(t, line.Remaining)
+		require.GreaterOrEqual(t, rem, -bound, "gates on two replicas overspend at most the bound, whatever the jobs run for")
+		require.Less(t, rem, int64(funded), "they spent the balance")
 	})
 
 	t.Run("OR-J23-S79/rate-allowances-count-across-two-replicas-through-redis-and-reset-as-their-windows-pass", func(t *testing.T) {
@@ -117,7 +118,7 @@ func TestRedisAdmission(t *testing.T) {
 		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "ping-a", "ping", 2))
 		settleUsage(t, clients[1], newStream(), throttledUsage(customer, "ping-b", "ping", 1))
 		for _, client := range clients {
-			require.EqualValues(t, qty("3"), customerAllowance(t, client, customer, "recent").Used)
+			require.Equal(t, decQty(3*catalog.Unit), customerAllowance(t, client, customer, "recent").Used)
 		}
 		refused, err := newGate(t, clients[1], openrails.GateDeps{}).Admit(t.Context(), throttled(customer, "ping-past", "ping"))
 		require.NoError(t, err)
@@ -125,13 +126,13 @@ func TestRedisAdmission(t *testing.T) {
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal().DenyCode)
 		require.NotNil(t, refused.Refusal().ResetsAt)
 		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "calls", "call", 4))
-		require.EqualValues(t, qty("4"), customerAllowance(t, clients[1], customer, "burst").Used)
+		require.Equal(t, decQty(4*catalog.Unit), customerAllowance(t, clients[1], customer, "burst").Used)
 		// The rate limit drains four a minute; the rolling window lets its
 		// buckets go once they pass.
 		w.clock.Advance(15 * time.Second)
-		require.EqualValues(t, qty("3"), customerAllowance(t, clients[1], customer, "burst").Used)
+		require.Equal(t, decQty(3*catalog.Unit), customerAllowance(t, clients[1], customer, "burst").Used)
 		w.clock.Advance(2*time.Minute + 5*time.Second)
-		require.Zero(t, customerAllowance(t, clients[0], customer, "recent").Used)
+		require.Equal(t, decQty(0), customerAllowance(t, clients[0], customer, "recent").Used)
 		require.True(t, gateAdmit(t, newGate(t, clients[0], openrails.GateDeps{}), throttled(customer, "ping-again", "ping")).Allowed())
 	})
 }

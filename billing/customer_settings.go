@@ -66,7 +66,7 @@ type UsageSuspension struct {
 // settings.balance_notices.due_amounts.
 type AmountDueLine struct {
 	Currency catalog.Currency `json:"currency"`
-	Amount   *int64           `json:"amount,string"`
+	Amount   *catalog.Decimal `json:"amount"`
 }
 
 // LowBalanceLine is a customer's own low-balance line in one currency: its
@@ -74,13 +74,13 @@ type AmountDueLine struct {
 // null inherits the merchant's settings.balance_notices.
 type LowBalanceLine struct {
 	Currency catalog.Currency `json:"currency"`
-	Amount   *int64           `json:"amount,string"`
+	Amount   *catalog.Decimal `json:"amount"`
 }
 
 // SetLowBalanceLineParams sets the signed-in customer's low-balance line in
 // one currency; null inherits the merchant's.
 type SetLowBalanceLineParams struct {
-	Amount *int64 `json:"amount,string"`
+	Amount *catalog.Decimal `json:"amount"`
 }
 
 // LowBalanceLineSource is where an effective low-balance line comes from.
@@ -100,7 +100,7 @@ const (
 // none. Amount 0 is no line.
 type EffectiveLowBalanceLine struct {
 	Currency catalog.Currency     `json:"currency"`
-	Amount   int64                `json:"amount,string"`
+	Amount   catalog.Decimal      `json:"amount"`
 	Source   LowBalanceLineSource `json:"source"`
 }
 
@@ -110,7 +110,7 @@ type CreditLimit struct {
 	// Inherit clears an override. Amount zero without Inherit explicitly disables credit.
 	Inherit  bool             `json:"inherit,omitempty"`
 	Currency catalog.Currency `json:"currency"`
-	Amount   int64            `json:"amount,string"`
+	Amount   catalog.Decimal  `json:"amount"`
 }
 
 // UpdateCustomerParams changes the settings it names for one customer; an

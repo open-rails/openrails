@@ -50,7 +50,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
 		// A declaration the apply refuses is planned, to fail on its own.
-		fields, err := documentProductFields(key, decl)
+		fields, err := documentProductFields(key, decl, units)
 		current := live[productObject(key)]
 		if entitlements, ok := plan.renamed[key]; ok {
 			replaced := *current
@@ -64,12 +64,12 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 			plan.fields[key] = true
 		}
 		for name, price := range decl.Prices {
-			if st := live[priceObject(key, name)]; st == nil || !priceDeclarationEqual(st, price) {
+			if st := live[priceObject(key, name)]; st == nil || !priceDeclarationEqual(st, price, units) {
 				product.Prices = putDeclaration(product.Prices, name, price)
 			}
 		}
 		for name, price := range decl.ProviderPrices {
-			if st := live[priceObject(key, name)]; st == nil || !providerDeclarationEqual(st, price) {
+			if st := live[priceObject(key, name)]; st == nil || !providerDeclarationEqual(st, price, units) {
 				product.ProviderPrices = putDeclaration(product.ProviderPrices, name, price)
 			}
 		}
@@ -151,16 +151,17 @@ func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessag
 
 // priceDeclarationEqual reports a price of ours the declaration already
 // describes: the key's current version, with the declared terms.
-func priceDeclarationEqual(st *catalogObjectState, price catalogwire.ApplyPrice) bool {
-	return bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
+func priceDeclarationEqual(st *catalogObjectState, price catalogwire.ApplyPrice, units currency.Registry) bool {
+	fields, err := documentPriceFields(price, units)
+	return err == nil && bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
 		(price.Kind == catalogwire.PriceMetered || string(st.fields["provider"]) == "null") &&
 		(price.ID == "" || price.ID == st.publicID.String()) &&
-		catalogFieldsEqual(st, documentPriceFields(price))
+		catalogFieldsEqual(st, fields)
 }
 
 // providerDeclarationEqual reports a provider price the declaration already
 // describes, from the local record alone: no provider is asked.
-func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProviderPrice) bool {
+func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProviderPrice, units currency.Registry) bool {
 	rail := st.binding[models.RailKeyRail]
 	if checkProviderPriceRail(decl.PSP, rail, decl) != nil {
 		return false
@@ -203,7 +204,11 @@ func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProv
 		fields["currency"] = catalogJSON(moneyutil.NormalizeCurrency(currency))
 	}
 	if decl.UnitAmount != nil {
-		fields["unit_amount"] = catalogOptionalMoney(decl.UnitAmount)
+		amount, err := declaredMoney(units, catalogwire.Currency(moneyutil.NormalizeCurrency(currency)), *decl.UnitAmount)
+		if err != nil {
+			return false
+		}
+		fields["unit_amount"] = amount
 	}
 	return catalogFieldsEqual(st, fields)
 }

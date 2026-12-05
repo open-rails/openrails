@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -40,6 +41,7 @@ type providerPrice struct {
 	productKey, key string
 	account         merchants.PSPScope
 	request         billing.CreatePriceParams
+	terms           pricedTerms
 	link            map[string]string
 	// notice says where terms the provider did not state came from, or how
 	// the provider's differ from the declared ones.
@@ -109,7 +111,11 @@ func (s *Service) readProviderPriceTerms(ctx context.Context, account merchants.
 	var ref string
 	switch models.Rail(account.Rail) {
 	case models.RailCCBill:
-		return declaredTerms(decl), decl.References(), nil, nil
+		terms, err := declaredTerms(decl)
+		if err != nil {
+			return providerPriceTerms{}, nil, nil, err
+		}
+		return terms, decl.References(), nil, nil
 	case models.RailNMI:
 		ref = decl.PlanID
 	case models.RailStripe:
@@ -180,8 +186,13 @@ func currentTerms(current *models.Price, account merchants.PSPScope, decl catalo
 }
 
 // declaredTerms are the terms a declaration states.
-func declaredTerms(decl catalogwire.ApplyProviderPrice) providerPriceTerms {
-	return providerPriceTerms{currency: moneyutil.NormalizeCurrency(string(decl.Currency)), unitAmount: *decl.UnitAmount, billingIntervalHours: decl.BillingIntervalHours}
+func declaredTerms(decl catalogwire.ApplyProviderPrice) (providerPriceTerms, error) {
+	cur := moneyutil.NormalizeCurrency(string(decl.Currency))
+	amt, err := moneyutil.ParseMoney(cur, *decl.UnitAmount)
+	if err != nil {
+		return providerPriceTerms{}, apperr.Invalidf("unit_amount: %v", err).WithParam("unit_amount")
+	}
+	return providerPriceTerms{currency: cur, unitAmount: amt, billingIntervalHours: decl.BillingIntervalHours}, nil
 }
 
 // termsDiffer says how an NMI plan's terms differ from declared ones; "" when
@@ -255,9 +266,13 @@ func (s *Service) providerCatalogs() *providercatalog.Catalogs {
 // providerPriceRequest is the price a provider price is stored as: the
 // provider's terms, with access for the billing interval unless declared,
 // and no renewal when one-off or not recurring at the provider.
-func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms, archived bool) billing.CreatePriceParams {
+func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms, archived bool) (billing.CreatePriceParams, error) {
+	amount, err := moneyutil.FormatMoney(terms.unitAmount, terms.currency)
+	if err != nil {
+		return billing.CreatePriceParams{}, err
+	}
 	req := billing.CreatePriceParams{ProductID: billing.ProductID(product.ID), Key: key, Currency: catalogwire.Currency(terms.currency),
-		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: terms.unitAmount,
+		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount,
 			BillingIntervalHours: terms.billingIntervalHours}}
 	if decl.AccessDurationHours.Set && !decl.AccessDurationHours.Null {
 		req.AccessDurationHours = new(decl.AccessDurationHours.Value)
@@ -265,17 +280,17 @@ func providerPriceRequest(product *models.Product, key string, decl catalogwire.
 	if decl.OneOff {
 		req.BillingIntervalHours = nil
 	}
-	return req
+	return req, nil
 }
 
 // providerPriceID is a provider price's id: its terms', salted with the
 // provider object it mirrors.
-func providerPriceID(productID uuid.UUID, req billing.CreatePriceParams, pspID uuid.UUID, ids map[string]string, months *int, defaultAccess bool) uuid.UUID {
+func providerPriceID(productID uuid.UUID, terms pricedTerms, pspID uuid.UUID, ids map[string]string, months *int, defaultAccess bool) uuid.UUID {
 	parts := []string{"provider", pspID.String(), "calendar_months", optionalHours(months), "default_access", strconv.FormatBool(defaultAccess)}
 	for _, k := range slices.Sorted(maps.Keys(ids)) {
 		parts = append(parts, k, ids[k])
 	}
-	return uuidutil.DeterministicID(newPriceID(productID, req.Key, req), parts...)
+	return uuidutil.DeterministicID(terms.id(productID, terms.req.Key), parts...)
 }
 
 // prepareProviderPrice resolves a declaration's PSP and reads its terms; it
@@ -319,7 +334,8 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 			terms, ids, err = observedTerms(account, decl, *stated)
 		} else if declaresNMI {
 			out.notice = "takes its declared terms: NMI has no such plan"
-			terms, ids, err = declaredTerms(decl), decl.References(), nil
+			terms, err = declaredTerms(decl)
+			ids = decl.References()
 		}
 	}
 	if errors.Is(err, ErrProviderPriceUnreadable) {
@@ -330,22 +346,32 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 	}
 	if errors.Is(err, ErrProviderPriceUnreadable) && declaresNMI {
 		out.notice = "takes its declared terms, unconfirmed until NMI answers: " + err.Error()
-		terms, ids, err = declaredTerms(decl), decl.References(), nil
+		terms, err = declaredTerms(decl)
+		ids = decl.References()
 	} else if err == nil && declaresNMI && out.notice == "" && seen != nil && !seen.Price.Retired {
-		if differ := termsDiffer(terms, declaredTerms(decl)); differ != "" {
+		declT, derr := declaredTerms(decl)
+		if derr != nil {
+			return nil, derr
+		}
+		if differ := termsDiffer(terms, declT); differ != "" {
 			out.notice = "takes NMI's terms, not the declared ones: " + differ
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	out.request = providerPriceRequest(product, key, decl, terms, archived)
+	if out.request, err = providerPriceRequest(product, key, decl, terms, archived); err != nil {
+		return nil, err
+	}
 	out.months = terms.billingIntervalMonths
 	if decl.OneOff {
 		out.months = nil
 	}
 	out.accessDefault = !decl.AccessDurationHours.Set
-	if err := validateCatalogPriceTerms(out.request); err != nil {
+	if err := validateCatalogPriceTerms(currency.Registry{}, &out.request); err != nil {
+		return nil, err
+	}
+	if out.terms, err = storedTerms(currency.Registry{}, out.request); err != nil {
 		return nil, err
 	}
 	out.link = map[string]string{models.RailKeyRail: account.Rail, models.RailKeyPSPID: account.ID.String()}
@@ -388,7 +414,7 @@ func (s *Service) writeProviderPrice(ctx context.Context, product *models.Produc
 		return nil, false, err
 	}
 	pspID := p.account.ID
-	id := providerPriceID(product.ID, p.request, pspID, providerRefs(p.link), p.months, p.accessDefault)
+	id := providerPriceID(product.ID, p.terms, pspID, providerRefs(p.link), p.months, p.accessDefault)
 	links := map[string]map[string]string{p.account.Key: p.link}
 	chain, err := prices.ListChainByKey(ctx, mid.UUID(), product.ID, p.key)
 	if err != nil {
@@ -403,7 +429,11 @@ func (s *Service) writeProviderPrice(ctx context.Context, product *models.Produc
 		}
 		comparison := p.request
 		comparison.BillingIntervalMonths = p.months
-		if samePriceTerms(version.View(), comparison) && version.ProviderAccessDefault == p.accessDefault {
+		view, err := version.View(currency.Registry{})
+		if err != nil {
+			return nil, false, err
+		}
+		if samePriceTerms(view, comparison) && version.ProviderAccessDefault == p.accessDefault {
 			// Populated upgrades preserve their existing identities, and old
 			// terms reactivate their existing immutable financial row.
 			id = version.ID
@@ -428,7 +458,7 @@ func (s *Service) writeProviderPrice(ctx context.Context, product *models.Produc
 			return nil, false, err
 		}
 	}
-	price, err := s.writeCatalogPrice(ctx, priceWrite{req: p.request, product: product, id: id, links: links, providerOwned: true, providerPSPID: &pspID, providerSnapshot: func() map[string]string {
+	price, err := s.writeCatalogPrice(ctx, priceWrite{terms: p.terms, product: product, id: id, links: links, providerOwned: true, providerPSPID: &pspID, providerSnapshot: func() map[string]string {
 		snapshot := maps.Clone(p.link)
 		snapshot["psp_key"] = p.account.Key
 		return snapshot
@@ -556,7 +586,7 @@ func (s *Service) createProviderPrice(ctx context.Context, params billing.Create
 		if err != nil {
 			return nil, err
 		}
-		return priceToCatalogPrice(price), nil
+		return s.priceView(ctx, price)
 	})
 }
 

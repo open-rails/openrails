@@ -19,12 +19,12 @@ func TestParseQuantity(t *testing.T) {
 }
 
 func TestFormatQuantity(t *testing.T) {
-	for micro, want := range map[int64]string{0: "0", 1: "0.000001", 250_000: "0.25", 1_000_000: "1", 2_123_456: "2.123456", -1_500_000: "-1.5", maxQuantity: "9223372036854.775807"} {
+	for micro, want := range map[int64]Decimal{0: "0", 1: "0.000001", 250_000: "0.25", 1_000_000: "1", 2_123_456: "2.123456", -1_500_000: "-1.5", maxQuantity: "9223372036854.775807"} {
 		if got := FormatQuantity(micro); got != want {
 			t.Errorf("FormatQuantity(%d) = %q, want %q", micro, got, want)
 		}
 		if micro >= 0 {
-			if back, err := ParseQuantity(FormatQuantity(micro)); err != nil || back != micro {
+			if back, err := ParseQuantity(string(FormatQuantity(micro))); err != nil || back != micro {
 				t.Errorf("ParseQuantity(FormatQuantity(%d)) = %d, %v", micro, back, err)
 			}
 		}

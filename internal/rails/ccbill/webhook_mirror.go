@@ -74,7 +74,7 @@ type ccbillNotice struct {
 	providerStopped bool
 	revoke          models.AccessRevokeReason
 	ended           subscriptions.SubscriptionEndReason
-	data            billing.NotificationData
+	data            models.NotificationData
 }
 
 func (n ccbillNotice) build(sub *models.Subscription, kind lifecycle.NoticeKind) *models.NotificationEvent {

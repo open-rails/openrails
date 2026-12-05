@@ -202,7 +202,7 @@ func catalogFieldsChanged(obj catalogObject, old *catalogObjectState, fields map
 }
 
 func productEditPlan(id billing.ProductID, req UpdateProductRequest) catalogClassification {
-	return func(_ context.Context, _ *Service, state catalogState) ([]catalogObject, error) {
+	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		obj, old, err := catalogObjectWithProductID(state, id)
 		if err != nil {
 			return nil, err
@@ -212,7 +212,17 @@ func productEditPlan(id billing.ProductID, req UpdateProductRequest) catalogClas
 		}
 		fields := map[string]json.RawMessage{}
 		if req.SetCreditGrant {
-			fields["credit_grant"] = catalogJSON(req.CreditGrant)
+			credit := json.RawMessage("null")
+			if req.CreditGrant != nil {
+				reg, err := s.registryFor(ctx, string(req.CreditGrant.Currency))
+				if err != nil {
+					return nil, err
+				}
+				if credit, err = declaredCredit(reg, req.CreditGrant); err != nil {
+					return nil, err
+				}
+			}
+			fields["credit_grant"] = credit
 		}
 		if req.SetEntitlements {
 			keys, err := syntax.NormalizeEntitlements(req.Entitlements)
@@ -281,13 +291,14 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 		// A declaration its write refuses changes nothing: no target.
 		for key, product := range plan.document.Products {
 			obj := productObject(key)
-			if fields, err := documentProductFields(key, product); err == nil && plan.fields[key] && catalogFieldsChanged(obj, state[obj], fields) {
+			if fields, err := documentProductFields(key, product, plan.units); err == nil && plan.fields[key] && catalogFieldsChanged(obj, state[obj], fields) {
 				targets[obj] = true
 			}
 
 			for name, price := range product.Prices {
 				obj := priceObject(key, name)
-				if catalogFieldsChanged(obj, state[obj], documentPriceFields(price)) || !sameCatalogLinks(statePlans(state[obj]), prepared.links[[2]string{key, name}]) || prepared.publishesPlan(key, name) {
+				fields, err := documentPriceFields(price, plan.units)
+				if err == nil && catalogFieldsChanged(obj, state[obj], fields) || !sameCatalogLinks(statePlans(state[obj]), prepared.links[[2]string{key, name}]) || prepared.publishesPlan(key, name) {
 					targets[obj] = true
 				}
 			}
@@ -415,7 +426,11 @@ func priceEditPlan(id billing.PriceID, req UpdatePriceRequest) catalogClassifica
 func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
-		if err := validateCatalogPriceTerms(req); err != nil {
+		reg, err := s.registryFor(ctx, string(req.Currency))
+		if err != nil {
+			return nil, err
+		}
+		if err := validateCatalogPriceTerms(reg, &req); err != nil {
 			return nil, err
 		}
 		selectors := 0
@@ -459,22 +474,22 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 		} else if req.ExpectedRevision != nil && *req.ExpectedRevision != 0 {
 			return nil, ErrCatalogConflict
 		}
-		if req.Metered != nil {
-			terms, err := meteredTerms(req)
-			if err != nil {
-				return nil, err
-			}
+		terms, err := storedTerms(reg, req)
+		if err != nil {
+			return nil, err
+		}
+		if terms.metered != nil {
 			fields := map[string]json.RawMessage{"kind": catalogJSON(req.Kind), "currency": catalogJSON(req.Currency),
-				"metered": catalogJSON(terms), "archived": catalogJSON(req.Archived)}
+				"metered": catalogJSON(terms.metered), "archived": catalogJSON(req.Archived)}
 			if catalogFieldsChanged(obj, old, fields) {
 				targets = append(targets, obj)
 			}
 			return targets, nil
 		}
 		fields := map[string]json.RawMessage{
-			"currency": catalogJSON(req.Currency), "unit_amount": catalogMoney(req.UnitAmount), "access_duration_hours": catalogJSON(req.AccessDurationHours),
+			"currency": catalogJSON(req.Currency), "unit_amount": catalogMoney(terms.unitAmount), "access_duration_hours": catalogJSON(req.AccessDurationHours),
 			"billing_interval_hours": catalogJSON(req.BillingIntervalHours), "billing_interval_months": catalogJSON(req.BillingIntervalMonths),
-			"archived": catalogJSON(req.Archived), "customer_amount": catalogJSON(req.CustomerAmount), "quantity": catalogJSON(req.Quantity),
+			"archived": catalogJSON(req.Archived), "customer_amount": catalogJSON(terms.customerAmount), "quantity": catalogJSON(req.Quantity),
 		}
 		if req.SellVia != nil {
 			fields["sell_via"] = catalogJSON(req.SellVia)

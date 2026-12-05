@@ -444,9 +444,9 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			journal.money(t, 0, 0)
 			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "merchant-bt-membership", DisplayName: "Merchant vault membership", Entitlements: []string{"vault:member"}})
 			require.NoError(t, err)
-			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("23 USD"), BillingIntervalHours: ptr(24)}})
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(23_000_000), BillingIntervalHours: ptr(24)}})
 			require.NoError(t, err)
-			buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("23 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
+			buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
 			vendor.mu.Lock()
 			vendor.dropSaleReply = true
 			vendor.mu.Unlock()

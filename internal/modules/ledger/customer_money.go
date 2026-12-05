@@ -18,6 +18,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // CustomerMoney is a customer's money: its wallet in every currency it holds
@@ -103,9 +105,13 @@ func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (ma
 				if err != nil {
 					return err
 				}
-				receivable = &billing.Receivable{BillingMode: billing.BillingMode(mode), AmountDue: row.AmountDue}
+				due, err := moneyutil.FormatMoney(row.AmountDue, k.currency)
+				if err != nil {
+					return err
+				}
+				receivable = &billing.Receivable{BillingMode: billing.BillingMode(mode), AmountDue: due}
 			}
-			w, err := s.PublicWallet(ctx, bal, receivable)
+			w, err := s.PublicWallet(ctx, bal, receivable, 0)
 			if err != nil {
 				return err
 			}
@@ -157,34 +163,50 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 	}
 	slices.Sort(currencies)
 	currencies = slices.Compact(currencies)
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
 	now := s.now()
 	held := s.balanceHeld(ctx, mid.UUID(), customer)
 	out := []billing.CustomerAllowance{}
-	for _, currency := range currencies {
-		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
+	for _, code := range currencies {
+		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: code})
 		if errors.Is(err, pgx.ErrNoRows) {
 			row = gen.GetAdmissionCapacityRow{BillingMode: BillingModePrepaid}
 		} else if err != nil {
 			return nil, err
 		}
-		accrued, err := Accrued(ctx, q, mid.UUID(), currency, []uuid.UUID{customer}, now)
+		accrued, err := Accrued(ctx, q, mid.UUID(), code, []uuid.UUID{customer}, now)
 		if err != nil {
 			return nil, err
 		}
-		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, currency)
+		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, code)
 		if err != nil {
 			return nil, err
 		}
-		capacity, err := s.admissionCapacity(ctx, q, reads, billing.CustomerID(customer), currency, admissionCapacityFromRow(row, pending, accrued[customer]))
+		capacity, err := s.admissionCapacity(ctx, q, reads, billing.CustomerID(customer), code, admissionCapacityFromRow(row, pending, accrued[customer]))
 		if err != nil {
 			return nil, err
 		}
-		line := billing.CustomerAllowance{CustomerID: billing.CustomerID(customer), Allowance: catalog.BalanceAllowance, Unit: currency,
-			Capacity: capacity.Balance, Used: satAdd(satAdd(capacity.OutstandingOwed, capacity.Overdraft), capacity.Unposted()), Held: held[currency]}
+		capVal := capacity.Balance
 		if capacity.BillingMode == BillingModeArrears && capacity.CreditLimit > 0 {
-			line.Capacity += capacity.CreditLimit
+			capVal += capacity.CreditLimit
 		}
-		line.Remaining = satAdd(satAdd(line.Capacity, -line.Used), -line.Held)
+		usedVal := satAdd(satAdd(capacity.OutstandingOwed, capacity.Overdraft), capacity.Unposted())
+		heldVal := held[code]
+		remVal := satAdd(satAdd(capVal, -usedVal), -heldVal)
+		w := moneyutil.Wire{Reg: reg}
+		line := billing.CustomerAllowance{
+			CustomerID: billing.CustomerID(customer), Allowance: catalog.BalanceAllowance, Unit: code,
+			Capacity:  w.Amount(capVal, code),
+			Used:      w.Amount(usedVal, code),
+			Held:      w.Amount(heldVal, code),
+			Remaining: w.Amount(remVal, code),
+		}
+		if w.Err != nil {
+			return nil, w.Err
+		}
 		out = append(out, line)
 	}
 	return out, nil

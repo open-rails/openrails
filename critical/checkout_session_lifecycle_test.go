@@ -169,7 +169,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				var session billing.CheckoutSession
 				require.NoError(t, json.Unmarshal(raw, &session))
 				path := checkoutPath + "/" + session.ID.String()
-				pay := billing.PayParams{ExpectedTotal: amount, Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}
+				pay := billing.PayParams{ExpectedTotal: decUSD(amount), Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}
 				status, raw = a.request(t, http.MethodPost, path+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "late-ccbill"})
 				require.Equal(t, http.StatusOK, status, string(raw))
 				reservation := ccbillReservation(t, raw)
@@ -182,7 +182,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				if held {
 					card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 					status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
-						Lines: lines, ExpectedTotal: ptr(int64(amount)), Payment: &billing.PaymentParams{Token: card},
+						Lines: lines, ExpectedTotal: ptr(decUSD(amount)), Payment: &billing.PaymentParams{Token: card},
 					}, map[string]string{"Idempotency-Key": "replacement-card"})
 					require.Equal(t, http.StatusCreated, status, string(raw))
 				}
@@ -244,7 +244,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		_, price := publicSale(t, a, "one-call-checkout", amount("9.99 USD"), nil)
 		const path = "/v1/me/checkout-sessions"
 		params := billing.CreateMyCheckoutSessionParams{
-			Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)),
+			Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(9_990_000)),
 			Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
 		}
 		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, params)

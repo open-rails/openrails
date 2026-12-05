@@ -47,14 +47,18 @@ import { ApiError } from "#orck/admin/lib/api/client"
 import type { Payment } from "#orck/client/generated/wire"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import {
+  compareDecimals,
   customerLabel,
   formatCard,
   formatDate,
   formatMoneyCode,
   formatNativeAmount,
+  isPositiveDecimal,
+  isZeroDecimal,
   nativeAmountFromInput,
   nativeAmountToInput,
   railLabel,
+  subDecimals,
 } from "#orck/admin/lib/format"
 
 import {
@@ -173,7 +177,7 @@ export function PaymentDetailPage() {
           {formatNativeAmount(payment.amount, payment.currency)}
         </Fact>
         <Fact label={adminText("Refunded")}>
-          {payment.amount_refunded !== "0"
+          {!isZeroDecimal(payment.amount_refunded)
             ? formatNativeAmount(payment.amount_refunded, payment.currency)
             : "—"}
         </Fact>
@@ -326,9 +330,7 @@ function RefundDialog({
   const { id: adminId, text: adminText } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
-  const remaining = (
-    BigInt(payment.amount) - BigInt(payment.amount_refunded)
-  ).toString()
+  const remaining = subDecimals(payment.amount, payment.amount_refunded) ?? "0"
   const queryClient = useQueryClient()
   // One refund keeps one key until billing settles it, whatever is edited
   // meanwhile and across reloads: a retry after a lost answer replays it,
@@ -355,8 +357,8 @@ function RefundDialog({
       const amount = nativeAmountFromInput(value.amount, payment.currency)
       if (
         amount === null ||
-        BigInt(amount) <= 0n ||
-        BigInt(amount) > BigInt(remaining)
+        !isPositiveDecimal(amount) ||
+        compareDecimals(amount, remaining) > 0
       )
         return
       const key = pending.get() ?? crypto.randomUUID()
@@ -471,10 +473,10 @@ function RefundDialog({
                       value,
                       payment.currency
                     )
-                    if (amount === null || BigInt(amount) <= 0n) {
+                    if (amount === null || !isPositiveDecimal(amount)) {
                       return "Enter an amount greater than zero"
                     }
-                    return BigInt(amount) > BigInt(remaining)
+                    return compareDecimals(amount, remaining) > 0
                       ? "Amount exceeds the remaining refundable balance"
                       : undefined
                   },
@@ -553,8 +555,8 @@ function RefundDialog({
                   )
                   const valid =
                     amount !== null &&
-                    BigInt(amount) > 0n &&
-                    BigInt(amount) <= BigInt(remaining)
+                    isPositiveDecimal(amount) &&
+                    compareDecimals(amount, remaining) <= 0
                   return (
                     <>
                       <Button

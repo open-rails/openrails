@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/ratecard"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -20,15 +21,15 @@ func TestSettlementPricesEveryAcceptedUsageModel(t *testing.T) {
 	ten := 10 * catalog.Unit
 	stated := int64(450)
 	for name, test := range map[string]struct {
-		price catalog.RatePrice
+		price ratecard.RatePrice
 		cell  string
 		want  int64
 	}{
-		"per_unit":  {price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3}}, want: 12},
-		"matrix":    {price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{Matrix: &catalog.Matrix{Dimension: "model", Cells: map[string]catalog.MatrixCell{"large": {UnitAmount: 5}}}}}, cell: "large", want: 20},
-		"graduated": {price: catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 2}, {UnitAmount: 1}}}}, want: 8},
-		"package":   {price: catalog.RatePrice{Model: catalog.ModelPackage, Package: &catalog.PackagePrice{Amount: 7, PackageSize: 3 * catalog.Unit}}, want: 14},
-		"dynamic":   {price: catalog.RatePrice{Model: catalog.ModelDynamic}, want: stated},
+		"per_unit":  {price: ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{UnitAmount: 3}}, want: 12},
+		"matrix":    {price: ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{Matrix: &ratecard.Matrix{Dimension: "model", Cells: map[string]ratecard.MatrixCell{"large": {UnitAmount: 5}}}}}, cell: "large", want: 20},
+		"graduated": {price: ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []ratecard.RateTier{{UpTo: &ten, UnitAmount: 2}, {UnitAmount: 1}}}}, want: 8},
+		"package":   {price: ratecard.RatePrice{Model: catalog.ModelPackage, Package: &ratecard.PackagePrice{Amount: 7, PackageSize: 3 * catalog.Unit}}, want: 14},
+		"dynamic":   {price: ratecard.RatePrice{Model: catalog.ModelDynamic}, want: stated},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, catalogrules.ValidateUsagePrice(name, &test.price))
@@ -39,10 +40,10 @@ func TestSettlementPricesEveryAcceptedUsageModel(t *testing.T) {
 			require.Equal(t, test.want, got)
 		})
 	}
-	discount := catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeVolume, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 2}, {UnitAmount: 1}}}}
+	discount := ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeVolume, Tiers: []ratecard.RateTier{{UpTo: &ten, UnitAmount: 2}, {UnitAmount: 1}}}}
 	require.NoError(t, catalogrules.ValidateUsagePrice("volume", &discount))
 	require.NoError(t, usageQuantity{card: ratingCard{MeterKey: "work", Price: discount}, quantity: 4 * catalog.Unit}.priceable())
-	rising := catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeVolume, Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 2}}}}
+	rising := ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeVolume, Tiers: []ratecard.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 2}}}}
 	require.Error(t, catalogrules.ValidateUsagePrice("volume", &rising))
 }
 

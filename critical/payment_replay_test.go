@@ -19,9 +19,9 @@ func saleInput(t *testing.T, a *authorityWorld, p *providerLedger) billing.Creat
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 USD")}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
 	require.NoError(t, err)
-	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("30 USD")), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(30_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
 
 func TestPaymentReplay(t *testing.T) {
@@ -41,7 +41,7 @@ func TestPaymentReplay(t *testing.T) {
 		var payments []billing.PaymentID
 		for _, invoice := range accepted {
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+			pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(30_000_000), Reusable: ptr(true)}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "same-key-different-invoice"})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var complete billing.Invoice
@@ -106,7 +106,7 @@ func TestPaymentReplay(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
-		require.EqualValues(t, 30_000_000, payments.Items[0].Amount)
+		require.Equal(t, decUSD(30_000_000), payments.Items[0].Amount)
 	})
 	t.Run("OR-J10-S03/accepted-key-refuses-changed-purchase", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
@@ -116,7 +116,7 @@ func TestPaymentReplay(t *testing.T) {
 		first := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, first.Status)
 		input.Lines[0].Quantity = ptr(2)
-		input.ExpectedTotal = ptr(int64(60_000_000))
+		input.ExpectedTotal = ptr(decUSD(60_000_000))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "meaning-of-purchase"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
@@ -125,7 +125,7 @@ func TestPaymentReplay(t *testing.T) {
 		require.EqualValues(t, 3000, effects[0].Amount)
 		persisted, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 30_000_000, persisted.Total)
+		require.Equal(t, decUSD(30_000_000), persisted.Total)
 	})
 	t.Run("OR-J10-S07/a-merchant-invoice-key-names-one-invoice-whichever-customer", func(t *testing.T) {
 		a, p := newPaymentWorld(t)

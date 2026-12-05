@@ -80,7 +80,7 @@ func TestLedgerMaintenance(t *testing.T) {
 	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
-		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
+		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "concurrent-ledger"}}
 		var results [2][]billing.WalletGrant
 		var errs [2]error
 		var group sync.WaitGroup
@@ -106,12 +106,12 @@ func TestLedgerMaintenance(t *testing.T) {
 		meterForCapture(t, w)
 		stream := newStream()
 		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
-			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1000)), Source: "critical", ID: "deplete"}}
+			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(decCredits(1000)), Source: "critical", ID: "deplete"}}
 		settleUsage(t, w.alpha, stream, deplete...)
 		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		resendUsage(t, w.alpha, stream, deplete...)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
-		require.Zero(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining, "pending usage is off the balance as if posted")
+		require.Equal(t, catalog.Decimal("0"), lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining, "pending usage is off the balance as if posted")
 		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		fleet := quietFleet(t, w)
 		nextMonth(w)

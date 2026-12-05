@@ -415,7 +415,7 @@ if err != nil {
 	return err
 }
 if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
-	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: 3_600_000,
+	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: "3.6",
 }); err != nil {
 	return err
 }

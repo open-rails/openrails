@@ -102,14 +102,14 @@ func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *bil
 	require.NoError(t, err)
 	require.Len(t, cycles.Items, 1)
 	sameInstant(t, due, cycles.Items[0].DueAt)
-	require.EqualValues(t, 10_000_000, cycles.Items[0].Amount)
+	require.Equal(t, decUSD(10_000_000), cycles.Items[0].Amount)
 	require.Equal(t, "collected", cycles.Items[0].Outcome)
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	for _, payment := range payments.Items {
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 10_000_000, payment.Amount)
+		require.Equal(t, decUSD(10_000_000), payment.Amount)
 	}
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
@@ -255,7 +255,7 @@ func TestRenewal(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("accepted renewal never reached the provider wire")
 		}
-		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("50 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(50_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()

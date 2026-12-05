@@ -1,6 +1,7 @@
 // Wire types of the OpenRails customer surface (`/billing/v1/me/*`) and public
-// catalog, validated at the boundary. Money is an int64 string in the
-// currency's native unit; its scale comes from GET /config's currencies.
+// catalog, validated at the boundary. Money and meter quantities are exact
+// major-unit decimal strings ("9.99", "10", "0.25"); maximum decimal places
+// come from GET /config's currencies (and GET /me/config for merchant units).
 // Fixtures: the repository's canonical testdata/wire.
 import { z } from "zod"
 
@@ -11,7 +12,7 @@ import { isAmount } from "../lib/money"
 
 import type * as wire from "./generated/wire"
 
-const amount = z.string().refine(isAmount, "amount must be an int64 string")
+const amount = z.string().refine(isAmount, "amount must be a decimal string")
 const time = z.string()
 
 /** One page of a cursor list; `next_cursor` is null on the last page. */
@@ -659,7 +660,7 @@ export type CustomerEntitlement = wire.CustomerEntitlement
 
 /**
  * Where the customer stands on one allowance in its current window, in `unit`:
- * micro-units (millionths) of a named meter's unit, native units of a currency.
+ * major-unit decimal of a named meter's unit or a currency.
  * For a metered entitlement `capacity` is the most a refill leaves it and
  * `remaining` its balance less `held` by open holds; for a rate or spend
  * allowance `used` is what usage took. `remaining` may be negative. A window
@@ -743,8 +744,8 @@ export type Account = z.infer<typeof accountSchema>
 /**
  * One group of a usage report: its usage items and their total `amount`.
  * Grouped by meter, `key` is the meter, `cell` its matrix cell and
- * `quantity` what it priced, in micro-units (millionths) of the meter's unit:
- * `"250000"` is 0.25.
+ * `quantity` what it priced, as an exact decimal in the meter's unit:
+ * `"0.25"` is a quarter unit.
  */
 export const usageRowSchema = z.object({
   key: z.string(),

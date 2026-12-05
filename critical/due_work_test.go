@@ -118,7 +118,7 @@ func TestDueWork(t *testing.T) {
 		require.Equal(t, "not_attempted", list[0].MissReason)
 		sameInstant(t, due.Add(time.Hour), *list[0].MissedAt)
 		require.Equal(t, "open", list[0].Outcome)
-		require.EqualValues(t, 10_000_000, list[0].Amount)
+		require.Equal(t, decUSD(10_000_000), list[0].Amount)
 		read, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", list[0].ID)
 		require.NoError(t, err)
 		same(t, list[0].ID, read.ID)

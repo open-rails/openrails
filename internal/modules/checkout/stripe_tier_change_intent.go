@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // stripeTierChangeReplayWindow bounds idempotent replay to well inside
@@ -852,11 +853,15 @@ func stripeTierChangeResponse(in gen.BillingProviderIntent, priceID billing.Pric
 	}
 	subID := billing.SubscriptionID(p.SubscriptionID)
 	end := p.PeriodEnd
+	money := moneyutil.Wire{}
 	resp := &TierChangeResponse{
 		PriceID: priceID,
 		Rail:    billing.RailStripe, SubscriptionID: &subID,
-		Currency: catalog.Currency(p.Currency), AmountDueNow: p.AmountDueNow, NextChargeAmount: p.RecurringAmount, NextChargeDate: &end,
+		Currency: catalog.Currency(p.Currency), AmountDueNow: money.Amount(p.AmountDueNow, p.Currency), NextChargeAmount: money.Amount(p.RecurringAmount, p.Currency), NextChargeDate: &end,
 		Effective: effectiveOf(p.Action),
+	}
+	if money.Err != nil {
+		return nil, money.Err
 	}
 	switch in.Status {
 	case intents.StatusSucceeded:

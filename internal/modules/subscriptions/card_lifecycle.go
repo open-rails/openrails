@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -97,6 +96,6 @@ func (s *SubscriptionLifecycleService) AskForExpiringCard(ctx context.Context, d
 		return nil, nil
 	}
 	renewal := sub.CurrentPeriodEndsAt.UTC()
-	notice := billing.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal}
+	notice := models.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal}
 	return s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{Notice: notice})
 }

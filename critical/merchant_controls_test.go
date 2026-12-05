@@ -240,7 +240,7 @@ func TestMerchantControls(t *testing.T) {
 		require.NotEmpty(t, payments.Items)
 		refund, err := a.alpha.Payments().Refund(t.Context(), "held-staff-refund", payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"})
 		require.NoError(t, err, "a staff refund runs under a rebill hold")
-		require.Negative(t, refund.Amount)
+		require.Negative(t, parseUSD(t, refund.Amount))
 		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
@@ -323,7 +323,7 @@ func TestMerchantControls(t *testing.T) {
 	t.Run("OR-J06-S80/export-and-restore-set-writes-readonly-and-an-armed-destination-is-refused", func(t *testing.T) {
 		source := newWorld(t, fullWrites)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "controls-archive"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "controls-archive"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		require.Regexp(t, `alpha\s+readonly\s+released\s+disarmed`, hostCLI(t, source, "merchant", "controls", "--merchant", "alpha"), "export leaves its source readonly")

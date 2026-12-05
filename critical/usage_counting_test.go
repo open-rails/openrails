@@ -492,7 +492,7 @@ func TestUsageCounting(t *testing.T) {
 		postDays(t, fleet)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -300, deductions[0].Amount)
+		require.Equal(t, decCredits(-300), deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's own invoice: %s", invoice.Usage.PeriodEndsAt)
 		same(t, []meteredLine{{meter: "compute", quantity: qty("3"), amount: 300}}, periodless(t, day, invoice))
@@ -525,10 +525,10 @@ func TestUsageCounting(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoices := usageInvoices(t, a.alpha, customer)
 		require.Len(t, invoices, 3)
-		require.EqualValues(t, amount("10 USD"), invoices[0].Total, "the next period's unit, and nothing of the moved period again")
+		require.Equal(t, decUSD(10_000_000), invoices[0].Total, "the next period's unit, and nothing of the moved period again")
 		var billed int64
 		for _, inv := range invoices {
-			billed += inv.Total
+			billed += parseUSD(t, inv.Total)
 		}
 		require.EqualValues(t, 50_000_000, billed, "five units, each once")
 	})
@@ -576,7 +576,7 @@ func TestUsageCounting(t *testing.T) {
 		old := walletInput(customer, "old-card", 2)
 		old.Invoker = "old"
 		settleUsage(t, w.alpha, stream, old)
-		params.Metered.Pricing.PerUnit.UnitAmount = 300
+		params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		next := walletInput(customer, "new-card", 1)
@@ -588,7 +588,7 @@ func TestUsageCounting(t *testing.T) {
 		require.NoError(t, err)
 		amounts := map[string]int64{}
 		for _, r := range report.Rows {
-			amounts[r.Key] = r.Amount
+			amounts[r.Key] = parseCredits(t, r.Amount)
 		}
 		require.Equal(t, map[string]int64{"old": 200, "new": 300}, amounts, "each invoker's usage at its own version's price")
 	})
@@ -628,10 +628,10 @@ func creditViews(t *testing.T) (*world, *statementCounter, []billing.ViewParams)
 	counter := &statementCounter{}
 	w := newWorld(t, traced(t, counter), func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: amount("10 USD"), MinimumInvoiceAmount: amount("1 USD")}}}
+		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: money("10 USD"), MinimumInvoiceAmount: money("1 USD")}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
-	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(100)}})
 	// Every customer holds a credit allowance's week in dollars, which its
 	// view counts unissued beside its dollar line.
 	_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly-credit", billing.SetAllowanceParams{Amount: "1 USD", UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})

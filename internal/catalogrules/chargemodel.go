@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/ratecard"
 )
 
 // A ChargeModel is the pricing engine of metered usage: it turns a period's
@@ -216,7 +217,7 @@ func mulDivRound(a *big.Int, b int64, d *big.Int, mode catalog.Round) (int64, er
 
 // Of normalizes a RatePrice into its ChargeModel. For a matrix price use
 // ForCell.
-func Of(rp catalog.RatePrice) ChargeModel {
+func Of(rp ratecard.RatePrice) ChargeModel {
 	cm := ChargeModel{Kind: rp.Model}
 	if rp.PerUnit != nil {
 		cm.UnitAmount = rp.PerUnit.UnitAmount
@@ -241,7 +242,7 @@ func Of(rp catalog.RatePrice) ChargeModel {
 // ForCell is the per-unit ChargeModel of one matrix cell: the cell's
 // unit_amount with the price's divisor and rounding, and the cell's cap or else
 // the price's. It is false when the price is not a matrix or has no such cell.
-func ForCell(rp catalog.RatePrice, dimValue string) (ChargeModel, bool) {
+func ForCell(rp ratecard.RatePrice, dimValue string) (ChargeModel, bool) {
 	if rp.PerUnit == nil || rp.PerUnit.Matrix == nil {
 		return ChargeModel{}, false
 	}

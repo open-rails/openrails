@@ -595,7 +595,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		// customer's receipt. A subscription that began before OpenRails
 		// recorded it starts nothing here.
 		start, end := periodStartsAt.UTC(), periodEndsAt.UTC()
-		data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
+		data := models.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
 		amount, currency := membershipCharge(params, price)
 		if params.Paid != nil {
 			amount, currency = params.Paid.Amount, params.Paid.Currency
@@ -1512,7 +1512,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.RowVersion)),
 		CustomerID: subscription.CustomerID,
 		EventType:  models.NotificationSubscriptionEnded,
-		Data:       billing.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+		Data:       models.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		CreatedAt:  now,
 	}
 	if err := CreateNotificationIfAbsent(ctx, txDB, notification); err != nil {
@@ -2075,7 +2075,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			if params.Decline == decline.NonRecoverable {
 				reason = SubscriptionEndReasonNonRecoverable
 			}
-			notice := billing.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
+			notice := models.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
 			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())
 			if err != nil {
 				return err

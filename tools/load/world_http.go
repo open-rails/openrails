@@ -300,7 +300,7 @@ func (e *env) lapseGrants(ctx context.Context, w *WorldResult, schema string, ad
 			return out
 		}
 		got, err := walletGrant(ctx, admin[e.plan.Normal[0].Slug], grants[0].ID)
-		if err == nil && (got.ExpiredAmount > 0 || got.RemainingAmount == 0) {
+		if err == nil && (got.ExpiredAmount.Sign() > 0 || got.RemainingAmount.IsZero()) {
 			return out
 		}
 		sleepCtx(ctx, 10*time.Second)

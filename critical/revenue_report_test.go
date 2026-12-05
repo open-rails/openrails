@@ -62,13 +62,13 @@ func revenueReport(t *testing.T) {
 	// Dollar usage on the customer's credit line, billed at once: owed, as
 	// it holds no dollar credit. A gift after New York's day ends (04:00
 	// UTC) is drawn after paid credit.
-	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("100 USD")}}})
+	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(100_000_000)}}})
 	require.NoError(t, err)
 	s.owe(t, 3_000_000, "s15-owed")
 	fleet := quietFleet(t, w)
 	a.clock.advanceTo(time.Date(y, time.June, 11, 4, 1, 0, 0, time.UTC))
 	require.False(t, runPass(t, fleet))
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s15-gift", Priority: ptr(3)}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(5_000_000), Source: "critical", SourceID: "s15-gift", Priority: ptr(3)}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, s.customer, 5_000_000, 0, 5_000_000)
 	require.EqualValues(t, 3_000_000, owed(t, a.alpha, s.customer))
@@ -79,7 +79,7 @@ func revenueReport(t *testing.T) {
 
 	refundAt := time.Date(y, time.June, 20, 16, 0, 0, 0, time.UTC)
 	a.clock.advanceTo(refundAt)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "s15-lifetime-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "s15-lifetime-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Partial refund"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 
@@ -166,7 +166,7 @@ func revenueReport(t *testing.T) {
 	// August's activity (the monthly plan refunded in part, a new purchase)
 	// changes neither month.
 	a.clock.advanceTo(time.Date(y, time.August, 3, 15, 0, 0, 0, time.UTC))
-	_, err = a.alpha.Payments().Refund(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
+	_, err = a.alpha.Payments().Refund(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"})
 	require.NoError(t, err)
 	buy(t, a, s.p, "s15-august", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-august", amount("7 USD"), nil)}}, 7_000_000)
 	passAt(t, a, fleet, time.Date(y, time.August, 6, 5, 0, 0, 0, time.UTC))
@@ -185,7 +185,7 @@ func reportFigures(t *testing.T, a *authorityWorld, month string) map[billing.Re
 	out := map[billing.RevenueFigure]int64{}
 	for _, line := range report.Lines {
 		if line.Currency == "USD" {
-			out[line.Figure] += line.Amount
+			out[line.Figure] += parseUSD(t, line.Amount)
 		}
 	}
 	return out

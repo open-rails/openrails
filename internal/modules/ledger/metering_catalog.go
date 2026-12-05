@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/ratecard"
 )
 
 var (
@@ -272,7 +273,7 @@ func ValidateMeteredPriceForMeter(ctx context.Context, q *gen.Queries, mid uuid.
 		return err
 	}
 	for _, price := range prices {
-		var terms catalog.MeteredTerms
+		var terms ratecard.MeteredTerms
 		if err := json.Unmarshal(price.MeteredTerms, &terms); err != nil {
 			return fmt.Errorf("decode metered price: %w", err)
 		}

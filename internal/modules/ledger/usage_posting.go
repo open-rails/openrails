@@ -1339,7 +1339,7 @@ func (s *Service) issueDraft(ctx context.Context, q *gen.Queries, a *usageAccoun
 	if due <= 0 {
 		return true, nil
 	}
-	data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), AmountDue: &due, Currency: catalog.Currency(a.currency), DueAt: &terms.DueAt,
+	data, err := json.Marshal(models.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), AmountDue: &due, Currency: catalog.Currency(a.currency), DueAt: &terms.DueAt,
 		CollectionMethod: billing.InvoiceCollectionMethod(terms.CollectionMethod)})
 	if err != nil {
 		return false, err

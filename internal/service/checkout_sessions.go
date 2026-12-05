@@ -60,7 +60,10 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 			return nil, err
 		}
 	}
-	view := quote.Preview(options)
+	view, err := quote.Preview(options)
+	if err != nil {
+		return nil, err
+	}
 	return &view, nil
 }
 
@@ -349,7 +352,10 @@ func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		if session.IsDraft() {
 			return s.draftView(ctx, session, nil)
 		}
-		view := session.View()
+		view, err := session.View()
+		if err != nil {
+			return nil, err
+		}
 		view.Facts = session.Facts()
 		return &view, nil
 	}
@@ -416,7 +422,8 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
 		return nil, false, err
 	}
-	if *session.Total != p.ExpectedTotal {
+	expectedTotal, err := moneyutil.ParseWire(session.Reg, models.DerefStr(session.Currency), p.ExpectedTotal)
+	if err != nil || *session.Total != expectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
 	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
@@ -505,7 +512,10 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 	if session.IsDraft() {
 		return s.draftView(ctx, session, actor)
 	}
-	view := session.View()
+	view, err := session.View()
+	if err != nil {
+		return nil, err
+	}
 	if view.Status != billing.CheckoutSessionOpen {
 		return &view, nil
 	}

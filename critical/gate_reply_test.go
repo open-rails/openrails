@@ -136,7 +136,7 @@ func TestGateSyncReply(t *testing.T) {
 		var grants []billing.CreateWalletGrantParams
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
-			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: customers[i], Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "fund-" + customers[i].String()})
+			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: customers[i], Currency: "USD", Amount: decUSD(1_000_000), Source: "critical", SourceID: "fund-" + customers[i].String()})
 		}
 		for i := 0; i < len(grants); i += billing.MaxBatchItems {
 			_, err := a.alpha.Customers().Credit(t.Context(), grants[i:min(i+billing.MaxBatchItems, len(grants))])

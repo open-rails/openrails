@@ -54,7 +54,7 @@ type UsageEvent struct {
 	Properties  UsageProperties  `json:"properties,omitempty"`
 	Currency    catalog.Currency `json:"currency,omitempty"`
 	Invoker     string           `json:"invoker,omitempty"`
-	Amount      *int64           `json:"amount,omitempty,string"`
+	Amount      *catalog.Decimal `json:"amount,omitempty"`
 	AdmittedAt  *time.Time       `json:"admitted_at,omitempty"`
 
 	decodeErr error

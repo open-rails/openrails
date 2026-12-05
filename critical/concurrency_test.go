@@ -329,7 +329,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 		}
 	}
 	require.Len(t, chargebacks, 1, "the chargeback is booked")
-	require.EqualValues(t, -10_000_000, chargebacks[0].Amount)
+	require.EqualValues(t, -10_000_000, parseUSD(t, chargebacks[0].Amount))
 	released, err := s.a.alpha.Payments().Get(t.Context(), refund.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentFailed, released.Status, "the unsent refund is released")
@@ -448,12 +448,12 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 	tier := func(key string, rank int, amount int64) billing.PriceID {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("membership-level"), TierRank: rank, Entitlements: []string{"membership:" + key}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		return price.ID
 	}
 	migrationOf := func(from billing.PriceID, key string, amount int64) uuid.UUID {
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: from, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)

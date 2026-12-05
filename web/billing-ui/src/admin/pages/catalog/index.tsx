@@ -40,6 +40,7 @@ import type {
 import {
   currencyScale,
   formatNativeAmount,
+  isPositiveDecimal,
   nativeAmountFromInput,
   supportedCurrencies,
 } from "#orck/admin/lib/format"
@@ -1118,7 +1119,7 @@ function PriceDialog({ product }: { product: Product }) {
     defaultValues: priceFormValues,
     onSubmit: async ({ value }) => {
       const unitAmount = nativeAmountFromInput(value.amount, value.currency)
-      if (unitAmount === null || BigInt(unitAmount) <= 0n) return
+      if (unitAmount === null || !isPositiveDecimal(unitAmount)) return
       const accessHours = parseHours(value.accessDuration)
       const billing = parseBillingInterval(value.billingInterval)
       if (
@@ -1202,12 +1203,12 @@ function PriceDialog({ product }: { product: Product }) {
                   validators={{
                     onBlurListenTo: ["currency"],
                     onBlur: ({ value, fieldApi }) =>
-                      BigInt(
+                      isPositiveDecimal(
                         nativeAmountFromInput(
                           value,
                           fieldApi.form.getFieldValue("currency")
-                        ) ?? "0"
-                      ) > 0n
+                        )
+                      )
                         ? undefined
                         : "Enter an amount greater than zero",
                   }}
@@ -1358,8 +1359,9 @@ function PriceDialog({ product }: { product: Product }) {
                   type="submit"
                   disabled={
                     isSubmitting ||
-                    BigInt(nativeAmountFromInput(amount, currency) ?? "0") <=
-                      0n ||
+                    !isPositiveDecimal(
+                      nativeAmountFromInput(amount, currency)
+                    ) ||
                     durationError({ value: accessDuration }) !== undefined ||
                     billingIntervalError({ value: billingInterval }) !==
                       undefined

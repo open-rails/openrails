@@ -53,9 +53,12 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 		return out, err
 	}
 	now := s.now()
-	out = pagination.Map(subs, func(sub *subscriptions.AdminSubscriptionResponse) billing.Subscription {
+	out, err = pagination.MapErr(subs, func(sub *subscriptions.AdminSubscriptionResponse) (billing.Subscription, error) {
 		return subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, now)
 	})
+	if err != nil {
+		return out, err
+	}
 	customers := make([]billing.CustomerID, len(out.Items))
 	for i, sub := range out.Items {
 		customers[i] = sub.CustomerID
@@ -86,7 +89,11 @@ func (s *Service) GetSubscription(ctx context.Context, id billing.SubscriptionID
 	if err != nil {
 		return nil, err
 	}
-	one := []billing.Subscription{subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, s.now())}
+	view, err := subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, s.now())
+	if err != nil {
+		return nil, err
+	}
+	one := []billing.Subscription{view}
 	if err := s.MerchantSubscriptionViews(ctx, one); err != nil {
 		return nil, err
 	}

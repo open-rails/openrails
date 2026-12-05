@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // The facts of an ongoing notice's new content and of its resolution. Neither
@@ -129,7 +130,7 @@ func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.Strin
 // checkout or a plan change, where the page told them, and endings that ended
 // no access change none; an applied downgrade is told on its own, never
 // updated or resolved.
-func Of(eventType string, data billing.NotificationData, eventID string) (Change, bool) {
+func Of(eventType string, data models.NotificationData, eventID string) (Change, bool) {
 	kind := eventType
 	switch eventType {
 	case Resolved:
@@ -167,7 +168,7 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 // Told is the change a fact of eventType with data, logged as eventID, makes
 // to the notice it tells: an ongoing notice's (Of), else its own one-time
 // notice; false for a notice's update or resolution that changes none.
-func Told(eventType string, data billing.NotificationData, eventID string) (Change, bool) {
+func Told(eventType string, data models.NotificationData, eventID string) (Change, bool) {
 	if c, ok := Of(eventType, data, eventID); ok {
 		return c, true
 	}
@@ -179,7 +180,7 @@ func Told(eventType string, data billing.NotificationData, eventID string) (Chan
 
 // subjectKey is the notice of kind about the subscription or invoice data
 // names.
-func subjectKey(data billing.NotificationData, kind string) (string, bool) {
+func subjectKey(data models.NotificationData, kind string) (string, bool) {
 	switch {
 	case kind == "":
 		return "", false
@@ -213,8 +214,8 @@ func (r Ref) Key() string {
 }
 
 // Data is what a notice_resolved fact of r carries.
-func (r Ref) Data() billing.NotificationData {
-	return billing.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+func (r Ref) Data() models.NotificationData {
+	return models.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
 }
 
 // Delivery is what the notice job knows of the notice it hands its

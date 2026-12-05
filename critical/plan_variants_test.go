@@ -31,11 +31,11 @@ func providerVariants(t *testing.T) {
 	flex := ccbillMemberPrice(t, a.alpha)
 	read, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", flex)
 	require.NoError(t, err)
-	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"),
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000),
 		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-b", PSP: "ccbill", FlexID: "critical-flex-b",
-		Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	plans := func() bool {
 		t.Helper()
@@ -52,7 +52,7 @@ func providerVariants(t *testing.T) {
 
 	// Bob joins on the first FlexForm; six days on he still holds it.
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: flex}},
-		ExpectedTotal: ptr(amount("10 USD")), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
+		ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	session := readCheckout(t, raw)
 	require.Nil(t, session.InvoiceID)
@@ -82,7 +82,7 @@ func providerVariants(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
 
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-15", PSP: "ccbill", FlexID: "critical-flex-15",
-		Currency: "USD", UnitAmount: ptr(amount("15 USD")), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(15_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	require.True(t, plans(), "a second price point is a second plan")
 }

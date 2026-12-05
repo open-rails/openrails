@@ -66,6 +66,6 @@ func TestRefundSendFence(t *testing.T) {
 		for _, r := range reversed.Refunds {
 			require.False(t, r.Kind == billing.PaymentRefund && r.Status == billing.PaymentSucceeded, "the charged-back sale is not refunded too")
 		}
-		require.EqualValues(t, 10_000_000, reversed.AmountRefunded, "the chargeback alone")
+		require.Equal(t, decUSD(10_000_000), reversed.AmountRefunded, "the chargeback alone")
 	})
 }

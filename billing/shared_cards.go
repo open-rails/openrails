@@ -61,7 +61,7 @@ type SharedCardSubscription struct {
 	ProductName string             `json:"product_name"`
 	// Amount is what it bills a cycle in Currency: its provider's stated
 	// amount, else its price's for its seats; null when neither states one.
-	Amount   *int64            `json:"amount,string"`
+	Amount   *catalog.Decimal  `json:"amount"`
 	Currency *catalog.Currency `json:"currency"`
 	// StartedAt is null when its source recorded no start.
 	StartedAt *time.Time `json:"started_at"`

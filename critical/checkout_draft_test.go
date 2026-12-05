@@ -55,7 +55,7 @@ func freezeDraft(t *testing.T, a *authorityWorld, draft billing.CheckoutSession,
 // freezing is the request that freezes draft, as its customer read it, at
 // total.
 func freezing(draft billing.CheckoutSession, total int64) billing.CreateMyCheckoutSessionParams {
-	return billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedRevision: &draft.Revision, ExpectedTotal: &total}
+	return billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedRevision: &draft.Revision, ExpectedTotal: ptr(decIn(total, draft.Currency))}
 }
 
 // checkoutLineOf is session's line of price.
@@ -97,29 +97,29 @@ func TestCheckoutDraft(t *testing.T) {
 		onLaptop, _ := myDraft(t, a, laptop)
 		require.Equal(t, onPhone.ID, onLaptop.ID, "one draft per customer")
 		require.Equal(t, billing.CheckoutSessionDraft, onPhone.Status)
-		require.EqualValues(t, 34_970_000, onPhone.Total, "priced on read: 3 × 9.99 + 2 × 2.50")
+		require.Equal(t, decUSD(34_970_000), onPhone.Total, "priced on read: 3 × 9.99 + 2 × 2.50")
 		require.Len(t, onPhone.Lines, 2)
-		require.EqualValues(t, 29_970_000, checkoutLineOf(t, onPhone, book.ID).Amount)
-		require.EqualValues(t, 5_000_000, checkoutLineOf(t, onPhone, film.ID).Amount)
+		require.Equal(t, decUSD(29_970_000), checkoutLineOf(t, onPhone, book.ID).Amount)
+		require.Equal(t, decUSD(5_000_000), checkoutLineOf(t, onPhone, film.ID).Amount)
 
 		// The laptop changes the phone's line; the phone reads the change.
 		changed := setDraftLine(t, a, laptop, book.ID, ptr(1))
 		require.Equal(t, onPhone.ID, changed.ID)
 		reread, _ := myDraft(t, a, phone)
-		require.EqualValues(t, 14_990_000, reread.Total)
+		require.Equal(t, decUSD(14_990_000), reread.Total)
 		require.Equal(t, 1, *checkoutLineOf(t, reread, book.ID).Quantity)
 
 		// A draft is a checkout session: read by its id, never listed and
 		// never paid until it freezes.
 		byID := myCheckoutSession(t, a, onPhone.ID)
 		require.Equal(t, billing.CheckoutSessionDraft, byID.Status)
-		require.EqualValues(t, 14_990_000, byID.Total)
+		require.Equal(t, decUSD(14_990_000), byID.Total)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions", phone, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var listed billing.ListPage[billing.CheckoutSession]
 		require.NoError(t, json.Unmarshal(raw, &listed))
 		require.Empty(t, listed.Items, "a list pages purchases")
-		pay := billing.PayParams{ExpectedTotal: 14_990_000, Payment: newCard(p)}
+		pay := billing.PayParams{ExpectedTotal: decUSD(14_990_000), Payment: newCard(p)}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+onPhone.ID.String()+"/pay", phone, pay, map[string]string{"Idempotency-Key": "draft-pay"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`)
@@ -130,7 +130,7 @@ func TestCheckoutDraft(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		_, price := publicSale(t, a, "draft-paid", amount("9.99 USD"), nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, ptr(3))
-		require.EqualValues(t, 29_970_000, draft.Total)
+		require.Equal(t, decUSD(29_970_000), draft.Total)
 
 		status, raw := freezeDraft(t, a, draft, 19_980_000, "stale-total")
 		require.Equal(t, http.StatusConflict, status, string(raw))
@@ -145,13 +145,13 @@ func TestCheckoutDraft(t *testing.T) {
 		frozen := readCheckout(t, raw)
 		require.Equal(t, draft.ID, frozen.ID, "the draft is the checkout")
 		require.Equal(t, billing.CheckoutSessionOpen, frozen.Status)
-		require.EqualValues(t, 29_970_000, frozen.Total)
+		require.Equal(t, decUSD(29_970_000), frozen.Total)
 		require.Len(t, frozen.Lines, 1)
 		line := frozen.Lines[0]
 		require.Equal(t, price.ID, line.PriceID)
 		require.Equal(t, 3, *line.Quantity)
-		require.EqualValues(t, 9_990_000, line.UnitAmount)
-		require.EqualValues(t, 29_970_000, line.Amount)
+		require.Equal(t, decUSD(9_990_000), line.UnitAmount)
+		require.Equal(t, decUSD(29_970_000), line.Amount)
 		require.Equal(t, "Public contract draft-paid", line.Description)
 		sameInstant(t, draft.CreatedAt.Add(2*time.Hour), frozen.CreatedAt, "a checkout is created when its draft freezes")
 		sameInstant(t, frozen.CreatedAt.Add(24*time.Hour), frozen.ExpiresAt, "an open checkout's window from its freeze")
@@ -162,15 +162,15 @@ func TestCheckoutDraft(t *testing.T) {
 		_, found = myDraft(t, a, a.aliceToken)
 		require.False(t, found, "no draft remains")
 
-		pay := billing.PayParams{ExpectedTotal: 29_970_000, Payment: newCard(p)}
+		pay := billing.PayParams{ExpectedTotal: decUSD(29_970_000), Payment: newCard(p)}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+frozen.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-frozen"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, &frozen.ID, invoice.CheckoutSessionID)
-		require.EqualValues(t, 29_970_000, invoice.Total)
+		require.Equal(t, decUSD(29_970_000), invoice.Total)
 		require.Len(t, invoice.Lines, 1)
 		require.Equal(t, &price.ID, invoice.Lines[0].PriceID)
-		require.EqualValues(t, 9_990_000, invoice.Lines[0].UnitAmount)
+		require.Equal(t, decUSD(9_990_000), invoice.Lines[0].UnitAmount)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 2997, p.effects(t)[0].Amount)
 	})
@@ -191,12 +191,12 @@ func TestCheckoutDraft(t *testing.T) {
 		require.NotEqual(t, draft.ID, next.ID)
 		require.Len(t, next.Lines, 1)
 		require.Equal(t, after.ID, next.Lines[0].PriceID)
-		require.EqualValues(t, 2_500_000, next.Total)
+		require.Equal(t, decUSD(2_500_000), next.Total)
 		kept := myCheckoutSession(t, a, frozen.ID)
 		require.Equal(t, billing.CheckoutSessionOpen, kept.Status)
 		require.Len(t, kept.Lines, 1)
 		require.Equal(t, before.ID, kept.Lines[0].PriceID)
-		require.EqualValues(t, 9_990_000, kept.Total)
+		require.Equal(t, decUSD(9_990_000), kept.Total)
 
 		// A frozen session does not freeze again.
 		status, raw = freezeDraft(t, a, frozen, 9_990_000, "freeze-again")
@@ -260,7 +260,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
 		// The issuer challenges the card: a decline is set on cards that exist.
-		pay := billing.PayParams{ExpectedTotal: amount("19.98 USD"), Payment: newCard(p)}
+		pay := billing.PayParams{ExpectedTotal: decUSD(19_980_000), Payment: newCard(p)}
 		p.core.SetDecline("4242", "auth")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+frozen.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-challenged"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -269,7 +269,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.NotNil(t, waiting.Payment.NextAction)
 
 		// The price changes while the bank challenges the card.
-		repriced, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "draft-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD")}})
+		repriced, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "draft-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000)}})
 		require.NoError(t, err)
 		require.NotEqual(t, price.ID, repriced.ID)
 		archived, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
@@ -281,15 +281,15 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"unavailable"`)
 		current := setDraftLine(t, a, a.aliceToken, repriced.ID, ptr(2))
 		require.NotEqual(t, frozen.ID, current.ID)
-		require.EqualValues(t, amount("24 USD"), current.Total)
+		require.Equal(t, decUSD(24_000_000), current.Total)
 		// The draft's own id reads its frozen terms, not the catalog's.
 		mid := myCheckoutSession(t, a, frozen.ID)
 		require.Equal(t, billing.CheckoutSessionOpen, mid.Status)
 		require.Equal(t, billing.PaymentIntentRequiresAction, mid.Payment.Status)
-		require.EqualValues(t, amount("19.98 USD"), mid.Total)
+		require.Equal(t, decUSD(19_980_000), mid.Total)
 		require.Len(t, mid.Lines, 1)
 		require.Equal(t, price.ID, mid.Lines[0].PriceID)
-		require.EqualValues(t, amount("9.99 USD"), mid.Lines[0].UnitAmount)
+		require.Equal(t, decUSD(9_990_000), mid.Lines[0].UnitAmount)
 		require.Nil(t, mid.Lines[0].Refusal, "a frozen line is not priced again")
 
 		intent, _, ok := strings.Cut(waiting.Payment.NextAction.Payload["client_secret"], "_secret_")
@@ -297,14 +297,14 @@ func TestCheckoutDraft(t *testing.T) {
 		require.True(t, p.core.Authenticate(intent))
 		completed := confirmMyCheckoutSession(t, a, frozen.ID)
 		require.Equal(t, billing.CheckoutSessionComplete, completed.Status)
-		require.EqualValues(t, amount("19.98 USD"), completed.Total)
+		require.Equal(t, decUSD(19_980_000), completed.Total)
 		require.NotNil(t, completed.InvoiceID)
 		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *completed.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
-		require.EqualValues(t, amount("19.98 USD"), invoice.Total)
+		require.Equal(t, decUSD(19_980_000), invoice.Total)
 		require.Equal(t, &price.ID, invoice.Lines[0].PriceID, "the frozen price, not the current one")
-		require.EqualValues(t, amount("9.99 USD"), invoice.Lines[0].UnitAmount)
+		require.Equal(t, decUSD(9_990_000), invoice.Lines[0].UnitAmount)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1998, p.effects(t)[0].Amount)
 	})
@@ -348,13 +348,13 @@ func TestCheckoutDraft(t *testing.T) {
 		a := s.a
 		_, free := publicSale(t, a, "draft-free", 0, nil)
 		draft := setDraftLine(t, a, a.aliceToken, free.ID, nil)
-		require.Zero(t, draft.Total)
+		require.Equal(t, catalog.Decimal("0"), draft.Total)
 		require.Empty(t, draft.PaymentOptions)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, 0))
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, &draft.ID, invoice.CheckoutSessionID)
-		require.Zero(t, invoice.Total)
+		require.Equal(t, catalog.Decimal("0"), invoice.Total)
 		require.Nil(t, invoice.Payment.PaymentID)
 		_, found := myDraft(t, a, a.aliceToken)
 		require.False(t, found)
@@ -364,7 +364,7 @@ func TestCheckoutDraft(t *testing.T) {
 		s.buy(t, gold["usd"], 20_000_000, "buy-gold")
 		draft = setDraftLine(t, a, a.aliceToken, sword, nil)
 		require.Equal(t, catalog.Currency("GOLD"), draft.Currency)
-		require.EqualValues(t, 50, draft.Total)
+		require.Equal(t, catalog.Decimal("50"), draft.Total)
 		require.Empty(t, draft.PaymentOptions, "no provider takes a unit")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, 50))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -378,7 +378,7 @@ func TestCheckoutDraft(t *testing.T) {
 		spent := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, &draft.ID, spent.CheckoutSessionID)
 		require.Equal(t, catalog.Currency("GOLD"), spent.Currency)
-		require.EqualValues(t, 50, spent.Total)
+		require.Equal(t, catalog.Decimal("50"), spent.Total)
 		unitBalance(t, a.alpha, s.alice, "GOLD", 350, 0, 350)
 		_, found = myDraft(t, a, a.aliceToken)
 		require.False(t, found)
@@ -471,7 +471,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
 		require.Contains(t, string(raw), `"revision":`+strconv.FormatInt(swapped.Revision, 10))
-		unnamed := billing.CreateMyCheckoutSessionParams{DraftID: onPhone.ID, ExpectedTotal: ptr(int64(9_990_000))}
+		unnamed := billing.CreateMyCheckoutSessionParams{DraftID: onPhone.ID, ExpectedTotal: ptr(decUSD(9_990_000))}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, unnamed, map[string]string{"Idempotency-Key": "unnamed-freeze"})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"param":"expected_revision"`)

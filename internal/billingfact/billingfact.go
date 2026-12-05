@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/notice"
 )
@@ -83,7 +84,7 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 // cannot look up now (an operator command's process binds none, or its
 // configuration is unreachable) queues it for the job to resolve.
 func job(ctx context.Context, q *gen.Queries, f Fact, eventID string) (notice.Args, bool, error) {
-	var data billing.NotificationData
+	var data models.NotificationData
 	if len(f.Data) > 0 {
 		if err := json.Unmarshal(f.Data, &data); err != nil {
 			return notice.Args{}, false, fmt.Errorf("the notice of %s: %w", f.EventType, err)
@@ -153,7 +154,7 @@ func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID u
 	var keys []string
 	seen := map[string]bool{}
 	for _, f := range facts {
-		var data billing.NotificationData
+		var data models.NotificationData
 		// A fact that does not parse still names its one-time notice.
 		_ = json.Unmarshal(f.Data, &data)
 		if c, ok := notice.Told(f.Type, data, f.ID); ok && !seen[c.Key] {

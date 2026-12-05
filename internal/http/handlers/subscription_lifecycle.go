@@ -404,7 +404,12 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 	if !ok {
 		return billing.Subscription{}, false
 	}
-	one := []billing.Subscription{subscription.View()}
+	view, err := subscription.View()
+	if err != nil {
+		r.InternalError("failed to show the subscription", err)
+		return billing.Subscription{}, false
+	}
+	one := []billing.Subscription{view}
 	if err := svc.SubscriptionMandates(r.Request.Context(), one); err != nil {
 		r.InternalError("failed to read subscription mandates", err)
 		return billing.Subscription{}, false

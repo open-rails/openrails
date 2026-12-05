@@ -127,13 +127,13 @@ func TestUsageEvents(t *testing.T) {
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "call-1", 4))
 		require.NoError(t, err)
 		gateFlush(t, g)
-		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "weekly").Used)
+		require.Equal(t, decQty(4*catalog.Unit), customerAllowance(t, a.alpha, customer, "weekly").Used)
 		// The host's batch job reports the same call.
 		out := createEvents(t, a.alpha, billing.UsageEvent{ID: "call-1", Source: "admit", CustomerID: customer, Invoker: customer.String(),
-			EventType: "work", Currency: "USD", Properties: billing.UsageProperties{"units": 4}, Amount: ptr(int64(0))})
+			EventType: "work", Currency: "USD", Properties: billing.UsageProperties{"units": 4}, Amount: ptr(decUSD(0))})
 		require.Empty(t, out.Refused)
 		require.EqualValues(t, 1, storedCopies(t, a.world, "call-1"))
-		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "weekly").Used, "it counts once")
+		require.Equal(t, decQty(4*catalog.Unit), customerAllowance(t, a.alpha, customer, "weekly").Used, "it counts once")
 		require.EqualValues(t, 1, readUsage(t, a.world, a.alpha.MerchantID()).Requests)
 	})
 
@@ -242,7 +242,7 @@ func TestUsageEvents(t *testing.T) {
 		// keeps raw events: the process stops with it unsent.
 		wire.down.Store(true)
 		require.NoError(t, g.Record(t.Context(), billing.UsageEvent{ID: "old-work", CustomerID: customer, Invoker: customer.String(), Currency: "USD",
-			EventType: "work", Properties: billing.UsageProperties{"units": 3}, Amount: ptr(int64(0)), Timestamp: a.clock.Now().Add(-store.EventsKept())}))
+			EventType: "work", Properties: billing.UsageProperties{"units": 3}, Amount: ptr(decUSD(0)), Timestamp: a.clock.Now().Add(-store.EventsKept())}))
 		stop, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		require.ErrorIs(t, g.Close(stop), openrails.ErrUnavailable)
 		cancel()
@@ -259,7 +259,7 @@ func TestUsageEvents(t *testing.T) {
 		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the refusal is acknowledged")
 		require.Equal(t, [][]string{{"refused", "usage_expired"}},
 			storeRows(t, a.world, "SELECT toString(outcome), toString(refusal) FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'old-work'"))
-		require.Zero(t, customerAllowance(t, a.alpha, customer, "weekly").Used, "it counts nowhere")
+		require.Equal(t, decQty(0), customerAllowance(t, a.alpha, customer, "weekly").Used, "it counts nowhere")
 		openIncidentAbout(t, a.alpha, incidents.UsageBatchExpired, stream.String()+":old-work..old-work")
 	})
 
@@ -327,7 +327,7 @@ products:
 			require.NoError(t, err)
 			out := map[string]int64{}
 			for _, r := range report.Rows {
-				out[r.Key] = *r.Quantity
+				out[r.Key] = parseQty(t, *r.Quantity)
 			}
 			return out
 		}
@@ -517,7 +517,7 @@ products:
 		refusals := map[string]func(*billing.UsageEvent){
 			"no-event-type":   func(e *billing.UsageEvent) { e.EventType = "" },
 			"long-event-type": func(e *billing.UsageEvent) { e.EventType = strings.Repeat("e", 256) },
-			"negative-amount": func(e *billing.UsageEvent) { e.Amount = ptr(int64(-1)) },
+			"negative-amount": func(e *billing.UsageEvent) { e.Amount = ptr(decUSD(-1)) },
 			"long-invoker":    func(e *billing.UsageEvent) { e.Invoker = strings.Repeat("i", 256) },
 			"array-property":  func(e *billing.UsageEvent) { e.Properties["tags"] = []any{"a"} },
 			"too-many-props": func(e *billing.UsageEvent) {
@@ -609,16 +609,16 @@ products:
 			require.NoError(t, ticket.Capture(t.Context(), nil))
 		}
 		gateFlush(t, g)
-		require.EqualValues(t, qty("50"), customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
+		require.Equal(t, decQty(50*catalog.Unit), customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
 		balance(t, a.alpha, customer, -30, 30, 0)
 		// The events route counts the same reading toward the allowance.
 		require.Empty(t, createEvents(t, a.alpha, billing.UsageEvent{ID: "batch-chat", CustomerID: customer, Currency: "USD", EventType: "chat", Properties: chat("gpt-y", 5)}).Refused)
-		require.EqualValues(t, qty("55"), customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
+		require.Equal(t, decQty(55*catalog.Unit), customerAllowance(t, a.alpha, customer, "daily-tokens").Used)
 		// A strict admission takes the nested value from its allowance.
 		vote := gateAdmit(t, g, billing.AdmitParams{RequestID: "vote-1", CustomerID: customer, Invoker: customer.String(), Currency: "USD", Strict: true,
 			Usage: &billing.UsageEstimate{EventType: "vote", Properties: billing.UsageProperties{"cost": map[string]any{"votes": 4}}}})
 		require.NoError(t, vote.Capture(t.Context(), nil))
-		require.EqualValues(t, qty("4"), customerAllowance(t, a.alpha, customer, "weekly-votes").Used)
+		require.Equal(t, decQty(4*catalog.Unit), customerAllowance(t, a.alpha, customer, "weekly-votes").Used)
 	})
 
 	t.Run("OR-J24-S185/a-gates-first-send-retried-with-the-same-id-takes-an-allowance-once", func(t *testing.T) {
@@ -673,7 +673,7 @@ products:
 			used := func(units int64, why string) {
 				t.Helper()
 				for _, key := range []string{"rolling", "rate"} {
-					require.EqualValues(t, units*catalog.Unit, customerAllowance(t, w.alpha, customer, key).Used, "%s: %s", key, why)
+					require.Equal(t, decQty(units*catalog.Unit), customerAllowance(t, w.alpha, customer, key).Used, "%s: %s", key, why)
 				}
 			}
 			// The first attempt's commit fails after the store took it; the

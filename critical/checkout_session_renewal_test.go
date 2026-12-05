@@ -24,7 +24,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
 			ProductID: product.ID, Key: "daily", Currency: "USD", Kind: "fixed",
 			FixedPriceTerms: &billing.FixedPriceTerms{
-				UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
+				UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
 				Quantity: &catalog.Quantity{Min: 1, Max: 5},
 			},
 		})
@@ -32,7 +32,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 
 		input := billing.CreateMyCheckoutSessionParams{
 			Lines:         []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}},
-			ExpectedTotal: ptr(amount("30 USD")),
+			ExpectedTotal: ptr(decUSD(30_000_000)),
 			Attribution:   &billing.Attribution{Source: ptr("newsletter")},
 			Reusable:      ptr(true),
 			Payment: &billing.PaymentParams{
@@ -78,7 +78,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		renewal := renewals.Items[0]
 		require.NotEqual(t, initial.ID, renewal.ID)
 		require.Equal(t, billing.InvoicePaid, renewal.Status)
-		require.EqualValues(t, amount("30 USD"), renewal.Total)
+		require.Equal(t, decUSD(30_000_000), renewal.Total)
 		require.Equal(t, &checkout.ID, renewal.CheckoutSessionID)
 		require.NotNil(t, renewal.Renewal)
 

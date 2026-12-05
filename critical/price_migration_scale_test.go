@@ -103,7 +103,7 @@ func weeklyTarget(t *testing.T, c *claimWorld, source billing.PriceID, key strin
 	price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", source)
 	require.NoError(t, err)
 	target, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: price.ProductID, Key: key, Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	return target.ID
 }
@@ -195,7 +195,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", price)
 		require.NoError(t, err)
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-v2", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		params := billing.CreatePriceMigrationParams{FromPriceID: price, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 		preview, err := a.alpha.Catalog().PreviewMigration(t.Context(), params)
@@ -376,7 +376,7 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S11/a-solana-subscription-is-blocked-and-nothing-is-sent", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "chain-weekly-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"),
+		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "chain-weekly-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000),
 			SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		sent := s.wire.sends()
@@ -394,10 +394,10 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S12/by-key-and-cross-product-moves-send-their-notices-and-apply-at-renewal", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		// The key's next version: bob subscribes to it.
-		second, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("11 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		second, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(11_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *alice.PriceID, second.ID)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(amount("11 USD")), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(decUSD(11_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-second-version"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -411,7 +411,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, counted.Matched)
 		require.Nil(t, counted.ToPriceID)
-		third, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		third, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		byKey.ToPriceID, byKey.AcknowledgeShortNotice, byKey.EffectiveAt = third.ID, true, *bob.CurrentPeriodEndsAt
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), byKey)
@@ -431,8 +431,8 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Len(t, notices, 1, "a same-product move is a price change")
 		require.Equal(t, second.ID, notices[0].FromPriceID)
 		require.Equal(t, third.ID, notices[0].ToPriceID)
-		require.EqualValues(t, 11_000_000, *notices[0].OldAmount)
-		require.EqualValues(t, 12_000_000, *notices[0].NewAmount)
+		require.Equal(t, decUSD(11_000_000), *notices[0].OldAmount)
+		require.Equal(t, decUSD(12_000_000), *notices[0].NewAmount)
 		require.Equal(t, migration.ID, notices[0].PriceMigrationID)
 		require.Empty(t, scheduledNotices(t, a.alpha, "subscription_plan_change_scheduled", customerOf(a.bob)))
 
@@ -448,7 +448,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Len(t, plan, 1)
 		require.Equal(t, higher.ProductID, plan[0].ToProductID)
 		require.Equal(t, "Higher membership", plan[0].ToProductName)
-		require.EqualValues(t, 20_000_000, *plan[0].NewAmount)
+		require.Equal(t, decUSD(20_000_000), *plan[0].NewAmount)
 		a.clock.advanceTo(*alice.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {

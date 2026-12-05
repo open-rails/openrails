@@ -68,6 +68,10 @@ func DocumentOf(name string, value any, revision int64) Document {
 		}
 		v.Notifications, v.EventNotices = nil, nil
 		fields = objectFields(v)
+		// History records amounts in native units, as it always has.
+		if err := config.StoredMerchantAmounts(fields); err != nil {
+			panic(fmt.Sprintf("merchantdocs: %s holds an amount its settings refuse: %v", name, err))
+		}
 	case billing.MessageSettings:
 		// One field per event type.
 		for event, settings := range v.Events {

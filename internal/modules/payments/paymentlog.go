@@ -30,7 +30,7 @@ func LogChanged(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPa
 	// The host's feed: a charge at a rail, once, as it is written. A charge is
 	// written only when its money moved.
 	if p := updated; old == nil && p != nil && p.ReversalKind == nil && p.Amount > 0 && p.Channel == "rail" {
-		data, err := json.Marshal(billing.PaymentSettledEvent{PaymentID: billing.PaymentID(p.ID), CustomerID: billing.CustomerID(p.CustomerID),
+		data, err := json.Marshal(hostevents.PaymentSettled{PaymentID: billing.PaymentID(p.ID), CustomerID: billing.CustomerID(p.CustomerID),
 			InvoiceID: (*billing.InvoiceID)(p.InvoiceID), SubscriptionID: (*billing.SubscriptionID)(p.SubscriptionID),
 			CheckoutSessionID: (*billing.CheckoutSessionID)(p.CheckoutSessionID), Amount: p.Amount, Currency: catalog.Currency(p.Currency)})
 		if err != nil {

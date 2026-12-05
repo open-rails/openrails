@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/ratecard"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -43,7 +44,7 @@ type ratingCard struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Dimensions    map[string]string   `json:"dimensions,omitempty"`
 	Filter        map[string][]string `json:"filter,omitempty"`
-	Price         catalog.RatePrice   `json:"price"`
+	Price         ratecard.RatePrice  `json:"price"`
 }
 
 // meter is the card's meter, which reads its events.
@@ -110,7 +111,7 @@ func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		if err := json.Unmarshal(r.Dimensions, &card.Dimensions); err != nil {
 			return nil, fmt.Errorf("decode meter %q dimensions: %w", r.MeterKey, err)
 		}
-		var terms catalog.MeteredTerms
+		var terms ratecard.MeteredTerms
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
 			return nil, fmt.Errorf("meter %q price: %w", r.MeterKey, err)
 		}
@@ -233,7 +234,7 @@ func usageQuantities(cards []ratingCard, ev eventFields) ([]usageQuantity, error
 	return out, nil
 }
 
-func (c ratingCard) matrix() *catalog.Matrix {
+func (c ratingCard) matrix() *ratecard.Matrix {
 	if c.Price.PerUnit == nil {
 		return nil
 	}

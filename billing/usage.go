@@ -13,11 +13,11 @@ import (
 // earlier in the billing period, and R the metered Price's charge for a period.
 // Cell is the matrix cell it was priced in, null without a matrix.
 type UsageCharge struct {
-	MeterKey string        `json:"meter_key"`
-	Model    catalog.Model `json:"model"`
-	Cell     *string       `json:"cell"`
-	Quantity int64         `json:"quantity,string"`
-	Amount   int64         `json:"amount,string"`
+	MeterKey string          `json:"meter_key"`
+	Model    catalog.Model   `json:"model"`
+	Cell     *string         `json:"cell"`
+	Quantity catalog.Decimal `json:"quantity"`
+	Amount   catalog.Decimal `json:"amount"`
 }
 
 // ErrUsageNotPriced is usage a priced meter cannot price: its matrix
@@ -67,11 +67,11 @@ type GetUsageParams struct {
 // Quantity the summed quantity in micro-units of the meter's unit (0.25 is
 // 250000) and Amount what it cost; Quantity is null in other groupings.
 type UsageRow struct {
-	Key        string  `json:"key"`
-	Cell       *string `json:"cell"`
-	EventCount int64   `json:"event_count"`
-	Amount     int64   `json:"amount,string"`
-	Quantity   *int64  `json:"quantity,string"`
+	Key        string           `json:"key"`
+	Cell       *string          `json:"cell"`
+	EventCount int64            `json:"event_count"`
+	Amount     catalog.Decimal  `json:"amount"`
+	Quantity   *catalog.Decimal `json:"quantity"`
 }
 
 // Usage is one page of a customer's usage over a window, on Timezone's days:
@@ -87,7 +87,7 @@ type Usage struct {
 	To         time.Time        `json:"to"`
 	GroupBy    UsageGroupBy     `json:"group_by"`
 	Rows       []UsageRow       `json:"rows"`
-	Discount   int64            `json:"discount,string"`
+	Discount   catalog.Decimal  `json:"discount"`
 	NextCursor *string          `json:"next_cursor"`
 }
 
@@ -142,7 +142,7 @@ type UsageSeries struct {
 // as a UTC instant; it ends where the next starts, the last at the series'
 // To. Discount is what volume tiers took off its usage, as on Usage.
 type UsageBucket struct {
-	StartsAt time.Time  `json:"starts_at"`
-	Rows     []UsageRow `json:"rows"`
-	Discount int64      `json:"discount,string"`
+	StartsAt time.Time       `json:"starts_at"`
+	Rows     []UsageRow      `json:"rows"`
+	Discount catalog.Decimal `json:"discount"`
 }

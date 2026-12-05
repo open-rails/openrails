@@ -46,9 +46,9 @@ func buyWithCard(t *testing.T, a *authorityWorld, key string, currency catalog.C
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decIn(10_000_000, currency), BillingIntervalHours: ptr(24)}})
 	require.NoError(t, err)
-	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decIn(10_000_000, currency)),
 		Payment: &billing.PaymentParams{PaymentMethodID: &method}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "buy-" + key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -325,11 +325,11 @@ func TestPaymentMethodContracts(t *testing.T) {
 		}
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "shared-address", DisplayName: "Shared address"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
 		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, billing.CreateMyCheckoutSessionParams{
-				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)),
 				Payment: &billing.PaymentParams{PaymentMethodID: &method},
 			}, map[string]string{"Idempotency-Key": key})
 		}
@@ -440,7 +440,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *paid.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 3000, p.effects(t)[0].Amount)
 	})
@@ -493,9 +493,9 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		product, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "removed-card", DisplayName: "Removed card purchase"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 USD")}})
+		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("30 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &old.ID}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(30_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &old.ID}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
@@ -542,7 +542,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2)
 		for _, payment := range payments.Items {
-			require.EqualValues(t, 10_000_000, payment.Amount)
+			require.Equal(t, decUSD(10_000_000), payment.Amount)
 		}
 		calls := p.core.Submitted("/v1/payment_intents")
 		require.Len(t, calls, 2)

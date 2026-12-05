@@ -304,17 +304,21 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 	if prior := byKey[key]; len(prior) > 0 && prior[0].Provider != nil {
 		return nil, apperr.Invalidf("price key %q of product %q is a provider price: declare it under provider_prices", key, product.Key)
 	}
-	current, request, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	reg, err := s.registryFor(ctx, string(decl.Currency.Value))
 	if err != nil {
 		return nil, err
 	}
-	if err := validateCatalogPriceTerms(request); err != nil {
+	current, request, err := catalogApplicationPriceRequest(reg, product, key, decl, byKey, byID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCatalogPriceTerms(reg, &request); err != nil {
 		return nil, err
 	}
 	if request.Metered != nil {
 		return nil, nil
 	}
-	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
+	if err := validateCreditPrice(wireCreditSale(product.CreditGrant), request); err != nil {
 		return nil, err
 	}
 	links := map[string]map[string]string{}
@@ -432,7 +436,15 @@ func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope
 // version's with its terms, else the new terms' id.
 func (s *Service) catalogPriceStorageID(ctx context.Context, productID billing.ProductID, req billing.CreatePriceParams, current *billing.Price) (uuid.UUID, error) {
 	if current == nil {
-		return newPriceID(productID.UUID(), req.Key, req), nil
+		reg, err := s.registryFor(ctx, string(req.Currency))
+		if err != nil {
+			return uuid.Nil, err
+		}
+		terms, err := storedTerms(reg, req)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return terms.id(productID.UUID(), req.Key), nil
 	}
 	prices, err := s.requirePriceService()
 	if err != nil {

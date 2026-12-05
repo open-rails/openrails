@@ -33,6 +33,7 @@ type kind int
 
 const (
 	kindString kind = iota
+	kindDecimal
 	kindInteger
 	kindNumber
 	kindBoolean
@@ -46,6 +47,7 @@ const (
 )
 
 var (
+	decimalType       = reflect.TypeFor[catalog.Decimal]()
 	timeType          = reflect.TypeFor[time.Time]()
 	rawMessageType    = reflect.TypeFor[json.RawMessage]()
 	streamType        = reflect.TypeFor[routes.Stream]()
@@ -85,12 +87,8 @@ func wireForm(t reflect.Type) (reflect.Type, bool) {
 		// a string like any capacity: the members are the wire.
 		return t, true
 	case strings.HasPrefix(name, "catalog.Field["):
-		// A declared, omitted or null value: T on the wire, an int64 (money)
-		// as a decimal string.
+		// A declared, omitted or null value: T on the wire.
 		value, _ := t.FieldByName("Value")
-		if value.Type.Kind() == reflect.Int64 {
-			return reflect.TypeFor[string](), true
-		}
 		return value.Type, true
 	}
 	return nil, false
@@ -106,6 +104,8 @@ func classify(t reflect.Type) (kind, error) {
 		t = t.Elem()
 	}
 	switch {
+	case t == decimalType:
+		return kindDecimal, nil
 	case t == timeType:
 		return kindTime, nil
 	case t == rawMessageType:

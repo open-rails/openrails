@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -465,11 +466,11 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 			var err error
 			switch disposition {
 			case "partial-then-paid":
-				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-part-one"})
+				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "bank-part-one"})
 				require.NoError(t, err)
 				noticesDelivered(t, a.world)
 				require.Len(t, accountNotices(t, inbox, a.alice.ID), 1, "partial payment leaves an unresolved amount")
-				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 20_000_000, TransactionID: "bank-part-two"})
+				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(20_000_000), TransactionID: "bank-part-two"})
 			case "waived":
 				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			case "uncollectible":
@@ -480,7 +481,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 			after := oneUsageInvoice(t, a, customer)
 			if disposition == "uncollectible" {
 				require.Equal(t, billing.InvoiceUncollectible, after.Status)
-				require.EqualValues(t, 30_000_000, after.Usage.AmountDue)
+				require.Equal(t, decUSD(30_000_000), after.Usage.AmountDue)
 				require.Len(t, accountNotices(t, inbox, a.alice.ID), 1, "stopped collection does not erase debt")
 			} else {
 				expected := billing.InvoicePaid
@@ -488,7 +489,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 					expected = billing.InvoiceVoid
 				}
 				require.Equal(t, expected, after.Status)
-				require.Zero(t, after.Usage.AmountDue)
+				require.Equal(t, decUSD(0), after.Usage.AmountDue)
 				_, err = inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, item.ID)
 				require.ErrorIs(t, err, uinotify.ErrNotFound, "settled or waived debt must retire the request")
 			}
@@ -1296,7 +1297,7 @@ func (g *noticeGate) holds(ctx context.Context, job *rivertype.JobRow) bool {
 		" WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.EventID).Scan(&eventType, &raw); err != nil {
 		return false
 	}
-	var data billing.NotificationData
+	var data models.NotificationData
 	_ = json.Unmarshal(raw, &data)
 	_, ongoing := notice.Of(eventType, data, args.EventID)
 	return ongoing || notice.IsNoticeFact(eventType)
@@ -1368,12 +1369,13 @@ func noticesRedelivered(t *testing.T, fleet *river.Client[pgx.Tx], w *world) {
 	}, 30*time.Second, 100*time.Millisecond, "every held notice job completes once allowed")
 }
 
-// loggedFact is one fact of the merchant's log: recorded_at in microseconds
-// is the sequence its notice change carries.
+// loggedFact is one fact of the merchant's log as it is stored (its money in
+// native units): recorded_at in microseconds is the sequence its notice
+// change carries.
 type loggedFact struct {
 	ID       string
 	Sequence int64
-	Data     billing.NotificationData
+	Data     models.NotificationData
 }
 
 // loggedFacts are the world's facts of eventType in log order.

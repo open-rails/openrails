@@ -4,6 +4,7 @@ package eventlog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	shared "github.com/open-rails/helpers/eventlog"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -31,8 +33,9 @@ func expired() error {
 }
 
 // List uses shared cursor, retention and paging mechanics over the existing
-// committed SQL journal. Domain capture/deferred flush remain unchanged.
-func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, query billing.EventListParams, now time.Time) (billing.EventPage, error) {
+// committed SQL journal. Domain capture/deferred flush remain unchanged. reg
+// is the merchant's currency registry, which its events' money is read at.
+func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, reg currency.Registry, query billing.EventListParams, now time.Time) (billing.EventPage, error) {
 	if merchantID.IsZero() {
 		return billing.EventPage{}, apperr.Invalidf("merchant is required")
 	}
@@ -58,10 +61,17 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, q
 		err = apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, msg).WithParam(param)
 	}
 	out := billing.EventPage{Events: []billing.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
-	for _, e := range p.Events {
-		out.Events = append(out.Events, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: e.Data})
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	for _, e := range p.Events {
+		data, err := WireData(reg, e.Data)
+		if err != nil {
+			return billing.EventPage{}, fmt.Errorf("event %s: %w", e.ID, err)
+		}
+		out.Events = append(out.Events, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: data})
+	}
+	return out, nil
 }
 
 type snapshot struct {

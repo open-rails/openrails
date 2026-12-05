@@ -174,7 +174,7 @@ func nmiMembershipDeclared(t *testing.T, a *authorityWorld, p *nmiJournal, acces
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 1)
-	require.EqualValues(t, 10_000_000, payments.Items[0].Amount)
+	require.Equal(t, decUSD(10_000_000), payments.Items[0].Amount)
 	require.Equal(t, initial, payments.Items[0].TransactionID)
 	p.money(t, 1, 1000)
 	return sub
@@ -345,7 +345,7 @@ func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bil
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	for _, payment := range payments.Items {
-		require.EqualValues(t, 10_000_000, payment.Amount)
+		require.Equal(t, decUSD(10_000_000), payment.Amount)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	}
 	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
@@ -769,7 +769,7 @@ func TestRecordedRenewals(t *testing.T) {
 		require.NoError(t, err)
 		i := slices.IndexFunc(payments.Items, func(p billing.Payment) bool { return p.TransactionID == renewal.TransactionID })
 		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
-		require.EqualValues(t, amount("10 USD"), payments.Items[i].Amount)
+		require.Equal(t, decUSD(10_000_000), payments.Items[i].Amount)
 		require.Equal(t, billing.PaymentSucceeded, payments.Items[i].Status)
 		var windows int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "product_access")+

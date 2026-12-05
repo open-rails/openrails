@@ -156,7 +156,7 @@ func TestOneTimeNoticePastMaxWaitPublishesToPublisherAndDropsOnDirect(t *testing
 	eventID := "ntf_" + uuid.NewString()
 	recordedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	readAt := recordedAt.Add(MaxWait + 2*time.Hour) // 50 hours old
-	payload, err := json.Marshal(billing.NotificationData{
+	payload, err := json.Marshal(models.NotificationData{
 		Currency:    "USD",
 		Amount:      amount(10_000_000),
 		ProductName: "Pass",

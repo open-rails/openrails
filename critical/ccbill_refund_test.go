@@ -34,7 +34,7 @@ func TestCCBillRefunds(t *testing.T) {
 			t.Fatalf("no payment of CCBill sale %s", sale)
 			return nil
 		}
-		require.EqualValues(t, 10_000_000, charge().Amount)
+		require.Equal(t, decUSD(10_000_000), charge().Amount)
 
 		// CCBill may name the refunded sale on every partial refund of it.
 		refund := func(amount string, at time.Time) {
@@ -51,9 +51,9 @@ func TestCCBillRefunds(t *testing.T) {
 		booked := func() {
 			t.Helper()
 			paid := charge()
-			require.EqualValues(t, 7_000_000, paid.AmountRefunded, "each partial refund is booked once")
+			require.Equal(t, decUSD(7_000_000), paid.AmountRefunded, "each partial refund is booked once")
 			require.Len(t, paid.Refunds, 2)
-			require.ElementsMatch(t, []int64{-3_000_000, -4_000_000}, []int64{paid.Refunds[0].Amount, paid.Refunds[1].Amount})
+			require.ElementsMatch(t, []int64{-3_000_000, -4_000_000}, []int64{parseUSD(t, paid.Refunds[0].Amount), parseUSD(t, paid.Refunds[1].Amount)})
 			require.NotEqual(t, paid.Refunds[0].TransactionID, paid.Refunds[1].TransactionID)
 		}
 		booked()

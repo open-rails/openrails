@@ -36,7 +36,7 @@ func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
-		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
+		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(amount), DivideBy: 1}}}}}
 	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 	require.NoError(t, err)
 	return product, price
@@ -169,7 +169,11 @@ func periodless(t *testing.T, at time.Time, invoice *billing.Invoice) []meteredL
 		}
 		require.True(t, !at.Before(l.Usage.PeriodStartsAt) && at.Before(l.Usage.PeriodEndsAt), "line %d's period %s to %s holds %s", i, l.Usage.PeriodStartsAt, l.Usage.PeriodEndsAt, at)
 		require.NotNil(t, l.Usage.Quantity)
-		out = append(out, meteredLine{meter: *l.Usage.MeterKey, quantity: *l.Usage.Quantity, amount: l.Amount})
+		out = append(out, meteredLine{
+			meter:    *l.Usage.MeterKey,
+			quantity: parseQty(t, *l.Usage.Quantity),
+			amount:   parseDec(t, l.Amount, knownScale(string(invoice.Currency))),
+		})
 	}
 	return out
 }
@@ -207,7 +211,7 @@ func walletMeter(t *testing.T, client *openrails.Client, amount int64) (*billing
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: walletUnit,
-		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
+		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decCredits(amount), DivideBy: 1}}}}}
 	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 	require.NoError(t, err)
 	return product, price

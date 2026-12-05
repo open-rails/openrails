@@ -28,7 +28,7 @@ func (s *solanaWorld) planTier(t *testing.T, sub *billing.Subscription, key stri
 	product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-" + key, DisplayName: "Chain " + key, Ownership: catalog.OwnershipUnique,
 		TierGroup: ptr("chain-plans"), TierRank: rank, Entitlements: []string{"chain:" + key}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, SellVia: []catalog.SellVia{catalog.SellViaSolana},
+	price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), SellVia: []catalog.SellVia{catalog.SellViaSolana},
 		BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 	require.NoError(t, err)
 	return price
@@ -125,9 +125,11 @@ func (s *solanaWorld) charges(t *testing.T, customer billing.CustomerID, signatu
 	require.NoError(t, err)
 	var amounts []int64
 	for _, payment := range payments.Items {
-		if payment.TransactionID == signature && payment.Amount > 0 {
-			require.Equal(t, billing.PaymentSucceeded, payment.Status)
-			amounts = append(amounts, payment.Amount)
+		if payment.TransactionID == signature {
+			if amt := parseUSD(t, payment.Amount); amt > 0 {
+				require.Equal(t, billing.PaymentSucceeded, payment.Status)
+				amounts = append(amounts, amt)
+			}
 		}
 	}
 	return amounts
@@ -151,7 +153,8 @@ func TestSolanaPlanChanges(t *testing.T) {
 
 		change, tx := s.prepareChange(t, sub, gold)
 		require.Equal(t, "now", change.Effective)
-		require.Positive(t, change.AmountDueNow)
+		dueNow := parseUSD(t, change.AmountDueNow)
+		require.Positive(t, dueNow)
 		require.Equal(t, []string{"pending"}, s.changeOperations(t), "the change is durable before the wallet signs")
 		confirmStatus, confirmRaw := s.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/confirm", s.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusConflict, confirmStatus, string(confirmRaw))
@@ -163,8 +166,8 @@ func TestSolanaPlanChanges(t *testing.T) {
 		upgraded := s.changedTo(t, sub, gold)
 		sameInstant(t, landedAt.Add(336*time.Hour), *upgraded.CurrentPeriodEndsAt)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
-		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()), "the landed transaction is the upgrade's one payment")
-		require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
+		require.Equal(t, []int64{dueNow}, s.charges(t, sub.CustomerID, sig.String()), "the landed transaction is the upgrade's one payment")
+		require.EqualValues(t, 10_000_000+dueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
 		settleOperations(t, fleet)
 		require.Equal(t, []string{"succeeded"}, s.changeOperations(t))
 		var payloadPresent bool
@@ -187,7 +190,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), upgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the new plan renews")
-		require.EqualValues(t, 50_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
+		require.EqualValues(t, 50_000_000+dueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
 		require.Empty(t, s.unbooked(t))
 	})
@@ -200,7 +203,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 
 		change, tx := s.prepareChange(t, sub, basic)
 		require.Equal(t, "period_end", change.Effective)
-		require.Zero(t, change.AmountDueNow)
+		require.Equal(t, decUSD(0), change.AmountDueNow)
 		sig, err := s.node.Land(tx, s.clock.Now())
 		require.NoError(t, err)
 		s.look(t, fleet, 10*time.Second)
@@ -281,8 +284,9 @@ func TestSolanaPlanChanges(t *testing.T) {
 		again := s.confirmChange(t, sub, gold, sig.String())
 		require.Equal(t, *confirmed.SubscriptionID, *again.SubscriptionID)
 		s.changedTo(t, sub, gold)
-		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()), "one upgrade charge")
-		require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
+		dueNow := parseUSD(t, change.AmountDueNow)
+		require.Equal(t, []int64{dueNow}, s.charges(t, sub.CustomerID, sig.String()), "one upgrade charge")
+		require.EqualValues(t, 10_000_000+dueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
 		require.Empty(t, s.unbooked(t))
 	})
 	t.Run("OR-J37-S68/a-pull-due-while-its-change-is-pending-waits-for-it-and-cancels-nothing", func(t *testing.T) {
@@ -348,7 +352,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		s.look(t, fleet, 10*time.Second)
 		s.changedTo(t, sub, gold)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
-		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()))
+		require.Equal(t, []int64{parseUSD(t, change.AmountDueNow)}, s.charges(t, sub.CustomerID, sig.String()))
 
 		// One proven never to land is canceled.
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), s.alpha, "ListPSPs", billing.PSPListParams{})
@@ -396,7 +400,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		s.clock.Advance(84 * time.Hour)
 		change, _ := s.prepareChange(t, sub, gold)
 		require.Equal(t, "now", change.Effective)
-		require.EqualValues(t, 35_000_000, change.AmountDueNow, "$40 less the pulled period's unused $5")
+		require.Equal(t, decUSD(35_000_000), change.AmountDueNow, "$40 less the pulled period's unused $5")
 	})
 	t.Run("OR-J37-S85/a-plan-change-and-the-renewal-pull-never-both-take-a-period", func(t *testing.T) {
 		t.Run("a-change-prepared-before-the-pull", func(t *testing.T) {
@@ -424,8 +428,8 @@ func TestSolanaPlanChanges(t *testing.T) {
 			s.look(t, fleet, 10*time.Minute)
 			settleOperations(t, fleet)
 			require.Equal(t, sends, s.wire.sends(), "the old plan's period is never pulled")
-			require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()))
-			require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc), "the period is paid once, by the change")
+			require.Equal(t, []int64{parseUSD(t, change.AmountDueNow)}, s.charges(t, sub.CustomerID, sig.String()))
+			require.EqualValues(t, 10_000_000+parseUSD(t, change.AmountDueNow), s.node.Balance(s.treasury.PublicKey(), usdc), "the period is paid once, by the change")
 			require.Zero(t, s.pulls(t, "succeeded"))
 		})
 		t.Run("a-change-asked-while-the-pull-is-signed", func(t *testing.T) {
@@ -460,7 +464,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			// Settled, the change is offered with the pulled period's credit.
 			change, _ := s.prepareChange(t, sub, gold)
 			require.Equal(t, "now", change.Effective)
-			require.Less(t, change.AmountDueNow, int64(40_000_000), "the pulled period is credited")
+			require.Less(t, parseUSD(t, change.AmountDueNow), int64(40_000_000), "the pulled period is credited")
 		})
 	})
 }

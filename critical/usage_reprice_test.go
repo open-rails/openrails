@@ -28,7 +28,7 @@ func feeWorld(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t, behindWall(48*time.Hour, "PostgreSQL stamps the rows it defaults by its own clock"), func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 1, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: amount("100 USD"), MinimumInvoiceAmount: amount("5 USD")}}}
+		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 1, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: decUSD(100_000_000), MinimumInvoiceAmount: decUSD(5_000_000)}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	catalogFromFile(t, w)
@@ -75,7 +75,7 @@ func TestUsageReprice(t *testing.T) {
 	t.Run("OR-J26-S86/a-repriced-fee-bills-its-period-once-at-the-new-price-and-a-period-that-cost-nothing-carries", func(t *testing.T) {
 		t.Run("a-period-that-cost-nothing-carries", func(t *testing.T) {
 			w := feeWorld(t)
-			require.Zero(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount, "the fee is priced at nothing")
+			require.Zero(t, parseUSD(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount), "the fee is priced at nothing")
 
 			customer := billing.CustomerID(uuid.New())
 			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, w.clock.Now()))
@@ -94,14 +94,14 @@ func TestUsageReprice(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, receipt.Failed)
 			require.Len(t, receipt.Changes, 1)
-			require.EqualValues(t, 100, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount)
+			require.EqualValues(t, 100, parseUSD(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount))
 
 			customer := billing.CustomerID(uuid.New())
 			paid := w.clock.Now()
 			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, paid))
 			b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
-			require.EqualValues(t, amount("0.17 USD"), b.PendingAmount, "the volume is priced at the new version")
+			require.EqualValues(t, 170_000, parseUSD(t, b.PendingAmount), "the volume is priced at the new version")
 
 			// The first bill date carries the $0.17 below the $5 minimum.
 			first := nextUsageBill(t, w.alpha, customer)
@@ -120,7 +120,7 @@ func TestUsageReprice(t *testing.T) {
 			require.False(t, runPass(t, fleet))
 			invoices := usageInvoices(t, w.alpha, customer)
 			require.Len(t, invoices, 1)
-			require.EqualValues(t, amount("6.17 USD"), invoices[0].Total, "$6.17: 1% of both payments, each once")
+			require.EqualValues(t, 6_170_000, parseUSD(t, invoices[0].Total), "$6.17: 1% of both payments, each once")
 			require.Equal(t, billing.InvoiceOpen, invoices[0].Status)
 		})
 	})

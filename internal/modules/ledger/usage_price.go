@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/ratecard"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -121,7 +122,7 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		return nil, err
 	}
 	for _, r := range rows {
-		var terms catalog.MeteredTerms
+		var terms ratecard.MeteredTerms
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
 			return nil, fmt.Errorf("price %s terms: %w", r.PublicID, err)
 		}

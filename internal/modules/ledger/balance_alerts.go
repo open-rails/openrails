@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingfact"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -71,8 +73,9 @@ func effectiveLine(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, cu
 	return resolveLowBalanceLine(cfg, own, currency), nil
 }
 
-func (l lowBalanceLine) effective(currency string) billing.EffectiveLowBalanceLine {
-	return billing.EffectiveLowBalanceLine{Currency: catalog.Currency(currency), Amount: l.amount, Source: l.source}
+func (l lowBalanceLine) effective(reg currency.Registry, code string) (billing.EffectiveLowBalanceLine, error) {
+	amount, err := moneyutil.FormatWire(reg, l.amount, code)
+	return billing.EffectiveLowBalanceLine{Currency: catalog.Currency(code), Amount: amount, Source: l.source}, err
 }
 
 // balanceNotices is the merchant's default lines; a deployment with no
@@ -247,7 +250,7 @@ func (s *Service) applyBalanceAction(ctx context.Context, q *gen.Queries, change
 		p.low = p.line > 0 && view.available <= satAdd(view.spendFloor, p.line)
 		p.depleted = view.available <= view.floor
 	}
-	event := billing.BalanceHostEvent{
+	event := hostevents.Balance{
 		CustomerID: billing.CustomerID(change.CustomerID), Currency: catalog.Currency(change.Currency),
 		AvailableAmount: bal.Available(), OwedAmount: view.owed, AccrualRatePerHour: view.accrualRate,
 		LowBalanceAmount: p.line, AsOf: bal.AsOf, DepletesAt: p.depletesAt,
@@ -305,14 +308,22 @@ func (s *Service) LowBalanceLines(ctx context.Context, customer billing.Customer
 	if err != nil {
 		return nil, err
 	}
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]billing.EffectiveLowBalanceLine, 0, len(currencies))
 	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		amounts, err := customerLowBalanceAmounts(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
 		if err != nil {
 			return err
 		}
-		for _, currency := range currencies {
-			out = append(out, resolveLowBalanceLine(cfg, amounts, currency).effective(currency))
+		for _, code := range currencies {
+			line, err := resolveLowBalanceLine(cfg, amounts, code).effective(reg, code)
+			if err != nil {
+				return err
+			}
+			out = append(out, line)
 		}
 		return nil
 	})
@@ -322,7 +333,7 @@ func (s *Service) LowBalanceLines(ctx context.Context, customer billing.Customer
 // SetLowBalanceLinesTx updates a customer's alert settings under the caller's
 // customer lock. A nil amount inherits the merchant's. Only changed currencies
 // re-arm a low notice.
-func SetLowBalanceLinesTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, lines []billing.LowBalanceLine) error {
+func SetLowBalanceLinesTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, reg currency.Registry, lines []billing.LowBalanceLine) error {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -332,23 +343,27 @@ func SetLowBalanceLinesTx(ctx context.Context, q *gen.Queries, merchantID, custo
 	}
 	var changed []string
 	for _, line := range lines {
-		currency := string(line.Currency)
-		current, exists := amounts[currency]
+		code := string(line.Currency)
+		current, exists := amounts[code]
 		if line.Amount == nil {
 			if !exists {
 				continue
 			}
-			delete(amounts, currency)
+			delete(amounts, code)
 		} else {
-			if exists && current == *line.Amount {
+			amount, err := moneyutil.ParseWire(reg, code, *line.Amount)
+			if err != nil {
+				return err
+			}
+			if exists && current == amount {
 				continue
 			}
 			if amounts == nil {
 				amounts = make(map[string]int64)
 			}
-			amounts[currency] = *line.Amount
+			amounts[code] = amount
 		}
-		changed = append(changed, currency)
+		changed = append(changed, code)
 	}
 	if len(changed) == 0 {
 		return nil
@@ -421,7 +436,7 @@ func (s *Service) tellDueAlert(ctx context.Context, q *gen.Queries, change db.Ba
 			return nil
 		}
 		asOf := s.now()
-		event := billing.ReceivableHostEvent{CustomerID: billing.CustomerID(change.CustomerID), Currency: catalog.Currency(change.Currency),
+		event := hostevents.Receivable{CustomerID: billing.CustomerID(change.CustomerID), Currency: catalog.Currency(change.Currency),
 			AmountDue: row.AmountDue, AlertAmount: line, AsOf: asOf}
 		raw, err := json.Marshal(event)
 		if err != nil {
@@ -436,7 +451,7 @@ func (s *Service) tellDueAlert(ctx context.Context, q *gen.Queries, change db.Ba
 			return err
 		}
 		due := row.AmountDue
-		data, err := json.Marshal(billing.NotificationData{Currency: event.Currency, AmountDue: &due, AmountDueLine: &line})
+		data, err := json.Marshal(models.NotificationData{Currency: event.Currency, AmountDue: &due, AmountDueLine: &line})
 		if err != nil {
 			return err
 		}
@@ -567,10 +582,17 @@ func (s *Service) FollowDefaultLowLines(ctx context.Context, before, after map[s
 	return nil
 }
 
-// ValidateLowBalanceLine refuses a negative amount; param prefixes the
-// refused field's name.
-func ValidateLowBalanceLine(line billing.LowBalanceLine, param string) error {
-	if line.Amount != nil && *line.Amount < 0 {
+// ValidateLowBalanceLine refuses a malformed or negative amount; param
+// prefixes the refused field's name.
+func ValidateLowBalanceLine(reg currency.Registry, line billing.LowBalanceLine, param string) error {
+	if line.Amount == nil {
+		return nil
+	}
+	amount, err := moneyutil.ParseWire(reg, string(line.Currency), *line.Amount)
+	if err != nil {
+		return apperr.Invalidf("amount: %v", err).WithParam(param + "amount")
+	}
+	if amount < 0 {
 		return apperr.Invalidf("amount must be nonnegative").WithParam(param + "amount")
 	}
 	return nil
@@ -593,7 +615,7 @@ func balanceAlerts(ctx context.Context, q *gen.Queries, change db.BalanceChange)
 // line (rearm: outside a pending lapse), or when its own line changes
 // (RearmLowBalanceAlerts); depleted ignores the low line. Crossing both lines
 // at once tells two host events and one depleted customer notice.
-func tellBalanceAlerts(ctx context.Context, q *gen.Queries, change db.BalanceChange, p balanceProjection, event billing.BalanceHostEvent, rearm bool) error {
+func tellBalanceAlerts(ctx context.Context, q *gen.Queries, change db.BalanceChange, p balanceProjection, event hostevents.Balance, rearm bool) error {
 	// The state is read unlocked and moved only from what was read: a check
 	// that finds it moved by another first decides again from what that
 	// left, so each crossing is told once and no check holds an account it
@@ -657,7 +679,7 @@ func tellBalanceAlerts(ctx context.Context, q *gen.Queries, change db.BalanceCha
 const balanceAlertAttempts = 5
 
 // enqueueBalanceEvent writes one host event per alert told.
-func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType billing.HostEventType, event billing.BalanceHostEvent, id uuid.UUID) error {
+func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType billing.HostEventType, event hostevents.Balance, id uuid.UUID) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -670,9 +692,9 @@ func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 }
 
 // notifyBalance records the customer notice and queues configured delivery.
-func notifyBalance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, kind models.NotificationEventType, event billing.BalanceHostEvent, reason string, id uuid.UUID) error {
+func notifyBalance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, kind models.NotificationEventType, event hostevents.Balance, reason string, id uuid.UUID) error {
 	available, owed, line := event.AvailableAmount, event.OwedAmount, event.LowBalanceAmount
-	data, err := json.Marshal(billing.NotificationData{
+	data, err := json.Marshal(models.NotificationData{
 		Currency: event.Currency, AvailableAmount: &available, OwedAmount: &owed, LowBalanceAmount: &line, Reason: reason,
 	})
 	if err != nil {

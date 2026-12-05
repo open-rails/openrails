@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/servicelog"
@@ -194,7 +195,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoiceID, nil); err != nil {
 		return err
 	}
-	if err := invoiceEvent(ctx, q, &invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, PaymentID: (*billing.PaymentID)(payment)}); err != nil {
+	if err := invoiceEvent(ctx, q, &invoice, "invoice.paid", now, hostevents.Invoice{Number: &number, PaymentID: (*billing.PaymentID)(payment)}); err != nil {
 		return err
 	}
 	return notificationinbox.ResolveInvoice(ctx, d, before)
@@ -226,7 +227,7 @@ func RenewalUnpaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
-	return invoiceEvent(ctx, q, &invoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
+	return invoiceEvent(ctx, q, &invoice, "invoice.payment_failed", now, hostevents.Invoice{Reason: failure.Reason})
 }
 
 // renewalEnded reports a renewal invoice whose subscription ended.
@@ -247,7 +248,7 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	}
 	before := *invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
-	data := billing.InvoiceHostEvent{}
+	data := hostevents.Invoice{}
 	if payment != nil {
 		invoice.PaymentStatus = string(billing.PaymentIntentSucceeded)
 		data.PaymentID = (*billing.PaymentID)(payment)
@@ -273,5 +274,5 @@ func RenewalAwaitsCustomer(ctx context.Context, q *gen.Queries, merchantID, invo
 		return false, err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresAction)
-	return true, invoiceEvent(ctx, q, &invoice, "invoice.requires_action", now, billing.InvoiceHostEvent{})
+	return true, invoiceEvent(ctx, q, &invoice, "invoice.requires_action", now, hostevents.Invoice{})
 }

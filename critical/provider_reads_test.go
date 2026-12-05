@@ -78,7 +78,7 @@ func TestProviderReads(t *testing.T) {
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))
 		require.EqualValues(t, "USD", renewals.Items[0].Currency)
-		require.EqualValues(t, 10_000_000, renewals.Items[0].Amount, "the renewal it tried to collect bills the price")
+		require.Equal(t, decUSD(10_000_000), renewals.Items[0].Amount, "the renewal it tried to collect bills the price")
 	})
 }
 

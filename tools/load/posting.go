@@ -193,9 +193,17 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	if grant, err := walletGrant(ctx, c, grants[0].ID); err != nil {
 		r.fail("lapsed grant: %v", err)
 	} else {
-		want := min(3*1000*plan.UnitPrice, grant.Amount)
-		r.check("grant-expiry-charges-usage-before-lapse", grant.SpentAmount == want && grant.ExpiredAmount == grant.Amount-want,
-			"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", grant.Amount, grant.SpentAmount, want, grant.ExpiredAmount, grant.RemainingAmount)
+		amount, err1 := usdMicros(grant.Amount)
+		spent, err2 := usdMicros(grant.SpentAmount)
+		expired, err3 := usdMicros(grant.ExpiredAmount)
+		remaining, err4 := usdMicros(grant.RemainingAmount)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			r.fail("lapsed grant amounts: %v %v %v %v", err1, err2, err3, err4)
+		} else {
+			want := min(3*1000*plan.UnitPrice, amount)
+			r.check("grant-expiry-charges-usage-before-lapse", spent == want && expired == amount-want,
+				"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", amount, spent, want, expired, remaining)
+		}
 	}
 
 	// The month's last day ends: every customer's usage posts in one pass.

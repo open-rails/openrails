@@ -47,7 +47,10 @@ func (s *Service) GetPayment(ctx context.Context, id billing.PaymentID) (*billin
 	if refunds == nil {
 		refunds = []*models.Payment{}
 	}
-	out := PaymentView(payment, refunds)
+	out, err := PaymentView(payment, refunds)
+	if err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
@@ -78,18 +81,21 @@ func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id b
 	if err := s.rt.PaymentService.AttachRelations(ctx, refund); err != nil {
 		return nil, false, fmt.Errorf("read refund price: %w", err)
 	}
-	out := PaymentView(refund, nil)
+	out, err := PaymentView(refund, nil)
+	if err != nil {
+		return nil, false, err
+	}
 	return &out, settled, nil
 }
 
-// validateRefund requires an exact native amount or the full remaining
-// refundable amount, not both.
+// validateRefund requires an exact amount in the payment's currency or the
+// full remaining refundable amount, not both.
 func validateRefund(req billing.RefundPaymentParams) error {
 	switch {
-	case req.Full && req.Amount != 0:
+	case req.Full && req.Amount != "" && !req.Amount.IsZero():
 		return api.Coded(billing.CodeInvalidParam, "amount and full are mutually exclusive").WithParam("amount")
-	case !req.Full && req.Amount <= 0:
-		return api.Coded(billing.CodeInvalidParam, "amount must be a positive native amount, or full must be true").WithParam("amount")
+	case !req.Full && (!req.Amount.Valid() || req.Amount.Sign() <= 0):
+		return api.Coded(billing.CodeInvalidParam, "amount must be a positive decimal amount, or full must be true").WithParam("amount")
 	case req.RefundReason != "" && !req.RefundReason.Valid():
 		return api.Coded(billing.CodeInvalidParam, "refund_reason is not a refund reason").WithParam("refund_reason")
 	case req.RefundReason == billing.RefundOverpayment:
@@ -253,25 +259,28 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	if err != nil {
 		return nil, fmt.Errorf("load refunded total: %w", err)
 	}
+	var amount int64
 	if req.Full {
-		if req.Amount = payment.Amount - refunded; req.Amount <= 0 {
+		if amount = payment.Amount - refunded; amount <= 0 {
 			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount")
 		}
+	} else if amount, err = moneyutil.ParseMoney(payment.Currency, req.Amount); err != nil {
+		return nil, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
 	}
 	// The refund that returns all the payment took ends what it funded,
 	// as a provider refund does by default; a partial one keeps it.
-	revoke := !req.KeepAccess && payment.Amount > 0 && refunded+req.Amount >= payment.Amount
-	if err := paymentService.ValidateRefund(ctx, payment, req.Amount); err != nil {
+	revoke := !req.KeepAccess && payment.Amount > 0 && refunded+amount >= payment.Amount
+	if err := paymentService.ValidateRefund(ctx, payment, amount); err != nil {
 		return nil, api.Coded(billing.CodePaymentNotRefundable, err.Error())
 	}
-	amountCents, err := refundAmountCents(payment.Currency, req.Amount)
+	amountCents, err := refundAmountCents(payment.Currency, amount)
 	if err != nil {
 		return nil, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
 	}
 
 	var ccbillTarget string
 	if payment.Rail == models.RailCCBill {
-		if ccbillTarget, err = intents.CCBillRefundTarget(ctx, txDB.Gen(ctx), payment, req.Amount, refunded); err != nil {
+		if ccbillTarget, err = intents.CCBillRefundTarget(ctx, txDB.Gen(ctx), payment, amount, refunded); err != nil {
 			return nil, ccbillRefundRefusal(err)
 		}
 	}
@@ -284,8 +293,8 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		stripeRefundTargetID = refundTargetID
 	}
 
-	reservationMetadata := adminRefundMetadata(idempotencyKey, req, "pending", "")
-	reservation, err := paymentService.ReserveRefund(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), req.Amount, adminRefundReason(req), reservationMetadata)
+	reservationMetadata := adminRefundMetadata(idempotencyKey, req, amount, "pending", "")
+	reservation, err := paymentService.ReserveRefund(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), amount, adminRefundReason(req), reservationMetadata)
 	if err != nil {
 		return nil, fmt.Errorf("reserve refund: %w", err)
 	}
@@ -417,8 +426,10 @@ func adminRefundMatchesRequest(existing *models.Payment, req billing.RefundPayme
 	if amount < 0 {
 		amount = -amount
 	}
-	if !req.Full && amount != req.Amount {
-		return false
+	if !req.Full {
+		if want, err := moneyutil.ParseMoney(existing.Currency, req.Amount); err != nil || amount != want {
+			return false
+		}
 	}
 	keep, _ := existing.Metadata["admin_refund_keep_access"].(bool)
 	// A refund booked before reasons were recorded is unknown: a replay that
@@ -505,11 +516,13 @@ func adminRefundHash(value string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func adminRefundMetadata(idempotencyKey string, req billing.RefundPaymentParams, status string, refundTransactionID string) map[string]any {
+// adminRefundMetadata is what a refund's row records of its request: amount
+// in native units of the payment's currency.
+func adminRefundMetadata(idempotencyKey string, req billing.RefundPaymentParams, amount int64, status string, refundTransactionID string) map[string]any {
 	metadata := map[string]any{
 		"admin_refund_idempotency_key": strings.TrimSpace(idempotencyKey),
 		"admin_refund_status":          status,
-		"admin_refund_amount":          req.Amount,
+		"admin_refund_amount":          amount,
 	}
 	if req.KeepAccess {
 		metadata["admin_refund_keep_access"] = true
@@ -548,13 +561,15 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 		if err != nil {
 			return destructive.Command{}, err
 		}
-		amount := req.Amount
+		var amount int64
 		if req.Full {
 			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
 			if err != nil {
 				return destructive.Command{}, err
 			}
 			amount = payment.Amount - refunded
+		} else if amount, err = moneyutil.ParseMoney(payment.Currency, req.Amount); err != nil {
+			return destructive.Command{}, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
 		}
 		if err := svc.ValidateRefund(ctx, payment, amount); err != nil {
 			return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, err.Error())
@@ -615,32 +630,37 @@ func (s *Service) preparedRefundReplay(ctx context.Context, paymentID uuid.UUID,
 // PaymentView is a payment on the wire; refunds, when not nil, are the
 // reversals of a charge and set its refunded amount: their net, so a won
 // dispute gives back what its chargeback took.
-func PaymentView(p *models.Payment, refunds []*models.Payment) billing.Payment {
+func PaymentView(p *models.Payment, refunds []*models.Payment) (billing.Payment, error) {
 	var amountRefunded int64
 	out := make([]billing.Payment, 0, len(refunds))
 	for _, r := range refunds {
 		if r.Status == payments.PaymentStatusSucceededValue {
 			amountRefunded -= r.Amount
 		}
-		out = append(out, PaymentRefunded(r, 0))
+		refund, err := PaymentRefunded(r, 0)
+		if err != nil {
+			return billing.Payment{}, err
+		}
+		out = append(out, refund)
 	}
-	payment := PaymentRefunded(p, max(amountRefunded, 0))
+	payment, err := PaymentRefunded(p, max(amountRefunded, 0))
 	if refunds != nil {
 		payment.Refunds = out
 	}
-	return payment
+	return payment, err
 }
 
 // PaymentRefunded is a payment on the wire, given the completed refunds against
 // it. A charge reads succeeded, or refunded in full or in part; a reversal
 // its own status.
-func PaymentRefunded(p *models.Payment, amountRefunded int64) billing.Payment {
+func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, error) {
+	money := moneyutil.Wire{}
 	out := billing.Payment{
 		ID:             billing.PaymentID(p.ID),
 		Kind:           paymentKind(p),
 		Status:         billing.PaymentSucceeded,
-		Amount:         p.Amount,
-		AmountRefunded: amountRefunded,
+		Amount:         money.Amount(p.Amount, p.Currency),
+		AmountRefunded: money.Amount(amountRefunded, p.Currency),
 		Currency:       catalog.Currency(p.Currency),
 		CustomerID:     billing.CustomerID(p.CustomerID),
 		Channel:        billing.ChannelRail,
@@ -700,7 +720,7 @@ func PaymentRefunded(p *models.Payment, amountRefunded int64) billing.Payment {
 			out.Status = billing.PaymentRefunded
 		}
 	}
-	return out
+	return out, money.Err
 }
 
 func paymentKind(p *models.Payment) billing.PaymentKind {

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 const writtenMerchant = `slug: shop
@@ -30,12 +31,12 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	m, _, err := ParseMerchantDocument([]byte(writtenMerchant))
 	require.NoError(t, err)
 	usage := m.UsageBilling.Currencies[0]
-	require.Equal(t, [4]int64{100_000_000, 5_000_000, 20_000_000, 1_000_000}, [4]int64{usage.CreditLimit, usage.MinimumInvoiceAmount, *usage.CollectionThreshold, *usage.DelinquencyFloor})
+	require.Equal(t, [4]catalog.Decimal{"100", "5", "20", "1"}, [4]catalog.Decimal{usage.CreditLimit, usage.MinimumInvoiceAmount, *usage.CollectionThreshold, *usage.DelinquencyFloor})
 	require.NotNil(t, usage.DelinquencyGraceDays)
 	require.Equal(t, 7, *usage.DelinquencyGraceDays)
 	require.EqualValues(t, "USD", usage.Currency)
 	low := m.BalanceNotices.LowAmounts
-	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_000_000}, {Currency: "CREDITS", Amount: 150}}, low)
+	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: "2"}, {Currency: "CREDITS", Amount: "1.5"}}, low)
 
 	raw, err := json.Marshal(m.MerchantSettings)
 	require.NoError(t, err)
@@ -80,9 +81,10 @@ func TestMerchantAmountRefusals(t *testing.T) {
 	}
 }
 
-// Every money field of a merchant document, an int64 written as a string, is
-// where merchantAmounts reads and writes amounts.
+// Every money field of a merchant document, a catalog.Decimal, is where
+// merchantAmounts reads and writes amounts.
 func TestMerchantAmountsCoverEveryAmount(t *testing.T) {
+	decimalType := reflect.TypeFor[catalog.Decimal]()
 	var found []string
 	var walk func(reflect.Type, string)
 	seen := map[reflect.Type]bool{}
@@ -109,7 +111,7 @@ func TestMerchantAmountsCoverEveryAmount(t *testing.T) {
 				}
 				at = strings.TrimPrefix(path+"."+name, ".")
 			}
-			if base := f.Type; (base.Kind() == reflect.Int64 || base.Kind() == reflect.Pointer && base.Elem().Kind() == reflect.Int64) && slices.Contains(tag[1:], "string") {
+			if base := f.Type; base == decimalType || (base.Kind() == reflect.Pointer && base.Elem() == decimalType) {
 				found = append(found, at)
 			}
 			walk(f.Type, at)

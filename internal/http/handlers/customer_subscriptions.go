@@ -36,7 +36,12 @@ func GetMySubscriptions(r *httprequest.Request) {
 		writeRefusal(r, err, "failed to retrieve subscriptions")
 		return
 	}
-	writeSubscriptions(r, pagination.Map(subs, func(sub *subscriptions.CustomerSubscriptionResponse) billing.Subscription { return sub.View() }))
+	views, err := pagination.MapErr(subs, func(sub *subscriptions.CustomerSubscriptionResponse) (billing.Subscription, error) { return sub.View() })
+	if err != nil {
+		r.InternalError("failed to show subscriptions", err)
+		return
+	}
+	writeSubscriptions(r, views)
 }
 
 // GetSubscription reads one of the customer's own subscriptions, with its

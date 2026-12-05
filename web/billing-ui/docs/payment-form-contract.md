@@ -4,18 +4,20 @@
 
 ## Money
 
-Invoices and checkout sessions carry every amount as an exact int64 decimal
-string of their currency's native unit. This includes `total`, each line's
-`unit_amount` and `amount`, and a usage invoice's `amount_paid` and
-`amount_due`. A JSON number, a decimal point or a value outside int64 fails
-schema validation; the package never assumes a scale. It takes the scale from
-OpenRails' currency registry (`catalog.ParseCurrency` and `Currency.Units()`, the `currencies` of
-`GET /v1/config`).
+Invoices and checkout sessions carry every amount as an exact major-unit
+base-10 decimal string (`"9.99"`, `"10"`, `"0.0001"`, `"0"`). This includes
+`total`, each line's `unit_amount` and `amount`, and a usage invoice's
+`amount_paid` and `amount_due`. A JSON number, scientific notation or a value
+exceeding the exact precision fails schema validation; maximum decimal places
+come from OpenRails' currency registry (`catalog.ParseCurrency` and
+`Currency.Units()`, the `currencies` of `GET /v1/config`).
 
-Rendering scales with `BigInt` and hands Intl the exact major-unit decimal;
-`formatAmount`, `amountToDecimal` and `addAmounts` are exported for hosts that
-show the same figures outside the component. An amount the engine cannot show
-exactly is refused with a visible notice, never rounded.
+Arithmetic and comparisons scale internally with `BigInt` fixed-point and hand
+Intl the exact major-unit decimal string; `formatAmount`, `parseAmount`,
+`addDecimals`, `subDecimals`, `compareDecimals` and `decimalToMinorUnits` are
+exported for hosts that show or validate the same figures outside the
+component. An amount the engine cannot show exactly is refused with a visible
+notice, never rounded.
 
 ## NMI new cards
 

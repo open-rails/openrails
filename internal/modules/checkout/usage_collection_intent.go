@@ -759,7 +759,7 @@ func logCollectionDecline(ctx context.Context, logger *slog.Logger, invoiceID uu
 // domain transaction; no external message is sent here.
 func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, invoice gen.BillingInvoice, action collection.Decision, failureCode string, now time.Time) error {
 	amountDue := collectible(invoice)
-	data := billing.NotificationData{
+	data := models.NotificationData{
 		InvoiceID: billing.InvoiceID(invoice.ID), Currency: catalog.Currency(invoice.Currency), AmountDue: &amountDue,
 		FailureCode: failureCode, DeclineOutcome: action.Action.String(),
 		RetryStatus: billing.NotificationRetryUnknown, RecoveryAction: billing.NotificationRecoveryContactSupport,
@@ -853,7 +853,7 @@ func derefInt32(v *int32) int32 {
 // queueUsageReceipt queues the receipt of a usage invoice charged under the
 // customer's collection agreement, once per payment.
 func queueUsageReceipt(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice gen.BillingInvoice, payment uuid.UUID, amount int64, currency string, now time.Time) error {
-	data := billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), PaymentID: billing.PaymentID(payment), Amount: &amount, Currency: catalog.Currency(currency)}
+	data := models.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), PaymentID: billing.PaymentID(payment), Amount: &amount, Currency: catalog.Currency(currency)}
 	if invoice.Number != nil {
 		data.InvoiceNumber = *invoice.Number
 	}

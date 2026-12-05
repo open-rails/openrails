@@ -1,5 +1,5 @@
 // Pure logic for the price-change wizard, kept apart from React for unit tests.
-import { formatNativeAmount } from "#orck/admin/lib/format"
+import { compareDecimals, formatNativeAmount } from "#orck/admin/lib/format"
 
 export type PriceDirection = "increase" | "decrease" | "unchanged"
 
@@ -7,10 +7,9 @@ export function detectDirection(
   newAmount: string,
   currentAmount: string
 ): PriceDirection {
-  const next = BigInt(newAmount)
-  const current = BigInt(currentAmount)
-  if (next > current) return "increase"
-  if (next < current) return "decrease"
+  const cmp = compareDecimals(newAmount, currentAmount)
+  if (cmp > 0) return "increase"
+  if (cmp < 0) return "decrease"
   return "unchanged"
 }
 

@@ -114,14 +114,22 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
-- All amounts are **micros** (millionths of a currency unit) for USD; every currency's
-  scale is in the registry (`GET /v1/config`'s `currencies`; a merchant's own units, such as
-  credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents, not millicents.
-- In Go an `int64`, on the wire a decimal string named `amount` beside a `currency`;
-  never a currency in a field name.
+- Stored and computed, every amount is an `int64` of native units: **micros** for USD; every
+  currency's scale is in the registry (`GET /v1/config`'s `currencies`; a merchant's own units,
+  such as credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents.
+- On the wire (HTTP JSON, the Go `*Client`, the event log's and webhooks' data, OpenAPI and
+  billing-ui) an amount is a major-unit decimal string (`catalog.Decimal`: `"9.99"`, `"0.001"`)
+  named `amount` beside a `currency`; never a currency in a field name.
+- The decimal lives only at that boundary: the service layer converts with the currency's or
+  unit's scale in the merchant's registry (`moneyutil.FormatWire`/`ParseWire`; an unknown code is
+  an error, never another scale). Stored JSON (`prices.metered_terms`, `customer_amount`,
+  `products.credit_grant`, event log and notification payloads, incident evidence, history) keeps
+  native units in its own Go types (`internal/ratecard`, `models.MeteredPrice`, `hostevents.Balance`,
+  `models.NotificationData`), never a type carrying `catalog.Decimal`; price ids hash native terms.
+  The event log converts at read (`eventlog.WireData`); incident evidence and the change history
+  are diagnostic documents served as stored, in native units.
 - An amount a person writes (catalog documents, merchant configuration, Vault documents) is major
-  units with its currency (`"0.001 USD"`), parsed exactly by `catalog`'s parser; stored and on the
-  HTTP API it stays int64 native units.
+  units with its currency (`"0.001 USD"`), parsed exactly by `catalog`'s parser.
 - Money's record is payments and invoices with their lines' service periods; credit balances
   are `wallets` with their `wallet_grants` and an append-only `wallet_transactions` log; revenue, deferred revenue and credit
   liability are computed on read; OpenRails keeps no general ledger. No FX: money never moves

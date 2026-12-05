@@ -53,7 +53,7 @@ func levelsAsDaysEnd(t *testing.T) {
 		d0 = w.clock.nextLocalMidnight(time.UTC)
 		w.clock.advanceTo(d0.Add(day + 10*time.Hour))
 	})
-	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
 	a.clock.advanceTo(d0.Add(3*day + 9*time.Hour))
 	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
@@ -229,9 +229,9 @@ func mrrRefunded(t *testing.T) {
 // her, with no job. None is left.
 func mrrLeaves(t *testing.T) {
 	a, p := newPaymentWorld(t)
-	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	yearly := func(key string, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decIn(120_000_000, currency), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	euro, year := yearly("s32-euro", "EUR"), yearly("s32-year", "USD")
 	day := buyAs(t, a, p, a.aliceToken, daily, 10_000_000, "s32-day")
@@ -295,9 +295,9 @@ func recurringMeasures(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
 	disputed := &disputedMembership{a: a, p: p, sub: membership, payment: paid.Items[0].ID, charge: effects[0].ID, intent: effects[0].Operation}
-	alice := mrrOf(t, a.alpha, membership.ID).Amount
+	alice := parseUSD(t, mrrOf(t, a.alpha, membership.ID).Amount)
 	yearly := func(key string, amount int64, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decIn(amount, currency), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	year, large, euro := yearly("mrr-year", 120_000_000, "USD"), yearly("mrr-year-large", 240_000_000, "USD"), yearly("mrr-year-eur", 120_000_000, "EUR")
 	merchantEnds := func(id billing.SubscriptionID) {
@@ -602,7 +602,7 @@ func programLevels(t *testing.T) {
 	ratio := fraction(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"vamp_ratio"}, Range: window}))["vamp_ratio"])
 	require.InDelta(t, 1, ratio, 1e-12, "one chargeback of one Visa sale")
 	vamp := standing(t, a, billing.ProgramVisaVAMP, day)
-	require.EqualValues(t, 1, vamp.Count)
+	require.Equal(t, catalog.Decimal("1"), vamp.Count)
 	require.Equal(t, billing.DisputeLevelNone, vamp.Level, "under VAMP's minimum count no level is reached")
 	overviewAnswers(t, a.alpha, board.Widgets, "")
 }
@@ -779,7 +779,7 @@ func (n planNode) all() []planNode {
 func buyAs(t *testing.T, a *authorityWorld, provider *providerLedger, token string, price billing.PriceID, total int64, key string) *billing.Subscription {
 	t.Helper()
 	card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(total)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)

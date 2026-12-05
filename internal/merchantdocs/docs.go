@@ -34,7 +34,7 @@ type Merchant struct {
 }
 
 // readMerchantAmounts is a merchant document as Vault holds it, its amounts
-// written with their currency, with native amounts in their place
+// written with their currency, with major-unit decimals in their place
 // (config.ReadMerchantAmounts): a tree transform before the walker and the
 // strict decode, so the walker sees the document's own types.
 func readMerchantAmounts(data []byte) ([]byte, error) {

@@ -15,7 +15,7 @@ import (
 
 // Enqueue records one invoice transition as a host event; invoice is the row as
 // the transition leaves it.
-func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data hostevents.Invoice) error {
 	data.InvoiceID = billing.InvoiceID(invoice.ID)
 	data.CustomerID = billing.CustomerID(invoice.CustomerID)
 	data.Status = billing.InvoiceStatus(invoice.Status)

@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Invoices: a customer previews, buys (one call, or create then pay), confirms
@@ -257,8 +258,9 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	work = db.WithCommitGuard(work, claim.InTx)
 	var charged checkout.InvoiceCharge
 	var replayed bool
+	expectedTotal, expectedErr := moneyutil.ParseWire(invoice.Reg, invoice.Currency, params.ExpectedTotal)
 	switch {
-	case params.ExpectedTotal != invoice.Total:
+	case expectedErr != nil || expectedTotal != invoice.Total:
 		err = invoices.ErrTotalChanged
 	case invoice.Origin == string(billing.InvoiceOriginSubscription):
 		charged, replayed, err = s.payRenewal(work, actor, invoice, pay, key)
@@ -403,7 +405,10 @@ func (s *Service) GetMerchantInvoice(ctx context.Context, id billing.InvoiceID) 
 	if err != nil {
 		return nil, err
 	}
-	view := invoice.View(nil, nil)
+	view, err := invoice.View(nil, nil)
+	if err != nil {
+		return nil, err
+	}
 	return &view, s.markDelinquent(ctx, &view)
 }
 
@@ -430,7 +435,11 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 		out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, 0, len(rows))}
 		for _, o := range rows {
 			if params.CustomerID.IsZero() || o.CustomerID == params.CustomerID.UUID() {
-				out.Items = append(out.Items, o.View(nil, nil))
+				view, err := o.View(nil, nil)
+				if err != nil {
+					return billing.ListPage[billing.Invoice]{}, err
+				}
+				out.Items = append(out.Items, view)
 			}
 		}
 		return out, s.markDelinquentPage(ctx, out.Items)
@@ -467,7 +476,9 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 	}
 	out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, len(page.Items)), Next: page.Next}
 	for i, o := range page.Items {
-		out.Items[i] = o.View(nil, nil)
+		if out.Items[i], err = o.View(nil, nil); err != nil {
+			return billing.ListPage[billing.Invoice]{}, err
+		}
 	}
 	return out, s.markDelinquentPage(ctx, out.Items)
 }
@@ -495,7 +506,10 @@ func (s *Service) viewOf(ctx context.Context, rt *invoiceRuntime, actor InvoiceA
 	if err != nil {
 		return nil, err
 	}
-	view := invoice.View(next, options)
+	view, err := invoice.View(next, options)
+	if err != nil {
+		return nil, err
+	}
 	return &view, s.markDelinquent(ctx, &view)
 }
 
@@ -654,14 +668,18 @@ func (s *Service) RecordPayment(ctx context.Context, params billing.RecordExtern
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
 		return nil, false, invoices.ErrNotPayable
 	}
+	remitAmount, err := moneyutil.ParseWire(invoice.Reg, invoice.Currency, params.Amount)
+	if err != nil {
+		return nil, false, apperr.Invalidf("amount: %v", err).WithParam("amount")
+	}
 	if invoice.Origin == string(billing.InvoiceOriginUsage) {
-		payment, created, err = s.collector().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
+		payment, created, err = s.collector().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: remitAmount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
 		if errors.Is(err, checkout.ErrUsageActionNotAllowed) {
 			err = errUsageActionRefused
 		}
 		return payment, created, err
 	}
-	return rt.Invoices.RecordRemittance(ctx, invoices.Remittance{InvoiceID: params.InvoiceID.UUID(), Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
+	return rt.Invoices.RecordRemittance(ctx, invoices.Remittance{InvoiceID: params.InvoiceID.UUID(), Amount: remitAmount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
 }
 
 // Merchant invoices: the merchant's backend prices lines for a customer and
@@ -868,7 +886,10 @@ func (s *Service) merchantInvoiceView(ctx context.Context, invoice *invoices.Inv
 	if err != nil {
 		return nil, err
 	}
-	view := invoice.View(nil, options)
+	view, err := invoice.View(nil, options)
+	if err != nil {
+		return nil, err
+	}
 	return &view, nil
 }
 

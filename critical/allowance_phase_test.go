@@ -94,7 +94,7 @@ func TestAllowancePhases(t *testing.T) {
 			line := customerAllowance(t, w.alpha, customer, "votes")
 			require.Zero(t, line.WindowStartsAt.Sub(start)%week, "the same weekday and hour")
 			sameInstant(t, shifted(w.clock.Now(), start, 0, week), *line.WindowStartsAt)
-			require.EqualValues(t, qty("1"), line.Remaining)
+			require.Equal(t, decQty(qty("1")), line.Remaining)
 			require.Nil(t, consumeOne(t, w.alpha, customer, uuid.NewString(), "vote").Refusal)
 		}
 	})

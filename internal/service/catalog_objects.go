@@ -115,7 +115,37 @@ func catalogJSON(v any) json.RawMessage {
 	return raw
 }
 
+// A catalog object's fields hold money as its rows store it, native units of
+// its currency: the history records them so. A declaration's major-unit
+// decimals convert at its currency's scale in the merchant's registry.
+
 func catalogMoney(v int64) json.RawMessage { return catalogJSON(strconv.FormatInt(v, 10)) }
+
+// declaredMoney is a declared decimal amount in code as a field holds it.
+func declaredMoney(units currency.Registry, code catalogwire.Currency, d catalogwire.Decimal) (json.RawMessage, error) {
+	if d == "" {
+		d = "0"
+	}
+	n, err := moneyutil.ParseWire(units, string(code), d)
+	if err != nil {
+		return nil, err
+	}
+	return catalogMoney(n), nil
+}
+
+// declaredCredit is a declared credit grant as a product's field holds it:
+// normalized, in native units.
+func declaredCredit(units currency.Registry, spec *catalogwire.CreditGrantSpec) (json.RawMessage, error) {
+	normalized, err := normalizeCreditGrant(spec)
+	if err != nil || normalized == nil {
+		return json.RawMessage("null"), err
+	}
+	stored, err := models.StoredCreditGrant(units, normalized)
+	if err != nil {
+		return nil, apperr.Invalidf("%v", err).WithParam("credit_grant")
+	}
+	return catalogJSON(stored), nil
+}
 
 func catalogOptionalMoney(v *int64) json.RawMessage {
 	if v == nil {
@@ -166,15 +196,17 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		entitlements := slices.Sorted(slices.Values(p.Entitlements))
 		credit := json.RawMessage("null")
 		if len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null" {
-			var spec catalogwire.CreditGrantSpec
-			if err := json.Unmarshal(p.CreditGrant, &spec); err != nil {
+			var stored models.CreditGrant
+			if err := json.Unmarshal(p.CreditGrant, &stored); err != nil {
 				return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
 			}
-			normalized, err := normalizeCreditGrant(&spec)
+			spec, err := stored.Wire(units)
 			if err != nil {
+				return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
+			}
+			if credit, err = declaredCredit(units, spec); err != nil {
 				return nil, err
 			}
-			credit = catalogJSON(normalized)
 		}
 		state[productObject(p.Key)] = &catalogObjectState{revision: p.Revision, productID: p.ID, fields: map[string]json.RawMessage{
 			"display_name":          catalogJSON(p.DisplayName),
@@ -200,18 +232,17 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 			continue
 		}
 		if p.Kind == string(catalogwire.PriceMetered) {
-			var terms catalogwire.MeteredTerms
-			if err := json.Unmarshal(p.MeteredTerms, &terms); err != nil {
+			price := models.MeteredPrice{Meter: models.DerefStr(p.MeterKey)}
+			if err := json.Unmarshal(p.MeteredTerms, &price.MeteredTerms); err != nil {
 				return nil, fmt.Errorf("price %q metered terms: %w", p.Key, err)
 			}
-			price := catalogwire.MeteredPrice{Meter: models.DerefStr(p.MeterKey), MeteredTerms: terms}
 			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID),
 				fields: map[string]json.RawMessage{"kind": catalogJSON(p.Kind), "currency": catalogJSON(models.DerefStr(p.Currency)), "archived": catalogJSON(p.Archived), "metered": catalogJSON(price)}}
 			continue
 		}
 		customer := json.RawMessage("null")
 		if len(p.CustomerAmount) > 0 && string(p.CustomerAmount) != "null" {
-			var amount catalogwire.CustomerAmount
+			var amount models.CustomerAmount
 			if err := json.Unmarshal(p.CustomerAmount, &amount); err != nil {
 				return nil, fmt.Errorf("price %q customer amount: %w", p.Key, err)
 			}
@@ -329,7 +360,7 @@ func catalogMeterValues(m catalogrules.Meter) map[string]json.RawMessage {
 
 // documentProductFields are a product declaration's fields, whole: an
 // omitted one at its default, valued as the live state holds them.
-func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]json.RawMessage, error) {
+func documentProductFields(key string, d catalogwire.ApplyProduct, units currency.Registry) (map[string]json.RawMessage, error) {
 	entitlements, err := syntax.NormalizeEntitlements(d.Entitlements.Value)
 	if err != nil {
 		return nil, apperr.Invalidf("product %q: %v", key, err)
@@ -342,11 +373,9 @@ func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]j
 	}
 	credit := json.RawMessage("null")
 	if d.CreditGrant.Set && !d.CreditGrant.Null {
-		normalized, err := normalizeCreditGrant(&d.CreditGrant.Value)
-		if err != nil {
+		if credit, err = declaredCredit(units, &d.CreditGrant.Value); err != nil {
 			return nil, err
 		}
-		credit = catalogJSON(normalized)
 	}
 	ownership := string(d.Ownership.Value)
 	return map[string]json.RawMessage{
@@ -373,27 +402,44 @@ func optionalField[T any](f catalogwire.Field[T]) json.RawMessage {
 // documentPriceFields are a price declaration's fields, whole, as the live
 // state holds them: access an hourly recurring price does not declare
 // follows its billing interval.
-func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
-	currency := catalogJSON(moneyutil.NormalizeCurrency(string(d.Currency.Value)))
+func documentPriceFields(d catalogwire.ApplyPrice, units currency.Registry) (map[string]json.RawMessage, error) {
+	code := catalogwire.Currency(moneyutil.NormalizeCurrency(string(d.Currency.Value)))
+	currency := catalogJSON(code)
 	if d.Kind == catalogwire.PriceMetered || d.ApplyFixedPrice == nil {
-		return map[string]json.RawMessage{"kind": catalogJSON(d.Kind), "currency": currency, "archived": catalogJSON(d.Archived.Value), "metered": catalogJSON(d.Metered)}
+		metered, err := models.StoredMetered(units, code, d.Metered)
+		if err != nil {
+			return nil, apperr.Invalidf("metered price: %v", err)
+		}
+		return map[string]json.RawMessage{"kind": catalogJSON(d.Kind), "currency": currency, "archived": catalogJSON(d.Archived.Value), "metered": catalogJSON(metered)}, nil
 	}
 	access := optionalField(d.AccessDurationHours)
 	if string(access) == "null" && d.BillingIntervalHours.Set && !d.BillingIntervalHours.Null {
 		access = catalogJSON(d.BillingIntervalHours.Value)
 	}
+	unitAmount, err := declaredMoney(units, code, d.UnitAmount.Value)
+	if err != nil {
+		return nil, apperr.Invalidf("unit_amount: %v", err).WithParam("unit_amount")
+	}
+	customer := json.RawMessage("null")
+	if d.CustomerAmount.Set && !d.CustomerAmount.Null {
+		stored, err := models.StoredCustomerAmount(units, code, &d.CustomerAmount.Value)
+		if err != nil {
+			return nil, apperr.Invalidf("%v", err).WithParam("customer_amount")
+		}
+		customer = catalogJSON(stored)
+	}
 	return map[string]json.RawMessage{
 		"kind":                    catalogJSON(d.Kind),
 		"currency":                currency,
-		"unit_amount":             catalogMoney(d.UnitAmount.Value),
+		"unit_amount":             unitAmount,
 		"access_duration_hours":   access,
 		"billing_interval_hours":  optionalField(d.BillingIntervalHours),
 		"billing_interval_months": optionalField(d.BillingIntervalMonths),
-		"customer_amount":         optionalField(d.CustomerAmount),
+		"customer_amount":         customer,
 		"quantity":                optionalField(d.Quantity),
 		"archived":                catalogJSON(d.Archived.Value),
 		"sell_via":                optionalField(d.SellVia),
-	}
+	}, nil
 }
 
 // documentProviderPriceFields are a provider price declaration's fields: its
@@ -405,7 +451,7 @@ func documentProviderPriceFields(d catalogwire.ApplyProviderPrice, prepared *pro
 		maps.Copy(values, map[string]json.RawMessage{
 			"provider":                catalogJSON(providerFieldValue(d.PSP, prepared.link)),
 			"currency":                catalogJSON(req.Currency),
-			"unit_amount":             catalogMoney(req.UnitAmount),
+			"unit_amount":             catalogMoney(prepared.terms.unitAmount),
 			"access_duration_hours":   catalogJSON(req.AccessDurationHours),
 			"billing_interval_hours":  catalogJSON(req.BillingIntervalHours),
 			"billing_interval_months": catalogJSON(prepared.months),

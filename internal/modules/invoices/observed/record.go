@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
@@ -187,7 +188,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		before := result.Invoice
 		result.Invoice.Status, result.Invoice.PaymentStatus = "paid", "succeeded"
 		result.Invoice.PaymentID = paymentID
-		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
+		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, hostevents.Invoice{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
 		if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {

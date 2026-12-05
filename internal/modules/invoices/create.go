@@ -14,12 +14,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -331,9 +334,15 @@ func (s *Service) attachLines(ctx context.Context, q *gen.Queries, merchantID uu
 	for _, l := range lines {
 		byInvoice[l.InvoiceID] = append(byInvoice[l.InvoiceID], l)
 	}
+	var reg currency.Registry
+	if slices.ContainsFunc(rows, func(r gen.BillingInvoice) bool { return currency.IsUnitCode(r.Currency) }) {
+		if reg, err = merchantconfig.StoredRegistry(ctx, q, merchantID); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]*Invoice, len(rows))
 	for i, r := range rows {
-		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs}
+		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs, Reg: reg}
 	}
 	return out, nil
 }
@@ -399,7 +408,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		}
 		before := invoice.BillingInvoice
 		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
-		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
+		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, hostevents.Invoice{}); err != nil {
 			return err
 		}
 		return notificationinbox.ResolveInvoice(ctx, d, before)
@@ -417,12 +426,12 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 
 // event enqueues one host event of an invoice transition; invoice is the row as
 // the transition leaves it.
-func (s *Service) event(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+func (s *Service) event(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data hostevents.Invoice) error {
 	return invoiceEvent(ctx, q, invoice, kind, at, data)
 }
 
 // invoiceEvent records one invoice transition as a host event.
-func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data hostevents.Invoice) error {
 	return invoiceevent.Enqueue(ctx, q, invoice, kind, at, data)
 }
 

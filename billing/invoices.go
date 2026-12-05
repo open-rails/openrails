@@ -124,7 +124,7 @@ type Invoice struct {
 	// Number is the invoice number: taken when the invoice completes, unique per merchant, not consecutive.
 	Number   *int64           `json:"number"`
 	Currency catalog.Currency `json:"currency"`
-	Total    int64            `json:"total,string"`
+	Total    catalog.Decimal  `json:"total"`
 	Lines    []InvoiceLine    `json:"lines"`
 	Payment  PaymentState     `json:"payment"`
 	// PaymentOptions are the PSPs that can take this invoice while it is open.
@@ -181,11 +181,11 @@ type InvoiceRenewal struct {
 // and the document fields of the customer's invoice profile when it was
 // issued.
 type InvoiceUsage struct {
-	PeriodStartsAt time.Time `json:"period_starts_at"`
-	PeriodEndsAt   time.Time `json:"period_ends_at"`
-	DueAt          time.Time `json:"due_at"`
-	AmountPaid     int64     `json:"amount_paid,string"`
-	AmountDue      int64     `json:"amount_due,string"`
+	PeriodStartsAt time.Time       `json:"period_starts_at"`
+	PeriodEndsAt   time.Time       `json:"period_ends_at"`
+	DueAt          time.Time       `json:"due_at"`
+	AmountPaid     catalog.Decimal `json:"amount_paid"`
+	AmountDue      catalog.Decimal `json:"amount_due"`
 	// CollectionMethod is the invoice's (Invoice.CollectionMethod).
 	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
 	// NextCollectionAttemptAt is when the customer's collection card is
@@ -213,8 +213,8 @@ type InvoiceLine struct {
 	Description string     `json:"description"`
 	// Quantity is null on a recurring line of a price without seats.
 	Quantity   *int               `json:"quantity"`
-	UnitAmount int64              `json:"unit_amount,string"`
-	Amount     int64              `json:"amount,string"`
+	UnitAmount catalog.Decimal    `json:"unit_amount"`
+	Amount     catalog.Decimal    `json:"amount"`
 	Ownership  *catalog.Ownership `json:"ownership"`
 	// BillingIntervalHours is set on a recurring line, whose subscription
 	// renews every interval (for Quantity seats on a per-seat price).
@@ -236,7 +236,7 @@ type InvoiceLine struct {
 type InvoiceLineUsage struct {
 	MeterKey        *string          `json:"meter_key"`
 	Cell            *string          `json:"cell"`
-	Quantity        *int64           `json:"quantity,string"`
+	Quantity        *catalog.Decimal `json:"quantity"`
 	RunningChargeID *RunningChargeID `json:"running_charge_id"`
 	PeriodStartsAt  time.Time        `json:"period_starts_at"`
 	PeriodEndsAt    time.Time        `json:"period_ends_at"`

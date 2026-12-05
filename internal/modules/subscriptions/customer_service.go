@@ -366,7 +366,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
 			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationSubscriptionEnded, CreatedAt: now,
-			Data: billing.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+			Data: models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		}); err != nil {
 			return fmt.Errorf("record cancellation notification: %w", err)
 		}

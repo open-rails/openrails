@@ -44,7 +44,7 @@ func QueuePurchaseReceipt(ctx context.Context, d *db.DB, r PurchaseReceipt) erro
 	n := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(r.PaymentID, string(models.NotificationOneOffPurchaseCompleted)),
 		CustomerID: r.CustomerID, EventType: models.NotificationOneOffPurchaseCompleted, CreatedAt: r.PaidAt.UTC(),
-		Data: billing.NotificationData{Amount: &amount, Currency: catalogwire.Currency(r.Currency), ProductName: r.Items, Rail: billing.Rail(r.Rail),
+		Data: models.NotificationData{Amount: &amount, Currency: catalogwire.Currency(r.Currency), ProductName: r.Items, Rail: billing.Rail(r.Rail),
 			PaymentID: billing.PaymentID(r.PaymentID), InvoiceID: billing.InvoiceID(r.InvoiceID), InvoiceNumber: r.InvoiceNumber},
 	}
 	if err := CreateNotificationIfAbsent(ctx, d, n); err != nil {
@@ -77,7 +77,7 @@ func QueuePaymentAuthenticationRequired(ctx context.Context, d *db.DB, r Authent
 	n := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(r.AttemptID, string(models.NotificationPaymentAuthenticationRequired)),
 		CustomerID: r.CustomerID, EventType: models.NotificationPaymentAuthenticationRequired, CreatedAt: r.At.UTC(),
-		Data: billing.NotificationData{Amount: &amount, Currency: catalogwire.Currency(r.Currency), ProductName: r.Items, InvoiceID: billing.InvoiceID(r.InvoiceID), RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryAuthenticatePayment},
+		Data: models.NotificationData{Amount: &amount, Currency: catalogwire.Currency(r.Currency), ProductName: r.Items, InvoiceID: billing.InvoiceID(r.InvoiceID), RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryAuthenticatePayment},
 	}
 	if err := CreateNotificationIfAbsent(ctx, d, n); err != nil {
 		return fmt.Errorf("queue authentication notice of invoice %s: %w", r.InvoiceID, err)

@@ -124,7 +124,7 @@ func twoProductConsole(t *testing.T) (*authorityWorld, map[string]any) {
 	t.Helper()
 	a, p := newPaymentWorld(t)
 	monthly := func(amount int64) billing.CreatePriceParams {
-		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalMonths: ptr(1)}}
+		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalMonths: ptr(1)}}
 	}
 	gold, silver := mrrPlan(t, a.alpha, "Gold", monthly(20_000_000)), mrrPlan(t, a.alpha, "Silver", monthly(13_000_000))
 	buyAs(t, a, p, a.aliceToken, gold, 20_000_000, "picker-alice-gold")

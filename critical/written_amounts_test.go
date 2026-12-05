@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -25,6 +26,7 @@ func TestWrittenAmounts(t *testing.T) {
 	t.Run("OR-J48-S26/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
 	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-unit-or-a-currency-each-at-its-scale", creditGrantInUnit)
 	t.Run("OR-J48-S23/catalog-staff-read-the-merchants-units-without-its-configuration", catalogStaffReadUnits)
+	t.Run("OR-J05-S43/the-wire-answers-decimals-while-the-database-and-the-log-keep-native-units", wireDecimalsStoreNative)
 }
 
 // callsCatalog prices each call at 0.001 USD.
@@ -45,7 +47,7 @@ func writtenRateBills(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, receipt.Failed)
 	price := priceByKey(t, w.alpha, "api", "calls")
-	require.EqualValues(t, 1_000, price.Metered.Pricing.PerUnit.UnitAmount, "0.001 USD is 1,000 native units")
+	require.Equal(t, decUSD(1_000), price.Metered.Pricing.PerUnit.UnitAmount, "0.001 USD is 1,000 native units")
 	customer := billing.CustomerID(uuid.New())
 	fund(t, w.alpha, customer, "funded-calls", 10_000)
 	month, _ := monthOf(w.clock.Now())
@@ -72,6 +74,43 @@ func writtenRateBills(t *testing.T) {
 	again, err := declare(t, w.alpha, document)
 	require.NoError(t, err)
 	require.Empty(t, again.Changes, "the written catalog applies back unchanged")
+}
+
+// A rate of 0.001 USD and a pack of 25.5 USD answer as decimals and are held
+// in native units, as before decimals reached the wire: the price's row
+// holds 1000, the product's 25500000. A low balance's fact is logged in
+// native units and listed as a decimal.
+func wireDecimalsStoreNative(t *testing.T) {
+	w := newWorld(t, calendarMonthsAtMonthEnd, lowAt600)
+	receipt, err := declare(t, w.alpha, catalogFile(t, callsCatalog))
+	require.NoError(t, err)
+	require.Empty(t, receipt.Failed)
+	price := priceByKey(t, w.alpha, "api", "calls")
+	require.Equal(t, catalog.Decimal("0.001"), price.Metered.Pricing.PerUnit.UnitAmount)
+	var stored string
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT metered_terms -> 'pricing' -> 'per_unit' ->> 'unit_amount' FROM "+pgx.Identifier{w.schema, "prices"}.Sanitize()+
+		" WHERE merchant_id = $1 AND public_id = $2", w.alpha.MerchantID().UUID(), price.ID.String()).Scan(&stored))
+	require.Equal(t, "1000", stored, "the row holds native units")
+
+	pack, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-pack", DisplayName: "USD pack",
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(catalog.Decimal("25.50"))}})
+	require.NoError(t, err)
+	require.Equal(t, catalog.Decimal("25.5"), *pack.CreditGrant.Amount, "answered canonical")
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credit_grant ->> 'amount' FROM "+pgx.Identifier{w.schema, "products"}.Sanitize()+
+		" WHERE merchant_id = $1 AND key = 'usd-pack'", w.alpha.MerchantID().UUID()).Scan(&stored))
+	require.Equal(t, "25500000", stored)
+
+	customer, _ := fundForBalance(t, w, 1000, nil)
+	spend(t, w.alpha, customer, "to-the-line", 400)
+	low := balanceFacts(t, w, customer, "balance.low")
+	require.Len(t, low, 1)
+	require.Equal(t, "600", low[0]["available_amount"], "the log holds native units")
+	page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.low"}, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Events, 1)
+	var listed billing.BalanceHostEvent
+	require.NoError(t, json.Unmarshal(page.Events[0].Data, &listed))
+	require.Equal(t, [2]catalog.Decimal{decCredits(600), decCredits(600)}, [2]catalog.Decimal{listed.AvailableAmount, listed.LowBalanceAmount}, "and lists decimals")
 }
 
 // applyRaw posts a JSON catalog document as a merchant's file.
@@ -147,7 +186,7 @@ products:
 	receipt, err := declare(t, w.alpha, unitCatalog("0.5 CREDITS"))
 	require.NoError(t, err)
 	require.Empty(t, receipt.Failed)
-	require.EqualValues(t, 50, priceByKey(t, w.alpha, "api", "calls").Metered.Pricing.PerUnit.UnitAmount, "0.5 at two decimal places")
+	require.Equal(t, decCredits(50), priceByKey(t, w.alpha, "api", "calls").Metered.Pricing.PerUnit.UnitAmount, "0.5 at two decimal places")
 	document, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
 	require.NoError(t, err)
 	raw, err := json.Marshal(document)
@@ -159,7 +198,7 @@ products:
 	require.Empty(t, again.Changes, "the written unit catalog applies back unchanged")
 
 	_, err = declare(t, w.alpha, unitCatalog("0.005 CREDITS"))
-	require.ErrorContains(t, err, "CREDITS counts 2 decimal places")
+	require.ErrorContains(t, err, `decimal "0.005" has more than 2 decimal places`)
 }
 
 // A pack of 100 CREDITS for 10 USD is stored at the unit's two places and
@@ -185,7 +224,7 @@ products:
 	require.Empty(t, receipt.Failed)
 	pack := productByKey(t, w.alpha, "pack")
 	require.EqualValues(t, "CREDITS", pack.CreditGrant.Currency)
-	require.EqualValues(t, 10_000, *pack.CreditGrant.Amount, "100 at two decimal places")
+	require.Equal(t, decCredits(10_000), *pack.CreditGrant.Amount, "100 at two decimal places")
 	document, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
 	require.NoError(t, err)
 	raw, err := json.Marshal(document.Products["pack"])
@@ -204,7 +243,7 @@ products:
 	require.Empty(t, receipt.Failed)
 	usdPack := productByKey(t, w.alpha, "usd-pack")
 	require.EqualValues(t, "USD", usdPack.CreditGrant.Currency)
-	require.EqualValues(t, amount("25 USD"), *usdPack.CreditGrant.Amount)
+	require.Equal(t, money("25 USD"), *usdPack.CreditGrant.Amount)
 	document, err = invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
 	require.NoError(t, err)
 	raw, err = json.Marshal(document.Products["usd-pack"])
@@ -226,7 +265,7 @@ products:
 	require.NoError(t, err)
 	require.Empty(t, receipt.Failed)
 	stored := productByKey(t, w.alpha, "top-up").CreditGrant
-	require.Equal(t, &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}, stored.UnitPrice, "the unit's price is stored")
+	require.Equal(t, &catalog.UnitPrice{Amount: decUSD(1_000_000), Currency: "USD"}, stored.UnitPrice, "the unit's price is stored")
 	_, err = w.alpha.Invoices().Create(t.Context(), "top-up", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.New()),
 		Lines: []billing.LineParams{{PriceID: priceByKey(t, w.alpha, "top-up", "buy").ID}}})
 	require.NoError(t, err)

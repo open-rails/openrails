@@ -56,7 +56,11 @@ func (s *Collector) SubscriptionChangeOptions(ctx context.Context, subscriptionI
 	if err != nil {
 		return nil, err
 	}
-	out := []billing.SubscriptionChangeOption{}
+	type option struct {
+		billing.SubscriptionChangeOption
+		amount int64
+	}
+	var options []option
 	for _, product := range products.Items {
 		for _, price := range prices[product.ID] {
 			if price.Metered != nil {
@@ -76,15 +80,23 @@ func (s *Collector) SubscriptionChangeOptions(ctx context.Context, subscriptionI
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, billing.SubscriptionChangeOption{Product: *product.Summary(), Price: *subscriptions.BuyerPrice(price), Preview: *preview})
+			buyer, err := subscriptions.BuyerPrice(price)
+			if err != nil {
+				return nil, err
+			}
+			options = append(options, option{billing.SubscriptionChangeOption{Product: *product.Summary(), Price: *buyer, Preview: *preview}, price.Amount})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Product.TierRank != out[j].Product.TierRank {
-			return out[i].Product.TierRank < out[j].Product.TierRank
+	sort.SliceStable(options, func(i, j int) bool {
+		if options[i].Product.TierRank != options[j].Product.TierRank {
+			return options[i].Product.TierRank < options[j].Product.TierRank
 		}
-		return out[i].Price.UnitAmount < out[j].Price.UnitAmount
+		return options[i].amount < options[j].amount
 	})
+	out := make([]billing.SubscriptionChangeOption, len(options))
+	for i, o := range options {
+		out[i] = o.SubscriptionChangeOption
+	}
 	return out, nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -26,6 +27,10 @@ import (
 // the same connection as the allowance grants, and the event store's usage
 // of them.
 func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
+	reg, err := s.merchantUnits(ctx)
+	if err != nil {
+		return allowances.Customer{}, err
+	}
 	l := s.ledgerService().WithDatabase(database)
 	settings, err := s.merchantSettings(ctx)
 	if err != nil {
@@ -33,6 +38,7 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 	}
 	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID, MerchantLimits: settings.LimitDefinitions(),
 		Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+		Units: reg,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
 		},
@@ -226,7 +232,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	switch {
 	case p.CustomerID.IsZero():
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
-	case p.EstimatedAmount != 0:
+	case p.EstimatedAmount != "" && !p.EstimatedAmount.IsZero():
 		return nil, false, apperr.Invalidf("a strict admission states usage, not estimated_amount").WithParam("estimated_amount")
 	case p.Usage == nil || strings.TrimSpace(p.Usage.EventType) == "":
 		return nil, false, apperr.Invalidf("usage.event_type is required").WithParam("usage.event_type")
@@ -325,7 +331,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, reversedAt(rows))
 			return err
 		}
-		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Allowances: []billing.CustomerAllowance{}}
+		out = &billing.Consumption{CustomerID: p.CustomerID, Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}}
 		// A customer whose usage is suspended takes nothing.
 		suspended, err := q.ListCustomersUsageSuspension(ctx, gen.ListCustomersUsageSuspensionParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}})
 		if err != nil {
@@ -420,7 +426,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		}
 	}
 	customer := rows[0].CustomerID
-	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(customer), Units: units, Allowances: []billing.CustomerAllowance{}, ConsumedAt: &consumedAt, ReversedAt: reversedAt(rows)}
+	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(customer), Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}, ConsumedAt: &consumedAt, ReversedAt: reversedAt(rows)}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
@@ -460,7 +466,15 @@ func consumption(ctx context.Context, reader allowances.Customer, defs []allowan
 	if err != nil {
 		return nil, err
 	}
-	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: units, Allowances: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
+	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: formatMeterUnits(units), Allowances: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
+}
+
+func formatMeterUnits(units map[string]int64) map[string]catalog.Decimal {
+	out := make(map[string]catalog.Decimal, len(units))
+	for k, v := range units {
+		out[k] = catalog.FormatQuantity(v)
+	}
+	return out
 }
 
 // meterLines are the customer's lines on the meters units names.

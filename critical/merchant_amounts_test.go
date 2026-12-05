@@ -40,10 +40,10 @@ balance_notices:
 `))
 	require.NoError(t, err)
 	terms := m.UsageBilling.Currencies[0]
-	require.EqualValues(t, 20_000_000, terms.CreditLimit)
+	require.Equal(t, decUSD(20_000_000), terms.CreditLimit)
 	require.EqualValues(t, "USD", terms.Currency, "the terms name their currency through their credit line")
 	require.Equal(t, ptr(3), terms.DelinquencyGraceDays)
-	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_500_000}}, m.BalanceNotices.LowAmounts)
+	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: decUSD(2_500_000)}}, m.BalanceNotices.LowAmounts)
 
 	for document, refusal := range map[string]string{
 		"slug: shop\ndisplay_name: Shop\nbalance_notices: {due_amounts: [{currency: USD, amount: \"5000000\"}]}\n":                             `balance_notices.due_amounts[0].amount "5000000" needs a currency: write "5 USD"`,
@@ -55,23 +55,23 @@ balance_notices:
 	}
 }
 
-// A configuration edit in native units, with its currencies, is kept in Vault
-// written ("5 USD") with none beside the amounts, and reads back native; over
-// the API usage terms with no currency are refused. An operator's integer
+// A configuration edit in major-unit decimals, with its currencies, is kept
+// in Vault written ("5 USD") with none beside the amounts, and reads back as
+// decimals; over the API usage terms with no currency are refused. An operator's integer
 // amount refuses the document, naming the written amount, while the served
 // revision keeps serving.
 func vaultMerchantAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	terms := func(credit string, currency ...string) map[string]any {
-		entry := map[string]any{"credit_limit": credit, "collection_threshold": "5000000"}
+		entry := map[string]any{"credit_limit": credit, "collection_threshold": "5"}
 		for _, c := range currency {
 			entry["currency"] = c
 		}
 		return map[string]any{"billing_day": 1, "currencies": []any{entry}}
 	}
 	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"balance_notices": map[string]any{"due_amounts": []any{map[string]any{"currency": "USD", "amount": "5000000"}}},
-		"usage_billing":   terms("20000000", "USD"),
+		"balance_notices": map[string]any{"due_amounts": []any{map[string]any{"currency": "USD", "amount": "5"}}},
+		"usage_billing":   terms("20", "USD"),
 	})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -87,8 +87,8 @@ func vaultMerchantAmounts(t *testing.T) {
 	require.Equal(t, "20 USD", written["credit_limit"])
 	require.NotContains(t, written, "currency")
 	state := merchantConfigState(t, a)
-	require.Equal(t, "5000000", state["balance_notices"].(map[string]any)["due_amounts"].([]any)[0].(map[string]any)["amount"], "the API reads native units")
-	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"usage_billing": terms("20000000")})
+	require.Equal(t, "5", state["balance_notices"].(map[string]any)["due_amounts"].([]any)[0].(map[string]any)["amount"], "the API reads major-unit decimals")
+	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"usage_billing": terms("20")})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), "currency")
 
@@ -105,7 +105,7 @@ func vaultMerchantAmounts(t *testing.T) {
 		}
 	}
 	require.Contains(t, reason, `credit_limit "30000000" needs a currency: write "30 USD"`)
-	require.Equal(t, "20000000", usdTerms(merchantConfigState(t, a))["credit_limit"], "the served revision keeps serving")
+	require.Equal(t, "20", usdTerms(merchantConfigState(t, a))["credit_limit"], "the served revision keeps serving")
 }
 
 // An earlier build's Vault document, an amount-due line's amount native
@@ -152,7 +152,7 @@ func rewriteNativeAmounts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plan, 1)
 	require.NoError(t, plan[0].Err)
-	require.Contains(t, plan[0].Changes, `balance_notices.due_amounts[0].amount: "5000000" -> "5 USD"`)
+	require.Contains(t, plan[0].Changes, `balance_notices.due_amounts[0].amount: "5000000" -> "5 USD"`, "an earlier build stored native units")
 	require.Zero(t, plan[0].Revision, "a plan writes nothing")
 	require.Equal(t, native, vaultVersion(t, a, "merchant"))
 
@@ -176,7 +176,7 @@ func rewriteNativeAmounts(t *testing.T) {
 	state := merchantConfigState(t, a)
 	require.Equal(t, "Alpha, edited", state["display_name"], "the operator's edit is kept")
 	due := state["balance_notices"].(map[string]any)["due_amounts"].([]any)[0].(map[string]any)
-	require.Equal(t, "5000000", due["amount"])
+	require.Equal(t, "5", due["amount"])
 
 	again, err := source.PlanMerchantRewrites(ctx)
 	require.NoError(t, err)

@@ -17,7 +17,7 @@ import (
 // types, the action and the merchant's brand. It names no contact and
 // greets no one: the receiver holds the customer's.
 func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
-	m := alpha(models.NotificationPaymentMethodFailed, billing.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
+	m := alpha(models.NotificationPaymentMethodFailed, models.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
 	raw, err := json.Marshal(contentOf(m, "alpha", false))
 	if err != nil {
 		t.Fatal(err)
@@ -59,14 +59,14 @@ func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 // A fact that changes an ongoing notice is published by default even where
 // no message is sent; the merchant's setting decides either way.
 func TestAPublishingDestinationTellsOngoingNoticesTheMessagesLeaveOut(t *testing.T) {
-	chargeback := billing.NotificationData{Reason: "chargeback", AccessEnded: true}
+	chargeback := models.NotificationData{Reason: "chargeback", AccessEnded: true}
 	if Enabled(billing.MessageSettings{}, "subscription_ended", chargeback) {
 		t.Error("a chargeback's ending sends no message by default")
 	}
 	if !Published(billing.MessageSettings{}, "subscription_ended", chargeback, true) {
 		t.Error("an access-ended notice is published by default")
 	}
-	if !Published(billing.MessageSettings{}, "one_off_purchase_completed", billing.NotificationData{}, false) {
+	if !Published(billing.MessageSettings{}, "one_off_purchase_completed", models.NotificationData{}, false) {
 		t.Error("a receipt is published by default, as it is sent")
 	}
 	off := false
@@ -79,7 +79,7 @@ func TestAPublishingDestinationTellsOngoingNoticesTheMessagesLeaveOut(t *testing
 // The direct destination sends a published notice's message as composed:
 // its words, fields and link survive the data.
 func TestADirectSendIsTheComposedMessage(t *testing.T) {
-	m := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Currency: "USD", Amount: amount(10_000_000), ProductName: "Pass", InvoiceNumber: 7})
+	m := alpha(models.NotificationOneOffPurchaseCompleted, models.NotificationData{Currency: "USD", Amount: amount(10_000_000), ProductName: "Pass", InvoiceNumber: 7})
 	raw, err := json.Marshal(contentOf(m, "alpha", true))
 	if err != nil {
 		t.Fatal(err)

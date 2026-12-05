@@ -9,6 +9,7 @@ import type { MessageKey, Translator } from "#orck/i18n/messages"
 import { usePayments, type PaymentsOptions } from "#orck/react/hooks"
 import { useCurrencyScales } from "#orck/react/config"
 import { useUiSettings } from "#orck/scope-context"
+import { isZeroDecimal } from "../lib/money"
 import { cardText, formatDate, formatMoney, paymentItem } from "./format"
 import { EmptyState, ErrorState, ListSkeleton, Section } from "./section"
 import { BillingStatusBadge } from "./status-badge"
@@ -91,7 +92,7 @@ export function PaymentHistory({
               const status = p.status || (refund ? "refunded" : "unknown")
               const amount = formatMoney(p.amount, p.currency, scales, locale)
               const refunded =
-                !refund && p.amount_refunded && p.amount_refunded !== "0"
+                !refund && p.amount_refunded && !isZeroDecimal(p.amount_refunded)
                   ? formatMoney(p.amount_refunded, p.currency, scales, locale)
                   : null
               const date =

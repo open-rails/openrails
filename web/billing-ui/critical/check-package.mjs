@@ -54,7 +54,8 @@ try {
   assert.equal(typeof client.createBillingClient, "function")
   assert.equal(typeof client.tokenSource, "function")
   assert.equal(client.createBillingClient().currencies.USD, 6)
-  assert.equal(client.decimalToAmount("9.99", 6), "9990000")
+  assert.equal(client.parseAmount("9.990", 6), "9.99")
+  assert.equal(client.decimalToMinorUnits("9.99", 2), 999)
   const seenLanguages = []
   const baseClient = client.createBillingClient({
     baseUrl: "https://example.test/v1",

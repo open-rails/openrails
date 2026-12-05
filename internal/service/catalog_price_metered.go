@@ -14,14 +14,17 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// meteredTerms validates and canonicalizes a price before it names a version.
-func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, error) {
+// meteredTerms validates a metered price's terms and gives them canonical,
+// as its row stores them: money in native units of its currency.
+func meteredTerms(reg currency.Registry, req billing.CreatePriceParams) (*models.MeteredPrice, error) {
 	if req.FixedPriceTerms != nil || req.Metered == nil {
 		return nil, apperr.Invalidf("a metered price requires metered terms")
 	}
@@ -35,18 +38,14 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 			return nil, apperr.Invalidf("%v", err)
 		}
 	}
-	raw, err := json.Marshal(req.Metered)
-	if err != nil {
-		return nil, err
-	}
-	var terms catalogwire.MeteredPrice
-	if err := json.Unmarshal(raw, &terms); err != nil {
-		return nil, err
-	}
-	terms.Meter = strings.TrimSpace(terms.Meter)
-	if req.Currency == "" && terms.Pricing.Model != catalogwire.ModelDynamic {
+	if req.Currency == "" && req.Metered.Pricing.Model != catalogwire.ModelDynamic {
 		return nil, apperr.Invalidf("a metered price with amounts names its currency; only a dynamic price charges each usage in its own").WithParam("currency")
 	}
+	terms, err := models.StoredMetered(reg, req.Currency, req.Metered)
+	if err != nil {
+		return nil, apperr.Invalidf("metered price: %v", err)
+	}
+	terms.Meter = strings.TrimSpace(terms.Meter)
 	if err := catalogrules.ValidateUsagePrice("metered price", &terms.Pricing); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}
@@ -59,17 +58,19 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 	for _, values := range terms.Filter {
 		slices.Sort(values)
 	}
-	return &terms, nil
+	return terms, nil
 }
 
-func catalogMeteredPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, chain []billing.Price, byID map[string]billing.Price) (*billing.Price, billing.CreatePriceParams, error) {
+func catalogMeteredPriceRequest(reg currency.Registry, product *billing.Product, key string, decl catalogwire.ApplyPrice, chain []billing.Price, byID map[string]billing.Price) (*billing.Price, billing.CreatePriceParams, error) {
 	req := billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceMetered,
 		Currency: catalogwire.Currency(ledger.NormalizeCurrency(string(decl.Currency.Value))), Metered: decl.Metered, Archived: decl.Archived.Value}
-	terms, err := meteredTerms(req)
+	terms, err := meteredTerms(reg, req)
 	if err != nil {
 		return nil, req, err
 	}
-	req.Metered = terms
+	if req.Metered, err = terms.Wire(reg, req.Currency); err != nil {
+		return nil, req, err
+	}
 	if decl.ID != "" {
 		price, ok := byID[decl.ID]
 		if !ok || price.Key != key || !samePriceTerms(price, req) {
@@ -85,32 +86,32 @@ func catalogMeteredPriceRequest(product *billing.Product, key string, decl catal
 	return nil, req, nil
 }
 
-func (s *Service) checkMeteredPrice(ctx context.Context, q *gen.Queries, mid uuid.UUID, req billing.CreatePriceParams) error {
+func (s *Service) checkMeteredPrice(ctx context.Context, q *gen.Queries, mid uuid.UUID, terms *models.MeteredPrice, archived bool) error {
 	if s.catalogDatabase().EventStore() == nil {
 		return apperr.New(http.StatusConflict, billing.CodeEventStoreRequired, "a metered price requires an event store")
 	}
-	row, err := q.GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{MerchantID: mid, MeterKey: req.Metered.Meter})
+	row, err := q.GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{MerchantID: mid, MeterKey: terms.Meter})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apperr.New(http.StatusNotFound, billing.CodeUsageMeterNotFound, "the price's meter does not exist").WithParam("metered.meter")
 	}
 	if err != nil {
 		return err
 	}
-	if req.Archived {
+	if archived {
 		return nil
 	}
 	agg := catalogwire.Aggregation(row.Aggregation)
 	if agg == "" {
 		agg = catalogwire.AggregationSum
 	}
-	if err := catalogrules.ValidateMeterPrice("metered price", agg, req.Metered.Pricing); err != nil {
+	if err := catalogrules.ValidateMeterPrice("metered price", agg, terms.Pricing); err != nil {
 		return apperr.Invalidf("%v", err)
 	}
 	var dimensions map[string]string
 	if err := json.Unmarshal(row.Dimensions, &dimensions); err != nil {
 		return err
 	}
-	if err := catalogrules.ValidateDimensions("metered price", dimensions, req.Metered.Filter, &req.Metered.Pricing); err != nil {
+	if err := catalogrules.ValidateDimensions("metered price", dimensions, terms.Filter, &terms.Pricing); err != nil {
 		return apperr.Invalidf("%v", err)
 	}
 	return nil

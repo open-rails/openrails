@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // GetInvoiceCollection reads the collection one payment request made on the
@@ -107,8 +108,12 @@ func collectionReceipt(op gen.BillingProviderIntent) (*billing.Collection, error
 	if op.Amount == nil || op.Currency == nil || op.PspID == nil || op.CustomerID == nil {
 		return nil, fmt.Errorf("collection %s has no accepted terms", op.ID)
 	}
+	amount, err := moneyutil.FormatMoney(*op.Amount, *op.Currency)
+	if err != nil {
+		return nil, err
+	}
 	out := &billing.Collection{ID: billing.ProviderIntentID(op.ID), CustomerID: billing.CustomerID(*op.CustomerID),
-		Status: collectionStatus(op), PSPID: billing.PSPID(*op.PspID), Amount: *op.Amount, Currency: catalog.Currency(*op.Currency)}
+		Status: collectionStatus(op), PSPID: billing.PSPID(*op.PspID), Amount: amount, Currency: catalog.Currency(*op.Currency)}
 	if op.InvoiceID != nil {
 		id := billing.InvoiceID(*op.InvoiceID)
 		out.InvoiceID = &id

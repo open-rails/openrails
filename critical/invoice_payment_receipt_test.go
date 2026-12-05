@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +33,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		declinedKey := map[string]string{"Idempotency-Key": "declined-payment"}
 		declinedToken := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4002", Decline: "insufficient_funds"})
-		declined := billing.PayParams{Payment: billing.PaymentParams{Token: declinedToken}, ExpectedTotal: amount("30 USD"), Reusable: ptr(true)}
+		declined := billing.PayParams{Payment: billing.PaymentParams{Token: declinedToken}, ExpectedTotal: decUSD(30_000_000), Reusable: ptr(true)}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, declined, declinedKey)
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
@@ -49,7 +50,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.NotNil(t, afterDecline.Payment.LastPaymentError)
 		require.Empty(t, provider.effects(t))
 		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: amount("30 USD"), Reusable: ptr(true)}
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(30_000_000), Reusable: ptr(true)}
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		provider.mu.Lock()
 		provider.responseGate = gate
@@ -114,7 +115,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 			PaymentID       *billing.PaymentID       `json:"payment_id"`
 			PaymentMethodID *billing.PaymentMethodID `json:"payment_method_id"`
 			PSPID           billing.PSPID            `json:"psp_id"`
-			Amount          int64                    `json:"amount,string"`
+			Amount          catalog.Decimal          `json:"amount"`
 			Currency        string                   `json:"currency"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &receipt))
@@ -126,7 +127,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, completed.Payment.PaymentID, receipt.PaymentID)
 		require.NotNil(t, receipt.PaymentMethodID)
 		require.False(t, receipt.PSPID.IsZero())
-		require.EqualValues(t, 30_000_000, receipt.Amount)
+		require.Equal(t, decUSD(30_000_000), receipt.Amount)
 		require.Equal(t, "USD", receipt.Currency)
 		for _, private := range []string{token, "sk_test_", "request_fingerprint", "rail_state", "payload"} {
 			require.NotContains(t, string(raw), private)

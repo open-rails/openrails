@@ -1,6 +1,10 @@
 import type { Invoice, Payment } from "#orck/client/generated/wire"
 import type { UsageAction } from "#orck/admin/lib/api/invoice-endpoints"
-import { amountFromInput } from "#orck/admin/lib/format"
+import {
+  amountFromInput,
+  compareDecimals,
+  isPositiveDecimal,
+} from "#orck/admin/lib/format"
 
 export const usageActionLabels: Record<UsageAction, string> = {
   waive_balance: "Waive balance",
@@ -19,7 +23,7 @@ export const usageActionDescriptions: Record<UsageAction, string> = {
 // invoice in its state: none while a collection is in progress.
 export function usageActions(invoice: Invoice): UsageAction[] {
   const usage = invoice.usage
-  if (invoice.payment.status === "processing" || invoice.collection_owner !== "engine" || !usage || BigInt(usage.amount_due) <= 0n) return []
+  if (invoice.payment.status === "processing" || invoice.collection_owner !== "engine" || !usage || !isPositiveDecimal(usage.amount_due)) return []
   switch (invoice.status) {
     case "open":
       return ["record_payment", "mark_uncollectible", "waive_balance"]
@@ -45,7 +49,7 @@ export function usagePaymentAmount(
     throw new Error(
       `Enter a positive amount with up to ${decimals} decimal places.`
     )
-  if (BigInt(amount) <= 0n || BigInt(amount) > BigInt(amountDue))
+  if (!isPositiveDecimal(amount) || compareDecimals(amount, amountDue) > 0)
     throw new Error(
       "Payment must be positive and no greater than what the invoice owes."
     )

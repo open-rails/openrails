@@ -571,7 +571,7 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 				ID:         uuidutil.NewV7(),
 				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
-				Data: billing.NotificationData{Source: "customer_checkout", FailureCode: failureCode, FailureReason: failureReason,
+				Data: models.NotificationData{Source: "customer_checkout", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
 					RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryUpdatePaymentMethod},
 			}
@@ -799,7 +799,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 				ID:         uuidutil.NewV7(),
 				CustomerID: subscription.CustomerID,
 				EventType:  models.NotificationSubscriptionChanged,
-				Data:       billing.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), ToPriceID: newPrice.PublicID},
+				Data:       models.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), ToPriceID: newPrice.PublicID},
 			}
 			if err := s.recordNotices(ctx, db.NewWithPgxTx(s.Log, tx), notification); err != nil {
 				return err
@@ -881,7 +881,7 @@ func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
 				ID:         uuidutil.NewV7(),
 				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
-				Data: billing.NotificationData{Source: "customer_subscription_change", FailureCode: failureCode, FailureReason: failureReason,
+				Data: models.NotificationData{Source: "customer_subscription_change", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
 					RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryUpdatePaymentMethod},
 			}
@@ -1001,7 +1001,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			return err
 		}
 		if changed {
-			return s.recordNotices(ctx, d, &models.NotificationEvent{CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionStarted, Data: billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID)}})
+			return s.recordNotices(ctx, d, &models.NotificationEvent{CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionStarted, Data: models.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID)}})
 		}
 		return nil
 	})
@@ -1686,7 +1686,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		// OpenRails stores no schedule it does not run, and tells the
 		// customer the date in the notice.
 		retry := capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
-		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
+		if err := s.recordNotices(ctx, d, ccbillNotice{data: models.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
 			return err
 		}
 		return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)

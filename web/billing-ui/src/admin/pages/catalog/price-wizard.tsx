@@ -23,6 +23,7 @@ import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import type { Price } from "#orck/client/generated/wire"
 import {
   formatNativeAmount,
+  isPositiveDecimal,
   nativeAmountFromInput,
   nativeAmountToInput,
 } from "#orck/admin/lib/format"
@@ -130,7 +131,7 @@ function FixedPriceChangeWizard({
     onSubmit: async ({ value }) => {
       if (!productKey || price.fixed.customer_amount) return
       const newAmount = nativeAmountFromInput(value.amountInput, price.currency)
-      if (newAmount === null || BigInt(newAmount) <= 0n) return
+      if (newAmount === null || !isPositiveDecimal(newAmount)) return
 
       let effectiveAt: string | undefined
       if (value.mode === "migrate") {
@@ -340,7 +341,7 @@ function FixedPriceChangeWizard({
                               value,
                               price.currency
                             )
-                            if (amount === null || BigInt(amount) <= 0n) {
+                            if (amount === null || !isPositiveDecimal(amount)) {
                               return "Enter an amount greater than zero."
                             }
                             return undefined
@@ -549,7 +550,7 @@ function FixedPriceChangeWizard({
                         disabled={
                           !values.amountInput ||
                           direction === "unchanged" ||
-                          BigInt(newAmount) <= 0n
+                          !isPositiveDecimal(newAmount)
                         }
                         onClick={enterStep2}
                       >

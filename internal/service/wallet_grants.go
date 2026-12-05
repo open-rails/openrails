@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 var ErrWalletGrantNotFound = ledger.ErrWalletGrantNotFound
@@ -49,7 +50,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if item.CustomerID.IsZero() {
 			return nil, apperr.Invalidf("customer_id is required").WithParam(param("customer_id"))
 		}
-		if item.Amount <= 0 {
+		if !item.Amount.Valid() || item.Amount.Sign() <= 0 {
 			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
 		}
 		if strings.TrimSpace(item.Source) == "" {
@@ -108,8 +109,19 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 			v := item.ExpiresAt.UTC()
 			expiresAt = &v
 		}
+		reg, err := s.registryFor(ctx, currency)
+		if err != nil {
+			return nil, err
+		}
+		amount, err := moneyutil.ParseWire(reg, currency, item.Amount)
+		if err != nil {
+			return nil, apperr.Invalidf("amount: %v", err).WithParam(param("amount"))
+		}
+		if amount <= 0 {
+			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
+		}
 		deposits[i] = ledger.DepositParams{
-			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
+			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
 			Funding: funding, Priority: item.Priority,
 		}

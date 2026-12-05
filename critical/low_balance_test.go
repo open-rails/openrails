@@ -93,7 +93,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		spend(t, w.alpha, customer, "to-the-amount", 400)
 		low := balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, 1, "a balance at its amount is low")
-		require.Equal(t, "600", low[0]["available_amount"])
+		require.Equal(t, "600", low[0]["available_amount"], "the log stores native units")
 		require.Equal(t, "600", low[0]["low_balance_amount"])
 	})
 	t.Run("OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account", func(t *testing.T) {
@@ -102,7 +102,11 @@ func TestLowBalanceAmounts(t *testing.T) {
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		set := func(currency catalog.Currency, amount *int64) []billing.LowBalanceLine {
 			t.Helper()
-			res, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: amount}}})
+			var dec *catalog.Decimal
+			if amount != nil {
+				dec = ptr(decIn(*amount, currency))
+			}
+			res, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: dec}}})
 			require.NoError(t, err)
 			return res.Settings.LowBalanceLines
 		}
@@ -116,7 +120,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 			}
 			return out
 		}
-		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(800))}}, set(walletUnit, ptr(int64(800))))
+		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(decCredits(800))}}, set(walletUnit, ptr(int64(800))))
 		spend(t, w.alpha, customer, "above-the-line", 150)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "850 is above the customer's own 800")
 		spend(t, w.alpha, customer, "to-the-line", 50)
@@ -125,20 +129,20 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Equal(t, "800", low[0]["low_balance_amount"])
 
 		// A line is a wallet's, in a currency or a unit; no other code is one.
-		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}})
+		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(decIn(5, "EUR"))}}})
 		require.NoError(t, err)
-		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "X1", Amount: ptr(int64(5))}}})
+		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "X1", Amount: ptr(catalog.Decimal("5"))}}})
 		requireCode(t, err, billing.CodeInvalidParam)
 		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR"}}})
 		require.NoError(t, err)
 		// A credit line opens a real currency's account in arrears.
-		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
+		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: decIn(1000, "EUR")}}})
 		require.NoError(t, err)
 		require.Contains(t, balances(), catalog.Currency("EUR"))
 		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].Receivable.BillingMode)
 
 		beforeZero := balanceFacts(t, w, customer, "balance.low")
-		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(0))}}, set(walletUnit, ptr(int64(0))))
+		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(decCredits(0))}}, set(walletUnit, ptr(int64(0))))
 		spend(t, w.alpha, customer, "under-the-merchant-line", 250)
 		require.Equal(t, beforeZero, balanceFacts(t, w, customer, "balance.low"), "zero disables the merchant's notice")
 
@@ -154,7 +158,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a day of spend at its rate is no line: 1000 is over 600")
 		// 100 an hour takes 1000 to 600 in four hours exactly.
@@ -167,7 +171,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		runBalanceDeadline(t, fleet, job)
 		low := balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, 1, "at the instant, once")
-		require.Equal(t, "600", low[0]["available_amount"])
+		require.Equal(t, "600", low[0]["available_amount"], "the log stores native units")
 		require.Equal(t, "600", low[0]["low_balance_amount"])
 		require.Equal(t, "100", low[0]["accrual_rate_per_hour"])
 	})
@@ -176,7 +180,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "no amount, no low line")
 		depletesAt := start.Add(10 * time.Hour)
@@ -196,7 +200,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "funded-before-low", CustomerID: customer, Currency: walletUnit, RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "funded-before-low", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		earlier := balanceDeadline(t, fleet, customer, start.Add(4*time.Hour))
 		w.clock.advanceTo(start.Add(time.Hour))
@@ -214,7 +218,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(time.Hour)
 		customer, grant := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: walletUnit, RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		job := balanceDeadline(t, fleet, customer, lapse)
 		w.clock.advanceTo(lapse)

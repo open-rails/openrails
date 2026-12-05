@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -157,7 +158,7 @@ func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now
 	if number == nil {
 		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
 	}
-	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: number})
+	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, hostevents.Invoice{Number: number})
 }
 
 func nonNilMap(m map[string]any) map[string]any {
@@ -205,7 +206,7 @@ func complete(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice,
 		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoice.ID))
 	}
 	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded), &number
-	data := billing.InvoiceHostEvent{Number: &number}
+	data := hostevents.Invoice{Number: &number}
 	if payment != nil {
 		data.PaymentID = (*billing.PaymentID)(payment)
 	}
@@ -277,7 +278,7 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, ope
 	if err != nil {
 		return err
 	}
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason}); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, hostevents.Invoice{Reason: failure.Reason}); err != nil {
 		return err
 	}
 	return changed(ctx, d, inCollection(invoice), invoice, now)
@@ -368,7 +369,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	}
 	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, hostevents.Invoice{}); err != nil {
 		return false, err
 	}
 	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {

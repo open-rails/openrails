@@ -34,7 +34,7 @@ func TestForwardRevenue(t *testing.T) {
 func pendingChangeKept(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	monthly := func(key string, amount int64) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	}
 	high, low := monthly("kept-high", 10_000_000), monthly("kept-low", 4_000_000)
 	h := buyMRRPlan(t, a, p, high, 10_000_000, "kept-alice-high")
@@ -75,7 +75,7 @@ func pendingChangeKept(t *testing.T) {
 func committedMRR(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	monthly := func(key string, amount int64) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	}
 	planA, planB, high := monthly("cmrr-a", 10_000_000), monthly("cmrr-b", 10_000_000), monthly("cmrr-high", 10_000_000)
 	a1 := buyAs(t, a, p, a.aliceToken, planA, 10_000_000, "cmrr-alice-a")
@@ -85,7 +85,7 @@ func committedMRR(t *testing.T) {
 	require.NoError(t, err)
 	lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "cmrr-low", DisplayName: "Low", TierGroup: ptr("cmrr-level"), TierRank: 1, Entitlements: []string{"cmrr-low:paid"}})
 	require.NoError(t, err)
-	low, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("4 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	low, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(4_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 
 	var instants []time.Time
@@ -143,7 +143,7 @@ func expectedRenewals(t *testing.T) {
 	start := time.Date(now.Year(), now.Month()+5, 1, 0, 0, 0, 0, time.UTC)
 	window := start.AddDate(0, -3, 0)
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.advanceTo(window.Add(-36 * time.Hour)) })
-	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carol, dave, erin := authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
 	carolToken, daveToken, erinToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken, signIn(t, a.auth, erin).AccessToken
 	cancel := func(token string, sub *billing.Subscription) {
@@ -190,10 +190,8 @@ func expectedRenewals(t *testing.T) {
 	result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", query)
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
-	cells, periods := map[string]any{}, map[string]string{}
-	for i, c := range result.Columns {
-		cells[c.Name] = result.Rows[0][i]
-	}
+	cells := only(t, metricTable(t, a.alpha, query))
+	periods := map[string]string{}
 	// The columns as the wire carries them.
 	columnsJSON, err := json.Marshal(result.Columns)
 	require.NoError(t, err)
@@ -246,7 +244,7 @@ func expectedRenewals(t *testing.T) {
 func buyCard(t *testing.T, a *authorityWorld, provider *providerLedger, token string, price billing.PriceID, key, last4 string) *billing.Subscription {
 	t.Helper()
 	card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: last4})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)

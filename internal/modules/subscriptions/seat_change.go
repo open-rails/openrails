@@ -266,7 +266,7 @@ func QueueStaffChangeNotice(ctx context.Context, d *db.DB, sub *models.Subscript
 		return nil, err
 	}
 	next, at := n.NextAmount, n.EffectiveAt.UTC()
-	data := billing.NotificationData{
+	data := models.NotificationData{
 		Source: "staff", Message: "Changed by support at your request.",
 		SubscriptionID: billing.SubscriptionID(sub.ID), FromPriceID: refs[sub.PriceID], ToPriceID: refs[n.PriceID], ToProductName: n.ProductName,
 		Quantity: CloneQuantity(n.Quantity), Currency: catalogwire.Currency(n.Currency), NewAmount: &next, EffectiveAt: &at, TransactionID: n.TransactionID,

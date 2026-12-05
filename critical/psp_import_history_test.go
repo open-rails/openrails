@@ -156,7 +156,7 @@ func TestPSPImportHistory(t *testing.T) {
 		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "premium", DisplayName: "Premium", Entitlements: []string{"member:premium"}})
 		require.NoError(t, err)
 		premium, err := invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill",
-			FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(amount("23 USD")), Currency: "USD", BillingIntervalHours: ptr(720)})
+			FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(decUSD(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		recs := iw.apply(t, imp.ID)

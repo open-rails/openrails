@@ -182,7 +182,7 @@ func TestRenewalCollectors(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *renewal.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, late.TransactionID, payment.TransactionID, "the late charge pays it")
-		require.EqualValues(t, 10_000_000, payment.Amount)
+		require.Equal(t, decUSD(10_000_000), payment.Amount)
 		// The next pass has nothing to collect for the period.
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Len(t, p.core.Attempts(), sent)

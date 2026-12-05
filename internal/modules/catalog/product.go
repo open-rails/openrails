@@ -241,7 +241,7 @@ func (s *ProductService) SetArchived(ctx context.Context, id uuid.UUID, archived
 }
 
 type ProductDefinitionUpdateParams struct {
-	CreditGrant     *catalogwire.CreditGrantSpec
+	CreditGrant     *models.CreditGrant
 	SetCreditGrant  bool
 	DisplayName     *string
 	Description     *string

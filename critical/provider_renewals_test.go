@@ -37,10 +37,10 @@ func TestProviderRenewals(t *testing.T) {
 	t.Run("OR-J41-S38/a-checkout-buying-two-subscriptions-records-each-once-on-one-invoice", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		monthly := func(amount int64) billing.CreatePriceParams {
-			return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
+			return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 		}
 		basic, extra := mrrPlan(t, a.alpha, "two-basic", monthly(10_000_000)), mrrPlan(t, a.alpha, "two-extra", monthly(5_000_000))
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: basic}, {PriceID: extra}}, ExpectedTotal: ptr(amount("15 USD")), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: basic}, {PriceID: extra}}, ExpectedTotal: ptr(decUSD(15_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "two-subscriptions"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -65,7 +65,7 @@ func TestProviderRenewals(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
-		require.EqualValues(t, amount("15 USD"), payments.Items[0].Amount)
+		require.Equal(t, decUSD(15_000_000), payments.Items[0].Amount)
 		listed, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 2)
@@ -194,7 +194,7 @@ func TestProviderRenewals(t *testing.T) {
 		renewal, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", billing.NewRenewalID(sub.ID, feb28))
 		require.NoError(t, err)
 		require.Equal(t, "collected", renewal.Outcome)
-		require.EqualValues(t, amount("10 USD"), renewal.Amount)
+		require.Equal(t, decUSD(10_000_000), renewal.Amount)
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, mar31, *after.CurrentPeriodEndsAt, "paid through the 31st again")
@@ -352,7 +352,7 @@ func TestProviderRenewals(t *testing.T) {
 		require.True(t, bill.Renewal.PeriodStartsAt.Equal(due))
 		require.NotNil(t, bill.Source)
 		require.Equal(t, "provider_cycle", bill.Source.Kind)
-		require.EqualValues(t, 12_000_000, bill.Total, "the terms in force bill it")
+		require.Equal(t, decUSD(12_000_000), bill.Total, "the terms in force bill it")
 		require.Len(t, bill.Lines, 1)
 		require.Equal(t, "NMI membership", bill.Lines[0].Description, "the name the member accepted, not the rename")
 	})
@@ -422,7 +422,7 @@ func TestProviderRenewals(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, bill.Renewal)
 		require.True(t, bill.Renewal.PeriodStartsAt.Equal(upgraded), "it renews the cycle the new terms begin")
-		require.EqualValues(t, 12_000_000, bill.Total)
+		require.Equal(t, decUSD(12_000_000), bill.Total)
 	})
 
 	t.Run("OR-J38-S127/a-rebill-a-read-lists-before-its-callback-raises-nothing", func(t *testing.T) {

@@ -185,9 +185,7 @@ Checks:
   write.
 
 ### 3. Exact money
-Money settings are `int64` micros, decimal strings on the wire
-(`billing.UsageBillingCurrency`), with validated currencies. The archive moves every
-SQL scalar as a string and checks ledger totals at export and at commit.
+Money settings are `int64` micros internally and exact major-unit decimal strings (`catalog.Decimal`) on the wire (`billing.UsageBillingCurrency`), with validated currencies. The archive moves every SQL scalar as a string and checks ledger totals at export and at commit.
 
 Checks:
 - `internal/modules/merchantconfig/usage_billing.go` refuses negative amounts and a

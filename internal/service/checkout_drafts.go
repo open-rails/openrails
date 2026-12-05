@@ -63,7 +63,10 @@ func (s *Service) DeleteDraftCheckoutSession(ctx context.Context, actor InvoiceA
 // price id, refused. Staff (no actor) read it without payment options, as
 // they read an open session.
 func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor *InvoiceActor) (*billing.CheckoutSession, error) {
-	view := draft.View()
+	view, err := draft.View()
+	if err != nil {
+		return nil, err
+	}
 	if len(draft.DraftLines) == 0 {
 		return &view, nil
 	}
@@ -77,7 +80,10 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 			return nil, err
 		}
 	}
-	preview := quote.Preview(options)
+	preview, err := quote.Preview(options)
+	if err != nil {
+		return nil, err
+	}
 	view.Currency, view.Total, view.PaymentOptions = preview.Currency, preview.Total, preview.PaymentOptions
 	for i, line := range preview.Lines {
 		if line.PriceID.IsZero() {

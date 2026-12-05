@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -173,4 +174,19 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 func UnitRefusal(param string, err error) error {
 	return apperr.New(http.StatusBadRequest, billing.CodeMerchantUnitUnsupported,
 		fmt.Sprintf("%s: %v; it takes a currency from OpenRails' registry", param, err)).WithParam(param)
+}
+
+// StoredRegistry is merchantID's registry as q's process reads its
+// configuration now (db.MerchantConfigOf): OpenRails' currencies alone when
+// none is bound.
+func StoredRegistry(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (currency.Registry, error) {
+	config := db.MerchantConfigOf(q)
+	if config == nil {
+		return currency.Registry{}, nil
+	}
+	declared, err := config.StoredCurrencies(ctx, billing.MerchantID(merchantID))
+	if err != nil {
+		return currency.Registry{}, fmt.Errorf("read the merchant's units: %w", err)
+	}
+	return NormalizeCurrencies(declared)
 }

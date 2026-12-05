@@ -11,13 +11,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
 )
 
 // lowAt600 sets a merchant low-balance line of 600 USD units.
 func lowAt600(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: 600}}}
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: decCredits(600)}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -52,7 +53,7 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.WalletGrantID) {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(amount), Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
 	require.NoError(t, err)
 	return customer, grants[0].ID
 }
@@ -76,7 +77,7 @@ func TestBalanceActions(t *testing.T) {
 	}
 	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncUsageParams {
 		item := walletInput(customer, key, 1)
-		item.Amount = ptr(amount)
+		item.Amount = ptr(decCredits(amount))
 		return billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item}}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
@@ -99,7 +100,7 @@ func TestBalanceActions(t *testing.T) {
 			m := newMixedSale(t, lowAt600)
 			payment := m.buy(t, "pack-low-refund")
 			fund(t, m.a.alpha, m.customer, "kept", 300)
-			_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+			_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"})
 			require.NoError(t, err)
 			walletBalance(t, m.a.alpha, m.customer, 300, 0, 300)
 			checkLowActions(t, m.a.world, m.customer, 1)
@@ -128,7 +129,7 @@ func TestBalanceActions(t *testing.T) {
 			w.clock.advanceTo(lapse.Add(time.Second))
 			spend(t, w.alpha, customer, "while-expiry-is-pending", 10)
 			for _, event := range balanceFacts(t, w, customer, "balance.low") {
-				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount")
+				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount, stored in native units")
 			}
 			runBalanceDeadline(t, fleet, job)
 			checkLowActions(t, w, customer, 1)
@@ -188,7 +189,7 @@ func TestBalanceActions(t *testing.T) {
 		m := newMixedSale(t, lowAt600)
 		payment := m.buy(t, "pack-refund")
 		walletBalance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-		_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+		_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"})
 		require.NoError(t, err)
 		walletBalance(t, m.a.alpha, m.customer, 0, 0, 0)
 		requireDepletedNotice(t, m.a.world, m.customer, "")
@@ -198,7 +199,7 @@ func TestBalanceActions(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(100 * time.Second)
 		customer, grant := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
 		w.clock.advanceTo(lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))
@@ -227,7 +228,11 @@ func TestBalanceActions(t *testing.T) {
 		// A changed low line re-tells low at it, and never depleted.
 		setLine := func(amount *int64) {
 			t.Helper()
-			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: amount}}})
+			var dec *catalog.Decimal
+			if amount != nil {
+				dec = ptr(decCredits(*amount))
+			}
+			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: dec}}})
 			require.NoError(t, err)
 		}
 		setLine(ptr(int64(700)))

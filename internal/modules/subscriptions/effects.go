@@ -28,7 +28,7 @@ type EffectOptions struct {
 	// EndedReason is the subscription_ended notice's reason.
 	EndedReason SubscriptionEndReason
 	// Notice is the base data of every customer notice.
-	Notice billing.NotificationData
+	Notice models.NotificationData
 }
 
 // ApplyEffects carries out a transition's effects in the caller's transaction,

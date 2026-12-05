@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // The overview's tiles follow the page's range and say how it moved from the
@@ -52,7 +53,7 @@ func dayOf(at time.Time) string { return at.UTC().Truncate(24 * time.Hour).Forma
 func voluntaryCancelsByDay(t *testing.T) {
 	day := 24 * time.Hour
 	a, p := newPaymentWorld(t)
-	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	alice := buyCard(t, a, p, a.aliceToken, plan, "cancels-alice", "4242")
 	bob := buyCard(t, a, p, a.bobToken, plan, "cancels-bob", "4343")
@@ -159,12 +160,38 @@ func compared(t *testing.T, client *openrails.Client, q billing.QueryMetricsPara
 	require.NoError(t, err, "%+v", q)
 	require.Len(t, result.Rows, 1, "%+v", q)
 	require.LessOrEqual(t, len(result.CompareRows), 1, "%+v", q)
-	now, before = map[string]any{}, map[string]any{}
-	for i, c := range result.Columns {
-		now[c.Name] = result.Rows[0][i]
-		if len(result.CompareRows) == 1 {
-			before[c.Name] = result.CompareRows[0][i]
+	decode := func(row []any) map[string]any {
+		cells := map[string]any{}
+		for i, c := range result.Columns {
+			if c.Unit != "money" {
+				cells[c.Name] = row[i]
+			}
 		}
+		cur := ""
+		if c, ok := cells["currency"].(string); ok {
+			cur = c
+		} else if f := q.Filters["currency"]; len(f) == 1 {
+			cur = f[0]
+		}
+		for i, c := range result.Columns {
+			if c.Unit != "money" {
+				continue
+			}
+			if row[i] == nil {
+				cells[c.Name] = nil
+				continue
+			}
+			raw, ok := row[i].(string)
+			require.True(t, ok, "money cell %s must be a decimal string, got %T (%v)", c.Name, row[i], row[i])
+			native, err := catalog.Decimal(raw).ParseInt64(decScale(t, client, cur))
+			require.NoError(t, err, "money cell %s (%s) = %q", c.Name, cur, raw)
+			cells[c.Name] = metricMoney{raw: raw, native: native}
+		}
+		return cells
+	}
+	now, before = decode(result.Rows[0]), map[string]any{}
+	if len(result.CompareRows) == 1 {
+		before = decode(result.CompareRows[0])
 	}
 	return now, before
 }
@@ -191,7 +218,7 @@ func widget(t *testing.T, widgets []billing.DashboardWidget, id string) billing.
 func rangeTiles(t *testing.T) {
 	day := 24 * time.Hour
 	a, p := newPaymentWorld(t)
-	monthly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
+	monthly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	plan, other := mrrPlan(t, a.alpha, "range-monthly", monthly), mrrPlan(t, a.alpha, "range-other", monthly)
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	carol := buyCard(t, a, p, carolToken, plan, "range-carol", "4444")

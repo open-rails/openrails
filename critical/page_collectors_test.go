@@ -113,7 +113,7 @@ func TestPageCollectors(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, payment.Rail)
 		require.Equal(t, billing.RailStripe, *payment.Rail)
-		require.EqualValues(t, 25_000_000, payment.Amount)
+		require.Equal(t, decUSD(25_000_000), payment.Amount)
 		require.True(t, entitled(t, a.alpha, customer, "debit-report:owned"))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Len(t, gateway.core.Attempts(), sent, "the card is never charged")

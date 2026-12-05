@@ -24,7 +24,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 		_, price := publicSale(t, a, "page-terms", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "page-terms", price.ID)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
-			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "page-terms"})
+			billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "page-terms"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		sent := p.core.Submitted("/v1/checkout/sessions")
 		require.Len(t, sent, 1)
@@ -43,7 +43,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 			t.Helper()
 			bill := billFor(t, a, key, price.ID)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
-				billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
+				billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			sent := p.core.Submitted("/v1/checkout/sessions")
 			require.NotEmpty(t, sent)
@@ -77,7 +77,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 			t.Helper()
 			bill := billFor(t, a, key, price.ID)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
-				billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
+				billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var waiting billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &waiting))
@@ -143,7 +143,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 		require.Equal(t, map[string]any{"action": "refund_charge", "params": map[string]any{"refund_payment_id": paymentID.String(), "refund_reason": "other"}}, record["recommendation"], "a refund: nothing to cancel")
 		charge, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
-		require.EqualValues(t, 7_990_000, charge.Amount)
+		require.Equal(t, decUSD(7_990_000), charge.Amount)
 		require.Equal(t, "USD", string(charge.Currency))
 		require.NotNil(t, charge.InvoiceID)
 		require.Equal(t, short, *charge.InvoiceID)
@@ -185,7 +185,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 
 		// The bill takes its total again.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+short.String()+"/pay", a.aliceToken,
-			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
+			billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			map[string]string{"Idempotency-Key": "page-short-paid"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		paid, err := a.alphaRemote.Invoices().Get(t.Context(), short)

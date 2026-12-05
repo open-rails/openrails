@@ -257,7 +257,9 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	} else {
 		lines := map[fakeKey]int64{}
 		for _, h := range p.Holds {
-			lines[fakeKey{h.CustomerID, h.Allowance, 0}] += h.Amount
+			scale, _ := gateUnitScale(nil, h.Unit)
+			n, _ := h.Amount.ParseInt64(scale)
+			lines[fakeKey{h.CustomerID, h.Allowance, 0}] += n
 		}
 		f.usageHolds[p.StreamID] = lines
 	}
@@ -309,8 +311,9 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 		if k == catalog.BalanceAllowance {
 			unit = "USD"
 		}
-		line := billing.ViewAllowance{Allowance: k, Unit: unit, Overrun: catalog.OverrunRequireEstimate, Capacity: f.capacity(k), Used: settled, Held: held,
-			Remaining: f.capacity(k) - settled - held}
+		scale, _ := gateUnitScale(nil, unit)
+		line := billing.ViewAllowance{Allowance: k, Unit: unit, Overrun: catalog.OverrunRequireEstimate, Capacity: catalog.FormatDecimal(f.capacity(k), scale), Used: catalog.FormatDecimal(settled, scale), Held: catalog.FormatDecimal(held, scale),
+			Remaining: catalog.FormatDecimal(f.capacity(k)-settled-held, scale)}
 		if def, ok := f.limits[k]; ok {
 			line.Meter = "work"
 			if def.overrun != "" {
@@ -321,7 +324,7 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 				_, start, end := f.window(k, now)
 				nextEnd := end.Add(def.window)
 				line.WindowStartsAt, line.WindowEndsAt = start, end
-				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: def.capacity * catalog.Unit}
+				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: catalog.FormatDecimal(def.capacity*catalog.Unit, scale)}
 			}
 		}
 		v.Allowances = append(v.Allowances, line)
@@ -347,8 +350,8 @@ func (f *fakeViews) pricing(customer billing.CustomerID, eventType string) billi
 	}
 	if f.money {
 		p.MeteredPrices = append(p.MeteredPrices, billing.ViewMeteredPrice{Currency: "USD", Meter: "work", EventType: "work", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1000, DivideBy: 1}}})
-		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: 1000, DivideBy: catalog.Unit, PackageSize: 1})
+			Price: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: catalog.FormatDecimal(1000, 6), DivideBy: 1}}})
+		p.PriceBounds = append(p.PriceBounds, billing.PriceBound{Meter: "work", UnitAmount: catalog.FormatDecimal(1000, 6), DivideBy: catalog.FormatQuantity(catalog.Unit), PackageSize: catalog.FormatQuantity(1)})
 	}
 	return p
 }
@@ -508,15 +511,15 @@ func TestGateCapturesInPlaceOfItsTake(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if lines[0].Remaining != 59*catalog.Unit {
-			t.Fatalf("remaining with 40 open = %d, want 59 units", lines[0].Remaining)
+		if lines[0].Remaining != "59" {
+			t.Fatalf("remaining with 40 open = %q, want 59 units", lines[0].Remaining)
 		}
 		if err := tk.Capture(t.Context(), new(capture(30))); err != nil {
 			t.Fatal(err)
 		}
 		lines, _ = g.Allowances(t.Context(), customer)
-		if lines[0].Remaining != 69*catalog.Unit {
-			t.Fatalf("remaining after capturing 30 = %d, want 69 units", lines[0].Remaining)
+		if lines[0].Remaining != "69" {
+			t.Fatalf("remaining after capturing 30 = %q, want 69 units", lines[0].Remaining)
 		}
 		flush(t, g)
 		if got := f.settledOf(customer, "quota"); got != 31*catalog.Unit {
@@ -544,8 +547,8 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 			t.Fatalf("settled %d after a lost reply, want 6", got)
 		}
 		lines, _ := g.Allowances(t.Context(), customer)
-		if lines[0].Remaining != 994*catalog.Unit {
-			t.Fatalf("remaining %d, want 994 units: settled usage counted once", lines[0].Remaining)
+		if lines[0].Remaining != "994" {
+			t.Fatalf("remaining %q, want 994 units: settled usage counted once", lines[0].Remaining)
 		}
 	})
 }
@@ -859,7 +862,7 @@ func TestGateRefusesBadInput(t *testing.T) {
 		"no request id":  {CustomerID: customer, Currency: "USD"},
 		"no customer":    {RequestID: "r", Currency: "USD"},
 		"no currency":    {RequestID: "r", CustomerID: customer},
-		"usage and cost": {RequestID: "r", CustomerID: customer, Currency: "USD", EstimatedAmount: 1, Usage: &billing.UsageEstimate{EventType: "work"}},
+		"usage and cost": {RequestID: "r", CustomerID: customer, Currency: "USD", EstimatedAmount: "0.000001", Usage: &billing.UsageEstimate{EventType: "work"}},
 	} {
 		if _, err := g.Admit(t.Context(), p); err == nil {
 			t.Errorf("%s: admitted", name)
@@ -1070,8 +1073,8 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 					}
 					carried++
 					for _, h := range p.Holds {
-						if h.Allowance == "quota" && h.Amount > 0 {
-							t.Fatalf("a sync carrying %s also held %d of quota", id, h.Amount)
+						if h.Allowance == "quota" && h.Amount.Sign() > 0 {
+							t.Fatalf("a sync carrying %s also held %q of quota", id, h.Amount)
 						}
 					}
 				}
@@ -1354,8 +1357,8 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if lines[0].Remaining != (10_000-1500-1)*catalog.Unit {
-			t.Fatalf("the first view shows %d remaining, want %d units: the earlier process's usage first", lines[0].Remaining, 10_000-1500-1)
+		if lines[0].Remaining != "8499" {
+			t.Fatalf("the first view shows %q remaining, want %d units: the earlier process's usage first", lines[0].Remaining, 10_000-1500-1)
 		}
 	})
 }
@@ -1365,15 +1368,16 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	customer := billing.CustomerID(uuid.New())
 	shared := newCustomerViews()
 	usd, eur := shared.view(viewKey{customer, "USD"}), shared.view(viewKey{customer, "EUR"})
-	quota := billing.ViewAllowance{Allowance: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 100, Remaining: 100}
+	dec := func(n int64) catalog.Decimal { return catalog.FormatDecimal(n, 6) }
+	quota := billing.ViewAllowance{Allowance: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: dec(100), Remaining: dec(100)}
 	for _, v := range []*custView{usd, eur} {
 		v.apply(billing.View{CustomerID: customer, Currency: catalog.Currency(v.key.currency),
-			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: 1000}, quota}}, now)
+			Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: v.key.currency, Remaining: dec(1000)}, quota}}, now, nil)
 	}
 	var price *pricing
 	admit := func(v *custView, amount int64, rates map[string]float64) decision {
 		t.Helper()
-		set := billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance, quota.Allowance}, SpendRates: rates}
+		set := parseAllowanceSet(billing.AllowanceSet{Currency: catalog.Currency(v.key.currency), Allowances: []string{catalog.BalanceAllowance, quota.Allowance}, SpendRates: rates}, nil)
 		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1387,8 +1391,8 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	// A fresh sibling view excludes this gate's report as well. It must
 	// account for the hold already made by the first currency view.
 	eur.apply(billing.View{CustomerID: customer, Currency: "EUR", Allowances: []billing.ViewAllowance{
-		{Allowance: catalog.BalanceAllowance, Unit: "EUR", Remaining: 1000}, quota,
-	}}, now)
+		{Allowance: catalog.BalanceAllowance, Unit: "EUR", Remaining: dec(1000)}, quota,
+	}}, now, nil)
 	rates := map[string]float64{"USD": 1.25}
 	if d := admit(eur, 41, rates); d.verdict != verdictRefuse || d.refusal == nil || d.refusal.Allowance == nil || *d.refusal.Allowance != quota.Allowance {
 		t.Fatalf("EUR hold exceeds the same USD quota after conversion: %+v", d)
@@ -1403,7 +1407,12 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	// The quota is held once in its unit; each balance in its own currency.
 	held := map[[2]string]int64{}
 	for _, h := range gate.holdsLocked(nil, 1) {
-		held[[2]string{h.Allowance, h.Unit}] += h.Amount
+		scale, _ := gateUnitScale(nil, h.Unit)
+		n, err := h.Amount.ParseInt64(scale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[[2]string{h.Allowance, h.Unit}] += n
 	}
 	want := map[[2]string]int64{{quota.Allowance, "USD"}: 100, {catalog.BalanceAllowance, "USD"}: 50, {catalog.BalanceAllowance, "EUR"}: 40}
 	if !maps.Equal(held, want) {
@@ -1414,15 +1423,16 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 func TestGateOfflineShare(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	customer := billing.CustomerID(uuid.New())
+	dec := func(n int64) catalog.Decimal { return catalog.FormatDecimal(n, 6) }
 	viewOf := func(lines ...billing.ViewAllowance) *custView {
 		v := newCustomerViews().view(viewKey{customer, "USD"})
 		v.mu.Lock()
-		v.apply(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, t0)
+		v.apply(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Allowances: lines}, t0, nil)
 		v.mu.Unlock()
 		return v
 	}
 	balance := func(remaining, drain int64) billing.ViewAllowance {
-		return billing.ViewAllowance{Allowance: catalog.BalanceAllowance, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Remaining: remaining, DrainPerHour: drain}
+		return billing.ViewAllowance{Allowance: catalog.BalanceAllowance, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Remaining: dec(remaining), DrainPerHour: dec(drain)}
 	}
 	down := func(gates int) outage { return outage{since: t0.Add(time.Second), gates: gates} }
 	cases := []struct {
@@ -1435,27 +1445,28 @@ func TestGateOfflineShare(t *testing.T) {
 		refused int64
 	}{
 		// Remaining −50 on a credit line of 100 leaves 50: 25 a gate.
-		{"credit line below zero", viewOf(balance(-50, 0)), billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}, CreditLine: 100}, t0.Add(2 * time.Second), 2, 25, 26},
+		{"credit line below zero", viewOf(balance(-50, 0)), billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance}, CreditLine: dec(100)}, t0.Add(2 * time.Second), 2, 25, 26},
 		// 40 left draining 10 an hour: after three hours 10 is left, 2 a gate.
-		{"running charges", viewOf(balance(40, 10)), billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}}, t0.Add(3 * time.Hour), 4, 2, 3},
+		{"running charges", viewOf(balance(40, 10)), billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance}}, t0.Add(3 * time.Hour), 4, 2, 3},
 		// The spend window leaves a quarter of 10 for each gate.
-		{"a spend window's cap", viewOf(balance(1000, 0), billing.ViewAllowance{Allowance: "spend", Meter: catalog.RatedSpendMeter, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Capacity: 10, Remaining: 10}),
-			billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance, "spend"}}, t0.Add(2 * time.Second), 4, 2, 3},
+		{"a spend window's cap", viewOf(balance(1000, 0), billing.ViewAllowance{Allowance: "spend", Meter: catalog.RatedSpendMeter, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Capacity: dec(10), Remaining: dec(10)}),
+			billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance, "spend"}}, t0.Add(2 * time.Second), 4, 2, 3},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			costs := func(n int64) []int64 { return slices.Repeat([]int64{n}, len(c.set.Allowances)) }
-			if d := c.v.decide(c.set, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
+			parsed := parseAllowanceSet(c.set, nil)
+			if d := c.v.decide(parsed, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
-			if d := c.v.decide(c.set, fixedCosts(costs(c.fits)), c.at, down(c.gates)); d.verdict != verdictLocal {
+			if d := c.v.decide(parsed, fixedCosts(costs(c.fits)), c.at, down(c.gates)); d.verdict != verdictLocal {
 				t.Fatalf("%d within the share: verdict %d", c.fits, d.verdict)
 			}
 		})
 	}
 	t.Run("a view older than the outage", func(t *testing.T) {
 		v := viewOf(balance(100, 0))
-		set := billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}}
+		set := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance}}, nil)
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
 		if d := v.decide(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)

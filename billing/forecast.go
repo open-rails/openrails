@@ -74,7 +74,7 @@ type ForecastItem struct {
 	SubscriptionID *SubscriptionID        `json:"subscription_id"`
 	PSPID          *PSPID                 `json:"psp_id"`
 	Rail           *Rail                  `json:"rail"`
-	Amount         *int64                 `json:"amount,string"`
+	Amount         *catalog.Decimal       `json:"amount"`
 	Currency       *catalog.Currency      `json:"currency"`
 	PaymentMethod  *ForecastPaymentMethod `json:"payment_method"`
 	Intent         *ProviderIntentID      `json:"intent"`
@@ -88,7 +88,7 @@ type ForecastTotal struct {
 	Category ForecastCategory  `json:"category"`
 	Count    int               `json:"count"`
 	Currency *catalog.Currency `json:"currency"`
-	Amount   *int64            `json:"amount,string"`
+	Amount   *catalog.Decimal  `json:"amount"`
 }
 
 // Forecast is everything OpenRails would do for the merchant at At were its

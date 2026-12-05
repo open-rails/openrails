@@ -220,7 +220,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 }
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {
-	body, err := json.Marshal(billing.CheckoutSessionHostEvent{CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
+	body, err := json.Marshal(hostevents.CheckoutSession{CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
 		InvoiceID: (*billing.InvoiceID)(invoice), Amount: models.DerefInt64(row.Total), Currency: catalog.Currency(models.DerefStr(row.Currency))})
 	if err != nil {
 		return err

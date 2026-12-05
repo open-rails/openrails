@@ -16,7 +16,7 @@ var alphaProfile = models.MerchantProfileConfiguration{DisplayName: "Alpha", Sup
 	BillingURL: "https://alpha.example/billing", SubscribeURL: "https://alpha.example/plans", FromEmail: "billing@alpha.example"}
 
 // alpha is kind's message from Alpha.
-func alpha(kind models.NotificationEventType, d billing.NotificationData) message.Message {
+func alpha(kind models.NotificationEventType, d models.NotificationData) message.Message {
 	return compose(fact{EventType: string(kind), Data: d, OccurredAt: time.Date(2026, 11, 23, 15, 4, 0, 0, time.UTC),
 		CustomerID: uuid.New(), Profile: alphaProfile})
 }
@@ -49,10 +49,10 @@ func amount(v int64) *int64 { return &v }
 
 func TestEveryEventTypeComposesAValidMessage(t *testing.T) {
 	at := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-	full := billing.NotificationData{Currency: "USD", Amount: amount(9_990_000), AmountDue: amount(9_990_000), OldAmount: amount(1), NewAmount: amount(2),
+	full := models.NotificationData{Currency: "USD", Amount: amount(9_990_000), AmountDue: amount(9_990_000), OldAmount: amount(1), NewAmount: amount(2),
 		OverdueAmount: amount(3), AvailableAmount: amount(4), ProductName: "Pro", EndedAt: &at, EffectiveAt: &at, DueAt: &at, PeriodEndsAt: &at}
 	for _, kind := range EventTypes() {
-		for _, d := range []billing.NotificationData{full, {}} {
+		for _, d := range []models.NotificationData{full, {}} {
 			m := alpha(models.NotificationEventType(kind), d)
 			if m.To.Email != "" || strings.HasPrefix(m.Body, "Hi ") || m.Value("customer_name") != "" {
 				t.Errorf("%s: a notice names no contact and greets no one: %+v", kind, m)
@@ -76,19 +76,19 @@ func TestEveryEventTypeComposesAValidMessage(t *testing.T) {
 }
 
 func TestReceipts(t *testing.T) {
-	purchase := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Amount: amount(12_500_000), Currency: "USD", ProductName: "Guide", InvoiceNumber: 1001})
+	purchase := alpha(models.NotificationOneOffPurchaseCompleted, models.NotificationData{Amount: amount(12_500_000), Currency: "USD", ProductName: "Guide", InvoiceNumber: 1001})
 	requireText(t, purchase, "Your receipt from Alpha", "Purchased: Guide\nAmount paid: 12.50 USD\nInvoice: 1001\nDate: November 23, 2026", "Questions? https://alpha.example/help")
-	jpy := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Amount: amount(5_000_000), Currency: "JPY", ProductName: "Guide"})
+	jpy := alpha(models.NotificationOneOffPurchaseCompleted, models.NotificationData{Amount: amount(5_000_000), Currency: "JPY", ProductName: "Guide"})
 	requireText(t, jpy, "Your receipt from Alpha", "Amount paid: 500 JPY")
-	refund := alpha(models.NotificationRefundCompleted, billing.NotificationData{Amount: amount(4_000_000), Currency: "USD", ProductName: "Guide", InvoiceNumber: 1001})
+	refund := alpha(models.NotificationRefundCompleted, models.NotificationData{Amount: amount(4_000_000), Currency: "USD", ProductName: "Guide", InvoiceNumber: 1001})
 	requireText(t, refund, "Your refund from Alpha", "We refunded 4.00 USD for Guide.", "Invoice: 1001\nRefunded: 4.00 USD\nDate: November 23, 2026")
-	void := alpha(models.NotificationRefundCompleted, billing.NotificationData{Amount: amount(4_000_000), Currency: "USD", ProductName: "Guide", Voided: true})
+	void := alpha(models.NotificationRefundCompleted, models.NotificationData{Amount: amount(4_000_000), Currency: "USD", ProductName: "Guide", Voided: true})
 	requireText(t, void, "Your payment to Alpha was canceled", "Your payment of 4.00 USD for Guide was canceled; you weren't charged.", "Canceled: 4.00 USD")
 	if strings.Contains(text(void), "efund") {
 		t.Errorf("a void is no refund:\n%s", text(void))
 	}
 	start, end := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-	subscribed := alpha(models.NotificationSubscriptionStarted, billing.NotificationData{Amount: amount(9_990_000), Currency: "USD", ProductName: "Pro", PeriodStartsAt: &start, PeriodEndsAt: &end})
+	subscribed := alpha(models.NotificationSubscriptionStarted, models.NotificationData{Amount: amount(9_990_000), Currency: "USD", ProductName: "Pro", PeriodStartsAt: &start, PeriodEndsAt: &end})
 	requireText(t, subscribed, "Your subscription to Alpha has started", "Thank you for subscribing to Pro.",
 		"Amount paid: 9.99 USD\nBilling period: November 23, 2026 to December 23, 2026\nDate: November 23, 2026")
 }
@@ -96,7 +96,7 @@ func TestReceipts(t *testing.T) {
 func TestCancellationsAndEndingsSayTheirCause(t *testing.T) {
 	ends := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
 	canceled := func(reason string) message.Message {
-		return alpha(models.NotificationSubscriptionCanceled, billing.NotificationData{Reason: reason, EndedAt: &ends, ProductName: "Pro"})
+		return alpha(models.NotificationSubscriptionCanceled, models.NotificationData{Reason: reason, EndedAt: &ends, ProductName: "Pro"})
 	}
 	requireText(t, canceled("user_cancel"), "You canceled your subscription to Alpha", "This confirms that you canceled your subscription to Pro.",
 		"You keep your access until December 23, 2026. You won't be charged again.", "Resume your subscription: https://alpha.example/billing")
@@ -107,7 +107,7 @@ func TestCancellationsAndEndingsSayTheirCause(t *testing.T) {
 	}
 	requireText(t, canceled("rail_cancel"), "Your subscription to Alpha is canceled", "Subscribe again: https://alpha.example/plans")
 	ended := func(reason string, due *int64) message.Message {
-		return alpha(models.NotificationSubscriptionEnded, billing.NotificationData{Reason: reason, EndedAt: &ends, AccessEnded: true, ProductName: "Pro", AmountDue: due, Currency: "USD"})
+		return alpha(models.NotificationSubscriptionEnded, models.NotificationData{Reason: reason, EndedAt: &ends, AccessEnded: true, ProductName: "Pro", AmountDue: due, Currency: "USD"})
 	}
 	requireText(t, ended("expired", amount(10_000_000)), "Your subscription to Alpha has ended",
 		"We couldn't take your renewal payment of 10.00 USD, so your subscription to Pro has ended.", "Your access ended on December 23, 2026. You won't be charged again.")
@@ -115,18 +115,18 @@ func TestCancellationsAndEndingsSayTheirCause(t *testing.T) {
 	if neutral := ended("access_ended", nil); strings.Contains(text(neutral), "charged") {
 		t.Errorf("an ending with no cause makes no promise about charges:\n%s", text(neutral))
 	}
-	stopped := alpha(models.NotificationInvoiceCollectionStopped, billing.NotificationData{Reason: "schedule_exhausted", AmountDue: amount(30_000_000), Currency: "USD"})
+	stopped := alpha(models.NotificationInvoiceCollectionStopped, models.NotificationData{Reason: "schedule_exhausted", AmountDue: amount(30_000_000), Currency: "USD"})
 	requireText(t, stopped, "We stopped charging your card for Alpha", "Your payments failed several times, so we have stopped trying to collect the 30.00 USD you owe.")
 }
 
 func TestNotices(t *testing.T) {
 	from := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	reprice := alpha(models.NotificationSubscriptionRepriceScheduled, billing.NotificationData{OldAmount: amount(10_000_000), NewAmount: amount(12_000_000), Currency: "USD", EffectiveAt: &from})
+	reprice := alpha(models.NotificationSubscriptionRepriceScheduled, models.NotificationData{OldAmount: amount(10_000_000), NewAmount: amount(12_000_000), Currency: "USD", EffectiveAt: &from})
 	requireText(t, reprice, "The price of your subscription to Alpha is changing", "is changing from 10.00 USD to 12.00 USD, starting January 1, 2027.",
 		"Manage your subscription: https://alpha.example/billing")
-	expiring := alpha(models.NotificationPaymentMethodUpdateRequired, billing.NotificationData{Reason: "card_expiring", PeriodEndsAt: &from, ProductName: "Pro"})
+	expiring := alpha(models.NotificationPaymentMethodUpdateRequired, models.NotificationData{Reason: "card_expiring", PeriodEndsAt: &from, ProductName: "Pro"})
 	requireText(t, expiring, "Update your payment method for Alpha", "The card on file for Pro expires before your next renewal on January 1, 2027.")
-	auto := alpha(models.NotificationInvoiceDue, billing.NotificationData{AmountDue: amount(1_000_000), Currency: "USD", CollectionMethod: billing.CollectChargeAutomatically})
+	auto := alpha(models.NotificationInvoiceDue, models.NotificationData{AmountDue: amount(1_000_000), Currency: "USD", CollectionMethod: billing.CollectChargeAutomatically})
 	requireText(t, auto, "Payment due to Alpha", "We'll charge your payment method")
 	if auto.Link != nil {
 		t.Error("an invoice charged automatically asks for no payment")
@@ -138,7 +138,7 @@ func sample(kind string) fact {
 	at := time.Date(2026, 11, 23, 15, 4, 0, 0, time.UTC)
 	later, sooner := at.AddDate(0, 1, 0), at.AddDate(0, 0, 7)
 	seats, retries := 3, 2
-	d := billing.NotificationData{Currency: "USD"}
+	d := models.NotificationData{Currency: "USD"}
 	invoice, payment := billing.InvoiceID(uuid.MustParse("019a0000-0000-7000-8000-000000000001")), billing.PaymentID(uuid.MustParse("019a0000-0000-7000-8000-000000000002"))
 	sub := billing.SubscriptionID(uuid.MustParse("019a0000-0000-7000-8000-000000000003"))
 	switch models.NotificationEventType(kind) {

@@ -353,7 +353,7 @@ allowances:
 		require.NotNil(t, silver, "Map to product created the provider price under its default key")
 		require.True(t, silver.Archived, "mapped from an import, it is no tier-change target by default")
 		require.Equal(t, products["silver"], silver.ProductID)
-		require.EqualValues(t, amount("10 USD"), silver.UnitAmount)
+		require.Equal(t, decUSD(10_000_000), silver.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), silver.Currency)
 		all, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alpha, "ListSubscriptions", billing.SubscriptionListParams{})
 		require.NoError(t, err)
@@ -743,10 +743,10 @@ func TestMerchantConsoleActions(t *testing.T) {
 		// of its own.
 		payment, err := a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
-		require.EqualValues(t, 9_000_000, payment.AmountRefunded)
+		require.Equal(t, decUSD(9_000_000), payment.AmountRefunded)
 		statuses := map[billing.PaymentStatus][]int64{}
 		for _, refund := range payment.Refunds {
-			statuses[refund.Status] = append(statuses[refund.Status], -refund.Amount)
+			statuses[refund.Status] = append(statuses[refund.Status], -parseUSD(t, refund.Amount))
 		}
 		for _, amounts := range statuses {
 			slices.Sort(amounts)
@@ -764,11 +764,11 @@ func TestMerchantConsoleActions(t *testing.T) {
 
 		// A key sent again with other terms names the refund it made.
 		key := map[string]string{"Idempotency-Key": "s125-direct"}
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret, map[string]any{"amount": "500000"}, key)
+		status, raw := a.request(t, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret, map[string]any{"amount": "0.5"}, key)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var made billing.Payment
 		require.NoError(t, json.Unmarshal(raw, &made))
-		reused := reusedRefundKey(t, a, id, "s125-direct", "250000")
+		reused := reusedRefundKey(t, a, id, "s125-direct", "0.25")
 		require.Equal(t, billing.RefundKeyRefunded, reused.State)
 		require.NotNil(t, reused.RefundID)
 		require.Equal(t, made.ID, *reused.RefundID)
@@ -797,7 +797,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		// The first try, once free, refunded; nothing else did.
 		payment, err := a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
-		require.EqualValues(t, 1_000_000, payment.AmountRefunded)
+		require.Equal(t, decUSD(1_000_000), payment.AmountRefunded)
 		require.Len(t, payment.Refunds, 1)
 		var cents []int64
 		for _, effect := range provider.effects(t) {
@@ -817,23 +817,23 @@ func TestMerchantConsoleActions(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			_, _, err := a.doWith(ctx, &client, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret,
-				map[string]any{"amount": "2000000"}, map[string]string{"Idempotency-Key": "s129-abandoned"})
+				map[string]any{"amount": "2"}, map[string]string{"Idempotency-Key": "s129-abandoned"})
 			done <- err
 		}()
 		require.NoError(t, lock.awaitWaiting(t.Context()))
-		require.Equal(t, billing.RefundKeyInProgress, reusedRefundKey(t, a, id, "s129-abandoned", "1000000").State)
+		require.Equal(t, billing.RefundKeyInProgress, reusedRefundKey(t, a, id, "s129-abandoned", "1").State)
 		abandon()
 		require.Error(t, <-done)
 		eventually(t, func() bool {
 			return refundAdmission(t, a, id, "s129-abandoned") == string(destructive.StateNoEffect)
 		}, 30*time.Second, 100*time.Millisecond, "the abandoned try ends with no effect")
 		require.NoError(t, lock.release(t.Context()))
-		reused := reusedRefundKey(t, a, id, "s129-abandoned", "1000000")
+		reused := reusedRefundKey(t, a, id, "s129-abandoned", "1")
 		require.Equal(t, billing.RefundKeyNoEffect, reused.State)
 		require.Nil(t, reused.RefundID)
 		payment, err = a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
-		require.EqualValues(t, 1_000_000, payment.AmountRefunded, "the abandoned try refunded nothing")
+		require.Equal(t, decUSD(1_000_000), payment.AmountRefunded, "the abandoned try refunded nothing")
 	})
 
 	t.Run("OR-J38-S128/console-erasure-hold-resolves-for-one-who-also-manages-customers", func(t *testing.T) {
@@ -885,7 +885,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		tag := uuid.NewString()[:8]
 		carol, dave := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		for _, id := range []billing.CustomerID{carol, dave} {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "named-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
@@ -907,9 +907,9 @@ func TestMerchantConsoleLists(t *testing.T) {
 		// Carol and thirty more customers hold credit, not access: no member.
 		tag := uuid.NewString()[:8]
 		carol := billing.CustomerID(uuid.New())
-		grants := []billing.CreateWalletGrantParams{{CustomerID: carol, Currency: walletUnit, Amount: 100, Source: "host", SourceID: "book-carol"}}
+		grants := []billing.CreateWalletGrantParams{{CustomerID: carol, Currency: walletUnit, Amount: decCredits(100), Source: "host", SourceID: "book-carol"}}
 		for i := range 30 {
-			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: walletUnit, Amount: 100, Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
+			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: walletUnit, Amount: decCredits(100), Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
 		}
 		_, err = a.alpha.Customers().Credit(t.Context(), grants)
 		require.NoError(t, err)
@@ -1031,10 +1031,10 @@ func TestMerchantConsoleLists(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond)
 		terms, _ := one("customer_id=" + unpriced.customer.String())["terms"].(map[string]any)
 		require.NotNil(t, terms)
-		require.Equal(t, "10000000", terms["amount"])
+		require.Equal(t, "10", terms["amount"])
 		require.Equal(t, "USD", terms["currency"])
 		require.EqualValues(t, 168, terms["interval_hours"])
-		require.Equal(t, "43333333", terms["monthly_amount"], "a week is 52/12 to a month")
+		require.Equal(t, "43.333333", terms["monthly_amount"], "a week is 52/12 to a month")
 	})
 
 	t.Run("OR-J38-S56/console-payments-list-every-charge", func(t *testing.T) {
@@ -1042,7 +1042,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		require.NotNil(t, sub.PriceID)
 		// Bob's card is declined buying the same membership.
 		declined := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{Token: declined}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{Token: declined}}
 		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
 		attempts := func(query string) []map[string]any {
 			t.Helper()
@@ -1101,7 +1101,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		require.NotZero(t, counts["PATCH /v1/admin/customers/"+s.alice.String()], "the limit is set from her page")
 		customer, err := s.a.alpha.Customers().Get(t.Context(), s.alice)
 		require.NoError(t, err)
-		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: amount("25 USD")})
+		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: decUSD(25_000_000)})
 	})
 
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {

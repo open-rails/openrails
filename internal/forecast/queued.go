@@ -89,7 +89,11 @@ func queuedItem(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, c c
 	}
 	if t.currency != "" {
 		c := catalog.Currency(t.currency)
-		item.Amount, item.Currency = &t.amount, &c
+		amt, err := moneyutil.FormatMoney(t.amount, t.currency)
+		if err != nil {
+			return item, err
+		}
+		item.Amount, item.Currency = &amt, &c
 	}
 	if item.CustomerID == nil && t.customer != uuid.Nil {
 		id := billing.CustomerID(t.customer)

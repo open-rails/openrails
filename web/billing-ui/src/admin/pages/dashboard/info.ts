@@ -1,5 +1,11 @@
 // What a tile's info says: what its number is, the window it covers, what
 // it assumes, and why a value it cannot know reads "—".
+import {
+  absDecimal,
+  isAmount,
+  isNegativeDecimal,
+  isPositiveDecimal,
+} from "#orck/admin/lib/format"
 import type {
   MetricsResult,
   QueryMetricsParams,
@@ -194,8 +200,17 @@ export function tileInfo(
     const less = (name: string) => {
       const v = cell(name)
       if (v === null) return "—"
+      const raw = typeof v === "string" ? v : String(v)
+      if (isAmount(raw)) {
+        const sign = isPositiveDecimal(raw)
+          ? "−"
+          : isNegativeDecimal(raw)
+            ? "+"
+            : ""
+        return `${sign}${money(absDecimal(raw) ?? raw)}`
+      }
       const n = Number(v)
-      return `${n > 0 ? "−" : n < 0 ? "+" : ""}${money(String(Math.abs(n)))}`
+      return `${n > 0 ? "−" : n < 0 ? "+" : ""}${money(Math.abs(n))}`
     }
     const steps: [string, string, string, string?][] = [
       [

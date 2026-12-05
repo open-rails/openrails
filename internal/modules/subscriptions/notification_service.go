@@ -72,7 +72,7 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 		CustomerID: customer,
 		EventType:  models.NotificationSubscriptionEnded,
 		CreatedAt:  now,
-		Data: billing.NotificationData{
+		Data: models.NotificationData{
 			Reason:         string(SubscriptionEndReasonAccessEnded),
 			EndedAt:        &closedAt,
 			AccessEnded:    true,

@@ -15,9 +15,9 @@ const MaxLines = 100
 // chose on a price whose customer picks it (a deposit, a top-up), within
 // its bounds; a fixed price takes none.
 type LineParams struct {
-	PriceID  PriceID `json:"price_id"`
-	Quantity *int    `json:"quantity,omitempty"`
-	Amount   *int64  `json:"amount,omitempty,string"`
+	PriceID  PriceID          `json:"price_id"`
+	Quantity *int             `json:"quantity,omitempty"`
+	Amount   *catalog.Decimal `json:"amount,omitempty"`
 }
 
 // PreviewParams prices lines for one customer, as a merchant's checkout
@@ -30,7 +30,7 @@ type PreviewParams struct {
 // Preview prices lines as a checkout session or invoice would freeze them.
 type Preview struct {
 	Currency       catalog.Currency `json:"currency"`
-	Total          int64            `json:"total,string"`
+	Total          catalog.Decimal  `json:"total"`
 	Lines          []PreviewLine    `json:"lines"`
 	PaymentOptions []PaymentOption  `json:"payment_options"`
 }
@@ -41,8 +41,8 @@ type PreviewLine struct {
 	ProductID             ProductID         `json:"product_id"`
 	Description           string            `json:"description"`
 	Quantity              *int              `json:"quantity"`
-	UnitAmount            int64             `json:"unit_amount,string"`
-	Amount                int64             `json:"amount,string"`
+	UnitAmount            catalog.Decimal   `json:"unit_amount"`
+	Amount                catalog.Decimal   `json:"amount"`
 	Ownership             catalog.Ownership `json:"ownership"`
 	BillingIntervalHours  *int              `json:"billing_interval_hours"`
 	BillingIntervalMonths *int              `json:"billing_interval_months"`
@@ -95,10 +95,10 @@ type PaymentParams struct {
 // customer's default card unless KeepDefault keeps the one they have; the
 // subscriptions it pays then keep it as their own card.
 type PayParams struct {
-	Payment       PaymentParams `json:"payment"`
-	ExpectedTotal int64         `json:"expected_total,string"`
-	Reusable      *bool         `json:"reusable,omitempty"`
-	KeepDefault   bool          `json:"keep_default,omitempty"`
+	Payment       PaymentParams   `json:"payment"`
+	ExpectedTotal catalog.Decimal `json:"expected_total"`
+	Reusable      *bool           `json:"reusable,omitempty"`
+	KeepDefault   bool            `json:"keep_default,omitempty"`
 }
 
 // ConfirmParams confirms a payment awaiting its customer. Signature is

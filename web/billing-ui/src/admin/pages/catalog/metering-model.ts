@@ -7,13 +7,16 @@ import type {
 import type { UsageMeterRequest } from "#orck/admin/lib/api/endpoints"
 import {
   amountFromInput,
+  compareDecimals,
   currencyScale,
   formatNativeAmount,
   formatQuantity,
+  isNegativeDecimal,
+  isZeroDecimal,
+  parseAmount,
   quantityFromInput,
   quantityToInput,
   supportedCurrencies,
-  unitsToDecimal,
   type MerchantUnits,
 } from "#orck/admin/lib/format"
 
@@ -363,7 +366,10 @@ function buildPrice(
     })
     for (let index = 1; index < tiers.length - 1; index += 1) {
       if (
-        BigInt(tiers[index].up_to ?? 0) <= BigInt(tiers[index - 1].up_to ?? 0)
+        compareDecimals(
+          tiers[index].up_to ?? "0",
+          tiers[index - 1].up_to ?? "0"
+        ) <= 0
       ) {
         meteredPriceError(`tier-${index}-limit`, "Tier limits must increase.")
       }
@@ -455,8 +461,8 @@ function requiredMoney(
   const amount = amountFromInput(value.trim(), currency.scale)
   if (
     amount === null ||
-    BigInt(amount) < 0n ||
-    (!allowZero && BigInt(amount) === 0n)
+    isNegativeDecimal(amount) ||
+    (!allowZero && isZeroDecimal(amount))
   ) {
     meteredPriceError(
       fieldId,
@@ -488,21 +494,20 @@ function positiveInteger(
   return amount
 }
 
-// A quantity is entered in the meter's unit, to six decimal places, and
-// sent as micro-units.
+// A quantity is entered and sent in the meter's unit, to six decimal places.
 function positiveQuantity(
   value: string,
   label: string,
   fieldId: string
 ): string {
-  const micro = quantityFromInput(value)
-  if (micro === null || micro === "0") {
+  const quantity = quantityFromInput(value)
+  if (quantity === null || isZeroDecimal(quantity)) {
     meteredPriceError(
       fieldId,
       `${label} must be a positive number with at most 6 decimal places.`
     )
   }
-  return micro
+  return quantity
 }
 
 function optionalQuantity(
@@ -511,18 +516,20 @@ function optionalQuantity(
   fieldId: string
 ): string {
   if (!value.trim()) return "0"
-  const micro = quantityFromInput(value)
-  if (micro === null) {
+  const quantity = quantityFromInput(value)
+  if (quantity === null) {
     meteredPriceError(
       fieldId,
       `${label} must be zero or a positive number with at most 6 decimal places.`
     )
   }
-  return micro
+  return quantity
 }
 
-function quantityInput(micro?: string, fallback = ""): string {
-  return micro && micro !== "0" ? quantityToInput(micro) : fallback
+function quantityInput(quantity?: string, fallback = ""): string {
+  return quantity && !isZeroDecimal(quantity)
+    ? quantityToInput(quantity)
+    : fallback
 }
 
 function meteredPriceError(fieldId: string, message: string): never {
@@ -530,8 +537,8 @@ function meteredPriceError(fieldId: string, message: string): never {
 }
 
 function moneyToInput(currency: Money, value?: string): string {
-  if (!value || value === "0" || currency.scale === undefined) return ""
-  return unitsToDecimal(value, currency.scale) ?? ""
+  if (!value || isZeroDecimal(value) || currency.scale === undefined) return ""
+  return parseAmount(value, currency.scale) ?? ""
 }
 
 function integerToInput(value?: number, fallback = ""): string {
@@ -549,7 +556,7 @@ export function summarizeMeteredPrice(
   const amount = (value: string) =>
     money.scale === undefined
       ? formatNativeAmount(value, currency)
-      : `${unitsToDecimal(value, money.scale) ?? value} ${money.code}`
+      : `${parseAmount(value, money.scale) ?? value} ${money.code}`
   if (pricing.model === "dynamic") return `Event amount · ${currency}`
   if (pricing.model === "per_unit" && pricing.per_unit) {
     if (pricing.per_unit.matrix) {
@@ -561,7 +568,7 @@ export function summarizeMeteredPrice(
     return `${pricing.tiered.tiers?.length ?? 0} ${pricing.tiered.mode} tiers · ${currency}`
   }
   if (pricing.model === "package" && pricing.package) {
-    return `${amount(pricing.package.amount ?? "0")} per ${formatQuantity(pricing.package.package_size ?? "1000000")} units`
+    return `${amount(pricing.package.amount ?? "0")} per ${formatQuantity(pricing.package.package_size ?? "1")} units`
   }
   return `Unsupported price · ${currency}`
 }

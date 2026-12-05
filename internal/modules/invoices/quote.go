@@ -12,10 +12,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -26,6 +28,7 @@ type Quote struct {
 	Currency string
 	Total    int64
 	Lines    []QuotedLine
+	Reg      currency.Registry
 }
 
 // QuotedLine is one priced line, or why it cannot be bought.
@@ -53,13 +56,18 @@ func (q *Quote) Refused() int {
 }
 
 // Preview is the quote as the customer reads it.
-func (q *Quote) Preview(options []billing.PaymentOption) billing.Preview {
-	out := billing.Preview{Currency: catalog.Currency(q.Currency), Total: q.Total, Lines: make([]billing.PreviewLine, 0, len(q.Lines)), PaymentOptions: options}
+func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error) {
+	money := moneyutil.Wire{Reg: q.Reg}
+	out := billing.Preview{Currency: catalog.Currency(q.Currency), Total: money.Amount(q.Total, q.Currency), Lines: make([]billing.PreviewLine, 0, len(q.Lines)), PaymentOptions: options}
 	if out.PaymentOptions == nil {
 		out.PaymentOptions = []billing.PaymentOption{}
 	}
 	for _, l := range q.Lines {
-		line := billing.PreviewLine{Quantity: l.Quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: l.Ownership, Refusal: l.Refusal}
+		cur := q.Currency
+		if l.Price != nil && l.Price.Currency != "" {
+			cur = l.Price.Currency
+		}
+		line := billing.PreviewLine{Quantity: l.Quantity, UnitAmount: money.Amount(l.UnitAmount, cur), Amount: money.Amount(l.Amount, cur), Ownership: l.Ownership, Refusal: l.Refusal}
 		if l.Price != nil {
 			line.PriceID, line.BillingIntervalHours, line.BillingIntervalMonths, line.AccessDurationHours = l.Price.PublicID, l.Price.BillingIntervalHours, l.Price.BillingIntervalMonths, l.Price.AccessDurationHours
 		}
@@ -68,7 +76,7 @@ func (q *Quote) Preview(options []billing.PaymentOption) billing.Preview {
 		}
 		out.Lines = append(out.Lines, line)
 	}
-	return out
+	return out, money.Err
 }
 
 // Prices are the buyable lines' prices, for routing.
@@ -248,12 +256,17 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 			out.Total += l.Amount
 		}
 	}
+	if currency.IsUnitCode(out.Currency) {
+		if out.Reg, err = merchantconfig.StoredRegistry(ctx, q, merchantID); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
 // chosenAmount is the price a line buys at: the price, or, when its customer
 // chooses the amount, a copy at the amount chosen within its bounds.
-func chosenAmount(price *models.Price, amount *int64) (*models.Price, *billing.LineRefusal) {
+func chosenAmount(price *models.Price, amount *catalog.Decimal) (*models.Price, *billing.LineRefusal) {
 	if price.CustomerAmount == nil {
 		if amount != nil {
 			return price, refusal(RefusalAmountNotAllowed, "The price is fixed: send no amount.")
@@ -261,19 +274,26 @@ func chosenAmount(price *models.Price, amount *int64) (*models.Price, *billing.L
 		return price, nil
 	}
 	bounds := price.CustomerAmount
-	switch {
-	case amount == nil:
+	if amount == nil {
 		return price, refusal(RefusalAmountRequired, "The customer chooses this price's amount: send one.")
-	case price.IsRecurring() || bounds.MinAmount <= 0 || bounds.MaxAmount < bounds.MinAmount:
-		return price, refusal(RefusalUnavailable, "The price is not for sale.")
-	case *amount < bounds.MinAmount || *amount > bounds.MaxAmount:
-		return price, refusal(RefusalAmountInvalid, fmt.Sprintf("The amount is %d to %d.", bounds.MinAmount, bounds.MaxAmount))
 	}
-	if _, err := moneyutil.NativeToRailMinorExact(price.Currency, *amount); err != nil {
+	minAmt, minErr := moneyutil.FormatMoney(bounds.MinAmount, price.Currency)
+	maxAmt, maxErr := moneyutil.FormatMoney(bounds.MaxAmount, price.Currency)
+	if price.IsRecurring() || minErr != nil || maxErr != nil || bounds.MinAmount <= 0 || bounds.MaxAmount < bounds.MinAmount {
+		return price, refusal(RefusalUnavailable, "The price is not for sale.")
+	}
+	parsed, err := moneyutil.ParseMoney(price.Currency, *amount)
+	if err != nil {
+		return price, refusal(RefusalAmountInvalid, "The amount is invalid.")
+	}
+	if parsed < bounds.MinAmount || parsed > bounds.MaxAmount {
+		return price, refusal(RefusalAmountInvalid, fmt.Sprintf("The amount is %s to %s.", minAmt, maxAmt))
+	}
+	if _, err := moneyutil.NativeToRailMinorExact(price.Currency, parsed); err != nil {
 		return price, refusal(RefusalAmountInvalid, "The amount is not a whole number of the currency's smallest unit.")
 	}
 	chosen := *price
-	chosen.Amount = *amount
+	chosen.Amount = parsed
 	return &chosen, nil
 }
 

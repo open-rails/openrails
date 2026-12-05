@@ -123,7 +123,7 @@ func TestPSPImportSafeguards(t *testing.T) {
 		price := func(product, key string, archived bool) *billing.Price {
 			t.Helper()
 			created, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: product, Key: key, PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a",
-				RecurringBillingOptionID: "0000000023", UnitAmount: ptr(amount("23 USD")), Currency: "USD", BillingIntervalHours: ptr(720), Archived: archived})
+				RecurringBillingOptionID: "0000000023", UnitAmount: ptr(decUSD(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: archived})
 			require.NoError(t, err)
 			return created
 		}

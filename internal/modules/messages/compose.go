@@ -25,7 +25,7 @@ func factKind(category string) string { return strings.TrimPrefix(category, "ope
 // receiver holding its contact.
 type fact struct {
 	EventType  string
-	Data       billing.NotificationData
+	Data       models.NotificationData
 	OccurredAt time.Time
 	CustomerID uuid.UUID
 	// ProductName is the subscription's product when the fact names none.

@@ -197,11 +197,11 @@ type Subscription struct {
 // a month, as MRR counts it: per calendar month, a week 52/12 to a month,
 // other hours 730.485 to a month.
 type SubscriptionTerms struct {
-	Amount         int64                   `json:"amount,string"`
+	Amount         catalog.Decimal         `json:"amount"`
 	Currency       catalog.Currency        `json:"currency"`
 	IntervalMonths *int                    `json:"interval_months"`
 	IntervalHours  *int                    `json:"interval_hours"`
-	MonthlyAmount  int64                   `json:"monthly_amount,string"`
+	MonthlyAmount  catalog.Decimal         `json:"monthly_amount"`
 	Source         SubscriptionTermsSource `json:"source"`
 }
 
@@ -220,7 +220,7 @@ const (
 // currency. A pending subscription and one that has ended add zero; one
 // canceled at period end adds its MRR until the end.
 type SubscriptionMRR struct {
-	Amount   int64            `json:"amount,string"`
+	Amount   catalog.Decimal  `json:"amount"`
 	Currency catalog.Currency `json:"currency"`
 	// Scheduled is the change waiting for a date, or null.
 	Scheduled *ScheduledMRR `json:"scheduled"`
@@ -245,7 +245,7 @@ const (
 // Amount is the change: negative for churn and contraction.
 type ScheduledMRR struct {
 	Kind        ScheduledMRRKind `json:"kind"`
-	Amount      int64            `json:"amount,string"`
+	Amount      catalog.Decimal  `json:"amount"`
 	EffectiveAt time.Time        `json:"effective_at"`
 }
 
@@ -313,7 +313,7 @@ type SubscriptionDunning struct {
 	LastFailureReason *DeclineReason `json:"last_failure_reason"`
 	// Amount and Currency are the renewal being collected, at its price for
 	// its seats; both null when the price is unknown.
-	Amount   *int64            `json:"amount,string"`
+	Amount   *catalog.Decimal  `json:"amount"`
 	Currency *catalog.Currency `json:"currency"`
 	// Resumed marks a renewal missed while OpenRails was not collecting: its
 	// attempts draw on the merchant's resumed_attempts_per_day.

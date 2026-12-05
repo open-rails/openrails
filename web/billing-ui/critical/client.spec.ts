@@ -62,7 +62,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
     }
     const low = await c.setLowBalanceLine({
       currency: "credits",
-      amount: "25000000",
+      amount: "25",
     })
     const changed = await c.getAccount()
     const usage = await c.getUsage({
@@ -91,11 +91,11 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   })
   expect(facts.customer.merchant.display_name).toBe("Alpha")
   expect(facts.account.id).toBe(facts.f.alice)
-  expect(facts.cart).toMatchObject({ status: "draft", total: "29970000" })
+  expect(facts.cart).toMatchObject({ status: "draft", total: "29.97" })
   expect(facts.cart.lines[0]).toMatchObject({
     price_id: facts.f.price,
     quantity: 3,
-    amount: "29970000",
+    amount: "29.97",
     refusal: null,
   })
   expect(facts.draft?.id).toBe(facts.cart.id)
@@ -103,26 +103,26 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   expect(facts.session).toMatchObject({
     customer_id: facts.f.alice,
     status: "open",
-    total: "29970000",
+    total: "29.97",
     invoice_id: null,
   })
   expect(facts.foreign).toMatchObject({ status: 404 })
   expect(facts.low).toMatchObject({
     currency: "CREDITS",
-    amount: "25000000",
+    amount: "25",
     source: "customer",
   })
   expect(facts.changed.low_balance_lines).toContainEqual(facts.low)
   expect(facts.usage.customer_id).toBe(facts.f.alice)
   expect(facts.usage.rows).toMatchObject([
-    { key: "sdk-compute", amount: "20", event_count: 1 },
+    { key: "sdk-compute", amount: "0.00002", event_count: 1 },
   ])
   const entered = await card(page)
   const paid = await page.evaluate(
     async ({ id, token }) =>
       window.billing.payCheckoutSession(id, {
         payment: { token },
-        expectedTotal: "29970000",
+        expectedTotal: "29.97",
         reusable: true,
         idempotencyKey: "sdk-oneoff",
       }),
@@ -132,7 +132,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   expect(paid.session).toMatchObject({
     id: facts.session.id,
     status: "complete",
-    total: "29970000",
+    total: "29.97",
   })
   expect(paid.session.invoice_id).toMatch(/^in_/)
   const invoice = await page.evaluate(
@@ -143,7 +143,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
     id: paid.session.invoice_id,
     checkout_session_id: facts.session.id,
     status: "paid",
-    total: "29970000",
+    total: "29.97",
   })
   const receipt = await page.evaluate(
     (id) => window.billing.getCheckoutSessionCollection(id, "sdk-oneoff"),
@@ -153,7 +153,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
     checkout_session_id: facts.session.id,
     customer_id: facts.f.alice,
     status: "succeeded",
-    amount: "29970000",
+    amount: "29.97",
     currency: "USD",
     payment_id: invoice.payment.payment_id,
   })
@@ -259,7 +259,7 @@ test("OR-UI-05: a real expired-token refusal refreshes once before one accepted 
   expect(accepted.refreshes).toBe(2)
   expect(accepted.created).toMatchObject({
     status: "open",
-    total: "19980000",
+    total: "19.98",
   })
   expect(accepted.read.id).toBe(accepted.created.id)
   const counts = await page.evaluate(
@@ -305,7 +305,7 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
         idempotencyKey: "sdk-prepare-enrollment",
       })
       return window.billing.payCheckoutSession(session.id, {
-        expectedTotal: "10000000",
+        expectedTotal: "10",
         payment: { payment_method_id: id },
         idempotencyKey: "sdk-enrollment",
       })
@@ -349,8 +349,8 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
   expect(preview).toMatchObject({
     currency: "USD",
     effective: "now",
-    amount_due_now: "10000000",
-    next_charge_amount: "20000000",
+    amount_due_now: "10",
+    next_charge_amount: "20",
     price_id: await page.evaluate(() => window.fixture.upgradePrice),
   })
   const change = await page.evaluate(

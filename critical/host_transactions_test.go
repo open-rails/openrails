@@ -31,13 +31,14 @@ func meterForCaptureIn(t *testing.T, w *world, currency catalog.Currency) {
 // computeSpend is one compute request costing amount (meterForCapture).
 func computeSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
 	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
-		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount)}}
+		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(decCredits(amount))}}
 }
 
 // dollarSpend is computeSpend in USD (meterForCaptureIn USD).
 func dollarSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
 	p := computeSpend(customer, id, amount)
 	p.Currency = "USD"
+	p.Usage.Amount = ptr(decUSD(amount))
 	return p
 }
 
@@ -52,14 +53,14 @@ func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, 
 func spendOn(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
 	return settleUsage(t, client, stream, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(),
-		Currency: walletUnit, EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: id})
+		Currency: walletUnit, EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(decCredits(amount)), Source: "critical", ID: id})
 }
 
 func TestHostTransactions(t *testing.T) {
 	hostTransaction := func(t *testing.T, commit bool) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "host-funding"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "host-funding"}})
 		require.NoError(t, err)
 		hostSchema := "host_" + w.schema
 		_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")
@@ -77,7 +78,7 @@ func TestHostTransactions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('before-library-call')")
 		require.NoError(t, err)
-		started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+		started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
 		require.Equal(t, "host-work", started.Reference)
 		// This is the host's own table. Library calls must restore the caller's

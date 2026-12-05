@@ -72,7 +72,11 @@ func (s *Service) RetrySubscriptionNow(ctx context.Context, customer billing.Cus
 		if result.Status == intents.StatusSucceeded {
 			status = "succeeded"
 		}
-		out = &billing.SubscriptionRetryNowResult{Subscription: sub.View(), Status: status, Replayed: replayed}
+		view, err := sub.View()
+		if err != nil {
+			return err
+		}
+		out = &billing.SubscriptionRetryNowResult{Subscription: view, Status: status, Replayed: replayed}
 		return nil
 	})
 	return out, err

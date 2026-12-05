@@ -23,7 +23,7 @@ import (
 // available.
 type CreditGrantSpec struct {
 	Currency    Currency `json:"currency"`
-	Amount      *int64   `json:"amount,omitempty,string"`
+	Amount      *Decimal `json:"amount,omitempty"`
 	FromPayment bool     `json:"from_payment,omitempty"`
 	// UnitPrice is what one unit of a from_payment grant in a merchant's
 	// unit costs, in a currency.
@@ -31,64 +31,27 @@ type CreditGrantSpec struct {
 	ExpiresAfterDays *int       `json:"expires_after_days,omitempty"`
 }
 
-// UnitPrice is one unit's price: Amount native units of Currency, a currency
+// UnitPrice is one unit's price: Amount major units of Currency, a currency
 // of OpenRails' registry, never a merchant's unit.
 type UnitPrice struct {
-	Amount   int64    `json:"amount,string"`
+	Amount   Decimal  `json:"amount"`
 	Currency Currency `json:"currency"`
 }
 
-// UnitPriceAmount is UnitPrice's amount, in native units, and currency.
-func (c CreditGrantSpec) UnitPriceAmount() (int64, Currency, error) {
+// UnitPriceAmount is UnitPrice's amount and currency.
+func (c CreditGrantSpec) UnitPriceAmount() (Decimal, Currency, error) {
 	if c.UnitPrice == nil {
-		return 0, "", fmt.Errorf("catalog: credit_grant has no unit_price")
+		return "", "", fmt.Errorf("catalog: credit_grant has no unit_price")
 	}
 	return c.UnitPrice.Amount, c.UnitPrice.Currency, nil
 }
 
-// CustomerAmount is an immutable, inclusive range, in native units of the
-// price's currency (as CreditGrantSpec.Amount counts them), that a customer
-// may choose for a one-off credit deposit. The price's UnitAmount is zero;
-// purchase requires an amount within it.
+// CustomerAmount is an immutable, inclusive range, in major units of the
+// price's currency, that a customer may choose for a one-off credit deposit.
+// The price's UnitAmount is zero; purchase requires an amount within it.
 type CustomerAmount struct {
-	MinAmount int64 `json:"min_amount,string"`
-	MaxAmount int64 `json:"max_amount,string"`
-}
-
-// UnmarshalJSON accepts exact numeric YAML values as well as the decimal
-// strings used on the JSON wire. Field[int64] never passes through float64.
-func (c *CreditGrantSpec) UnmarshalJSON(raw []byte) error {
-	var value struct {
-		Currency         Currency     `json:"currency"`
-		Amount           Field[int64] `json:"amount"`
-		FromPayment      bool         `json:"from_payment"`
-		UnitPrice        *UnitPrice   `json:"unit_price"`
-		ExpiresAfterDays *int         `json:"expires_after_days"`
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&value); err != nil {
-		return err
-	}
-	*c = CreditGrantSpec{Currency: value.Currency, FromPayment: value.FromPayment, UnitPrice: value.UnitPrice, ExpiresAfterDays: value.ExpiresAfterDays}
-	if value.Amount.Set && !value.Amount.Null {
-		c.Amount = &value.Amount.Value
-	}
-	return nil
-}
-
-func (c *CustomerAmount) UnmarshalJSON(raw []byte) error {
-	var value struct {
-		MinAmount Field[int64] `json:"min_amount"`
-		MaxAmount Field[int64] `json:"max_amount"`
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&value); err != nil {
-		return err
-	}
-	*c = CustomerAmount{MinAmount: value.MinAmount.Value, MaxAmount: value.MaxAmount.Value}
-	return nil
+	MinAmount Decimal `json:"min_amount"`
+	MaxAmount Decimal `json:"max_amount"`
 }
 
 // creditGrantDocument is a credit grant as a document writes it: a pack's
@@ -113,7 +76,7 @@ func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 			return spec, fmt.Errorf("%w, with no separate currency", err)
 		}
 		if d.Currency.Set {
-			return spec, fmt.Errorf("credit_grant takes its currency from its amount: write amount: %q, with no separate currency", Amount{Value: amount, Currency: cur.Value}.String())
+			return spec, fmt.Errorf("credit_grant takes its currency from its amount: write amount: %q, with no separate currency", amount.String()+" "+string(cur.Value))
 		}
 		spec.Amount = &amount
 	}
@@ -127,7 +90,8 @@ func (d creditGrantDocument) spec() (CreditGrantSpec, error) {
 		if err != nil {
 			return spec, fmt.Errorf("credit_grant.unit_price: %w", err)
 		}
-		spec.UnitPrice = &UnitPrice{Amount: price.Value, Currency: price.Currency}
+		scale, _ := AmountScale(price.Currency)
+		spec.UnitPrice = &UnitPrice{Amount: FormatDecimal(price.Value, scale), Currency: price.Currency}
 	}
 	return spec, nil
 }
@@ -147,14 +111,19 @@ func (c CreditGrantSpec) validate() error {
 		if registered {
 			return fmt.Errorf("credit_grant.unit_price: a %s top-up grants what was paid and takes no unit_price", c.Currency)
 		}
-		written := Amount{Value: p.Amount, Currency: p.Currency}.String()
+		written := p.Amount.String() + " " + string(p.Currency)
 		if currency.IsUnitCode(string(p.Currency)) {
 			return fmt.Errorf("credit_grant.unit_price %q is in a currency, never a merchant's unit, as in \"1 USD\"", written)
 		}
-		if _, err := currency.ForPrice(string(p.Currency)); err != nil {
+		u, err := currency.ForPrice(string(p.Currency))
+		if err != nil {
 			return fmt.Errorf("credit_grant.unit_price %q: %w", written, err)
 		}
-		if p.Amount <= 0 {
+		native, err := p.Amount.ParseInt64(u.Decimals)
+		if err != nil {
+			return fmt.Errorf("credit_grant.unit_price %q: %w", written, err)
+		}
+		if native <= 0 {
 			return fmt.Errorf("credit_grant.unit_price must be positive")
 		}
 	}

@@ -70,10 +70,10 @@ func graduatedMeter(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
-	one := qty("1")
+	one := decQty(catalog.Unit)
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
-			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &one, UnitAmount: amount("10 USD")}, {UnitAmount: amount("1 USD")}}}}}}}
+			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &one, UnitAmount: decUSD(10_000_000)}, {UnitAmount: decUSD(1_000_000)}}}}}}}
 	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 	require.NoError(t, err)
 }
@@ -85,13 +85,13 @@ func TestSettingsFollow(t *testing.T) {
 		setLines := func(amount int64) {
 			t.Helper()
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: amount}}}}})
+				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: decCredits(amount)}}}}})
 			require.NoError(t, err)
 		}
 		setLines(600)
 		inherits, _ := fundForBalance(t, a.world, 1000, nil)
 		own, _ := fundForBalance(t, a.world, 1000, nil)
-		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(500))}}})
+		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(decCredits(500))}}})
 		require.NoError(t, err)
 		spend(t, a.alpha, inherits, "above-600", 300)
 		spend(t, a.alpha, own, "above-500", 300)
@@ -110,7 +110,7 @@ func TestSettingsFollow(t *testing.T) {
 		followed(t, fleet)
 		low := balanceFacts(t, a.world, inherits, "balance.low")
 		require.Len(t, low, 1, "under the changed line, told once")
-		require.Equal(t, "800", low[0]["low_balance_amount"])
+		require.Equal(t, "8", low[0]["low_balance_amount"])
 		require.Empty(t, balanceFacts(t, a.world, own, "balance.low"), "a customer's own line is its own")
 
 		// A follow-up River runs again tells no one twice.
@@ -211,7 +211,7 @@ func TestSettingsFollow(t *testing.T) {
 		runUsageDue(t, fleet)
 		var invoices []billing.Invoice
 		eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
-		require.EqualValues(t, amount("11 USD"), invoices[0].Total, "one period: the second unit is priced past the first band")
+		require.Equal(t, decUSD(11_000_000), invoices[0].Total, "one period: the second unit is priced past the first band")
 
 		// A unit dated before the bill, arriving after it, is priced in the
 		// period it belongs to: its third unit.
@@ -219,7 +219,7 @@ func TestSettingsFollow(t *testing.T) {
 			t.Helper()
 			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
-			return b.AvailableAmount
+			return parseUSD(t, b.AvailableAmount)
 		}
 		before := available()
 		late := usageInput(customer, "late-before-the-bill", 1)

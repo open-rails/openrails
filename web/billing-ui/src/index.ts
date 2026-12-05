@@ -116,10 +116,15 @@ export {
   type CountryOption,
 } from "./lib/billing"
 export {
-  addAmounts,
-  amountToDecimal,
+  addDecimals,
+  compareDecimals,
+  decimalToMinorUnits,
   formatAmount,
   isAmount,
+  isPositiveDecimal,
+  isZeroDecimal,
+  parseAmount,
+  subDecimals,
   type Amount,
 } from "./lib/money"
 export {

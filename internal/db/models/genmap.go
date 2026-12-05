@@ -162,7 +162,7 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		UpdatedAt: p.UpdatedAt,
 	}
 	if p.Kind == string(catalog.PriceMetered) {
-		m.Metered = &catalog.MeteredPrice{Meter: DerefStr(p.MeterKey)}
+		m.Metered = &MeteredPrice{Meter: DerefStr(p.MeterKey)}
 		if err := FromJSONB(p.MeteredTerms, &m.Metered.MeteredTerms, "prices.metered_terms"); err != nil {
 			return nil, err
 		}

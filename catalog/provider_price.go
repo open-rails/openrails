@@ -32,7 +32,7 @@ type ApplyProviderPrice struct {
 	RecurringBillingOptionID string `json:"recurring_billing_option_id,omitempty"`
 	// Currency prices an NMI plan, whose amount names none; USD when omitted.
 	Currency             Currency   `json:"currency,omitempty"`
-	UnitAmount           *int64     `json:"unit_amount,omitempty,string"`
+	UnitAmount           *Decimal   `json:"unit_amount,omitempty"`
 	BillingIntervalHours *int       `json:"billing_interval_hours,omitempty"`
 	AccessDurationHours  Field[int] `json:"access_duration_hours,omitzero"`
 	// OneOff is a provider price that does not renew: its billing interval is
@@ -63,10 +63,10 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 	type provider ApplyProviderPrice
 	var decoded struct {
 		provider
-		UnitAmount      Field[int64]  `json:"unit_amount,omitzero"`
-		Amount          *string       `json:"amount,omitempty"`
-		AccessDuration  Field[string] `json:"access_duration,omitempty"`
-		BillingInterval *string       `json:"billing_interval,omitempty"`
+		UnitAmount      Field[Decimal] `json:"unit_amount,omitzero"`
+		Amount          *string        `json:"amount,omitempty"`
+		AccessDuration  Field[string]  `json:"access_duration,omitempty"`
+		BillingInterval *string        `json:"billing_interval,omitempty"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -78,7 +78,7 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 		in = Value(decoded.Currency)
 	}
 	if decoded.UnitAmount.Set {
-		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", fmt.Sprint(decoded.UnitAmount.Value))), &in)
+		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", string(decoded.UnitAmount.Value))), &in)
 		return fmt.Errorf("a document writes a provider price's amount, not its unit_amount: %w", err)
 	}
 	if decoded.Amount != nil {
@@ -118,8 +118,8 @@ func (p ApplyProviderPrice) MarshalJSON() ([]byte, error) {
 	type provider ApplyProviderPrice
 	out := struct {
 		provider
-		UnitAmount *int64 `json:"unit_amount,omitempty"`
-		Amount     string `json:"amount,omitempty"`
+		UnitAmount *Decimal `json:"unit_amount,omitempty"`
+		Amount     string   `json:"amount,omitempty"`
 	}{provider: provider(p)}
 	if p.UnitAmount != nil {
 		cur := p.Currency
@@ -161,8 +161,13 @@ func (p ApplyProviderPrice) Validate() error {
 	if (p.UnitAmount != nil) != (p.BillingIntervalHours != nil) || p.UnitAmount != nil && p.Currency == "" {
 		return fmt.Errorf("declared terms take amount and billing_interval together")
 	}
-	if p.UnitAmount != nil && *p.UnitAmount < 0 {
-		return fmt.Errorf("money cannot be negative")
+	if p.UnitAmount != nil {
+		if !p.UnitAmount.Valid() {
+			return fmt.Errorf("invalid unit_amount %q", *p.UnitAmount)
+		}
+		if p.UnitAmount.Sign() < 0 {
+			return fmt.Errorf("money cannot be negative")
+		}
 	}
 	if hours := p.BillingIntervalHours; hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
 		return fmt.Errorf("duration must be between 1 and %d hours", syntax.MaxDurationHours)

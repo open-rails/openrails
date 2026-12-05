@@ -397,7 +397,7 @@ func TestMRRRisk(t *testing.T) {
 		require.NotEmpty(t, atRiskMRR(t, a.alpha, at, "risk_reason"))
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "delinquent keeps no case")
 
-		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
+		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-cleared"})
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.False(t, usageInvoiceOf(t, a, customer).Usage.Delinquent)

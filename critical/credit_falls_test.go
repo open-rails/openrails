@@ -35,11 +35,11 @@ func fallWorld(t *testing.T) (*authorityWorld, billing.CustomerID) {
 		m := cfgMerchant(w.cfg, "alpha")
 		terms := *m.UsageBilling
 		terms.Currencies = append([]billing.UsageBillingCurrency(nil), terms.Currencies...)
-		terms.Currencies[0].CreditLimit = amount("1000 USD")
+		terms.Currencies[0].CreditLimit = money("1000 USD")
 		m.UsageBilling = &terms
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
-	pricedMeter(t, a.alpha, tiers(catalog.TierModeVolume, 10_000_000, 5_000_000, 10))
+	pricedMeter(t, a.alpha, tiersIn("USD", catalog.TierModeVolume, 10_000_000, 5_000_000, 10))
 	return a, customer
 }
 
@@ -65,12 +65,12 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "january", 8))
 	bill()
 	first := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, amount("80 USD"), first.Usage.AmountDue, "no credit paid January")
+	require.Equal(t, money("80 USD"), first.Usage.AmountDue, "no credit paid January")
 	if paid {
 		remit(t, a, first.ID, amount("80 USD"), "january-paid")
 	}
 
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount("100 USD"), Source: "critical", SourceID: "falls-credit"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("100 USD"), Source: "critical", SourceID: "falls-credit"}})
 	require.NoError(t, err)
 	w.clock.Advance(time.Hour)
 	february := w.clock.Now()
@@ -91,15 +91,15 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 	balance(t, a.alpha, customer, amount("40 USD"), 0, amount("40 USD"))
 	kept := grants(t, a.alpha, customer, "USD")
 	require.Len(t, kept, 2)
-	require.Equal(t, [2]int64{amount("100 USD"), amount("20 USD")}, [2]int64{kept[0].Amount, kept[1].Amount}, "February's $20 came back as credit")
+	require.Equal(t, [2]catalog.Decimal{"100", "20"}, [2]catalog.Decimal{kept[0].Amount, kept[1].Amount}, "February's $20 came back as credit")
 	after, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 	require.NoError(t, err)
 	if paid {
-		require.EqualValues(t, amount("80 USD"), after.Total, "a paid invoice keeps its total: its cash is refunded")
+		require.Equal(t, money("80 USD"), after.Total, "a paid invoice keeps its total: its cash is refunded")
 		owedIsReceivable(t, a, customer, 0)
 		require.EqualValues(t, amount("20 USD"), refundsForStaff(t, a), "January's $20 is refunded the way it was paid")
 	} else {
-		require.Equal(t, [2]int64{amount("60 USD"), amount("60 USD")}, [2]int64{after.Total, after.Usage.AmountDue}, "January's fall comes off January's cash due, February's does not")
+		require.Equal(t, [2]catalog.Decimal{"60", "60"}, [2]catalog.Decimal{after.Total, after.Usage.AmountDue}, "January's fall comes off January's cash due, February's does not")
 		owedIsReceivable(t, a, customer, amount("60 USD"))
 		require.Zero(t, refundsForStaff(t, a))
 	}
@@ -121,17 +121,17 @@ func lapsedCreditFalls(t *testing.T) {
 		m := cfgMerchant(w.cfg, "alpha")
 		terms := *m.UsageBilling
 		terms.Currencies = append([]billing.UsageBillingCurrency(nil), terms.Currencies...)
-		terms.Currencies[0].CreditLimit = amount("1000 USD")
+		terms.Currencies[0].CreditLimit = money("1000 USD")
 		m.UsageBilling = &terms
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	w := a.world
-	ten, twenty := 10*catalog.Unit, 20*catalog.Unit
+	ten, twenty := decQty(10*catalog.Unit), decQty(20*catalog.Unit)
 	pricedMeter(t, a.alpha, catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeVolume,
-		Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: 10_000_000}, {UpTo: &twenty, UnitAmount: 5_000_000}, {UnitAmount: 2_000_000}}}})
+		Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: decUSD(10_000_000)}, {UpTo: &twenty, UnitAmount: decUSD(5_000_000)}, {UnitAmount: decUSD(2_000_000)}}}})
 	january := w.clock.Now()
 	lapse := billDate(january).Add(48 * time.Hour)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount("50 USD"),
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("50 USD"),
 		Source: "critical", SourceID: "lapsing-credit", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "january", 8))
@@ -139,8 +139,8 @@ func lapsedCreditFalls(t *testing.T) {
 	toBillDate(w)
 	runUsageDue(t, fleet)
 	first := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, amount("80 USD"), first.Total)
-	require.EqualValues(t, amount("30 USD"), first.Usage.AmountDue, "the credit paid $50")
+	require.Equal(t, money("80 USD"), first.Total)
+	require.Equal(t, money("30 USD"), first.Usage.AmountDue, "the credit paid $50")
 	remit(t, a, first.ID, amount("30 USD"), "january-cash")
 
 	w.clock.advanceTo(lapse.Add(time.Hour))
@@ -177,7 +177,7 @@ func unitsOnAccountLineEarnsNothing(t *testing.T) {
 	toBillDate(w)
 	runUsageDue(t, fleet)
 	invoice := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, amount("30 USD"), invoice.Total)
+	require.Equal(t, money("30 USD"), invoice.Total)
 
 	ctx, merchantID, bought := t.Context(), w.alpha.MerchantID().UUID(), amount("10 USD")
 	var line uuid.UUID

@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -100,9 +101,13 @@ func customerPaymentSummaries(ctx context.Context, q *gen.Queries, mid uuid.UUID
 			t := r.FirstPaidAt.UTC()
 			firstPaidAt = &t
 		}
+		paid, err := moneyutil.FormatMoney(r.NetPaidAmount, r.Currency)
+		if err != nil {
+			return nil, err
+		}
 		out[r.CustomerID] = append(out[r.CustomerID], billing.CustomerPaymentSummary{
 			Currency:      catalog.Currency(r.Currency),
-			NetPaidAmount: r.NetPaidAmount,
+			NetPaidAmount: paid,
 			FirstPaidAt:   firstPaidAt,
 		})
 	}

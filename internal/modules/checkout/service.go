@@ -341,9 +341,12 @@ func (s *Collector) processTierChangeStripe(
 	}
 	if existingSub.Pending != nil {
 		return &TierChangeResponse{
-			Status:  "blocked",
-			PriceID: newPrice.PublicID, Rail: "stripe",
-			Message: "You already have a tier change scheduled. Please wait for the current period to end or cancel the scheduled change first.",
+			Status:           "blocked",
+			PriceID:          newPrice.PublicID,
+			Rail:             "stripe",
+			AmountDueNow:     "0",
+			NextChargeAmount: "0",
+			Message:          "You already have a tier change scheduled. Please wait for the current period to end or cancel the scheduled change first.",
 		}, nil
 	}
 	// The Stripe object is read once before anything is frozen: the item the
@@ -451,10 +454,12 @@ func (s *Collector) processTierChangeCCBill(
 ) (*TierChangeResponse, error) {
 	if action == "downgrade" {
 		return &TierChangeResponse{
-			Status:  "blocked",
-			PriceID: newPrice.PublicID,
-			Rail:    "ccbill",
-			Message: "CCBill subscription downgrades are not supported. Please cancel your current subscription and wait for it to expire, then subscribe to the lower tier.",
+			Status:           "blocked",
+			PriceID:          newPrice.PublicID,
+			Rail:             "ccbill",
+			AmountDueNow:     "0",
+			NextChargeAmount: "0",
+			Message:          "CCBill subscription downgrades are not supported. Please cancel your current subscription and wait for it to expire, then subscribe to the lower tier.",
 		}, nil
 	}
 
@@ -465,12 +470,14 @@ func (s *Collector) processTierChangeCCBill(
 
 	subID := billing.SubscriptionID(existingSub.ID)
 	resp := &TierChangeResponse{
-		Status:         "requires_action",
-		Effective:      "now",
-		PriceID:        newPrice.PublicID,
-		SubscriptionID: &subID,
-		Rail:           "ccbill",
-		Message:        "Redirect to CCBill to complete upgrade",
+		Status:           "requires_action",
+		Effective:        "now",
+		PriceID:          newPrice.PublicID,
+		SubscriptionID:   &subID,
+		Rail:             "ccbill",
+		AmountDueNow:     "0",
+		NextChargeAmount: "0",
+		Message:          "Redirect to CCBill to complete upgrade",
 	}
 
 	if purchaseResp.RedirectURL != "" {

@@ -37,7 +37,7 @@ import { StripeWallets } from "./components/stripe-wallets"
 import { useMessages } from "./i18n/context"
 import { hiddenFallbacks, type PaymentFallbacks } from "./fallbacks"
 import { billingDetailsOf } from "./lib/billing"
-import { amountToMinorUnits, formatAmount } from "./lib/money"
+import { decimalToMinorUnits, formatAmount, isZeroDecimal } from "./lib/money"
 import { loadStripeFor } from "./lib/stripe"
 import { visibleDelay } from "./lib/visible"
 import { cardSetupDriver, type PspConfig } from "./psp"
@@ -459,11 +459,7 @@ function CollectionPayment<T extends Payable>({
   // number of them is offered no wallet.
   const walletAmount =
     walletPsp && currency?.minor_decimals != null
-      ? amountToMinorUnits(
-          payable.total,
-          currency.decimals,
-          currency.minor_decimals
-        )
+      ? decimalToMinorUnits(payable.total, currency.minor_decimals)
       : null
 
   // answer applies an payable request's answer: settle, run the bank's
@@ -684,7 +680,7 @@ function CollectionPayment<T extends Payable>({
             {money(payable.total)}
           </span>
         </div>
-        {usage && usage.amount_paid !== "0" && (
+        {usage && !isZeroDecimal(usage.amount_paid) && (
           <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px]">
             <span>Due</span>
             <span className="whitespace-nowrap tabular-nums">

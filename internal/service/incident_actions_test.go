@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -231,20 +232,20 @@ func TestParamParsingAndRefundHelpers(t *testing.T) {
 	})
 
 	t.Run("incidentRefundRequest", func(t *testing.T) {
-		req, err := incidentRefundRequest(map[string]any{}, "duplicate")
+		req, err := incidentRefundRequest(map[string]any{}, "duplicate", "USD")
 		require.NoError(t, err)
 		require.True(t, req.Full)
-		require.Equal(t, int64(0), req.Amount)
+		require.Equal(t, catalog.Decimal(""), req.Amount)
 		require.Equal(t, "duplicate", req.Reason)
 
 		req, err = incidentRefundRequest(map[string]any{
 			"amount":        json.Number("500000"),
 			"keep_access":   true,
 			"refund_reason": string(billing.RefundDuplicate),
-		}, "partial")
+		}, "partial", "USD")
 		require.NoError(t, err)
 		require.False(t, req.Full)
-		require.Equal(t, int64(500000), req.Amount)
+		require.Equal(t, catalog.Decimal("0.5"), req.Amount)
 		require.True(t, req.KeepAccess)
 		require.Equal(t, billing.RefundDuplicate, req.RefundReason)
 	})

@@ -60,9 +60,9 @@ func newPostingShop(t *testing.T) *creditShop {
 func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days int) billing.PriceID {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), s.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(credits), ExpiresAfterDays: ptr(days)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(decCredits(credits)), ExpiresAfterDays: ptr(days)}})
 	require.NoError(t, err)
-	created, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: price}})
+	created, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(price)}})
 	require.NoError(t, err)
 	return created.ID
 }
@@ -70,7 +70,7 @@ func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days i
 // buy pays for one pack by card and returns its payment and its grant.
 func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key string) (billing.PaymentID, billing.WalletGrantID) {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(total)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -129,7 +129,7 @@ func (s *creditShop) owe(t *testing.T, amount int64, request string) {
 	w := s.a.world
 	priceMeter(t, s.a.alpha, "usd-compute", "usd-compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelDynamic})
 	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(),
-		Currency: "USD", EventType: "usd-compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: request})
+		Currency: "USD", EventType: "usd-compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(decUSD(amount)), Source: "critical", ID: request})
 	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
@@ -165,7 +165,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	walletBalance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 	read, err := invoke[*billing.WalletGrant](t.Context(), s.a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
-	require.EqualValues(t, 50_000_000, read.PaidAmount)
+	require.Equal(t, decUSD(50_000_000), read.PaidAmount)
 	require.Equal(t, []int64{55_000_000}, grantTransactions(t, w, grant, "deposit"))
 	require.EqualValues(t, 50_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "its price is deferred whole")
 	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
@@ -198,7 +198,7 @@ func creditBreakage(t *testing.T) {
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, amount("10 USD"), 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")
 	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, a.alpha, window(w), "USD"))
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000,
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(5_000_000),
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
@@ -234,7 +234,7 @@ func giftSettlesOverdraft(t *testing.T) {
 	require.NotNil(t, invoice.AmountPaid)
 	require.Equal(t, invoice.Total, *invoice.AmountPaid, "nothing owed")
 	walletBalance(t, a.alpha, s.customer, -3_000_000, 0, 0)
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(5_000_000), Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"), "the gift settles the overdraft")
 	walletBalance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
@@ -251,7 +251,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-refund")
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Half back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: decUSD(25_000_000), Reason: "Half back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	walletBalance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)
@@ -295,11 +295,11 @@ func refundWithdrawsOwnGrant(t *testing.T) {
 	s.spend(t, 80_000_000, "eighty-of-a")
 	require.EqualValues(t, 20_000_000, grantUnits(t, w, packA.UUID()))
 	_, packB := s.buy(t, s.pack(t, "pack-b", 50_000_000, amount("5 USD"), 365), 5_000_000, "pack-b")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 20_000_000, Source: "critical", SourceID: "gift"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(20_000_000), Source: "critical", SourceID: "gift"}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, s.customer, 90_000_000, 0, 90_000_000)
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-a-back", paymentA, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return pack A"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-a-back", paymentA, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return pack A"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.EqualValues(t, 20_000_000, creditAdjustmentUnits(t, w, refund.ID.UUID()), "the 20 A held, of the 100 its cash bought")

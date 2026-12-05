@@ -6,7 +6,7 @@ export type {
 
 export interface WalletGrantInput {
   currency: string
-  // Native units as an exact int64 decimal string (docs/client.md#without-the-go-client).
+  // Major-unit decimal string (docs/client.md#without-the-go-client).
   amount: string
   source: "admin"
   source_id: string

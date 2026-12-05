@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
@@ -228,8 +229,11 @@ func (v *viewing) answer() error {
 		// The set takes the place of its null; the customer's view and
 		// pricing come with its first answer.
 		size := jsonSize(set) - len("null")
+		var scales map[string]int
 		if !answered[k] {
 			size += jsonSize(b.view) + 1
+			scales = r.unitScales(b.view)
+			size += jsonSize(scales)
 		}
 		p := pricingKey{k.customer, k.currency, eventType}
 		var pricing *billing.ViewPricing
@@ -248,6 +252,12 @@ func (v *viewing) answer() error {
 		if !answered[k] {
 			answered[k] = true
 			r.result.Views = append(r.result.Views, b.view)
+			for code, scale := range scales {
+				if r.result.UnitScales == nil {
+					r.result.UnitScales = map[string]int{}
+				}
+				r.result.UnitScales[code] = scale
+			}
 		}
 		if pricing != nil {
 			priced[p] = true
@@ -255,6 +265,24 @@ func (v *viewing) answer() error {
 		}
 	}
 	return nil
+}
+
+// unitScales are the scales of the merchant's units view names that the
+// answer does not carry yet: a gate reads their amounts at them.
+func (r *syncRun) unitScales(view billing.View) map[string]int {
+	out := map[string]int{}
+	add := func(code string) {
+		if u, ok := r.reg.Unit(code); ok {
+			if _, sent := r.result.UnitScales[u.Code]; !sent {
+				out[u.Code] = u.Decimals
+			}
+		}
+	}
+	add(string(view.Currency))
+	for _, a := range view.Allowances {
+		add(a.Unit)
+	}
+	return out
 }
 
 // prices are the cards in force for every customer and event type the views
@@ -365,10 +393,16 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	// is owed); held is what other live streams' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
+	w := moneyutil.Wire{Reg: r.reg}
 	b := &viewBuild{key: k, cap: capacity, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
-			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
-			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
+			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate,
+			Capacity: w.Amount(capacity.Balance, k.currency), Used: w.Amount(subSat(capacity.Balance, available), k.currency),
+			Held: w.Amount(held, k.currency), Remaining: w.Amount(subSat(available, held), k.currency),
+			DrainPerHour: w.Amount(v.rates[k], k.currency)}}}}
+	if w.Err != nil {
+		return nil, w.Err
+	}
 	b.lines[catalog.BalanceAllowance] = true
 	var eligible []allowances.Definition
 	for _, def := range v.defs {
@@ -398,7 +432,11 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		for _, l := range lines {
-			b.view.Allowances = append(b.view.Allowances, viewLine(l))
+			line, err := viewLine(r.reg, l)
+			if err != nil {
+				return nil, err
+			}
+			b.view.Allowances = append(b.view.Allowances, line)
 			b.lines[l.Allowance] = true
 			if l.Def.Amount == 0 {
 				b.none[l.Allowance] = true
@@ -413,17 +451,27 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 // viewLine is where one allowance stands, as a view line. A window that ends is
 // the gate's to switch at its end; one that never ends, or a session not yet
 // open, has none.
-func viewLine(l allowances.Line) billing.ViewAllowance {
+func viewLine(reg currency.Registry, l allowances.Line) (billing.ViewAllowance, error) {
+	next, err := l.Next.View(reg, l.Unit)
+	if err != nil {
+		return billing.ViewAllowance{}, err
+	}
+	w := moneyutil.Wire{Reg: reg}
 	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, Overage: cmp.Or(l.Def.Overage, catalog.OverageRefuse),
-		Overrun:  cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
-		Capacity: l.Capacity, Used: l.Used, Held: l.Held, Remaining: l.Remaining, ResetsAt: l.ResetsAt, Next: l.Next}
+		Overrun:      cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
+		Capacity:     w.Line(l.Capacity, l.Unit),
+		Used:         w.Line(l.Used, l.Unit),
+		Held:         w.Line(l.Held, l.Unit),
+		Remaining:    w.Line(l.Remaining, l.Unit),
+		DrainPerHour: w.Line(0, l.Unit),
+		ResetsAt:     l.ResetsAt, Next: next}
 	if period := l.Def.UsagePeriod; !allowances.Never(period) {
 		out.UsagePeriod = &period
 	}
 	if l.WindowEndsAt != nil && l.WindowStartsAt != nil {
 		out.WindowStartsAt, out.WindowEndsAt = l.WindowStartsAt, l.WindowEndsAt
 	}
-	return out
+	return out, w.Err
 }
 
 // loadCustomers reads, once for every viewed customer, whose usage is
@@ -464,7 +512,7 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 		}
 	}
 	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
-		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}
+		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}, CreditLine: "0"}
 	if refusal != nil {
 		return out, nil
 	}
@@ -474,7 +522,12 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 			return out, nil
 		}
 	}
-	_, out.CreditLine, out.BalanceDenyCode = admission.Balance(b.cap)
+	var creditLine int64
+	_, creditLine, out.BalanceDenyCode = admission.Balance(b.cap)
+	var err error
+	if out.CreditLine, err = moneyutil.FormatWire(v.run.reg, creditLine, b.key.currency); err != nil {
+		return out, err
+	}
 	for _, def := range v.defs {
 		if !b.lines[def.Key] || !allowances.Applies(def, v.meters, b.key.currency, eventType) {
 			continue
@@ -533,7 +586,7 @@ func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.V
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
-	cards, bounds, err := ledger.ViewCards(pinned)
+	cards, bounds, err := ledger.ViewCards(v.run.reg, pinned)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}

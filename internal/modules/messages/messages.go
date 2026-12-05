@@ -100,7 +100,7 @@ var checkoutSources = []string{"customer_checkout", "customer_subscription_chang
 
 // byDefault is whether a fact of eventType with data sends its message when
 // the merchant does not say.
-func byDefault(eventType string, data billing.NotificationData) bool {
+func byDefault(eventType string, data models.NotificationData) bool {
 	kind := models.NotificationEventType(eventType)
 	switch {
 	case kind == models.NotificationSubscriptionEnded:
@@ -116,14 +116,14 @@ func byDefault(eventType string, data billing.NotificationData) bool {
 
 // Enabled reports whether s sends the message of a fact of eventType with
 // data direct: the merchant's enabled, else the default.
-func Enabled(s billing.MessageSettings, eventType string, data billing.NotificationData) bool {
+func Enabled(s billing.MessageSettings, eventType string, data models.NotificationData) bool {
 	return Published(s, eventType, data, false)
 }
 
 // Published reports whether s publishes the notice of a fact of eventType
 // with data: the merchant's enabled, else the default, which publishes every
 // fact that changes an ongoing notice (notice.Of: changesNotice) as well.
-func Published(s billing.MessageSettings, eventType string, data billing.NotificationData, changesNotice bool) bool {
+func Published(s billing.MessageSettings, eventType string, data models.NotificationData, changesNotice bool) bool {
 	if e, ok := s.Events[eventType]; ok && e.Enabled != nil {
 		return *e.Enabled
 	}

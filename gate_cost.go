@@ -9,12 +9,36 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 type boundKey struct{ meter, cell string }
+
+type parsedPriceBound struct {
+	UnitAmount  int64
+	DivideBy    int64
+	PackageSize int64
+}
+
+// gateUnitScale is unit's scale: a currency's, a merchant's unit's as the
+// sync named it, or a meter's catalog.UnitScale (a lower-case unit). An
+// upper-case code the gate holds no scale for is unknown, never another
+// scale.
+func gateUnitScale(unitScales map[string]int, unit string) (int, bool) {
+	if u, ok := currency.Lookup(unit); ok {
+		return u.Decimals, true
+	}
+	if s, ok := unitScales[normalizeCurrency(unit)]; ok {
+		return s, true
+	}
+	if unit != "" && unit != strings.ToUpper(unit) {
+		return catalog.UnitScale, true
+	}
+	return 0, false
+}
 
 type moneyCard struct {
 	meter allowances.Meter
@@ -31,12 +55,12 @@ type pricing struct {
 	units    map[string]allowances.Definition
 	meters   map[string]allowances.Meter
 	money    []moneyCard
-	bounds   map[boundKey]billing.PriceBound
+	bounds   map[boundKey]parsedPriceBound
 }
 
-func newPricing(v billing.ViewPricing) *pricing {
+func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
 	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]allowances.Definition{}, meters: map[string]allowances.Meter{},
-		bounds: map[boundKey]billing.PriceBound{}}
+		bounds: map[boundKey]parsedPriceBound{}}
 	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, dimensions map[string]string) allowances.Meter {
 		m := allowances.Meter{Key: key, EventType: eventType, ValueProperty: valueProperty, Aggregation: aggregation, Dimensions: dimensions}
 		if m.EventType == "" {
@@ -58,12 +82,21 @@ func newPricing(v billing.ViewPricing) *pricing {
 			p.money = append(p.money, moneyCard{meter: m, card: catalog.MeteredPrice{Meter: rc.Meter, MeteredTerms: catalog.MeteredTerms{Filter: rc.Filter, Pricing: rc.Price}}})
 		}
 	}
+	curScale, known := gateUnitScale(unitScales, p.currency)
 	for _, b := range v.PriceBounds {
+		if !known {
+			break
+		}
 		cell := ""
 		if b.Cell != nil {
 			cell = *b.Cell
 		}
-		p.bounds[boundKey{b.Meter, cell}] = b
+		unitAmt, err1 := b.UnitAmount.ParseInt64(curScale)
+		divBy, err2 := b.DivideBy.ParseQuantity()
+		pkgSize, err3 := b.PackageSize.ParseQuantity()
+		if err1 == nil && err2 == nil && err3 == nil {
+			p.bounds[boundKey{b.Meter, cell}] = parsedPriceBound{UnitAmount: unitAmt, DivideBy: divBy, PackageSize: pkgSize}
+		}
 	}
 	return p
 }
@@ -76,15 +109,38 @@ type request struct {
 	amount int64
 }
 
-func admitRequest(p billing.AdmitParams) request {
+func admitRequest(p billing.AdmitParams, scale int) (request, error) {
 	if p.Usage == nil {
-		return request{amount: p.EstimatedAmount}
+		if p.EstimatedAmount == "" {
+			return request{}, nil
+		}
+		amt, err := p.EstimatedAmount.ParseInt64(scale)
+		if err != nil {
+			return request{}, invalidParam("estimated_amount", err.Error())
+		}
+		return request{amount: amt}, nil
 	}
-	return request{usage: &allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: p.Usage.Amount}
+	var stated *int64
+	if p.Usage.Amount != nil {
+		amt, err := p.Usage.Amount.ParseInt64(scale)
+		if err != nil {
+			return request{}, invalidParam("usage.amount", err.Error())
+		}
+		stated = &amt
+	}
+	return request{usage: &allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: stated}, nil
 }
 
-func usageRequest(u billing.UsageEvent) request {
-	return request{usage: &allowances.Usage{EventType: u.EventType, Properties: u.Properties}, stated: u.Amount}
+func usageRequest(u billing.UsageEvent, scale int) (request, error) {
+	var stated *int64
+	if u.Amount != nil {
+		amt, err := u.Amount.ParseInt64(scale)
+		if err != nil {
+			return request{}, invalidParam("amount", err.Error())
+		}
+		stated = &amt
+	}
+	return request{usage: &allowances.Usage{EventType: u.EventType, Properties: u.Properties}, stated: stated}, nil
 }
 
 // free reports a request of an event type no metered price prices: it costs
@@ -93,7 +149,7 @@ func (p *pricing) free(r request) bool { return r.usage != nil && p != nil && p.
 
 // unmetered is a set and its lines less the money allowances: the balance and
 // rated spend.
-func unmetered(set *billing.AllowanceSet, lines []*lineState) (*billing.AllowanceSet, []*lineState) {
+func unmetered(set *parsedAllowanceSet, lines []*lineState) (*parsedAllowanceSet, []*lineState) {
 	out := *set
 	out.Allowances = []string{}
 	kept := []*lineState{}
@@ -220,7 +276,7 @@ func satAdd(a, b int64) int64 {
 
 // boundCost is the most q micro-units cost at bound b: q rounded up to
 // whole packages, priced at the bound and rounded up.
-func boundCost(q int64, b billing.PriceBound) (int64, error) {
+func boundCost(q int64, b parsedPriceBound) (int64, error) {
 	packages := new(big.Int).Add(big.NewInt(q), big.NewInt(b.PackageSize-1))
 	packages.Quo(packages, big.NewInt(b.PackageSize))
 	return ceilMulDivBig(packages.Mul(packages, big.NewInt(b.PackageSize)), b.UnitAmount, b.DivideBy)

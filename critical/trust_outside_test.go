@@ -114,7 +114,7 @@ func paymentSummaries(t *testing.T) {
 		got := summary(customer)
 		require.Len(t, got, 1)
 		require.Equal(t, catalog.Currency("USD"), got[0].Currency)
-		require.EqualValues(t, net, got[0].NetPaidAmount)
+		require.Equal(t, decUSD(net), got[0].NetPaidAmount)
 		require.NotNil(t, got[0].FirstPaidAt)
 		sameInstant(t, first.CreatedAt, *got[0].FirstPaidAt, "the first settled payment")
 	}
@@ -193,13 +193,13 @@ func billingPolicyRemoved(t *testing.T) {
 // gives her the merchant's again, and a change without a reason is refused.
 func ownCollectionThreshold(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, false)
-	threshold := func(reason string, value catalog.Field[int64]) error {
+	threshold := func(reason string, value catalog.Field[catalog.Decimal]) error {
 		_, err := a.alphaRemote.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: reason,
 			UsageBilling: []billing.UsageBillingAccountUpdate{{Currency: "USD", CollectionThreshold: value}}})
 		return err
 	}
-	require.Equal(t, "reason", *requireCode(t, threshold("", catalog.Value(amount("10 USD"))), billing.CodeInvalidParam).Param)
-	require.NoError(t, threshold("pays on time", catalog.Value(amount("10 USD"))))
+	require.Equal(t, "reason", *requireCode(t, threshold("", catalog.Value(money("10 USD"))), billing.CodeInvalidParam).Param)
+	require.NoError(t, threshold("pays on time", catalog.Value(money("10 USD"))))
 
 	oneUsage(t, a.alpha, usageInput(customer, "own-threshold-work", 2))
 	a.clock.Advance(time.Second)
@@ -209,7 +209,7 @@ func ownCollectionThreshold(t *testing.T) {
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond, "her own threshold collects")
-	require.EqualValues(t, amount("20 USD"), oneUsageInvoice(t, a, customer).Total)
+	require.Equal(t, money("20 USD"), oneUsageInvoice(t, a, customer).Total)
 
 	c, err := a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func ownCollectionThreshold(t *testing.T) {
 	require.Contains(t, string(changes[0].Actor), "staff:", "the application that set it")
 	require.Equal(t, map[string]any{"after": "10000000"}, changedFields(t, changes[0])["usage_billing.USD.collection_threshold"])
 
-	require.NoError(t, threshold("back to the merchant's", catalog.Null[int64]()))
+	require.NoError(t, threshold("back to the merchant's", catalog.Null[catalog.Decimal]()))
 	c, err = a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Nil(t, c.Settings.UsageBilling[0].CollectionThreshold)
@@ -256,7 +256,7 @@ func usageSuspended(t *testing.T) {
 	require.Equal(t, billing.DenyUsageSuspended, refusal().DenyCode)
 	consumed := consumeOne(t, a.alpha, customer, "suspended-vote", "vote")
 	require.Equal(t, billing.DenyUsageSuspended, consumed.Refusal.DenyCode)
-	require.Zero(t, customerAllowance(t, a.alpha, customer, "votes").Used, "nothing was taken")
+	require.Equal(t, catalog.Decimal("0"), customerAllowance(t, a.alpha, customer, "votes").Used, "nothing was taken")
 
 	after, err := a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
@@ -321,14 +321,14 @@ func merchantLimits(t *testing.T) {
 	}
 	require.Equal(t, &limit, call("call-7").Allowance)
 	line := customerAllowance(t, w.alpha, customer, limit)
-	require.EqualValues(t, qty("5"), line.Capacity)
-	require.EqualValues(t, qty("5"), line.Used)
+	require.Equal(t, decQty(qty("5")), line.Capacity)
+	require.Equal(t, decQty(qty("5")), line.Used)
 	c, err := w.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Equal(t, []billing.CustomerLimit{{Key: "calls-per-minute", Amount: "5"}}, c.Settings.Limits)
 
 	require.NoError(t, own(billing.CustomerLimitUpdate{Key: "calls-per-minute", Inherit: true}))
-	require.EqualValues(t, qty("2"), customerAllowance(t, w.alpha, customer, limit).Capacity, "the merchant's again")
+	require.Equal(t, decQty(qty("2")), customerAllowance(t, w.alpha, customer, limit).Capacity, "the merchant's again")
 	c, err = w.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Empty(t, c.Settings.Limits)

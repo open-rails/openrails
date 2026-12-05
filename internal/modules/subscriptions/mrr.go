@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // MRRView is a subscription's MRR and its risk.
@@ -72,16 +73,21 @@ func MRRViews(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids []uuid.UU
 			rows.Close()
 			return nil, err
 		}
-		view := MRRView{MRR: &billing.SubscriptionMRR{Amount: amount, Currency: catalog.Currency(currency)}}
+		money := moneyutil.Wire{}
+		view := MRRView{MRR: &billing.SubscriptionMRR{Amount: money.Amount(amount, currency), Currency: catalog.Currency(currency)}}
 		switch {
 		case ends != nil && amount > 0:
-			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: billing.ScheduledMRRChurn, Amount: -amount, EffectiveAt: ends.UTC()}
+			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: billing.ScheduledMRRChurn, Amount: money.Amount(-amount, currency), EffectiveAt: ends.UTC()}
 		case change != nil && effective != nil:
 			kind := billing.ScheduledMRRExpansion
 			if *change < 0 {
 				kind = billing.ScheduledMRRContraction
 			}
-			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: kind, Amount: *change, EffectiveAt: effective.UTC()}
+			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: kind, Amount: money.Amount(*change, currency), EffectiveAt: effective.UTC()}
+		}
+		if money.Err != nil {
+			rows.Close()
+			return nil, money.Err
 		}
 		if reason != nil && since != nil {
 			cases[id] = caseOf{reason: *reason, since: since.UTC()}

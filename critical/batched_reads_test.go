@@ -231,7 +231,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		// movement, none dated when it was found.
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		require.Nil(t, sub.StartedAt)
-		require.Zero(t, mrrOf(t, c.a.alpha, sub.ID).Amount, "no start, no MRR")
+		require.Equal(t, decUSD(0), mrrOf(t, c.a.alpha, sub.ID).Amount, "no start, no MRR")
 		require.Zero(t, c.derivedCount(t, "mrr_mv", "customer_id = $2", m.customer.UUID()), "no movement")
 		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2", sub.ID.UUID()), "no line")
 
@@ -249,7 +249,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND cause = 'subscribed' AND mrr_before = 0 AND mrr_after = $3",
 			sub.ID.UUID(), weeklyTenMRR))
 		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
-		require.EqualValues(t, weeklyTenMRR, mrrOf(t, c.a.alpha, sub.ID).Amount)
+		require.Equal(t, decUSD(weeklyTenMRR), mrrOf(t, c.a.alpha, sub.ID).Amount)
 	})
 }
 

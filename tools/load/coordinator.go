@@ -654,6 +654,17 @@ type seeded struct {
 // declaration does, so the plan's amounts serve both unchanged.
 const loadCurrency catalog.Currency = "USD"
 
+// usdDecimal writes native units of loadCurrency as the wire's decimal;
+// usdMicros reads one back.
+func usdDecimal(micros int64) catalog.Decimal { return catalog.FormatDecimal(micros, catalog.UnitScale) }
+
+func usdMicros(d catalog.Decimal) (int64, error) {
+	if d == "" {
+		return 0, nil
+	}
+	return d.ParseInt64(catalog.UnitScale)
+}
+
 // merchantDocument is a load merchant's configuration, as a file declares it.
 func merchantDocument(slug string) billing.MerchantDocument {
 	return billing.MerchantDocument{Slug: slug, DisplayName: strings.ToUpper(slug)}
@@ -676,7 +687,7 @@ func meteredCatalog(plan Plan) *catalog.Application {
 		Products: map[string]catalog.ApplyProduct{"usage-compute": {DisplayName: catalog.Value("Usage compute"), Prices: map[string]catalog.ApplyPrice{"compute": {
 			Kind: catalog.PriceMetered, Currency: catalog.Value(loadCurrency),
 			Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
-				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: plan.UnitPrice, DivideBy: 1}},
+				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: usdDecimal(plan.UnitPrice), DivideBy: 1}},
 			}},
 		}}}},
 	}
@@ -684,7 +695,7 @@ func meteredCatalog(plan Plan) *catalog.Application {
 
 // grant is a wallet grant of amount loadCurrency.
 func grant(customer billing.CustomerID, amount int64, sourceID string, expiresAt *time.Time) billing.CreateWalletGrantParams {
-	return billing.CreateWalletGrantParams{CustomerID: customer, Currency: loadCurrency, Amount: amount, Source: "load", SourceID: sourceID, ExpiresAt: expiresAt}
+	return billing.CreateWalletGrantParams{CustomerID: customer, Currency: loadCurrency, Amount: usdDecimal(amount), Source: "load", SourceID: sourceID, ExpiresAt: expiresAt}
 }
 
 // seed gives a merchant its meter (UnitPrice per unit) and funds its

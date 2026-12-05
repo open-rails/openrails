@@ -18,7 +18,7 @@ import (
 
 // RewriteDocument is a merchant document an earlier build stored, its
 // amounts native beside their currencies, in the form this build reads:
-// amounts written ("5 USD", config.WriteMerchantAmounts). It answers the
+// amounts written ("5 USD", config.WriteStoredMerchantAmounts). It answers the
 // fields it changes, each "path: before -> after", and what the rewrite
 // leaves the operator to do; a document already in that form answers itself
 // and neither. Its other fields are kept as they are. A document whose
@@ -33,7 +33,7 @@ func RewriteDocument(data []byte) (out []byte, changes, actions []string, err er
 	if config.ReadMerchantAmounts(probe) == nil {
 		return data, nil, nil, nil
 	}
-	if err := config.WriteMerchantAmounts(written); err != nil {
+	if err := config.WriteStoredMerchantAmounts(written); err != nil {
 		return nil, nil, nil, err
 	}
 	out = mustJSON(written)

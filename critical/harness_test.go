@@ -501,7 +501,7 @@ func walletBalance(t *testing.T, client *openrails.Client, customer billing.Cust
 
 // overdraftIn is what the customer's usage in currency took beyond its
 // grants.
-func overdraftIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string) int64 {
+func overdraftIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string) catalog.Decimal {
 	t.Helper()
 	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
@@ -514,9 +514,10 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency(currency), b.Currency)
-	require.Equal(t, available, b.AvailableAmount)
-	require.Equal(t, pending, b.PendingAmount)
-	require.Equal(t, posted, b.Balance)
+	scale := walletScale(currency, b.Unit)
+	require.Equal(t, catalog.FormatDecimal(available, scale), b.AvailableAmount)
+	require.Equal(t, catalog.FormatDecimal(pending, scale), b.PendingAmount)
+	require.Equal(t, catalog.FormatDecimal(posted, scale), b.Balance)
 }
 
 // walletUnit is the unit every world's merchants declare by default, and
@@ -556,6 +557,18 @@ func amount(written string, units ...billing.MerchantCurrency) int64 {
 
 // qty is a meter quantity written in the meter's unit, in micro-units, as a
 // document writes it: "7" is 7_000_000 and "0.25" 250_000.
+// money is a written amount ("40 USD") as the wire's major-unit decimal.
+func money(written string, units ...billing.MerchantCurrency) catalog.Decimal {
+	_, code, _ := strings.Cut(strings.TrimSpace(written), " ")
+	scale := knownScale(code)
+	for _, unit := range units {
+		if string(unit.Code) == code {
+			scale = unit.Scale
+		}
+	}
+	return catalog.FormatDecimal(amount(written, units...), scale)
+}
+
 func qty(written string) int64 {
 	n, err := catalog.ParseQuantity(written)
 	if err != nil {

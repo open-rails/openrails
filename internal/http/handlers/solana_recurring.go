@@ -261,7 +261,12 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 			r.APIError(solanaClientError(r.Log, err))
 			return
 		}
-		r.SuccessJSON(solanaTierChangeResponse(result.Receipt, target))
+		out, err := solanaTierChangeResponse(result.Receipt, target)
+		if err != nil {
+			r.InternalError("failed to show the plan change", err)
+			return
+		}
+		r.SuccessJSON(out)
 		return
 	}
 	merchantID, err := merchant.Require(ctx)
@@ -282,6 +287,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 	}
 	now := nowOrDefault(r).UTC()
 	old := billing.SubscriptionID(subscriptionID)
+	var money moneyutil.Wire
 	out := billing.SubscriptionChange{
 		Status:           "requires_action",
 		Effective:        "period_end",
@@ -289,7 +295,8 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		Rail:             billing.RailSolana,
 		SubscriptionID:   &old,
 		Currency:         catalog.Currency(resolved.newPrice.Currency),
-		NextChargeAmount: resolved.newPrice.Amount,
+		AmountDueNow:     "0",
+		NextChargeAmount: money.Amount(resolved.newPrice.Amount, resolved.newPrice.Currency),
 		NextChargeDate:   resolved.oldSub.CurrentPeriodEndsAt,
 	}
 	if resolved.isUpgrade {
@@ -298,12 +305,16 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 			r.ErrorCode(billing.CodeInternalError, "the target plan's period is out of range")
 			return
 		}
-		out.Effective, out.AmountDueNow = "now", resolved.firstChargeMicros
+		out.Effective, out.AmountDueNow = "now", money.Amount(resolved.firstChargeMicros, resolved.newPrice.Currency)
 		next := now.Add(time.Duration(periodHours) * time.Hour)
 		out.NextChargeDate = &next
 	} else if resolved.oldSub.CurrentPeriodEndsAt == nil {
 		// A downgrade takes over at the end of the paid period.
 		r.APIError(api.Coded(billing.CodeSubscriptionChangeProviderConflict, "the subscription has no paid period to finish"))
+		return
+	}
+	if money.Err != nil {
+		r.InternalError("failed to show the plan change", money.Err)
 		return
 	}
 	reference, err := solanamodule.GenerateReference()
@@ -355,16 +366,17 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 	r.SuccessJSON(out)
 }
 
-func solanaTierChangeResponse(receipt *models.SolanaTierChangeReceipt, priceID billing.PriceID) billing.SubscriptionChange {
+func solanaTierChangeResponse(receipt *models.SolanaTierChangeReceipt, priceID billing.PriceID) (billing.SubscriptionChange, error) {
 	id := billing.SubscriptionID(receipt.SubscriptionID)
+	var money moneyutil.Wire
 	out := billing.SubscriptionChange{
 		Status: "succeeded", Effective: "period_end", PriceID: priceID,
 		Rail: billing.RailSolana, SubscriptionID: &id, Currency: catalog.Currency(receipt.Currency),
-		AmountDueNow: receipt.AmountDueNow, NextChargeAmount: receipt.NextChargeAmount,
+		AmountDueNow: money.Amount(receipt.AmountDueNow, receipt.Currency), NextChargeAmount: money.Amount(receipt.NextChargeAmount, receipt.Currency),
 		NextChargeDate: &receipt.NextChargeDate,
 	}
 	if receipt.IsUpgrade {
 		out.Effective = "now"
 	}
-	return out
+	return out, money.Err
 }

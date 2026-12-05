@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -290,7 +291,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	data := billing.InvoiceHostEvent{Number: &number}
+	data := hostevents.Invoice{Number: &number}
 	if paymentID != nil {
 		data.PaymentID = (*billing.PaymentID)(paymentID)
 	}
@@ -319,7 +320,7 @@ func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, pa
 	}
 	before := invoice.BillingInvoice
 	invoice.Status, invoice.PaymentStatus, invoice.PaymentID = string(billing.InvoiceVoid), string(billing.PaymentIntentSucceeded), &payment.ID
-	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
+	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, hostevents.Invoice{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
 		return "", err
 	}
 	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
@@ -603,7 +604,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, operationID
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, hostevents.Invoice{Reason: failure.Reason})
 }
 
 // Pending records that the invoice's live collection waits for the customer
@@ -627,7 +628,7 @@ func (s *Service) Pending(ctx context.Context, invoiceID, operationID uuid.UUID,
 	if err != nil {
 		return err
 	}
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, billing.InvoiceHostEvent{})
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, hostevents.Invoice{})
 }
 
 // Remittance is money the merchant received for an invoice outside OpenRails.

@@ -27,11 +27,11 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		foreign := w.Merchants["beta"].CustomerID
 		_, err := w.beta.Customers().Update(t.Context(), foreign, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
-		settings := billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("5 USD")}}}
+		settings := billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(5_000_000)}}}
 		_, err = w.alpha.Customers().Update(t.Context(), customer, settings)
 		require.NoError(t, err)
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
-			CustomerID: customer, Currency: walletUnit, Amount: 12_000_000,
+			CustomerID: customer, Currency: walletUnit, Amount: decCredits(12_000_000),
 			Source: "merchant", SourceID: "customer-read-transfer",
 		}})
 		require.NoError(t, err)
@@ -40,7 +40,7 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.Equal(t, customer, before.ID)
 		require.Equal(t, settings.CreditLimits, before.Settings.CreditLimits)
 		require.Len(t, before.Wallets, 2, "the CREDITS wallet and the USD account its credit line opened")
-		require.EqualValues(t, 12_000_000, walletIn(t, before.Wallets, walletUnit).Balance)
+		require.Equal(t, decCredits(12_000_000), walletIn(t, before.Wallets, walletUnit).Balance)
 
 		pool, err := pgxpool.New(t.Context(), os.Getenv("OPENRAILS_CRITICAL_DSN"))
 		require.NoError(t, err)
@@ -57,13 +57,13 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		same(t, before.Settings, after.Settings)
 		require.Equal(t, before.DefaultPaymentMethodID, after.DefaultPaymentMethodID)
 		require.Len(t, after.Wallets, 2)
-		require.EqualValues(t, 12_000_000, walletIn(t, after.Wallets, walletUnit).Balance)
+		require.Equal(t, decCredits(12_000_000), walletIn(t, after.Wallets, walletUnit).Balance)
 		page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{IDs: []billing.CustomerID{customer, foreign}})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, customer, page.Items[0].ID)
 		same(t, before.Settings, page.Items[0].Settings)
-		require.EqualValues(t, 12_000_000, walletIn(t, page.Items[0].Wallets, walletUnit).Balance)
+		require.Equal(t, decCredits(12_000_000), walletIn(t, page.Items[0].Wallets, walletUnit).Balance)
 		_, err = w.beta.Customers().Get(t.Context(), customer)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		status, raw := w.request(t, http.MethodGet, "/v1/admin/customers/"+customer.String(), w.Merchants["alpha"].Key, nil)

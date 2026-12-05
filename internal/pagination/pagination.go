@@ -107,6 +107,19 @@ func Map[T, U any](page billing.ListPage[T], convert func(T) U) billing.ListPage
 	return out
 }
 
+// MapErr is Map with a conversion that can fail: the first failure is
+// returned.
+func MapErr[T, U any](page billing.ListPage[T], convert func(T) (U, error)) (billing.ListPage[U], error) {
+	out := billing.ListPage[U]{Items: make([]U, len(page.Items)), Next: page.Next}
+	for i, item := range page.Items {
+		var err error
+		if out.Items[i], err = convert(item); err != nil {
+			return billing.ListPage[U]{}, err
+		}
+	}
+	return out, nil
+}
+
 // TimeID is the usual keyset position: a list ordered by (time, id). Its
 // query is
 //

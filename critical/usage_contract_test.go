@@ -55,8 +55,8 @@ func TestUsageContracts(t *testing.T) {
 		require.Len(t, ledger.Items, 2, "the grant and one usage deduction")
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
-		require.EqualValues(t, -200, deductions[0].Amount)
-		same(t, []meteredLine{{meter: "compute", quantity: qty("2"), amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+		require.Equal(t, decCredits(-200), deductions[0].Amount)
+		same(t, []meteredLine{{meter: "compute", quantity: 2 * catalog.Unit, amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted month posts nothing again")
 	})
@@ -69,7 +69,7 @@ func TestUsageContracts(t *testing.T) {
 		original := []billing.UsageEvent{walletInput(customer, "before-price-edit", 2)}
 		settleUsage(t, w.alpha, stream, original...)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
-		params.Metered.Pricing.PerUnit.UnitAmount = 300
+		params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		late := walletInput(customer, "late-after-price-edit", 2)
@@ -140,9 +140,9 @@ func TestUsageContracts(t *testing.T) {
 		}
 		own := report(a.aliceToken)
 		require.Len(t, own.Rows, 1)
-		require.EqualValues(t, 200, own.Rows[0].Amount)
+		require.Equal(t, decUSD(200), own.Rows[0].Amount)
 		require.EqualValues(t, 1, own.Rows[0].EventCount)
-		require.EqualValues(t, 300, report(a.bobToken).Rows[0].Amount)
+		require.Equal(t, decUSD(300), report(a.bobToken).Rows[0].Amount)
 	})
 
 	t.Run("OR-J24-S04/grouped-pagination-retains-exact-customer-totals", func(t *testing.T) {
@@ -183,7 +183,7 @@ func TestUsageContracts(t *testing.T) {
 			}
 		}
 		require.Equal(t, []string{"beta", "alpha", "gamma"}, []string{all[0].Key, all[1].Key, all[2].Key})
-		require.Equal(t, []int64{400, 300, 50}, []int64{all[0].Amount, all[1].Amount, all[2].Amount})
+		require.Equal(t, []int64{400, 300, 50}, []int64{parseUSD(t, all[0].Amount), parseUSD(t, all[1].Amount), parseUSD(t, all[2].Amount)})
 		require.Equal(t, []int64{1, 2, 1}, []int64{all[0].EventCount, all[1].EventCount, all[2].EventCount})
 		q.Set("cursor", firstCursor)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/usage?"+q.Encode(), a.bobToken, nil)
@@ -198,7 +198,7 @@ func TestUsageContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &scoped))
 		require.Len(t, scoped.Rows, 1)
 		require.Equal(t, "foreign", scoped.Rows[0].Key)
-		require.EqualValues(t, 900, scoped.Rows[0].Amount)
+		require.Equal(t, decUSD(900), scoped.Rows[0].Amount)
 		q.Set("group_by", "resource")
 		status, raw = a.request(t, http.MethodGet, "/v1/me/usage?"+q.Encode(), a.aliceToken, nil)
 		require.Equal(t, http.StatusBadRequest, status, "usage keeps no free-form resource to group by: %s", raw)
@@ -209,9 +209,9 @@ func TestUsageContracts(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		walletMeter(t, w.beta, 100)
 		customer, own := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funded"}})
+		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: own, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funded"}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: own, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
 		// Alpha's correction stops while it holds its usage fence.
 		held, release := make(chan struct{}), make(chan struct{})

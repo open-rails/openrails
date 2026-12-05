@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -165,7 +166,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: customer: %w", args.EventID, err))
 	}
-	var data billing.NotificationData
+	var data models.NotificationData
 	if err := json.Unmarshal(fact.Data, &data); err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: %w", args.EventID, err))
 	}
@@ -315,7 +316,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 // publication is the fact's notice of kind to customer, its id and sequence
 // unset; false when its merchant is gone. It names the customer by id only
 // and notes in d the message's sender, for a direct send.
-func (s *Service) publication(ctx context.Context, kind string, data billing.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
+func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return notify.Publication{}, false, err
@@ -357,7 +358,7 @@ func (s *Service) capped(ctx context.Context, customer uuid.UUID, eventType, eve
 
 // recipient is why a direct send of a fact with data to customerID sends
 // nothing: a PSP that moves no real money, no sender, no address.
-func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data billing.NotificationData) (string, error) {
+func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data models.NotificationData) (string, error) {
 	test, err := s.DB.Gen(ctx).CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
 		MerchantID: merchantID, PaymentID: optional(data.PaymentID.UUID()),
 		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
@@ -381,7 +382,7 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 // Fate is why the notice job would tell nothing of a fact of eventType with
 // data about customerID; "" tells it (but for the rate cap of a direct send).
 // It writes nothing.
-func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, eventType string, data billing.NotificationData) (string, error) {
+func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, eventType string, data models.NotificationData) (string, error) {
 	settings, err := s.Profiles.Messages(ctx)
 	if err != nil {
 		return "", err
@@ -421,7 +422,7 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 }
 
 // compose is the fact's message to customer, from the merchant's profile.
-func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data billing.NotificationData, at time.Time, customer uuid.UUID) (message.Message, error) {
+func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data models.NotificationData, at time.Time, customer uuid.UUID) (message.Message, error) {
 	cfg, _, err := s.Profiles.Get(ctx)
 	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
 		return message.Message{}, err
@@ -447,7 +448,7 @@ func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType s
 
 // productName is what a subscription fact is about when it names nothing:
 // its product's display name, else its key.
-func (s *Service) productName(ctx context.Context, merchantID uuid.UUID, data billing.NotificationData) (string, error) {
+func (s *Service) productName(ctx context.Context, merchantID uuid.UUID, data models.NotificationData) (string, error) {
 	if data.ProductName != "" {
 		return "", nil
 	}

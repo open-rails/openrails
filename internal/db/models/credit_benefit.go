@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 )
 
@@ -50,7 +49,7 @@ func (s *CreditGrantSnapshot) Validate() error {
 // grants as the payment divided by its unit price (in the price's currency,
 // rounded down), at the unit's scale unitScale. Credit is bought with money,
 // never with a merchant's unit.
-func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64, unitScale int) (*CreditGrantSnapshot, error) {
+func AcceptCreditGrant(policy *CreditGrant, priceCurrency string, priceAmount int64, unitScale int) (*CreditGrantSnapshot, error) {
 	if policy == nil {
 		return nil, nil
 	}

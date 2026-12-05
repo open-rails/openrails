@@ -19,7 +19,7 @@ type Collection struct {
 	// purchase-scoped instruments and collections without a retained card.
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 	PSPID           PSPID            `json:"psp_id"`
-	Amount          int64            `json:"amount,string"`
+	Amount          catalog.Decimal  `json:"amount"`
 	Currency        catalog.Currency `json:"currency"`
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // refundCharge re-reads the charge at its PSP, and that a duplicate
@@ -120,10 +121,6 @@ func (s *Service) admitRefunds(ctx context.Context, row gen.BillingIncident, pay
 	if s.rt.DestructiveAdmissions == nil {
 		return ctx, errors.New("destructive incident admission is not wired")
 	}
-	request, err := incidentRefundRequest(params, reason)
-	if err != nil {
-		return ctx, err
-	}
 	var commands []destructive.Command
 	for _, id := range payments {
 		key := incidentRefundKey(row.ID, id, attempt)
@@ -131,6 +128,14 @@ func (s *Service) admitRefunds(ctx context.Context, row gen.BillingIncident, pay
 			return ctx, err
 		} else if found {
 			continue
+		}
+		payment, err := s.rt.PaymentService.GetByID(ctx, id)
+		if err != nil {
+			return ctx, paramErrorf("refund payment %s not found", id)
+		}
+		request, err := incidentRefundRequest(params, reason, payment.Currency)
+		if err != nil {
+			return ctx, err
 		}
 		command, err := s.RefundCommand(ctx, id, request, key)
 		if err != nil {
@@ -723,10 +728,11 @@ func (s *Service) refundPaymentForIncident(ctx context.Context, incident gen.Bil
 	if s.rt.PaymentService == nil {
 		return errors.New("payment service unavailable")
 	}
-	if _, err := s.rt.PaymentService.GetByID(ctx, paymentID); err != nil {
+	payment, err := s.rt.PaymentService.GetByID(ctx, paymentID)
+	if err != nil {
 		return paramErrorf("refund payment %s not found", paymentID)
 	}
-	request, err := incidentRefundRequest(params, reason)
+	request, err := incidentRefundRequest(params, reason, payment.Currency)
 	if err != nil {
 		return err
 	}
@@ -774,10 +780,17 @@ func approvalAttempt(item gen.BillingIncidentItem) string {
 	return item.IntentIds[len(item.IntentIds)-1].String()
 }
 
-func incidentRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {
+// incidentRefundRequest is the refund a recommendation's params ask of a
+// payment in currency: its amount, native units in the evidence, as the
+// request's decimal.
+func incidentRefundRequest(params map[string]any, reason, currency string) (billing.RefundPaymentParams, error) {
 	request := billing.RefundPaymentParams{Full: true, Reason: reason}
 	if raw, ok := params["amount"]; ok && raw != nil {
-		amount, err := paramAmount(raw)
+		native, err := paramAmount(raw)
+		if err != nil {
+			return request, err
+		}
+		amount, err := moneyutil.FormatMoney(native, currency)
 		if err != nil {
 			return request, err
 		}
