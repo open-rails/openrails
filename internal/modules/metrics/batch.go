@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"strconv"
@@ -212,7 +213,11 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		code, _ := r[0].(string)
 		amount := new(big.Rat)
 		if cash >= 0 {
-			amount.SetInt64(cellInt(r[cash]))
+			n, err := cellInt(r[cash])
+			if err != nil {
+				return Page{}, err
+			}
+			amount.SetInt64(n)
 		}
 		if scale, ok := moneyutil.CurrencyScale(code); ok {
 			amount.Quo(amount, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
@@ -356,16 +361,22 @@ func withFilter(filters map[string][]string, dim string, values ...string) map[s
 	return out
 }
 
-// cellInt is a money or count cell's integer.
-func cellInt(v any) int64 {
+// cellInt is a money or count cell's integer: 0 for an empty cell, an error
+// for one that is not an integer.
+func cellInt(v any) (int64, error) {
 	switch c := v.(type) {
+	case nil:
+		return 0, nil
 	case MoneyCell:
-		return c.Amount
+		return c.Amount, nil
 	case int64:
-		return c
+		return c, nil
 	case string:
-		n, _ := strconv.ParseInt(c, 10, 64)
-		return n
+		n, err := strconv.ParseInt(c, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("metrics: cell %q is not an integer: %w", c, err)
+		}
+		return n, nil
 	}
-	return 0
+	return 0, fmt.Errorf("metrics: cell of type %T is not an integer", v)
 }

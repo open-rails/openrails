@@ -157,7 +157,10 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 						}
 					}
 					want, perr := moneyutil.ParseWire(reg, cur, *in.ExpectedTotal)
-					if perr != nil || want != models.DerefInt64(prior.Total) {
+					if perr != nil {
+						return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
+					}
+					if want != models.DerefInt64(prior.Total) {
 						return invoices.ErrTotalChanged
 					}
 				}
@@ -188,7 +191,10 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		if in.ExpectedTotal != nil {
 			want, perr := moneyutil.ParseWire(quote.Reg, quote.Currency, *in.ExpectedTotal)
-			if perr != nil || want != quote.Total {
+			if perr != nil {
+				return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
+			}
+			if want != quote.Total {
 				return invoices.ErrTotalChanged
 			}
 		}

@@ -1,6 +1,7 @@
 package openrails
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -50,6 +51,9 @@ type custView struct {
 	// probing is a stale view deciding its one request until a sync answers.
 	probing bool
 	used    time.Time
+	// malformed is why the last answer could not be read: it decides nothing
+	// until an answer reads.
+	malformed error
 }
 
 // parsedAllowanceSet holds a synced AllowanceSet with its CreditLine parsed to
@@ -59,14 +63,28 @@ type parsedAllowanceSet struct {
 	creditLine int64
 }
 
-func parseAllowanceSet(s billing.AllowanceSet, unitScales map[string]int) parsedAllowanceSet {
-	var creditLine int64
-	if scale, known := gateUnitScale(unitScales, string(s.Currency)); known && s.CreditLine != "" {
-		if v, err := s.CreditLine.ParseInt64(scale); err == nil {
-			creditLine = v
-		}
+// parseAllowanceSet reads a set's credit line, refusing one it cannot read
+// exactly: never 0 in its place.
+func parseAllowanceSet(s billing.AllowanceSet, unitScales map[string]int) (parsedAllowanceSet, error) {
+	out := parsedAllowanceSet{AllowanceSet: s}
+	if s.CreditLine == "" {
+		return out, nil
 	}
-	return parsedAllowanceSet{AllowanceSet: s, creditLine: creditLine}
+	n, err := parseAmount(s.CreditLine, string(s.Currency), unitScales)
+	if err != nil {
+		return out, fmt.Errorf("openrails: gate: allowance set credit_line: %w", err)
+	}
+	out.creditLine = n
+	return out, nil
+}
+
+// parseAmount reads an answer's amount in unit at its scale.
+func parseAmount(d catalog.Decimal, unit string, unitScales map[string]int) (int64, error) {
+	scale, known := gateUnitScale(unitScales, unit)
+	if !known {
+		return 0, fmt.Errorf("no scale for %q", unit)
+	}
+	return d.ParseInt64(scale)
 }
 
 type parsedViewWindow struct {
@@ -94,26 +112,31 @@ type parsedViewAllowance struct {
 	Next           *parsedViewWindow
 }
 
-func parseViewAllowance(a billing.ViewAllowance, unitScales map[string]int) parsedViewAllowance {
-	// A line in a unit of no known scale reads as empty: it admits nothing.
-	scale, known := gateUnitScale(unitScales, a.Unit)
-	parse := func(d catalog.Decimal) int64 {
-		if d == "" || !known {
+// parseViewAllowance reads a line's amounts at its unit's scale; one it
+// cannot read refuses the line, never reads as 0.
+func parseViewAllowance(a billing.ViewAllowance, unitScales map[string]int) (parsedViewAllowance, error) {
+	scale, _ := gateUnitScale(unitScales, a.Unit)
+	var bad error
+	parse := func(field string, d catalog.Decimal) int64 {
+		if d == "" || bad != nil {
 			return 0
 		}
-		v, _ := d.ParseInt64(scale)
-		return v
+		n, err := parseAmount(d, a.Unit, unitScales)
+		if err != nil {
+			bad = fmt.Errorf("openrails: gate: allowance %q %s: %w", a.Allowance, field, err)
+		}
+		return n
 	}
 	out := parsedViewAllowance{
 		Allowance:      a.Allowance,
 		Meter:          a.Meter,
 		Unit:           a.Unit,
 		Scale:          scale,
-		Capacity:       parse(a.Capacity),
-		Used:           parse(a.Used),
-		Held:           parse(a.Held),
-		Remaining:      parse(a.Remaining),
-		DrainPerHour:   parse(a.DrainPerHour),
+		Capacity:       parse("capacity", a.Capacity),
+		Used:           parse("used", a.Used),
+		Held:           parse("held", a.Held),
+		Remaining:      parse("remaining", a.Remaining),
+		DrainPerHour:   parse("drain_per_hour", a.DrainPerHour),
 		WindowStartsAt: a.WindowStartsAt,
 		WindowEndsAt:   a.WindowEndsAt,
 		ResetsAt:       a.ResetsAt,
@@ -125,10 +148,10 @@ func parseViewAllowance(a billing.ViewAllowance, unitScales map[string]int) pars
 		out.Next = &parsedViewWindow{
 			StartsAt:  a.Next.StartsAt,
 			EndsAt:    a.Next.EndsAt,
-			Remaining: parse(a.Next.Remaining),
+			Remaining: parse("next.remaining", a.Next.Remaining),
 		}
 	}
-	return out
+	return out, bad
 }
 
 // lineState is the last answer for one allowance and what the gate has held in
@@ -326,6 +349,9 @@ func (v *custView) decide(set parsedAllowanceSet, price pricer, now time.Time, d
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.used = now
+	if v.malformed != nil {
+		return decision{err: v.malformed}
+	}
 	lines := make([]*lineState, len(set.Allowances))
 	stale := false
 	for i, key := range set.Allowances {
@@ -431,15 +457,25 @@ func ceilSeconds(d time.Duration) int64 {
 // apply takes in a sync's answer for the view: its view, sent at sent by the
 // gate's clock. A line keeps its window (and what the gate has in it) while
 // the answer names the same one; a tile or session the gate already moved
-// into becomes the answered window.
+// into becomes the answered window. An answer with an amount it cannot read
+// is taken whole or not at all: the view then decides nothing until one
+// reads.
 func (v *custView) apply(view billing.View, sent time.Time, unitScales map[string]int) {
 	v.probing = false
 	if v.used.IsZero() {
 		v.used = sent
 	}
+	parsed := make([]parsedViewAllowance, len(view.Allowances))
+	for i, raw := range view.Allowances {
+		var err error
+		if parsed[i], err = parseViewAllowance(raw, unitScales); err != nil {
+			v.malformed = err
+			return
+		}
+	}
+	v.malformed = nil
 	v.visible = v.visible[:0]
-	for _, raw := range view.Allowances {
-		nl := parseViewAllowance(raw, unitScales)
+	for _, nl := range parsed {
 		key := quotaKey{allowance: nl.Allowance, unit: nl.Unit, meter: nl.Meter}
 		var l *lineState
 		if nl.Allowance == catalog.BalanceAllowance {

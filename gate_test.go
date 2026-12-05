@@ -43,7 +43,9 @@ type fakeViews struct {
 	// resolve), deferred ones answered null; slow delays answers.
 	broken   map[billing.CustomerID]bool
 	deferred map[billing.CustomerID]bool
-	slow     time.Duration
+	// garbled customers' views carry an amount past its currency's scale.
+	garbled map[billing.CustomerID]bool
+	slow    time.Duration
 	// busyUntil answers every sync before it 503, as a server that could
 	// not take its locks in time.
 	busyUntil time.Time
@@ -279,7 +281,13 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		res.AllowanceSets = append(res.AllowanceSets, set)
 		if !viewed[vp.CustomerID] {
 			viewed[vp.CustomerID] = true
-			res.Views = append(res.Views, f.view(vp.CustomerID, now, p.StreamID))
+			view := f.view(vp.CustomerID, now, p.StreamID)
+			if f.garbled[vp.CustomerID] {
+				for i := range view.Allowances {
+					view.Allowances[i].Remaining = "1.0000001"
+				}
+			}
+			res.Views = append(res.Views, view)
 		}
 		if vp.EventType != nil && !priced[[2]string{vp.CustomerID.String(), *vp.EventType}] {
 			priced[[2]string{vp.CustomerID.String(), *vp.EventType}] = true
@@ -933,6 +941,33 @@ func TestGateRefusesARequestItCannotViewAlone(t *testing.T) {
 	})
 }
 
+// An answer the gate cannot read exactly decides nothing: its request is
+// refused, never admitted on an amount read as 0.
+func TestGateRefusesAnAmountItCannotRead(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 100}})
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+		garbled := billing.CustomerID(uuid.New())
+		f.set(func(f *fakeViews) { f.garbled = map[billing.CustomerID]bool{garbled: true} })
+		ticket, err := g.Admit(t.Context(), work(garbled, "garbled", 1))
+		if err == nil || !strings.Contains(err.Error(), "remaining") {
+			t.Fatalf("a view past its scale: ticket %+v, error %v", ticket, err)
+		}
+	})
+	if _, err := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", CreditLine: "1.0000001"}, nil); err == nil {
+		t.Fatal("a credit line past its scale read")
+	}
+	if _, err := parseAllowanceSet(billing.AllowanceSet{Currency: "GOLD", CreditLine: "1"}, nil); err == nil {
+		t.Fatal("a credit line in a unit of no known scale read")
+	}
+	p := newPricing(billing.ViewPricing{Currency: "USD", PriceBounds: []billing.PriceBound{{Meter: "work", UnitAmount: "0.1234567", DivideBy: "1", PackageSize: "1"}}}, nil)
+	if _, err := p.costs(nil, request{}, "USD", nil, nil); err == nil {
+		t.Fatal("a price bound past its scale priced")
+	}
+}
+
 // A sync can answer a view between its request asking for it and waiting
 // for it: the answer, a refusal too, is the request's, and the sync puts
 // the views first.
@@ -1377,7 +1412,10 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	var price *pricing
 	admit := func(v *custView, amount int64, rates map[string]float64) decision {
 		t.Helper()
-		set := parseAllowanceSet(billing.AllowanceSet{Currency: catalog.Currency(v.key.currency), Allowances: []string{catalog.BalanceAllowance, quota.Allowance}, SpendRates: rates}, nil)
+		set, err := parseAllowanceSet(billing.AllowanceSet{Currency: catalog.Currency(v.key.currency), Allowances: []string{catalog.BalanceAllowance, quota.Allowance}, SpendRates: rates}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1455,7 +1493,10 @@ func TestGateOfflineShare(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			costs := func(n int64) []int64 { return slices.Repeat([]int64{n}, len(c.set.Allowances)) }
-			parsed := parseAllowanceSet(c.set, nil)
+			parsed, err := parseAllowanceSet(c.set, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if d := c.v.decide(parsed, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
@@ -1466,7 +1507,10 @@ func TestGateOfflineShare(t *testing.T) {
 	}
 	t.Run("a view older than the outage", func(t *testing.T) {
 		v := viewOf(balance(100, 0))
-		set := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance}}, nil)
+		set, err := parseAllowanceSet(billing.AllowanceSet{Currency: "USD", Allowances: []string{catalog.BalanceAllowance}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
 		if d := v.decide(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)

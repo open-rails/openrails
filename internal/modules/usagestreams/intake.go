@@ -25,8 +25,8 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -508,15 +508,15 @@ func (r *intake) usageItem(u billing.UsageEvent) (ledger.UsageItem, error) {
 		if r.b != nil {
 			reg = r.b.reg
 		}
-		if cur, ok := reg.Lookup(code); ok {
-			parsed, err := u.Amount.ParseInt64(cur.Decimals)
-			if err != nil {
-				return ledger.UsageItem{}, invalid("amount", "amount: %v", err)
-			}
-			amount = &parsed
-		} else if !u.Amount.Valid() {
-			return ledger.UsageItem{}, invalid("amount", "amount: invalid decimal %q", *u.Amount)
+		cur, ok := reg.Lookup(code)
+		if !ok {
+			return ledger.UsageItem{}, apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, fmt.Sprintf("unknown currency %q: an amount needs its scale", u.Currency)).WithParam("currency")
 		}
+		parsed, err := u.Amount.ParseInt64(cur.Decimals)
+		if err != nil {
+			return ledger.UsageItem{}, invalid("amount", "amount: %v", err)
+		}
+		amount = &parsed
 	}
 	return ledger.UsageItem{Customer: u.CustomerID, Invoker: u.Invoker,
 		Currency: string(u.Currency), EventType: u.EventType, Properties: u.Properties, Amount: amount,

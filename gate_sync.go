@@ -161,6 +161,14 @@ type priceKey struct {
 	currency, eventType string
 }
 
+// unreadable is why the view's last answer could not be read; nil when it
+// was.
+func (v *custView) unreadable() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.malformed
+}
+
 // lines are a view's lines a set claims, nil when one is missing.
 func (v *custView) claimed(set *parsedAllowanceSet) []*lineState {
 	v.mu.Lock()
@@ -214,6 +222,9 @@ func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, now time.Time,
 	}
 	if set == nil || v == nil {
 		return nil, nil, decision{}, nil
+	}
+	if err := v.unreadable(); err != nil {
+		return nil, nil, decision{}, err
 	}
 	scale, known := gateUnitScale(g.unitScales, string(p.Currency))
 	if !known {
@@ -1025,7 +1036,13 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 		if len(g.sets) >= maxGateSets {
 			g.sets = map[string]*parsedAllowanceSet{}
 		}
-		parsed := parseAllowanceSet(*ls, g.unitScales)
+		parsed, err := parseAllowanceSet(*ls, g.unitScales)
+		if err != nil {
+			// An answer it cannot read decides nothing: the request is refused.
+			refused[keys[i]] = err
+			delete(g.sets, keys[i])
+			continue
+		}
 		g.sets[keys[i]] = &parsed
 	}
 	g.vmu.Unlock()
@@ -1035,7 +1052,7 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 	var setKeys, deferred []string
 	for i, ls := range res.AllowanceSets {
 		switch k := keys[i]; {
-		case ls != nil:
+		case ls != nil && refused[k] == nil:
 			setKeys = append(setKeys, k)
 		case refused[k] == nil:
 			// Out of time: asked again.
