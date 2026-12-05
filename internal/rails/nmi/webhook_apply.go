@@ -43,8 +43,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-const NMIRailName string = "NMI"
-
 type NMIWebhookService struct {
 	DB                           *db.DB
 	Clock                        clockwork.Clock
