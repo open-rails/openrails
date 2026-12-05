@@ -256,6 +256,21 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 	return out, nil
 }
 
+// BrowserPSPs are the PSPs a browser can pay through now: those PublicPSPs
+// lists without a status. A PSP it withholds, such as an NMI account without
+// a tokenization_key, is not among them however routing ranks it.
+func (s *Service) BrowserPSPs(ctx context.Context, id billing.MerchantID, armed func(context.Context, PSPScope) (bool, error)) (map[billing.PSPID]bool, error) {
+	psps, err := s.PublicPSPs(ctx, id, armed)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[billing.PSPID]bool, len(psps))
+	for _, p := range psps {
+		out[p.PSPID] = p.Status == ""
+	}
+	return out, nil
+}
+
 // ArmedPSPs reports which of pspIDs are armed, as PublicPSPs asks it of
 // each: live, and its full credential shape resolving through armed. A store
 // failure is an error; any other refusal leaves the PSP unarmed.
