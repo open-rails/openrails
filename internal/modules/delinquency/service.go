@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -18,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // A change to a usage invoice announces, in its transaction, the transition
@@ -124,56 +122,6 @@ func announceInvoiceChange(ctx context.Context, d *db.DB, s merchantconfig.Setti
 		return err
 	}
 	return notifyOverdue(ctx, q, after.MerchantID, a, now)
-}
-
-// Service answers admission's question. Every method expects a
-// merchant-scoped context.
-type Service struct {
-	db    *db.DB
-	clock clockwork.Clock
-}
-
-// NewService builds the delinquency service over a merchant-scoped DB.
-func NewService(database *db.DB, clock clockwork.Clock) *Service {
-	return &Service{db: database, clock: timeutil.FirstClock(clock)}
-}
-
-func (s *Service) now() time.Time { return s.clock.Now() }
-
-// IsDelinquent is the admission gate's question, computed from the
-// customer's usage invoices now: one indexed read, and its policy only when
-// something is overdue.
-func (s *Service) IsDelinquent(ctx context.Context, customer billing.CustomerID, currency string) (bool, error) {
-	if s == nil || s.db == nil || customer.IsZero() || currency == "" {
-		return false, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	delinquent := false
-	// Pinned: admission may come from a seam with no merchant connection yet.
-	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		now := s.now()
-		q := s.db.Gen(ctx)
-		overdue, err := q.ListCustomerOverdueUsageInvoices(ctx, gen.ListCustomerOverdueUsageInvoicesParams{
-			MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, At: now,
-		})
-		if err != nil || len(overdue) == 0 {
-			return err
-		}
-		set, err := settings(ctx, s.db)
-		if err != nil {
-			return err
-		}
-		a, err := load(ctx, q, mid.UUID(), set, Key{customer.UUID(), currency}, now)
-		if err != nil {
-			return err
-		}
-		delinquent = a.at(now).State == StateDelinquent
-		return nil
-	})
-	return delinquent, err
 }
 
 // Pass announces, for the merchant in ctx, what time began within the

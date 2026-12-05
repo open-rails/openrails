@@ -43,7 +43,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -88,10 +87,9 @@ const (
 // Syncer takes the context's merchant's usage events: syncs of its streams
 // (Sync) and the endpoint's batches (Create).
 type Syncer struct {
-	DB       *db.DB
-	Ledger   *ledger.Service
-	Admitter *admission.Admitter
-	FX       *fx.Rates
+	DB     *db.DB
+	Ledger *ledger.Service
+	FX     *fx.Rates
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time

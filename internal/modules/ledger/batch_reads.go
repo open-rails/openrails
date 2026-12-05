@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,6 +20,7 @@ import (
 type lineReads struct {
 	merchant    uuid.UUID
 	customers   []uuid.UUID
+	set         map[uuid.UUID]bool
 	accounts    map[uuid.UUID][]string
 	receivables map[account]gen.BillingReceivable
 	collections map[uuid.UUID]CustomerCollection
@@ -28,10 +28,14 @@ type lineReads struct {
 }
 
 func (s *Service) newLineReads(merchantID uuid.UUID, customers []uuid.UUID) *lineReads {
-	return &lineReads{merchant: merchantID, customers: customers}
+	set := make(map[uuid.UUID]bool, len(customers))
+	for _, c := range customers {
+		set[c] = true
+	}
+	return &lineReads{merchant: merchantID, customers: customers, set: set}
 }
 
-func (r *lineReads) named(customer uuid.UUID) bool { return slices.Contains(r.customers, customer) }
+func (r *lineReads) named(customer uuid.UUID) bool { return r.set[customer] }
 
 // receivable returns the customer's receivable in currency, or a zero row when
 // it has none.
