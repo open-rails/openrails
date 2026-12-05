@@ -40,7 +40,7 @@ products:
 // trustedTiers declares the merchant's trust tiers, trusted below partner.
 func trustedTiers(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("partner", 1_000_000_000, 0)}
+	m.TrustTiers = []billing.TrustTier{usdTier("trusted", amount("100 USD"), 0), usdTier("partner", amount("1000 USD"), 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -149,8 +149,8 @@ func TestAllowanceLevels(t *testing.T) {
 		// against it.
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
 		votes := customerAllowance(t, w.alpha, customer, "votes")
-		require.EqualValues(t, catalog.Unit, votes.Capacity)
-		require.EqualValues(t, catalog.Unit, votes.Used)
+		require.EqualValues(t, qty("1"), votes.Capacity)
+		require.EqualValues(t, qty("1"), votes.Used)
 		require.Zero(t, votes.Remaining)
 		require.Equal(t, billing.DenyAllowanceExhausted, consumeOne(t, w.alpha, customer, "vote-2", "vote").Refusal.DenyCode)
 
@@ -195,7 +195,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.EqualValues(t, 10, lines["api-calls-per-minute"])
 		require.EqualValues(t, 200, lines["api-calls-per-hour"])
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "api-calls-per-minute").Used, "a new minute")
-		require.EqualValues(t, 200*catalog.Unit, customerAllowance(t, w.alpha, customer, "api-calls-per-hour").Used)
+		require.EqualValues(t, qty("200"), customerAllowance(t, w.alpha, customer, "api-calls-per-hour").Used)
 		hourly := consumeOne(t, w.alpha, customer, "past-the-hour", "api-call").Refusal
 		require.NotNil(t, hourly)
 		require.Equal(t, ptr("api-calls-per-hour"), hourly.Allowance)
@@ -252,7 +252,7 @@ func TestAllowanceLevels(t *testing.T) {
 // vipTiers declares the merchant's trust tiers, trusted below vip.
 func vipTiers(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("vip", 1_000_000_000, 0)}
+	m.TrustTiers = []billing.TrustTier{usdTier("trusted", amount("100 USD"), 0), usdTier("vip", amount("1000 USD"), 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -277,7 +277,7 @@ func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales
 }
 
 func TestAllowanceBounds(t *testing.T) {
-	t.Run("OR-J23-S123/a-level-names-a-declared-tier-and-an-undeclared-tier-outranks-none", func(t *testing.T) {
+	t.Run("OR-J23-S123/a-level-ranks-a-declared-tier-and-meets-an-undeclared-one-only-exactly", func(t *testing.T) {
 		w := newWorld(t, vipTiers)
 		applyAllowances(t, w.alpha, `schema_version: 1
 meters:
@@ -292,21 +292,28 @@ allowances:
 		require.EqualValues(t, 1, capacities(t, w.alpha, partner)["perks"], "an undeclared tier ranks above no declared level")
 		require.EqualValues(t, 50, capacities(t, w.alpha, vip)["perks"])
 
-		// A level naming an undeclared tier is refused, by a document and by
-		// SetAllowance alike.
-		app, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  ghostly: {meter: api-calls, amount: \"1\", levels: [{tier: ghost, amount: \"9\"}]}\n"))
+		// A level may name a tier the merchant does not declare, by a document
+		// and by SetAllowance alike: only a customer at exactly that tier
+		// meets it, and no declared tier outranks it.
+		app, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  partner-perks: {meter: api-calls, amount: \"1\", levels: [{tier: partner, amount: \"9\"}]}\n"))
 		require.NoError(t, err)
 		receipt, err := declare(t, w.alpha, app)
-		require.True(t, err != nil || len(receipt.Failed) > 0, "a level of an undeclared tier applies nothing")
-		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "ghostly", billing.SetAllowanceParams{Meter: "api-calls", Amount: "1",
-			Levels: []catalog.AllowanceLevel{{Tier: ptr("ghost"), Amount: "9"}}})
-		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "trust_tiers")
-		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "ghostly")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "partner-calls", billing.SetAllowanceParams{Meter: "api-calls", Amount: "1",
+			Levels: []catalog.AllowanceLevel{{Tier: ptr("partner"), Amount: "7"}}})
+		require.NoError(t, err)
+		partners, vips := capacities(t, w.alpha, partner), capacities(t, w.alpha, vip)
+		require.EqualValues(t, 9, partners["partner-perks"])
+		require.EqualValues(t, 7, partners["partner-calls"])
+		require.EqualValues(t, 1, partners["perks"])
+		require.EqualValues(t, 1, vips["partner-perks"], "a declared tier ranks above no undeclared level")
+		require.EqualValues(t, 1, vips["partner-calls"])
+		require.EqualValues(t, 50, vips["perks"])
 	})
 
 	t.Run("OR-J23-S104/a-spend-caps-tier-level-reads-the-tier-in-its-own-currency", func(t *testing.T) {
-		s := tieredSales(t, usdTier("gold", 1_000_000_000_000_000, 0))
+		s := tieredSales(t, usdTier("gold", amount("1000000000 USD"), 0))
 		customer := alice(s)
 		setCustomerTier(t, s.a.world, customer, "EUR", "gold")
 		requireGraduated(t, s, customer, "eur-gold", false)
@@ -335,11 +342,11 @@ allowances:
 	})
 
 	t.Run("OR-J23-S106/a-spend-cap-of-0-refuses-spend-below-its-level", func(t *testing.T) {
-		s := spendCapSales(t, "0 USD", usdTier("gold", 1_000_000_000_000_000, 0))
-		refused := requireDenied(t, admitOne(t, s.a.alpha, reservation(alice(s), "below-the-level", 1_000_000)), billing.DenyAllowanceNotGranted)
+		s := spendCapSales(t, "0 USD", usdTier("gold", amount("1000000000 USD"), 0))
+		refused := requireDenied(t, admitOne(t, s.a.alpha, reservation(alice(s), "below-the-level", amount("1 USD"))), billing.DenyAllowanceNotGranted)
 		require.Equal(t, ptr("quota"), refused.Allowance)
 		setCustomerTier(t, s.a.world, bob(s), "USD", "gold")
-		d := admitOne(t, s.a.alpha, reservation(bob(s), "at-the-level", 1_000_000))
+		d := admitOne(t, s.a.alpha, reservation(bob(s), "at-the-level", amount("1 USD")))
 		require.True(t, d.Allowed(), "the gold level's fifty dollars admit it")
 		d.release(t)
 	})
@@ -398,7 +405,7 @@ allowances:
 			require.Equal(t, billing.DenyAllowanceExhausted, results[i].Refusal.DenyCode)
 		}
 		require.Equal(t, 1, taken, "the last unit is taken once")
-		require.EqualValues(t, 3*catalog.Unit, customerAllowance(t, w.alpha, customer, "votes-daily").Used)
+		require.EqualValues(t, qty("3"), customerAllowance(t, w.alpha, customer, "votes-daily").Used)
 	})
 
 	t.Run("OR-J23-S109/a-retried-strict-consumption-of-a-counter-takes-once-and-reverses", func(t *testing.T) {
@@ -416,7 +423,7 @@ allowances:
 		again, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "retried", strict(customer, "retried", "vote"))
 		require.NoError(t, err)
 		require.Equal(t, first.ID, again.ID, "a retry answers the consumption it made")
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, a.alpha, customer, "votes-daily").Used, "and takes nothing again")
+		require.EqualValues(t, qty("1"), customerAllowance(t, a.alpha, customer, "votes-daily").Used, "and takes nothing again")
 		reversed, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
 		require.NotNil(t, reversed.ReversedAt)
@@ -438,8 +445,8 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		startOfHour(w)
 		require.Nil(t, consumeOne(t, w.alpha, customer, "one", "call").Refusal)
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "minute-small").Used)
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "minute-large").Used)
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "minute-small").Used)
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "minute-large").Used)
 		for i := range 4 {
 			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("more-%d", i), "call").Refusal)
 		}
@@ -447,7 +454,7 @@ allowances:
 	})
 
 	t.Run("OR-J23-S111/an-undeclared-assigned-tier-never-lowers-the-declared-tier-earned", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 10_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("10 USD"), 0))
 		s.buy(t, "earned")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 10_000_000)
 		requireGraduated(t, s, alice(s), "earned", true)
@@ -462,7 +469,7 @@ allowances:
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{TrustTiers: tiers}})
 			return err
 		}
-		require.NoError(t, settings([]billing.TrustTier{usdTier("trusted", 100_000_000, 0)}))
+		require.NoError(t, settings([]billing.TrustTier{usdTier("trusted", amount("100 USD"), 0)}))
 		applyAllowances(t, a.alpha, "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\n")
 		_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
 			Levels: []catalog.AllowanceLevel{{Tier: ptr("trusted"), Amount: "100"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
@@ -471,9 +478,13 @@ allowances:
 		require.Equal(t, "settings.trust_tiers", *refusal.Param)
 		require.Contains(t, refusal.Message, "calls")
 
-		// Once no level names it, it goes.
+		// Once no level names it, it goes; a level naming a tier never
+		// declared holds nothing back.
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "partner-calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
+			Levels: []catalog.AllowanceLevel{{Tier: ptr("partner"), Amount: "100"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
 		require.NoError(t, err)
 		require.NoError(t, settings([]billing.TrustTier{}))
 	})
@@ -520,10 +531,10 @@ allowances:
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour"}})
 		require.NoError(t, err)
 		require.Nil(t, consumeOne(t, w.alpha, customer, "hour", "call").Refusal)
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "calls-window").Used)
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "calls-window").Used)
 		_, err = invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "calls-window").Used, "the minute's take goes back to the minute, not the hour")
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "calls-window").Used, "the minute's take goes back to the minute, not the hour")
 	})
 
 	t.Run("OR-J23-S115/a-reversal-after-its-window-turned-gives-back-nothing", func(t *testing.T) {
@@ -542,11 +553,11 @@ allowances:
 		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", yesterday.ID)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"votes": 0}, reversalUnits(t, w, yesterday.ID), "the day it was taken in has ended")
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "votes-daily").Used, "today's count stands")
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "votes-daily").Used, "today's count stands")
 	})
 
 	t.Run("OR-J23-S116/an-undeclared-assigned-tier-keeps-the-earned-tiers-entitlements", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 10_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("10 USD"), 0))
 		applyAllowances(t, s.a.alpha, "schema_version: 1\ntier_entitlements: {builder: ['site:builder']}\n")
 		holds := func() bool {
 			t.Helper()

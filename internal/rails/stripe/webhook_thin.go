@@ -14,10 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 )
 
-// stripeAPIBase is the ONE host thin-event hydration may reach. Not derived
-// from the payload, not configurable per request.
-const stripeAPIBase = "https://api.stripe.com"
-
 // Only v2 event retrieval uses the preview that exposes snapshot_event. Resource
 // reads retain our stable parser version. This does not register a destination
 // or enable the account's API-v1 thin private preview.
@@ -264,7 +260,7 @@ func thinCreated(raw json.RawMessage) (int64, error) {
 }
 
 func fetchThinJSON(ctx context.Context, client *http.Client, secretKey, path, version string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeAPIBase+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+path, nil)
 	if err != nil {
 		return nil, err
 	}

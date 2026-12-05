@@ -24,7 +24,7 @@ func ViewCards(pinned []byte) ([]billing.ViewMeteredPrice, []billing.PriceBound,
 	}
 	for _, c := range rating {
 		cards = append(cards, billing.ViewMeteredPrice{Currency: c.Currency, PriceID: c.PriceID, Meter: c.MeterKey, EventType: c.EventType, ValueProperty: c.ValueProperty, Aggregation: c.Aggregation,
-			Dimensions: c.Dimensions, Filter: c.Filter, Included: c.Included, Price: c.Price})
+			Dimensions: c.Dimensions, Filter: c.Filter, Price: c.Price})
 		bounds = append(bounds, priceBounds(c)...)
 	}
 	return cards, bounds, nil

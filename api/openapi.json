@@ -8760,7 +8760,7 @@
           "catalog"
         ],
         "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter and usage period, a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
+        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
         "parameters": [
           {
             "name": "key",
@@ -15258,13 +15258,6 @@
           "invoker": {
             "type": "string"
           },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
-          },
           "resource": {
             "type": "string"
           },
@@ -15662,9 +15655,7 @@
             "enum": [
               "allowance_exhausted",
               "allowance_not_granted",
-              "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
-              "failure_rate_limited",
               "insufficient_balance",
               "insufficient_credit",
               "outstanding_cap_reached"
@@ -16658,12 +16649,6 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "bad_spend_windows": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
-          },
           "levels": {
             "type": "array",
             "items": {
@@ -16698,37 +16683,8 @@
           "delinquency_amount_floor": {
             "type": "string",
             "description": "A number as a decimal string."
-          },
-          "bad_spend_windows": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
           }
         }
-      },
-      "BudgetWindow": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "window_seconds": {
-            "type": "integer"
-          },
-          "limit": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "currency": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "window_seconds",
-          "limit"
-        ]
       },
       "CancelProviderIntentsParams": {
         "type": "object",
@@ -20260,7 +20216,6 @@
               "event_cursor_expired",
               "event_store_required",
               "expected_count_mismatch",
-              "host_event_not_found",
               "host_principal_invalid",
               "idempotency_key_in_use",
               "idempotency_key_required",
@@ -22665,12 +22620,6 @@
               "$ref": "#/components/schemas/TrustTier"
             }
           },
-          "delegated_invoker_wasted_spend_limits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
-          },
           "currencies": {
             "type": "array",
             "items": {
@@ -22933,10 +22882,6 @@
               }
             }
           },
-          "included": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -22960,14 +22905,6 @@
                 "type": "string"
               }
             }
-          },
-          "included": {
-            "type": "string",
-            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
-            "examples": [
-              "1.5",
-              "1000"
-            ]
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePriceDocument"
@@ -24561,9 +24498,6 @@
           },
           "mode": {
             "type": "string"
-          },
-          "country": {
-            "type": "string"
           }
         }
       },
@@ -25896,9 +25830,6 @@
         "type": "object",
         "properties": {
           "price_id": {
-            "type": "string"
-          },
-          "country": {
             "type": "string"
           },
           "psp": {
@@ -27560,9 +27491,7 @@
             "enum": [
               "allowance_exhausted",
               "allowance_not_granted",
-              "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
-              "failure_rate_limited",
               "insufficient_balance",
               "insufficient_credit",
               "outstanding_cap_reached"
@@ -29972,12 +29901,6 @@
               "$ref": "#/components/schemas/TrustTier"
             }
           },
-          "delegated_invoker_wasted_spend_limits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
-          },
           "currencies": {
             "type": "array",
             "items": {
@@ -30519,22 +30442,8 @@
           "currency": {
             "type": "string"
           },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "succeeded"
-            ]
-          },
           "invoker": {
             "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
           },
           "amount": {
             "type": "string",
@@ -30784,6 +30693,13 @@
               }
             ]
           },
+          "overage": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "refuse"
+            ]
+          },
           "overrun": {
             "type": "string",
             "enum": [
@@ -30860,6 +30776,7 @@
           "meter",
           "unit",
           "usage_period",
+          "overage",
           "overrun",
           "capacity",
           "used",
@@ -30965,10 +30882,6 @@
               }
             ]
           },
-          "included": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "price": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -30980,7 +30893,6 @@
           "aggregation",
           "dimensions",
           "filter",
-          "included",
           "price"
         ]
       },
@@ -30992,13 +30904,6 @@
           },
           "invoker": {
             "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
           },
           "roles": {
             "type": "array",
@@ -31896,17 +31801,12 @@
     "event_store_required": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."
+      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows and usage history are off."
     },
     "expected_count_mismatch": {
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again."
-    },
-    "host_event_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The host event does not exist."
     },
     "host_principal_invalid": {
       "status": 401,

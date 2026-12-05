@@ -12,27 +12,36 @@ import (
 	"github.com/google/uuid"
 )
 
-const allowanceHasBalances = `-- name: AllowanceHasBalances :one
+const allowanceUse = `-- name: AllowanceUse :one
 SELECT (EXISTS (
     SELECT 1 FROM billing.allowance_balances
     WHERE merchant_id = $1::uuid AND allowance_key = $2::text
 ) OR EXISTS (
     SELECT 1 FROM billing.allowance_log
     WHERE merchant_id = $1::uuid AND allowance_key = $2::text
-))::boolean AS used
+))::boolean AS used,
+    COALESCE((SELECT m.allowances_folded_through FROM billing.merchants m WHERE m.id = $1::uuid), 'epoch'::timestamptz)::timestamptz AS folded_through
 `
 
-type AllowanceHasBalancesParams struct {
+type AllowanceUseParams struct {
 	MerchantID   uuid.UUID
 	AllowanceKey string
 }
 
-// Whether a metered entitlement has a customer's balance or log row.
-func (q *Queries) AllowanceHasBalances(ctx context.Context, arg AllowanceHasBalancesParams) (bool, error) {
-	row := q.db.QueryRow(ctx, allowanceHasBalances, arg.MerchantID, arg.AllowanceKey)
-	var used bool
-	err := row.Scan(&used)
-	return used, err
+type AllowanceUseRow struct {
+	Used          bool
+	FoldedThrough time.Time
+}
+
+// Whether an allowance has a customer's grant or log row, and where the
+// fold job read ended windows through (the epoch before its first pass):
+// the event store's usage of windows that ended after it may not be folded
+// yet.
+func (q *Queries) AllowanceUse(ctx context.Context, arg AllowanceUseParams) (AllowanceUseRow, error) {
+	row := q.db.QueryRow(ctx, allowanceUse, arg.MerchantID, arg.AllowanceKey)
+	var i AllowanceUseRow
+	err := row.Scan(&i.Used, &i.FoldedThrough)
+	return i, err
 }
 
 const entitlementKeyGranted = `-- name: EntitlementKeyGranted :one
@@ -274,6 +283,51 @@ func (q *Queries) ListAllowanceSubscriptionAnchors(ctx context.Context, arg List
 	return items, nil
 }
 
+const listCatalogAllowanceVersions = `-- name: ListCatalogAllowanceVersions :many
+SELECT allowance_key, amount, levels, effective_from
+FROM billing.catalog_allowance_versions
+WHERE merchant_id = $1::uuid AND allowance_key = ANY($2::text[])
+ORDER BY allowance_key, revision
+`
+
+type ListCatalogAllowanceVersionsParams struct {
+	MerchantID uuid.UUID
+	Keys       []string
+}
+
+type ListCatalogAllowanceVersionsRow struct {
+	AllowanceKey  string
+	Amount        int64
+	Levels        []byte
+	EffectiveFrom time.Time
+}
+
+// The versions of allowances among keys, by key and revision.
+func (q *Queries) ListCatalogAllowanceVersions(ctx context.Context, arg ListCatalogAllowanceVersionsParams) ([]ListCatalogAllowanceVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listCatalogAllowanceVersions, arg.MerchantID, arg.Keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCatalogAllowanceVersionsRow
+	for rows.Next() {
+		var i ListCatalogAllowanceVersionsRow
+		if err := rows.Scan(
+			&i.AllowanceKey,
+			&i.Amount,
+			&i.Levels,
+			&i.EffectiveFrom,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCatalogAllowances = `-- name: ListCatalogAllowances :many
 SELECT l.key, COALESCE(l.meter_key, CASE WHEN l.rated_spend THEN 'rated-spend' ELSE '' END)::text AS meter_key, l.currency, l.amount, l.levels,
        l.usage_period_interval, l.usage_period_anchor, l.usage_period_kind, l.overage, l.overrun,
@@ -363,6 +417,40 @@ func (q *Queries) ListCatalogAllowancesUsingMeters(ctx context.Context, arg List
 			return nil, err
 		}
 		items = append(items, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCatalogGrantVersions = `-- name: ListCatalogGrantVersions :many
+SELECT tier, entitlements::text[] AS entitlements, effective_from
+FROM billing.catalog_grant_versions
+WHERE merchant_id = $1::uuid
+ORDER BY tier, revision
+`
+
+type ListCatalogGrantVersionsRow struct {
+	Tier          string
+	Entitlements  []string
+	EffectiveFrom time.Time
+}
+
+// The catalog's grants as each revision gave them, by tier and revision.
+func (q *Queries) ListCatalogGrantVersions(ctx context.Context, merchantID uuid.UUID) ([]ListCatalogGrantVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listCatalogGrantVersions, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCatalogGrantVersionsRow
+	for rows.Next() {
+		var i ListCatalogGrantVersionsRow
+		if err := rows.Scan(&i.Tier, &i.Entitlements, &i.EffectiveFrom); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -477,6 +565,109 @@ func (q *Queries) ListCustomersLevelEntitlements(ctx context.Context, arg ListCu
 	for rows.Next() {
 		var i ListCustomersLevelEntitlementsRow
 		if err := rows.Scan(&i.CustomerID, &i.Entitlement, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomersProductEntitlementIntervals = `-- name: ListCustomersProductEntitlementIntervals :many
+WITH named AS (
+    SELECT DISTINCT lv->>'entitlement' AS key
+    FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
+    WHERE l.merchant_id = $1::uuid AND lv ? 'entitlement' AND jsonb_typeof(lv->'entitlement') = 'string'
+)
+SELECT pa.customer_id::uuid AS customer_id, n.key::text AS entitlement, pa.starts_at::timestamptz AS starts_at, LEAST(pa.ends_at, pa.revoked_at) AS ends_at
+FROM billing.product_access pa
+JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+JOIN named n ON p.entitlements @> ARRAY[n.key]::text[]
+WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY($2::uuid[]) AND pa.deleted_at IS NULL
+  AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > $3::timestamptz)
+ORDER BY 1, 2, 3
+`
+
+type ListCustomersProductEntitlementIntervalsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	HeldFrom    time.Time
+}
+
+type ListCustomersProductEntitlementIntervalsRow struct {
+	CustomerID  uuid.UUID
+	Entitlement string
+	StartsAt    time.Time
+	EndsAt      *time.Time
+}
+
+// When customers' products gave them the boolean entitlements the
+// allowances' levels name, from held_from on: a product's access from its
+// start until it ended or was revoked (ends_at NULL: still).
+func (q *Queries) ListCustomersProductEntitlementIntervals(ctx context.Context, arg ListCustomersProductEntitlementIntervalsParams) ([]ListCustomersProductEntitlementIntervalsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersProductEntitlementIntervals, arg.MerchantID, arg.CustomerIds, arg.HeldFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersProductEntitlementIntervalsRow
+	for rows.Next() {
+		var i ListCustomersProductEntitlementIntervalsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Entitlement,
+			&i.StartsAt,
+			&i.EndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomersTierChanges = `-- name: ListCustomersTierChanges :many
+SELECT customer_id, currency, changed_at, assigned_tier, earned_tier
+FROM billing.tier_changes
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+ORDER BY customer_id, changed_at, currency
+`
+
+type ListCustomersTierChangesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersTierChangesRow struct {
+	CustomerID   uuid.UUID
+	Currency     string
+	ChangedAt    time.Time
+	AssignedTier *string
+	EarnedTier   *string
+}
+
+// Customers' trust tier changes, by customer, currency and instant.
+func (q *Queries) ListCustomersTierChanges(ctx context.Context, arg ListCustomersTierChangesParams) ([]ListCustomersTierChangesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersTierChanges, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersTierChangesRow
+	for rows.Next() {
+		var i ListCustomersTierChangesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.ChangedAt,
+			&i.AssignedTier,
+			&i.EarnedTier,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -611,28 +802,34 @@ func (q *Queries) PageCatalogAllowances(ctx context.Context, arg PageCatalogAllo
 }
 
 const upsertCatalogAllowance = `-- name: UpsertCatalogAllowance :execrows
-INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, rated_spend, currency, amount, levels,
-    usage_period_interval, usage_period_anchor, usage_period_kind, overage, overrun, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset)
-VALUES (
-    $1::uuid, $2::text, $3::text, $4::boolean, $5::text,
-    $6::bigint, $7::jsonb, $8::text, $9::text,
-    $10::text, $11::text, $12::text, $13::bigint,
-    $14::bigint, $15::boolean
+WITH up AS (
+    INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, rated_spend, currency, amount, levels,
+        usage_period_interval, usage_period_anchor, usage_period_kind, overage, overrun, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset)
+    VALUES (
+        $2::uuid, $3::text, $4::text, $5::boolean, $6::text,
+        $7::bigint, $8::jsonb, $9::text, $10::text,
+        $11::text, $12::text, $13::text, $14::bigint,
+        $15::bigint, $16::boolean
+    )
+    ON CONFLICT (merchant_id, key) DO UPDATE SET
+        meter_key = EXCLUDED.meter_key, rated_spend = EXCLUDED.rated_spend, currency = EXCLUDED.currency, amount = EXCLUDED.amount, levels = EXCLUDED.levels,
+        usage_period_interval = EXCLUDED.usage_period_interval, usage_period_anchor = EXCLUDED.usage_period_anchor, usage_period_kind = EXCLUDED.usage_period_kind,
+        overage = EXCLUDED.overage, overrun = EXCLUDED.overrun, max_rollover_amount = EXCLUDED.max_rollover_amount,
+        min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
+        updated_at = now(), revision = prior.revision + 1
+    WHERE ROW(prior.meter_key, prior.rated_spend, prior.currency, prior.amount, prior.levels, prior.usage_period_interval, prior.usage_period_anchor,
+            prior.usage_period_kind, prior.overage, prior.overrun, prior.max_rollover_amount, prior.min_rollover_amount, prior.preserve_overage_at_reset)
+        IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.rated_spend, EXCLUDED.currency, EXCLUDED.amount, EXCLUDED.levels, EXCLUDED.usage_period_interval,
+            EXCLUDED.usage_period_anchor, EXCLUDED.usage_period_kind, EXCLUDED.overage, EXCLUDED.overrun, EXCLUDED.max_rollover_amount,
+            EXCLUDED.min_rollover_amount, EXCLUDED.preserve_overage_at_reset)
+    RETURNING prior.merchant_id, prior.key, prior.revision, prior.amount, prior.levels
 )
-ON CONFLICT (merchant_id, key) DO UPDATE SET
-    meter_key = EXCLUDED.meter_key, rated_spend = EXCLUDED.rated_spend, currency = EXCLUDED.currency, amount = EXCLUDED.amount, levels = EXCLUDED.levels,
-    usage_period_interval = EXCLUDED.usage_period_interval, usage_period_anchor = EXCLUDED.usage_period_anchor, usage_period_kind = EXCLUDED.usage_period_kind,
-    overage = EXCLUDED.overage, overrun = EXCLUDED.overrun, max_rollover_amount = EXCLUDED.max_rollover_amount,
-    min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
-    updated_at = now(), revision = prior.revision + 1
-WHERE ROW(prior.meter_key, prior.rated_spend, prior.currency, prior.amount, prior.levels, prior.usage_period_interval, prior.usage_period_anchor,
-        prior.usage_period_kind, prior.overage, prior.overrun, prior.max_rollover_amount, prior.min_rollover_amount, prior.preserve_overage_at_reset)
-    IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.rated_spend, EXCLUDED.currency, EXCLUDED.amount, EXCLUDED.levels, EXCLUDED.usage_period_interval,
-        EXCLUDED.usage_period_anchor, EXCLUDED.usage_period_kind, EXCLUDED.overage, EXCLUDED.overrun, EXCLUDED.max_rollover_amount,
-        EXCLUDED.min_rollover_amount, EXCLUDED.preserve_overage_at_reset)
+INSERT INTO billing.catalog_allowance_versions (merchant_id, allowance_key, revision, amount, levels, effective_from)
+SELECT up.merchant_id, up.key, up.revision, up.amount, up.levels, $1::timestamptz FROM up
 `
 
 type UpsertCatalogAllowanceParams struct {
+	EffectiveFrom          time.Time
 	MerchantID             uuid.UUID
 	AllowanceKey           string
 	MeterKey               *string
@@ -650,8 +847,11 @@ type UpsertCatalogAllowanceParams struct {
 	PreserveOverageAtReset bool
 }
 
+// Writes an allowance and, when it changed, its revision's version, in
+// force from effective_from.
 func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogAllowanceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, upsertCatalogAllowance,
+		arg.EffectiveFrom,
 		arg.MerchantID,
 		arg.AllowanceKey,
 		arg.MeterKey,
@@ -675,21 +875,34 @@ func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogA
 }
 
 const upsertCatalogGrant = `-- name: UpsertCatalogGrant :execrows
-INSERT INTO billing.catalog_grants AS prior (merchant_id, tier, entitlements)
-VALUES ($1::uuid, $2::text, $3::text[])
-ON CONFLICT (merchant_id, tier) DO UPDATE SET
-    entitlements = EXCLUDED.entitlements, updated_at = now(), revision = prior.revision + 1
-WHERE prior.entitlements IS DISTINCT FROM EXCLUDED.entitlements
+WITH up AS (
+    INSERT INTO billing.catalog_grants AS prior (merchant_id, tier, entitlements)
+    VALUES ($2::uuid, $3::text, $4::text[])
+    ON CONFLICT (merchant_id, tier) DO UPDATE SET
+        entitlements = EXCLUDED.entitlements, updated_at = now(), revision = prior.revision + 1
+    WHERE prior.entitlements IS DISTINCT FROM EXCLUDED.entitlements
+    RETURNING prior.merchant_id, prior.tier, prior.revision, prior.entitlements
+)
+INSERT INTO billing.catalog_grant_versions (merchant_id, tier, revision, entitlements, effective_from)
+SELECT up.merchant_id, up.tier, up.revision, up.entitlements, $1::timestamptz FROM up
 `
 
 type UpsertCatalogGrantParams struct {
-	MerchantID   uuid.UUID
-	Tier         string
-	Entitlements []string
+	EffectiveFrom time.Time
+	MerchantID    uuid.UUID
+	Tier          string
+	Entitlements  []string
 }
 
+// Writes a grant and, when it changed, its revision's version, in force
+// from effective_from.
 func (q *Queries) UpsertCatalogGrant(ctx context.Context, arg UpsertCatalogGrantParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertCatalogGrant, arg.MerchantID, arg.Tier, arg.Entitlements)
+	result, err := q.db.Exec(ctx, upsertCatalogGrant,
+		arg.EffectiveFrom,
+		arg.MerchantID,
+		arg.Tier,
+		arg.Entitlements,
+	)
 	if err != nil {
 		return 0, err
 	}

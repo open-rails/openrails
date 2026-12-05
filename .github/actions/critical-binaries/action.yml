@@ -3,14 +3,16 @@ description: >-
   After go-cache: compiles what the critical suite runs, as every shard and the
   critical cache job build it: the race-enabled test binary and standalone
   fixture, the operator CLI, the CI standalone server and the suite's runner
-  (tools/critical), side by side. start
-  compiles them in the background and sets OPENRAILS_CRITICAL_*_BINARY, so a
-  shard's browser build, PgBouncer and browser install run beside it; wait
-  waits for them and fails with a failed build's log.
+  (tools/critical), side by side, in the background. start compiles the test
+  binary and the runner and sets OPENRAILS_CRITICAL_*_BINARY, so a shard's
+  browser build runs beside them; console compiles the fixture, the CLI and
+  the standalone server, which embed web/console's build, so a shard runs it
+  after its browser build; wait waits for all of them and fails with a failed
+  build's log.
 
 inputs:
   step:
-    description: start or wait.
+    description: start, console or wait.
     required: true
 runs:
   using: composite
@@ -45,9 +47,29 @@ runs:
           echo $! > "$dir/$name.pid"
         }
         start critical go -C critical test -race -tags=integration -c -o "$bin/critical.test" .
+        start runner go -C tools build -o "$bin/critical" ./critical
+    # go:embed reads web/console/dist when the package compiles: before the
+    # browser build it embeds no console, or a half-written one.
+    - name: Compile the binaries that embed the console in the background
+      if: ${{ inputs.step == 'console' }}
+      shell: bash
+      env:
+        GOWORK: "off"
+        GOMAXPROCS: "4"
+        GOFLAGS: -p=2
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/critical-build"
+        bin="$RUNNER_TEMP/critical-bin"
+        start() {
+          local name=$1
+          shift
+          date +%s > "$dir/$name.start"
+          (set +e; "$@" > "$dir/$name.log" 2>&1; status=$?; date +%s > "$dir/$name.end"; echo "$status" > "$dir/$name.status") < /dev/null > /dev/null 2>&1 &
+          echo $! > "$dir/$name.pid"
+        }
         start fixture go -C critical/server-fixture test -race -tags=integration -c -o "$bin/server-fixture.test" .
         start server go -C server build -o "$bin/" ./cmd/openrails ./ci/standalone
-        start runner go -C tools build -o "$bin/critical" ./critical
     - name: Wait for the critical binaries
       if: ${{ inputs.step == 'wait' }}
       shell: bash

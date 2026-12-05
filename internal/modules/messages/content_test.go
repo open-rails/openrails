@@ -60,18 +60,18 @@ func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 // no message is sent; the merchant's setting decides either way.
 func TestAPublishingDestinationTellsOngoingNoticesTheMessagesLeaveOut(t *testing.T) {
 	chargeback := billing.NotificationData{Reason: "chargeback", AccessEnded: true}
-	if Enabled(billing.MessageSettings{}, "premium_ended", chargeback) {
+	if Enabled(billing.MessageSettings{}, "subscription_ended", chargeback) {
 		t.Error("a chargeback's ending sends no message by default")
 	}
-	if !Published(billing.MessageSettings{}, "premium_ended", chargeback, true) {
+	if !Published(billing.MessageSettings{}, "subscription_ended", chargeback, true) {
 		t.Error("an access-ended notice is published by default")
 	}
 	if !Published(billing.MessageSettings{}, "one_off_purchase_completed", billing.NotificationData{}, false) {
 		t.Error("a receipt is published by default, as it is sent")
 	}
 	off := false
-	settings := billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_ended": {Enabled: &off}}}
-	if Published(settings, "premium_ended", chargeback, true) {
+	settings := billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_ended": {Enabled: &off}}}
+	if Published(settings, "subscription_ended", chargeback, true) {
 		t.Error("a type the merchant turned off is not published")
 	}
 }

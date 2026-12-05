@@ -234,14 +234,6 @@ func (s *Service) Get(ctx context.Context, id billing.MerchantID) (*Merchant, er
 	return s.merchantByID(ctx, id)
 }
 
-// GetByGroupID selects the billing identity already authorized by the caller.
-func (s *Service) GetByGroupID(ctx context.Context, groupID string) (*Merchant, error) {
-	if strings.TrimSpace(groupID) == "" {
-		return nil, ErrPermissionGroupRequired
-	}
-	return s.merchantByGroupID(ctx, groupID)
-}
-
 // DirectoryRef is a merchant's public-facing directory identity: its name, the
 // human-readable name an operator gave it, and its AuthKit group.
 type DirectoryRef struct {
@@ -318,15 +310,6 @@ func (s *Service) custodiansRegistry() *custodians.Registry {
 		return s.custodians
 	}
 	return custodians.DefaultStatic()
-}
-
-// WithCustodianTransport replaces the read-only vendor account verification
-// wire for custodian kind. A supplied wire is refused for live custodian claims.
-func (s *Service) WithCustodianTransport(kind string, transport http.RoundTripper) *Service {
-	if s != nil {
-		s.custodianTransports = s.custodianTransports.With(kind, transport)
-	}
-	return s
 }
 
 // WithCustodianTransports installs the map of test HTTP transports keyed by

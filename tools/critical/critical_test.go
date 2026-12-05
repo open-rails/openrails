@@ -75,6 +75,16 @@ func TestAnUnmeasuredTestWeighsItsScenarios(t *testing.T) {
 	}
 }
 
+// shards prints each shard's seconds, heaviest first, with its longest test.
+func TestShardsPrintsThePlan(t *testing.T) {
+	tests := map[string]int{"TestA": 1, "TestB": 1, "TestC": 1}
+	seconds := map[string]float64{"TestA": 30, "TestB": 20, "TestC": 15}
+	want := []string{"2/2\t35s\ttests 2\tlongest TestB 20s", "1/2\t30s\ttests 1\tlongest TestA 30s"}
+	if got := plan(2, tests, seconds); !reflect.DeepEqual(got, want) {
+		t.Fatalf("plan: %q; want %q", got, want)
+	}
+}
+
 // Each shard's report proves its own cases; only all of them together prove
 // the suite, and a test that ran twice or a scenario the source does not
 // declare fails it.

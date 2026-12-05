@@ -88,7 +88,7 @@ func TestReceipts(t *testing.T) {
 		t.Errorf("a void is no refund:\n%s", text(void))
 	}
 	start, end := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-	subscribed := alpha(models.NotificationPremiumStarted, billing.NotificationData{Amount: amount(9_990_000), Currency: "USD", ProductName: "Pro", PeriodStartsAt: &start, PeriodEndsAt: &end})
+	subscribed := alpha(models.NotificationSubscriptionStarted, billing.NotificationData{Amount: amount(9_990_000), Currency: "USD", ProductName: "Pro", PeriodStartsAt: &start, PeriodEndsAt: &end})
 	requireText(t, subscribed, "Your subscription to Alpha has started", "Thank you for subscribing to Pro.",
 		"Amount paid: 9.99 USD\nBilling period: November 23, 2026 to December 23, 2026\nDate: November 23, 2026")
 }
@@ -107,7 +107,7 @@ func TestCancellationsAndEndingsSayTheirCause(t *testing.T) {
 	}
 	requireText(t, canceled("rail_cancel"), "Your subscription to Alpha is canceled", "Subscribe again: https://alpha.example/plans")
 	ended := func(reason string, due *int64) message.Message {
-		return alpha(models.NotificationPremiumEnded, billing.NotificationData{Reason: reason, EndedAt: &ends, AccessEnded: true, ProductName: "Pro", AmountDue: due, Currency: "USD"})
+		return alpha(models.NotificationSubscriptionEnded, billing.NotificationData{Reason: reason, EndedAt: &ends, AccessEnded: true, ProductName: "Pro", AmountDue: due, Currency: "USD"})
 	}
 	requireText(t, ended("expired", amount(10_000_000)), "Your subscription to Alpha has ended",
 		"We couldn't take your renewal payment of 10.00 USD, so your subscription to Pro has ended.", "Your access ended on December 23, 2026. You won't be charged again.")
@@ -147,9 +147,9 @@ func sample(kind string) fact {
 	case models.NotificationRefundCompleted:
 		d.Amount, d.ProductName, d.PaymentID, d.InvoiceID, d.InvoiceNumber = amount(12_500_000), "Field guide", payment, invoice, 1001
 		d.RefundedPaymentID = billing.PaymentID(uuid.MustParse("019a0000-0000-7000-8000-000000000004"))
-	case models.NotificationPremiumStarted, models.NotificationPremiumRenewed:
+	case models.NotificationSubscriptionStarted, models.NotificationSubscriptionRenewed:
 		d.SubscriptionID, d.Amount, d.PeriodStartsAt, d.PeriodEndsAt = sub, amount(9_990_000), &at, &later
-	case models.NotificationPremiumEnded:
+	case models.NotificationSubscriptionEnded:
 		d.SubscriptionID, d.Reason, d.EndedAt, d.AccessEnded = sub, "user_cancel", &at, true
 	case models.NotificationSubscriptionCanceled:
 		d.SubscriptionID, d.Reason, d.EndedAt = sub, "user_cancel", &later
@@ -210,9 +210,9 @@ func TestKeyedFields(t *testing.T) {
 	if len(receipt.Shown()) != 4 {
 		t.Errorf("a receipt shows its four fields: %+v", receipt.Shown())
 	}
-	started := compose(sample(string(models.NotificationPremiumStarted)))
+	started := compose(sample(string(models.NotificationSubscriptionStarted)))
 	if started.Value("billing_period") != "November 23, 2026 to December 23, 2026" || started.Value("period_starts_at") != "November 23, 2026" ||
 		started.Value("period_ends_at") != "December 23, 2026" || started.Value("subscription_id") == "" {
-		t.Errorf("premium_started: %+v", started.Fields)
+		t.Errorf("subscription_started: %+v", started.Fields)
 	}
 }

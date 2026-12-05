@@ -4,7 +4,7 @@ import { OwnerSetup, SignInDialog } from "@openrails/auth-ui"
 import { readSetupToken } from "@openrails/auth-ui/client"
 import { useAuth } from "@openrails/auth-ui/react"
 import { BuyButton, ProductList } from "@openrails/billing-ui"
-import type { Price, Product } from "@openrails/billing-ui/client"
+import type { FixedPrice, Product } from "@openrails/billing-ui/client"
 
 import { auth } from "./clients"
 
@@ -17,7 +17,7 @@ type Course = {
   members_only: boolean
   owned: boolean
   product_key: string
-  prices: Price[]
+  prices: FixedPrice[]
 }
 
 // StorePage lists the courses a page at a time: Watch for those the user

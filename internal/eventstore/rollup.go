@@ -63,10 +63,10 @@ WHERE outcome != 'refused' AND (merchant_id, customer_id, event_id) NOT IN (
 // meter cell.
 func derivePeriods(events string) string {
 	return `SELECT merchant_id, customer_id, currency, period_starts_at, tupleElement(r, 1) AS meter, tupleElement(r, 2) AS cell,
-       tupleElement(r, 3) AS price_id, tupleElement(r, 4) AS quantity, tupleElement(r, 5) AS stated, toInt64(1) AS requests, tupleElement(r, 6) AS failed_requests
+       tupleElement(r, 3) AS price_id, tupleElement(r, 4) AS quantity, tupleElement(r, 5) AS stated, toInt64(1) AS requests
 FROM (SELECT merchant_id, customer_id, currency, period_starts_at, arrayJoin(arrayConcat(
-    [tuple('', '', ` + zeroUUID + `, toInt128(0), toInt128(ifNull(stated, 0)), toInt64(outcome = 'failed'))],
-    arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt128(q), toInt128(s), toInt64(0)),
+    [tuple('', '', ` + zeroUUID + `, toInt128(0), toInt128(ifNull(stated, 0)))],
+    arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt128(q), toInt128(s)),
         ` + "`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`" + `))) AS r
     FROM (` + events + `))`
 }
@@ -75,12 +75,11 @@ FROM (SELECT merchant_id, customer_id, currency, period_starts_at, arrayJoin(arr
 // occurrence.
 func deriveHistory(events string) string {
 	return `SELECT merchant_id, customer_id, bucket_at, currency, event_type, tupleElement(r, 1) AS meter, tupleElement(r, 2) AS cell, tupleElement(r, 3) AS price_id,
-       period_starts_at, tupleElement(r, 4) AS requests, tupleElement(r, 5) AS quantity, tupleElement(r, 6) AS stated, tupleElement(r, 7) AS failed_requests,
-       tupleElement(r, 8) AS failed_amount, tupleElement(r, 9) AS forgiven
+       period_starts_at, tupleElement(r, 4) AS requests, tupleElement(r, 5) AS quantity, tupleElement(r, 6) AS stated
 FROM (SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, period_starts_at,
     arrayJoin(arrayConcat(
-    [tuple('', '', ` + zeroUUID + `, toInt64(1), toInt128(0), toInt128(ifNull(stated, 0)), toInt64(outcome = 'failed'), charged, forgiven)],
-    arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt64(1), toInt128(q), toInt128(s), toInt64(0), toInt64(0), toInt64(0)),
+    [tuple('', '', ` + zeroUUID + `, toInt64(1), toInt128(0), toInt128(ifNull(stated, 0)))],
+    arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt64(1), toInt128(q), toInt128(s)),
         ` + "`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`" + `))) AS r
     FROM (` + events + `))`
 }
@@ -108,12 +107,12 @@ type rollup struct {
 
 var rollups = []rollup{
 	{table: "usage_periods", keys: []string{"merchant_id", "customer_id", "currency", "period_starts_at", "meter", "cell", "price_id"},
-		sums: []string{"quantity", "stated", "requests", "failed_requests"}, rows: derivePeriods,
-		mark: zeroUUID + ", " + zeroUUID + ", '', toDateTime64(0, 6, 'UTC'), '', '', " + zeroUUID + ", toInt128(0), toInt128(0), toInt64(0), toInt64(0)"},
+		sums: []string{"quantity", "stated", "requests"}, rows: derivePeriods,
+		mark: zeroUUID + ", " + zeroUUID + ", '', toDateTime64(0, 6, 'UTC'), '', '', " + zeroUUID + ", toInt128(0), toInt128(0), toInt64(0)"},
 	{table: "usage_history", keys: []string{"merchant_id", "customer_id", "bucket_at", "currency", "event_type", "meter", "cell", "price_id", "period_starts_at"},
-		sums: []string{"requests", "quantity", "stated", "failed_requests", "failed_amount", "forgiven"}, rows: deriveHistory,
+		sums: []string{"requests", "quantity", "stated"}, rows: deriveHistory,
 		mark: zeroUUID + ", " + zeroUUID + ", toDateTime(0, 'UTC'), '', '', '', '', " + zeroUUID +
-			", toDateTime64(0, 6, 'UTC'), toInt64(0), toInt128(0), toInt128(0), toInt64(0), toInt64(0), toInt64(0)"},
+			", toDateTime64(0, 6, 'UTC'), toInt64(0), toInt128(0), toInt128(0)"},
 	{table: "limit_usage", keys: []string{"merchant_id", "customer_id", "limit_key", "window_starts_at"},
 		sums: []string{"units"}, last: []string{"window_ends_at"}, rows: deriveLimits,
 		mark: zeroUUID + ", " + zeroUUID + ", '', toDateTime64(0, 6, 'UTC'), CAST(NULL AS Nullable(DateTime64(6, 'UTC'))), toInt128(0)"},

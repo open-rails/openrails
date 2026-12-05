@@ -62,7 +62,7 @@ func owedInItsPeriod(t *testing.T) {
 	month, boundary := monthOf(w.clock.Now())
 	w.clock.advanceTo(boundary.Add(30 * time.Second))
 	settleUsage(t, w.alpha, newStream(), usageInput(customer, "first-minute", 3))
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	w.clock.advanceTo(boundary.Add(time.Minute))
 	postDays(t, fleet)
 	require.Zero(t, owed(t, w.alpha, customer), "the ended period waits out its grace")
@@ -125,7 +125,7 @@ func fallPaysRise(t *testing.T) {
 	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
 	require.NoError(t, err)
 	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageEvent {
-		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
+		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: currency, EventType: eventType,
 			Properties: billing.UsageProperties{property: n}, Source: "critical", ID: id, Timestamp: at}
 	}
 	last := w.clock.Now().UTC()
@@ -165,7 +165,7 @@ func fallPaysRiseOwed(t *testing.T) {
 	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", tiers(catalog.TierModeVolume, 10, 5, 10))
 	priceMeter(t, w.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
 	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageEvent {
-		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: eventType,
+		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: eventType,
 			Properties: billing.UsageProperties{property: n}, Source: "critical", ID: id, Timestamp: at}
 	}
 	last := w.clock.Now().UTC()
@@ -224,7 +224,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	w.clock.Advance(10 * time.Minute)
 	settleUsage(t, w.alpha, newStream(), walletInput(customer, "evening-work", 2))
 	require.True(t, usagePendingDue(t, w, customer).Equal(end.Add(UsageGrace)), "due the grace after the period's end")
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 
 	// Neither UTC's midnight nor New York's ends the period: nothing posts.
 	for _, midnight := range []time.Time{utcMidnight, nyMidnight} {
@@ -248,7 +248,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "%s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	require.Equal(t, 200+charged, invoice.Total)
-	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2 * catalog.Unit, amount: 200}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: qty("2"), amount: 200}}, meteredLines(t, invoice))
 	lines := chargeLines(invoice)
 	require.Len(t, lines, 1)
 	require.Equal(t, charge.ID, *lines[0].Usage.RunningChargeID)
@@ -295,7 +295,7 @@ func stopPostsNothing(t *testing.T) {
 
 	// The accrual stopped with the charge, and a day's end posts nothing.
 	w.clock.Advance(2 * time.Hour)
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	postDays(t, fleet)
 	nextDay(w)
 	postDays(t, fleet)
@@ -339,7 +339,7 @@ func invoiceNetsAFall(t *testing.T) {
 	october, november := monthOf(last)
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, walletInput(customer, "eight", 8))
-	fleet := startFleet(t, w)
+	fleet := quietFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
 	walletBalance(t, w.alpha, customer, 920, 0, 920)
@@ -349,7 +349,7 @@ func invoiceNetsAFall(t *testing.T) {
 	w.clock.Advance(10 * time.Hour)
 	late := walletInput(customer, "late", 4)
 	late.Timestamp = last.Add(time.Hour)
-	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "storage",
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: "storage",
 		Properties: billing.UsageProperties{"gb": 10}, Source: "critical", ID: "storage"}
 	settleUsage(t, w.alpha, stream, late, storage)
 	walletBalance(t, w.alpha, customer, 890, 30, 920)
@@ -361,7 +361,7 @@ func invoiceNetsAFall(t *testing.T) {
 	require.True(t, second.Usage.PeriodStartsAt.Equal(november), "%s", second.Usage.PeriodStartsAt)
 	lines := sortedLines(meteredLines(t, second))
 	require.Len(t, lines, 2)
-	require.Equal(t, [2][4]any{{"compute", october, int64(4), int64(-20)}, {"storage", november, int64(10), int64(30)}},
+	require.Equal(t, [2][4]any{{"compute", october, qty("4"), int64(-20)}, {"storage", november, qty("10"), int64(30)}},
 		[2][4]any{{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount}, {lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount}})
 	require.EqualValues(t, 10, second.Total)
 	require.Equal(t, billing.InvoicePaid, second.Status)

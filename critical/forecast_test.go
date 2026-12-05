@@ -34,10 +34,10 @@ func buyNMIEngine(t *testing.T, a *authorityWorld, p *nmiJournal, token, key, la
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 	require.NoError(t, err)
 	card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
@@ -230,7 +230,7 @@ func TestForecast(t *testing.T) {
 				ended = append(ended, it.Kind+"/"+it.SubscriptionID.String())
 			}
 		}
-		require.Contains(t, ended, "premium_ended/"+wait.ID.String(), "ending the wait tells its customer")
+		require.Contains(t, ended, "subscription_ended/"+wait.ID.String(), "ending the wait tells its customer")
 		var charged *billing.ForecastTotal
 		for i, total := range f.Totals {
 			if total.Category == billing.ForecastCharge {
@@ -277,7 +277,7 @@ func TestForecast(t *testing.T) {
 		}
 		var notified int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "eventlog_events"}.Sanitize()+
-			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'premium_ended' AND data->>'subscription_id' = $2", a.alpha.MerchantID().UUID(), wait.ID.String()).Scan(&notified))
+			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'subscription_ended' AND data->>'subscription_id' = $2", a.alpha.MerchantID().UUID(), wait.ID.String()).Scan(&notified))
 		require.Equal(t, 1, notified, "and the forecast message")
 	})
 }

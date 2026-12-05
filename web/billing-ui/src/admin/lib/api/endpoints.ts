@@ -757,7 +757,7 @@ export function createEndpoints(client: AdminClient) {
   // would use and why each other PSP was passed over. Read-only: it runs the
   // production decision path without creating a session.
   const previewPSPRouting = (
-    body: { price_id: string; country?: string; psp?: string },
+    body: { price_id: string; psp?: string },
     signal?: AbortSignal
   ) =>
     api<PSPRoutingPreview>("/merchant/psps/routing-preview", {

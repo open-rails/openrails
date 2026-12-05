@@ -97,10 +97,7 @@ func TestSignalRules(t *testing.T) {
 	t.Run("OR-J06-S166/webhooks-failing-verification-raise-one-incident-that-settles-a-day-below-its-clear-level", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		psp := onlyPSP(t, a.alpha)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		rejected := func(state billing.IncidentState) []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "rejected:", state)
 		}
@@ -152,10 +149,7 @@ func TestSignalRules(t *testing.T) {
 	t.Run("OR-J06-S167/a-psp-whose-webhooks-fall-silent-raises-an-incident-until-they-arrive-or-it-is-no-longer-used", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		psp := onlyPSP(t, a.alpha)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		silent := func(state billing.IncidentState) []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "silent:", state)
 		}
@@ -239,10 +233,7 @@ func TestSignalRules(t *testing.T) {
 		reader := sdkmetric.NewManualReader()
 		a, _ := newNMIWorld(t, func(w *world) { w.deps.Meter = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)) })
 		psp := onlyPSP(t, a.alpha)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 
 		forgeNMIWebhooks(t, a, "critical-gateway", 10, 2)
 		forgeNMIWebhooks(t, a, "critical-unknown-gateway", 1, 1)
@@ -310,10 +301,7 @@ func TestSignalRules(t *testing.T) {
 		t.Run("a-pull-only-psp-then-one-whose-webhooks-stopped", func(t *testing.T) {
 			a, _ := newNMIWorld(t)
 			psp := onlyPSP(t, a.alpha)
-			fleet := hostFleet(t, a.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
+			fleet := quietFleet(t, a.world)
 
 			for _, changes := range []int{0, 5, 5} {
 				read(t, a.world, psp, changes)
@@ -335,10 +323,7 @@ func TestSignalRules(t *testing.T) {
 		t.Run("a-solana-psp", func(t *testing.T) {
 			s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
 			psp := onlyPSP(t, s.alpha)
-			fleet := hostFleet(t, s.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, s.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
+			fleet := quietFleet(t, s.world)
 
 			for _, changes := range []int{0, 5, 5, 5} {
 				read(t, s.world, psp, changes)
@@ -360,10 +345,7 @@ func TestSignalRules(t *testing.T) {
 			PSPAccount:  billing.PSPAccount{ClientAccnum: fmt.Sprintf("%06d", 100000+rand.IntN(900000)), ClientSubacc: "0001"},
 			Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 		require.NoError(t, err)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		silent := func(state billing.IncidentState) []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "silent:", state)
 		}

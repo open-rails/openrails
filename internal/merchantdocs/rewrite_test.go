@@ -25,7 +25,7 @@ func TestRewriteAmounts(t *testing.T) {
 	require.Empty(t, changes)
 	require.Equal(t, out, again)
 
-	_, _, _, err = RewriteDocument([]byte(`{"delegated_invoker_wasted_spend_limits":[{"key":"day","window_seconds":86400,"limit":"5000000"}]}`))
+	_, _, _, err = RewriteDocument([]byte(`{"balance_notices":{"low_amounts":[{"amount":"5000000"}]}}`))
 	require.ErrorContains(t, err, "an amount names its currency", "an amount whose currency the document never named needs the operator")
 }
 
@@ -39,8 +39,7 @@ const usageTerms = `"arrears_grace_days":7,"usage_billing":{"billing_day":1,"cur
 func TestPolicyLevelsKeepEachTiersTerms(t *testing.T) {
 	native := []byte(`{` + usageTerms + `,
 		"billing_policies":[
-			{"name":"starter","policy_currency":"USD","outstanding_cap_amount":"10000000","collection_threshold_amount":"5000000","delinquency_grace_days":0,"delinquency_amount_floor":"0",
-			 "bad_spend_windows":[{"key":"hourly","window_seconds":3600,"limit":"1000000","currency":"USD"}]},
+			{"name":"starter","policy_currency":"USD","outstanding_cap_amount":"10000000","collection_threshold_amount":"5000000","delinquency_grace_days":0,"delinquency_amount_floor":"0"},
 			{"name":"gold","policy_currency":"USD","outstanding_cap_amount":"500000000"},
 			{"name":"silver","policy_currency":"USD","outstanding_cap_amount":"0","delinquency_grace_days":3}],
 		"billing_policy_bindings":[{"policy":"starter"},{"policy":"gold","tier":"gold"},{"policy":"silver","tier":"silver"}]}`)
@@ -54,11 +53,10 @@ func TestPolicyLevelsKeepEachTiersTerms(t *testing.T) {
 	}, actions)
 	require.JSONEq(t, `{"arrears_grace_days":7,"usage_billing":{"billing_day":1,"currencies":[{"credit_limit":"30 USD","minimum_invoice_amount":"1 USD","collection_threshold":"15 USD","delinquency_floor":"2 USD"}]},
 		"billing_policy":{"outstanding_cap_amount":"10 USD","collection_threshold_amount":"5 USD","delinquency_grace_days":0,"delinquency_amount_floor":"0 USD",
-			"bad_spend_windows":[{"key":"hourly","window_seconds":3600,"limit":"1 USD"}],
 			"levels":[
-				{"tier":"gold","outstanding_cap_amount":"500 USD","collection_threshold_amount":"0 USD","delinquency_grace_days":7,"delinquency_amount_floor":"2 USD","bad_spend_windows":[]},
-				{"tier":"silver","outstanding_cap_amount":"30 USD","collection_threshold_amount":"0 USD","delinquency_grace_days":3,"delinquency_amount_floor":"2 USD","bad_spend_windows":[]}]}}`, string(out),
-		"gold keeps the merchant's grace and floor, defers its threshold and has no window; silver's zero cap is the usage terms' credit limit, not starter's $10")
+				{"tier":"gold","outstanding_cap_amount":"500 USD","collection_threshold_amount":"0 USD","delinquency_grace_days":7,"delinquency_amount_floor":"2 USD"},
+				{"tier":"silver","outstanding_cap_amount":"30 USD","collection_threshold_amount":"0 USD","delinquency_grace_days":3,"delinquency_amount_floor":"2 USD"}]}}`, string(out),
+		"gold keeps the merchant's grace and floor and defers its threshold; silver's zero cap is the usage terms' credit limit, not starter's $10")
 }
 
 // A tier whose threshold was its credit line defers its threshold (zero);

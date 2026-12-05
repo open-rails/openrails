@@ -77,8 +77,8 @@ func newCard(p *providerLedger) billing.PaymentParams {
 func TestCheckoutDraft(t *testing.T) {
 	t.Run("OR-J08-S104/a-draft-edited-from-two-devices-is-one-draft", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, book := publicSale(t, a, "draft-book", 9_990_000, nil)
-		_, film := publicSale(t, a, "draft-film", 2_500_000, nil)
+		_, book := publicSale(t, a, "draft-book", amount("9.99 USD"), nil)
+		_, film := publicSale(t, a, "draft-film", amount("2.5 USD"), nil)
 		phone, laptop := a.aliceToken, signIn(t, a.auth, a.alice).AccessToken
 		_, found := myDraft(t, a, phone)
 		require.False(t, found, "no draft before the first edit")
@@ -128,7 +128,7 @@ func TestCheckoutDraft(t *testing.T) {
 
 	t.Run("OR-J08-S105/paying-freezes-the-draft-into-its-checkout", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "draft-paid", 9_990_000, nil)
+		_, price := publicSale(t, a, "draft-paid", amount("9.99 USD"), nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, ptr(3))
 		require.EqualValues(t, 29_970_000, draft.Total)
 
@@ -177,8 +177,8 @@ func TestCheckoutDraft(t *testing.T) {
 
 	t.Run("OR-J08-S106/an-edit-after-freezing-starts-a-new-draft", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, before := publicSale(t, a, "draft-before", 9_990_000, nil)
-		_, after := publicSale(t, a, "draft-after", 2_500_000, nil)
+		_, before := publicSale(t, a, "draft-before", amount("9.99 USD"), nil)
+		_, after := publicSale(t, a, "draft-after", amount("2.5 USD"), nil)
 		laptop := signIn(t, a.auth, a.alice).AccessToken
 		draft := setDraftLine(t, a, a.aliceToken, before.ID, nil)
 		status, raw := freezeDraft(t, a, draft, 9_990_000, "freeze")
@@ -220,8 +220,8 @@ func TestCheckoutDraft(t *testing.T) {
 	t.Run("OR-J08-S107/a-draft-idle-for-30-days-expires", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := startFleet(t, a.world)
-		_, price := publicSale(t, a, "draft-idle", 9_990_000, nil)
-		_, later := publicSale(t, a, "draft-later", 2_500_000, nil)
+		_, price := publicSale(t, a, "draft-idle", amount("9.99 USD"), nil)
+		_, later := publicSale(t, a, "draft-later", amount("2.5 USD"), nil)
 		const day = 24 * time.Hour
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, nil)
 		sameInstant(t, draft.CreatedAt.Add(30*day), draft.ExpiresAt, "30 days after its last change")
@@ -254,13 +254,13 @@ func TestCheckoutDraft(t *testing.T) {
 
 	t.Run("OR-J08-S108/frozen-terms-survive-a-price-change-mid-payment", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		product, price := publicSale(t, a, "draft-repriced", 9_990_000, nil)
+		product, price := publicSale(t, a, "draft-repriced", amount("9.99 USD"), nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, ptr(2))
 		status, raw := freezeDraft(t, a, draft, 19_980_000, "freeze")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
 		// The issuer challenges the card: a decline is set on cards that exist.
-		pay := billing.PayParams{ExpectedTotal: 19_980_000, Payment: newCard(p)}
+		pay := billing.PayParams{ExpectedTotal: amount("19.98 USD"), Payment: newCard(p)}
 		p.core.SetDecline("4242", "auth")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+frozen.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-challenged"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -269,7 +269,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.NotNil(t, waiting.Payment.NextAction)
 
 		// The price changes while the bank challenges the card.
-		repriced, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "draft-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000}})
+		repriced, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "draft-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("12 USD")}})
 		require.NoError(t, err)
 		require.NotEqual(t, price.ID, repriced.ID)
 		archived, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
@@ -281,15 +281,15 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"unavailable"`)
 		current := setDraftLine(t, a, a.aliceToken, repriced.ID, ptr(2))
 		require.NotEqual(t, frozen.ID, current.ID)
-		require.EqualValues(t, 24_000_000, current.Total)
+		require.EqualValues(t, amount("24 USD"), current.Total)
 		// The draft's own id reads its frozen terms, not the catalog's.
 		mid := myCheckoutSession(t, a, frozen.ID)
 		require.Equal(t, billing.CheckoutSessionOpen, mid.Status)
 		require.Equal(t, billing.PaymentIntentRequiresAction, mid.Payment.Status)
-		require.EqualValues(t, 19_980_000, mid.Total)
+		require.EqualValues(t, amount("19.98 USD"), mid.Total)
 		require.Len(t, mid.Lines, 1)
 		require.Equal(t, price.ID, mid.Lines[0].PriceID)
-		require.EqualValues(t, 9_990_000, mid.Lines[0].UnitAmount)
+		require.EqualValues(t, amount("9.99 USD"), mid.Lines[0].UnitAmount)
 		require.Nil(t, mid.Lines[0].Refusal, "a frozen line is not priced again")
 
 		intent, _, ok := strings.Cut(waiting.Payment.NextAction.Payload["client_secret"], "_secret_")
@@ -297,21 +297,21 @@ func TestCheckoutDraft(t *testing.T) {
 		require.True(t, p.core.Authenticate(intent))
 		completed := confirmMyCheckoutSession(t, a, frozen.ID)
 		require.Equal(t, billing.CheckoutSessionComplete, completed.Status)
-		require.EqualValues(t, 19_980_000, completed.Total)
+		require.EqualValues(t, amount("19.98 USD"), completed.Total)
 		require.NotNil(t, completed.InvoiceID)
 		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *completed.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
-		require.EqualValues(t, 19_980_000, invoice.Total)
+		require.EqualValues(t, amount("19.98 USD"), invoice.Total)
 		require.Equal(t, &price.ID, invoice.Lines[0].PriceID, "the frozen price, not the current one")
-		require.EqualValues(t, 9_990_000, invoice.Lines[0].UnitAmount)
+		require.EqualValues(t, amount("9.99 USD"), invoice.Lines[0].UnitAmount)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1998, p.effects(t)[0].Amount)
 	})
 
 	t.Run("OR-J08-S109/drafts-are-not-checkouts-in-the-archive-metrics-or-dashboard", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "draft-left-out", 9_990_000, nil)
+		_, price := publicSale(t, a, "draft-left-out", amount("9.99 USD"), nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, nil)
 		window := &billing.MetricsRange{Last: "7d"}
 		checkouts := func() map[string]int64 {
@@ -387,7 +387,7 @@ func TestCheckoutDraft(t *testing.T) {
 
 	t.Run("OR-J08-S111/a-retried-freeze-racing-the-first-answers-its-checkout", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		_, price := publicSale(t, a, "draft-raced", 9_990_000, nil)
+		_, price := publicSale(t, a, "draft-raced", amount("9.99 USD"), nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, nil)
 		// The first freeze holds once written; its retry passes the key
 		// lookup meanwhile, then takes the draft's lock.
@@ -421,8 +421,8 @@ func TestCheckoutDraft(t *testing.T) {
 
 	t.Run("OR-J08-S112/an-edit-racing-a-freeze-starts-a-new-draft", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		_, book := publicSale(t, a, "race-book", 9_990_000, nil)
-		_, film := publicSale(t, a, "race-film", 2_500_000, nil)
+		_, book := publicSale(t, a, "race-book", amount("9.99 USD"), nil)
+		_, film := publicSale(t, a, "race-film", amount("2.5 USD"), nil)
 		laptop := signIn(t, a.auth, a.alice).AccessToken
 		draft := setDraftLine(t, a, a.aliceToken, book.ID, nil)
 		hold := holdFreeze(t, draft.ID)
@@ -456,8 +456,8 @@ func TestCheckoutDraft(t *testing.T) {
 
 	t.Run("OR-J08-S113/a-freeze-of-a-draft-changed-since-it-was-read-is-refused", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, book := publicSale(t, a, "stale-book", 9_990_000, nil)
-		_, other := publicSale(t, a, "stale-other", 9_990_000, nil)
+		_, book := publicSale(t, a, "stale-book", amount("9.99 USD"), nil)
+		_, other := publicSale(t, a, "stale-other", amount("9.99 USD"), nil)
 		laptop := signIn(t, a.auth, a.alice).AccessToken
 		onPhone := setDraftLine(t, a, a.aliceToken, book.ID, nil)
 		// The laptop swaps the line for another at the same total.

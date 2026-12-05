@@ -228,32 +228,32 @@ WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, windo
 const HistoryBucket = 15 * time.Minute
 
 // UsageBucket is one row of usage history: a bucket's events of one type
-// (Meter "": Requests, the failed ones' FailedRequests, FailedAmount and
-// Forgiven, and Stated), or what they took of one meter cell under one price
-// version in one pricing period (Requests, Quantity, Stated). The store
-// keeps quantities only: Amount, and Discount where a volume tier's price
-// fell, are what the money service prices a row at when it reads it.
+// (Meter "": Requests and Stated), or what
+// they took of one meter cell under one price version in one pricing period
+// (Requests, Quantity, Stated). The store keeps quantities only: Amount, and
+// Discount where a volume tier's price fell, are what the money service
+// prices a row at when it reads it; Forgiven is what a posting in a
+// merchant's unit forgave (ledger.Service.UsageForgiveness).
 // BucketAt is the bucket's start, or read in a zone the first instant of the
 // zone's day (calendarutil.DayStart). Read from raw events by invoker
 // (UsageEvents), a row is one invoker's events of one type, or what they
 // took of one meter cell.
 type UsageBucket struct {
-	CustomerID                   billing.CustomerID
-	BucketAt                     time.Time
-	Currency, EventType          string
-	Meter, Cell                  string
-	PriceID                      uuid.UUID
-	PeriodStartsAt               time.Time
-	Invoker                      string
-	Requests, Quantity, Stated   int64
-	Amount, Discount             int64
-	FailedRequests, FailedAmount int64
-	Forgiven                     int64
+	CustomerID                 billing.CustomerID
+	BucketAt                   time.Time
+	Currency, EventType        string
+	Meter, Cell                string
+	PriceID                    uuid.UUID
+	PeriodStartsAt             time.Time
+	Invoker                    string
+	Requests, Quantity, Stated int64
+	Amount, Discount           int64
+	Forgiven                   int64
 }
 
 // Cost is what a row's usage cost: its charges priced, less the volume
-// discount, and what failed usage charged.
-func (b UsageBucket) Cost() int64 { return b.Amount - b.Discount + b.FailedAmount }
+// discount.
+func (b UsageBucket) Cost() int64 { return b.Amount - b.Discount }
 
 // HistoryFilter selects usage: one customer (all when zero), one currency
 // (all when empty), the buckets that start in [From, To). With a Zone,
@@ -311,7 +311,7 @@ func (s *Store) UsageHistory(ctx context.Context, f HistoryFilter) ([]UsageBucke
 	}
 	return s.historyBuckets(ctx, f, who, func(src string) string {
 		return `SELECT merchant_id, customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, price_id, period_starts_at, '',
-       sum(requests), sum(quantity), sum(stated), sum(failed_requests), sum(failed_amount), sum(forgiven), max(rolled_through)
+       sum(requests), sum(quantity), sum(stated), max(rolled_through)
 FROM (` + src + `) WHERE ` + orMark(f.where(mid, "bucket_at")) + `
 GROUP BY merchant_id, customer_id, b, currency, event_type, meter, cell, price_id, period_starts_at`
 	})
@@ -321,18 +321,18 @@ GROUP BY merchant_id, customer_id, b, currency, event_type, meter, cell, price_i
 // rows and the tail's by key.
 func (s *Store) historyBuckets(ctx context.Context, f HistoryFilter, who string, read func(src string) string) ([]UsageBucket, error) {
 	type sums struct {
-		requests, failed, failedAmount, forgiven int64
-		quantity, stated                         big.Int
+		requests         int64
+		quantity, stated big.Int
 	}
 	totals := map[UsageBucket]*sums{}
 	var order []UsageBucket
 	var b UsageBucket
 	var customer uuid.UUID
 	var quantity, stated big.Int
-	var requests, failed, failedAmount, forgiven int64
+	var requests int64
 	err := s.readRollup(ctx, "read usage history", rollupOf("usage_history"), who, read,
 		[]any{&customer, &b.BucketAt, &b.Currency, &b.EventType, &b.Meter, &b.Cell, &b.PriceID, &b.PeriodStartsAt, &b.Invoker,
-			&requests, &quantity, &stated, &failed, &failedAmount, &forgiven}, func() {
+			&requests, &quantity, &stated}, func() {
 			k := b
 			k.CustomerID, k.BucketAt, k.PeriodStartsAt = billing.CustomerID(customer), b.BucketAt.UTC(), b.PeriodStartsAt.UTC()
 			t := totals[k]
@@ -341,8 +341,7 @@ func (s *Store) historyBuckets(ctx context.Context, f HistoryFilter, who string,
 				totals[k] = t
 				order = append(order, k)
 			}
-			t.requests, t.failed = satAdd(t.requests, requests), satAdd(t.failed, failed)
-			t.failedAmount, t.forgiven = satAdd(t.failedAmount, failedAmount), satAdd(t.forgiven, forgiven)
+			t.requests = satAdd(t.requests, requests)
 			t.quantity.Add(&t.quantity, &quantity)
 			t.stated.Add(&t.stated, &stated)
 		})
@@ -350,7 +349,7 @@ func (s *Store) historyBuckets(ctx context.Context, f HistoryFilter, who string,
 	for _, k := range order {
 		t := totals[k]
 		k.BucketAt = f.dayStart(k.BucketAt)
-		k.Requests, k.FailedRequests, k.FailedAmount, k.Forgiven = t.requests, t.failed, t.failedAmount, t.forgiven
+		k.Requests = t.requests
 		k.Quantity, k.Stated = saturate(&t.quantity), saturate(&t.stated)
 		out = append(out, k)
 	}
@@ -379,18 +378,20 @@ func (s *Store) UsageEvents(ctx context.Context, f HistoryFilter) ([]UsageBucket
 	}
 	at := "toDateTime(occurred_at, 'UTC')"
 	sql := `SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
-       toDateTime64(0, 6, 'UTC') AS period, invoker, toInt64(count()), toInt128(0), sum(toInt128(ifNull(stated, 0))), toInt64(countIf(outcome = 'failed')),
-       sum(charged), sum(forgiven)
+       toDateTime64(0, 6, 'UTC') AS period, invoker, toInt64(count()), toInt128(0), sum(toInt128(ifNull(stated, 0)))
 FROM {database}.usage_events FINAL WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
 GROUP BY customer_id, b, currency, event_type, invoker
 UNION ALL
 SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
-       period_starts_at AS period, invoker, toInt64(count()), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+       period_starts_at AS period, invoker, toInt64(count()), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
 GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker`
 	return s.buckets(ctx, "read usage events", f, sql)
 }
 
+// buckets reads sql's rows as UsageBuckets: customer_id, bucket, currency,
+// event_type, meter, cell, price_id, period_starts_at, invoker, requests,
+// quantity and stated, in that order.
 func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql string) ([]UsageBucket, error) {
 	var out []UsageBucket
 	err := s.query(ctx, what, sql, func(rows interface{ Scan(...any) error }) error {
@@ -398,7 +399,7 @@ func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql s
 		var customer uuid.UUID
 		var quantity, stated big.Int
 		if err := rows.Scan(&customer, &b.BucketAt, &b.Currency, &b.EventType, &b.Meter, &b.Cell, &b.PriceID, &b.PeriodStartsAt, &b.Invoker,
-			&b.Requests, &quantity, &stated, &b.FailedRequests, &b.FailedAmount, &b.Forgiven); err != nil {
+			&b.Requests, &quantity, &stated); err != nil {
 			return err
 		}
 		b.CustomerID, b.BucketAt, b.PeriodStartsAt = billing.CustomerID(customer), f.dayStart(b.BucketAt), b.PeriodStartsAt.UTC()
@@ -500,7 +501,7 @@ func (s *Store) ChargeSpans(ctx context.Context, customer billing.CustomerID, qu
 	quarter, e := "toDateTime64(toStartOfFifteenMinutes(occurred_at), 6, 'UTC')", "["+list(edges)+"]"
 	sql := fmt.Sprintf(`SELECT customer_id, greatest(%[1]s, arrayElement(%[2]s, arrayCount(x -> x <= occurred_at, %[2]s))) AS b, currency, '',
        charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', toInt64(count()),
-       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE merchant_id = %[3]s AND customer_id = %[4]s AND occurred_at >= %[5]s AND occurred_at < %[6]s AND %[1]s IN (%[7]s) AND outcome != 'refused'
 GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,

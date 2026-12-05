@@ -48,6 +48,10 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 		Tiers: tiers, CurrencyTiers: currencies, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
+		},
+		Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
+			standings, err := l.ChargeStandings(ctx, q, merchantID, []uuid.UUID{customerID}, now)
+			return standings[customerID], err
 		}}
 	if store := s.rt.DB.EventStore(); store != nil {
 		reader.Store = store
@@ -55,8 +59,21 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 	return reader, nil
 }
 
+// ListMyAllowances is ListCustomerAllowances for the customer's own read: its
+// credit allowances issue what they owe first.
+func (s *Service) ListMyAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
+	if !customer.IsZero() {
+		if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
+			return billing.ListPage[billing.CustomerAllowance]{}, err
+		}
+	}
+	return s.ListCustomerAllowances(ctx, customer)
+}
+
 // ListCustomerAllowances is where the customer stands on every declared allowance
-// and on balance in each currency it holds one in, by key, in one page.
+// and on balance in each currency it holds one in, by key, in one page. Its
+// balance lines count what credit allowances owe and have not issued, as
+// views do; a staff or host read issues nothing.
 func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
 	var out billing.ListPage[billing.CustomerAllowance]
 	if customer.IsZero() {
@@ -138,6 +155,9 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		}
 		if !def.Balanced() {
 			return apperr.Invalidf("allowance %q must keep a balance (a named meter whose usage period is longer than a day, or anchored to a subscription or first use) to refill", key).WithParam("allowance")
+		}
+		if def.Charge() {
+			return apperr.Invalidf("allowance %q has overage charge: the usage past it is paid, and a refill would not give it back", key).WithParam("allowance")
 		}
 		// Order refills, consumptions and synced usage under the same
 		// customer lock.

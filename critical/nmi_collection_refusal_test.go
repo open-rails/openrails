@@ -211,10 +211,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 
 				// Include the refusal in the rules' half-open window.
 				a.clock.Advance(time.Second)
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.signal_rules", 1)
 				rule, severity := "renewals_refused:", "high"
 				if code == 410 || code == 411 {
@@ -338,10 +335,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, 1, current.Dunning.Attempts)
 
 			a.clock.Advance(time.Second)
-			fleet := hostFleet(t, a.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
+			fleet := quietFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.signal_rules", 1)
 			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "renewals_refused:", "")
 			require.Len(t, failing, 1)
@@ -487,10 +481,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Equal(t, 410, refusal.ResponseCode)
 		require.EqualValues(t, 1, sends.Load())
 
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(due.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass sends nothing")
@@ -517,6 +508,99 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Zero(t, troubleNotices(t, a.world, []billing.CustomerID{sub.CustomerID}))
 		p.money(t, 1, 1000)
 	})
+	t.Run("OR-J14-S17/a-vanished-vault-raises-one-incident-and-keeps-retrying", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		method := methods.Items[0]
+		attempts := len(p.core.Attempts())
+		p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`))}, nil
+		})
+		row := executeEngineRenewal(t, a, sub)
+		rt := embedded.Graph(a.engine).Runtime
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		var incidentID billing.IncidentID
+		for run := 0; run < 3; run++ {
+			if run > 0 {
+				a.clock.Advance(intents.ParkRetryInterval + time.Second)
+				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+					return err
+				}))
+			}
+			require.Equal(t, intents.StatusPending, row.Status)
+			require.Len(t, p.core.Attempts(), attempts)
+			var cardStatus string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
+			require.Equal(t, "active", cardStatus)
+			subscriptionState(t, a, sub.ID, "active")
+			missing := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, "")
+			require.Len(t, missing, 1)
+			incident := missing[0]
+			if run == 0 {
+				incidentID = incident.ID
+			}
+			require.Equal(t, incidentID, incident.ID)
+			require.Equal(t, billing.IncidentOpen, incident.State)
+			require.True(t, incident.NeedsPerson)
+			require.Equal(t, "high", incident.Severity)
+			require.Equal(t, row.ID.String(), incident.ItemKey)
+			require.NotNil(t, incident.PSPID, "the incident groups under the PSP whose key reads the card missing")
+			require.Equal(t, sub.PSPID, *incident.PSPID)
+			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, incident.Evidence, "the incident carries ids only")
+		}
+		p.core.ClearIntercepts()
+		a.clock.Advance(intents.ParkRetryInterval + time.Second)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, ""))
+		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, incidentID, resolved[0].ID)
+	})
+	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-incident", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{"bare-404", http.StatusNotFound, `{"message":"no route"}`},
+			{"unavailable", http.StatusServiceUnavailable, `{"message":"unavailable"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
+				require.NoError(t, err)
+				require.Len(t, methods.Items, 1)
+				p.core.Intercept(func(r *http.Request) bool {
+					return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				})
+				row := executeEngineRenewal(t, a, sub)
+				require.Equal(t, intents.StatusPending, row.Status)
+				var cardStatus string
+				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
+				require.Equal(t, "active", cardStatus)
+				var raised int
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, checkout.RenewalVaultMissing).Scan(&raised))
+				require.Zero(t, raised)
+			})
+		}
+	})
+}
+
+// An NMI renewal OpenRails cannot confirm stays unknown until an operator
+// resolves it.
+func TestNMIEngineRenewalResolution(t *testing.T) {
 	t.Run("OR-J14-S09/duplicate-and-ambiguous-renewals-stay-unknown", func(t *testing.T) {
 		for _, code := range []string{"duplicate", "duplicate-report", "duplicate-older-report", "duplicate-lost-report", "420", "421", "430", "transport"} {
 			t.Run(code, func(t *testing.T) {
@@ -713,10 +797,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 					p.core.AddSale(nmimock.Sale{Vault: accepted.Instrument.RailCustomerRef, OrderID: accepted.OrderReference, Amount: "10.00", At: a.clock.Now()})
 					require.NoError(t, p.persist(t.Context()))
 				}
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				eventually(t, func() bool {
 					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -809,94 +890,6 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return err
 		}))
 		require.Len(t, p.effects(t), 1)
-	})
-	t.Run("OR-J14-S17/a-vanished-vault-raises-one-incident-and-keeps-retrying", func(t *testing.T) {
-		a, p, sub := nmiEngineMembership(t)
-		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
-		require.NoError(t, err)
-		require.Len(t, methods.Items, 1)
-		method := methods.Items[0]
-		attempts := len(p.core.Attempts())
-		p.core.Intercept(func(r *http.Request) bool {
-			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
-		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`))}, nil
-		})
-		row := executeEngineRenewal(t, a, sub)
-		rt := embedded.Graph(a.engine).Runtime
-		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		var incidentID billing.IncidentID
-		for run := 0; run < 3; run++ {
-			if run > 0 {
-				a.clock.Advance(intents.ParkRetryInterval + time.Second)
-				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-					row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
-					return err
-				}))
-			}
-			require.Equal(t, intents.StatusPending, row.Status)
-			require.Len(t, p.core.Attempts(), attempts)
-			var cardStatus string
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
-			require.Equal(t, "active", cardStatus)
-			subscriptionState(t, a, sub.ID, "active")
-			missing := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, "")
-			require.Len(t, missing, 1)
-			incident := missing[0]
-			if run == 0 {
-				incidentID = incident.ID
-			}
-			require.Equal(t, incidentID, incident.ID)
-			require.Equal(t, billing.IncidentOpen, incident.State)
-			require.True(t, incident.NeedsPerson)
-			require.Equal(t, "high", incident.Severity)
-			require.Equal(t, row.ID.String(), incident.ItemKey)
-			require.NotNil(t, incident.PSPID, "the incident groups under the PSP whose key reads the card missing")
-			require.Equal(t, sub.PSPID, *incident.PSPID)
-			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, incident.Evidence, "the incident carries ids only")
-		}
-		p.core.ClearIntercepts()
-		a.clock.Advance(intents.ParkRetryInterval + time.Second)
-		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
-			return err
-		}))
-		require.Equal(t, intents.StatusSucceeded, row.Status)
-		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, ""))
-		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, billing.IncidentResolved)
-		require.Len(t, resolved, 1)
-		require.Equal(t, incidentID, resolved[0].ID)
-	})
-	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-incident", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			status int
-			body   string
-		}{
-			{"bare-404", http.StatusNotFound, `{"message":"no route"}`},
-			{"unavailable", http.StatusServiceUnavailable, `{"message":"unavailable"}`},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				a, p, sub := nmiEngineMembership(t)
-				methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
-				require.NoError(t, err)
-				require.Len(t, methods.Items, 1)
-				p.core.Intercept(func(r *http.Request) bool {
-					return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
-				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
-					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
-				})
-				row := executeEngineRenewal(t, a, sub)
-				require.Equal(t, intents.StatusPending, row.Status)
-				var cardStatus string
-				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
-				require.Equal(t, "active", cardStatus)
-				var raised int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, checkout.RenewalVaultMissing).Scan(&raised))
-				require.Zero(t, raised)
-			})
-		}
 	})
 }
 

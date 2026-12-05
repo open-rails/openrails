@@ -56,15 +56,7 @@ const (
 	OpCreditAdjustment Operation = "credit_adjustment"
 	// OpUsagePosting is one posting of a customer's usage in a period.
 	OpUsagePosting Operation = "usage_posting"
-
-	usageOpPrefix = "usage:"
 )
-
-// UsageOperation is the operation of a charged failed usage item's
-// movements, at its stream and number.
-func UsageOperation(eventType string) Operation {
-	return Operation(usageOpPrefix + strings.TrimSpace(eventType))
-}
 
 // Coord is the key a money write posts at, within (merchant, customer,
 // currency). All three parts are required.

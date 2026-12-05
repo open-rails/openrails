@@ -17,10 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	goldUnit    = billing.MerchantCurrency{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}
-	creditsUnit = billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: 2}
-)
+var goldUnit = billing.MerchantCurrency{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}
 
 // unitWorld declares GOLD (whole coins) and CREDITS (hundredths) in alpha's
 // file configuration; alice is alpha's customer.

@@ -42,7 +42,7 @@ func scheduleReadByID(r *http.Request) bool {
 // The bulk roster read resolves unverified NMI rows only from a whole roster:
 // a page NMI cuts short is refused.
 func TestNMIRoster(t *testing.T) {
-	const members = 201 // one past the bulk threshold
+	const members = 101 // one past the bulk threshold
 	unverified := billing.SubscriptionStatus("unverified")
 	t.Run("OR-J15-S71/a-truncated-roster-page-resolves-nothing", func(t *testing.T) {
 		a, old, book, now := lapsedNMIBook(t, members)

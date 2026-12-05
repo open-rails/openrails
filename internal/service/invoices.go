@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -681,6 +682,9 @@ func (s *Service) PreviewMerchantInvoice(ctx context.Context, params billing.Pre
 // same key answers the same invoice (replayed), another body with it (another
 // customer's included) is idempotency_key_reused.
 func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.CreateInvoiceParams, key string) (*billing.Invoice, bool, error) {
+	if field := cardguard.PANField(params); field != "" {
+		return nil, false, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, false, err

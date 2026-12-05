@@ -44,7 +44,7 @@ func vote(t *testing.T, client *openrails.Client, customer billing.CustomerID, k
 	out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", key, strict(customer, key, "translation-vote"))
 	require.NoError(t, err)
 	require.Equal(t, customer, out.CustomerID)
-	require.Equal(t, map[string]int64{"translation-votes": catalog.Unit}, out.Units, "a vote takes one unit of the meter reading it, in micro-units")
+	require.Equal(t, map[string]int64{"translation-votes": qty("1")}, out.Units, "a vote takes one unit of the meter reading it, in micro-units")
 	return out
 }
 
@@ -163,14 +163,14 @@ func TestAllowances(t *testing.T) {
 		line := voteLine(t, a.alphaRemote, customer)
 		reset := mondayAfter(a.clock.Now())
 		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: "votes", Meter: "translation-votes", Unit: "translation_votes",
-			Capacity: catalog.Unit, Remaining: catalog.Unit, WindowStartsAt: ptr(reset.AddDate(0, 0, -7)), ResetsAt: ptr(reset)}, line)
+			Capacity: qty("1"), Remaining: qty("1"), WindowStartsAt: ptr(reset.AddDate(0, 0, -7)), ResetsAt: ptr(reset)}, line)
 
 		first := vote(t, a.alphaRemote, customer, "vote-1")
 		require.Nil(t, first.Refusal)
 		require.False(t, first.ID.IsZero())
 		require.NotNil(t, first.ConsumedAt)
 		require.Len(t, first.Allowances, 1)
-		require.EqualValues(t, catalog.Unit, first.Allowances[0].Used)
+		require.EqualValues(t, qty("1"), first.Allowances[0].Used)
 		require.Zero(t, first.Allowances[0].Remaining)
 
 		second := vote(t, a.alphaRemote, customer, "vote-2")
@@ -182,7 +182,7 @@ func TestAllowances(t *testing.T) {
 		require.Positive(t, *second.Refusal.RetryAfterSeconds)
 		require.True(t, second.ID.IsZero(), "a refusal records nothing")
 		require.Nil(t, second.ConsumedAt)
-		require.EqualValues(t, catalog.Unit, voteLine(t, a.alphaRemote, customer).Used, "a refusal takes nothing")
+		require.EqualValues(t, qty("1"), voteLine(t, a.alphaRemote, customer).Used, "a refusal takes nothing")
 
 		// Premium's level alone gives translation requests: a base of 0
 		// refuses them.
@@ -212,9 +212,9 @@ func TestAllowances(t *testing.T) {
 		lines := mustAllowances(t, w.alpha, customer)
 		require.Equal(t, []string{"requests", "votes"}, allowanceKeys(lines), "premium's level gives requests and raises votes")
 		premium := voteLine(t, w.alpha, customer)
-		require.EqualValues(t, 10*catalog.Unit, premium.Capacity)
-		require.EqualValues(t, catalog.Unit, premium.Used, "the vote cast before the upgrade counts")
-		require.EqualValues(t, 9*catalog.Unit, premium.Remaining)
+		require.EqualValues(t, qty("10"), premium.Capacity)
+		require.EqualValues(t, qty("1"), premium.Used, "the vote cast before the upgrade counts")
+		require.EqualValues(t, qty("9"), premium.Remaining)
 		for i := range 9 {
 			out := vote(t, w.alpha, customer, fmt.Sprintf("premium-vote-%d", i))
 			require.Nil(t, out.Refusal, "vote %d", i)
@@ -226,9 +226,9 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, []string{"requests", "votes"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "requests").Capacity, "requests are back at the base's 0")
 		free := voteLine(t, w.alpha, customer)
-		require.EqualValues(t, catalog.Unit, free.Capacity)
-		require.EqualValues(t, 10*catalog.Unit, free.Used)
-		require.EqualValues(t, -9*catalog.Unit, free.Remaining)
+		require.EqualValues(t, qty("1"), free.Capacity)
+		require.EqualValues(t, qty("10"), free.Used)
+		require.EqualValues(t, -qty("9"), free.Remaining)
 		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, w.alpha, customer, "after-downgrade").Refusal.DenyCode)
 
 		// A base raised mid-week reads what the week used: the larger amount
@@ -240,8 +240,8 @@ func TestAllowances(t *testing.T) {
 		require.NoError(t, err)
 		gift := voteLine(t, w.alpha, customer)
 		require.Equal(t, "votes", gift.Allowance)
-		require.EqualValues(t, 10*catalog.Unit, gift.Used)
-		require.EqualValues(t, 2*catalog.Unit, gift.Remaining)
+		require.EqualValues(t, qty("10"), gift.Used)
+		require.EqualValues(t, qty("2"), gift.Remaining)
 		require.Nil(t, vote(t, w.alpha, customer, "gift-1").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "gift-2").Refusal)
 		require.Equal(t, ptr("votes"), vote(t, w.alpha, customer, "gift-3").Refusal.Allowance)
@@ -298,7 +298,7 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, 10, taken, "exactly the allowance, in process and over HTTP alike")
 		require.Equal(t, 30, refused)
 		line := voteLine(t, a.alphaRemote, customer)
-		require.EqualValues(t, 10*catalog.Unit, line.Used)
+		require.EqualValues(t, qty("10"), line.Used)
 		require.Zero(t, line.Remaining)
 	})
 
@@ -325,7 +325,7 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, "a retry answers the consumption it took")
 		require.Equal(t, first.ID, again.ID)
 		same(t, first.ConsumedAt, again.ConsumedAt)
-		require.EqualValues(t, catalog.Unit, voteLine(t, a.alphaRemote, customer).Used, "once")
+		require.EqualValues(t, qty("1"), voteLine(t, a.alphaRemote, customer).Used, "once")
 		status, _ = a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusBadRequest, status, "the Idempotency-Key is required")
 		_, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", strict(customer, "vote", "translation-request"))
@@ -349,7 +349,7 @@ func TestAllowances(t *testing.T) {
 		require.NotNil(t, retried.ReversedAt)
 		third := vote(t, a.alphaRemote, customer, "third")
 		require.Nil(t, third.Refusal)
-		require.EqualValues(t, catalog.Unit, voteLine(t, a.alphaRemote, customer).Used)
+		require.EqualValues(t, qty("1"), voteLine(t, a.alphaRemote, customer).Used)
 
 		// The event store out of reach, perhaps why the action failed: a
 		// balance is derived from its usage, so a consumption is refused
@@ -377,7 +377,7 @@ func TestAllowances(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, afterRefill.ReversedAt)
 		line := voteLine(t, a.alphaRemote, customer)
-		require.EqualValues(t, catalog.Unit, line.Remaining, "one vote a week, not two")
+		require.EqualValues(t, qty("1"), line.Remaining, "one vote a week, not two")
 		require.Equal(t, map[string]int64{"translation-votes": 0}, reversalUnits(t, a.world, before.ID), "the reversal gave nothing back")
 
 		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", billing.ConsumptionID(uuid.Must(uuid.NewV7())))
@@ -399,12 +399,12 @@ func TestAllowances(t *testing.T) {
 		priced, err := g.Admit(t.Context(), computeSpend(customer, "priced", 1_000_000))
 		require.NoError(t, err)
 		require.False(t, priced.Allowed())
-		voteRequest := billing.AdmitParams{RequestID: "gate-vote", CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		voteRequest := billing.AdmitParams{RequestID: "gate-vote", CustomerID: customer, Invoker: customer.String(),
 			Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}}
 		ticket := gateAdmit(t, g, voteRequest)
 		require.NoError(t, ticket.Capture(t.Context(), new(billing.CaptureUsage{})))
 		gateFlush(t, g)
-		require.EqualValues(t, catalog.Unit, voteLine(t, a.alpha, customer).Used, "the gate's vote counts in the allowance")
+		require.EqualValues(t, qty("1"), voteLine(t, a.alpha, customer).Used, "the gate's vote counts in the allowance")
 		// The sync stored nothing: its vote is the event store's, which the
 		// balance an exact consumption spends is derived from.
 		require.Empty(t, allowanceRows(t, a.world, customer))
@@ -483,7 +483,7 @@ allowances:
 		require.Nil(t, vote(t, a.alphaRemote, alice, "no-store").Refusal)
 		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, alice, "no-store-again").Refusal.DenyCode)
 		line := voteLine(t, a.alphaRemote, alice)
-		require.EqualValues(t, catalog.Unit, line.Used)
+		require.EqualValues(t, qty("1"), line.Used)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/allowances", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"used":"1000000"`, "a vote is a million micro-units")
@@ -531,18 +531,18 @@ allowances:
 		// A first week holds one refill; the line's capacity is the most it
 		// can hold.
 		first := line()
-		require.EqualValues(t, 30*catalog.Unit, first.Capacity)
-		require.EqualValues(t, 10*catalog.Unit, first.Remaining)
+		require.EqualValues(t, qty("30"), first.Capacity)
+		require.EqualValues(t, qty("10"), first.Remaining)
 		spend("week-one", 4)
-		require.EqualValues(t, 6*catalog.Unit, line().Remaining)
+		require.EqualValues(t, qty("6"), line().Remaining)
 
 		// Each Monday carries what is left, up to twenty, and adds ten.
 		w.clock.advanceTo(mondayAfter(w.clock.Now()))
-		require.EqualValues(t, 16*catalog.Unit, line().Remaining, "six carried and ten added")
+		require.EqualValues(t, qty("16"), line().Remaining, "six carried and ten added")
 		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 7))
-		require.EqualValues(t, 30*catalog.Unit, line().Remaining, "two more weeks stop at twenty carried and ten added")
+		require.EqualValues(t, qty("30"), line().Remaining, "two more weeks stop at twenty carried and ten added")
 		w.clock.advanceTo(mondayAfter(w.clock.Now()))
-		require.EqualValues(t, 30*catalog.Unit, line().Remaining, "a full allowance refills nothing")
+		require.EqualValues(t, qty("30"), line().Remaining, "a full allowance refills nothing")
 
 		// Thirty spend; the thirty-first waits for the next Monday's ten.
 		spend("full", 30)
@@ -551,7 +551,7 @@ allowances:
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal.DenyCode)
 		same(t, ptr(mondayAfter(w.clock.Now())), refused.Refusal.ResetsAt)
 		w.clock.advanceTo(mondayAfter(w.clock.Now()))
-		require.EqualValues(t, 10*catalog.Unit, line().Remaining)
+		require.EqualValues(t, qty("10"), line().Remaining)
 
 		// The rollover amounts travel with the declaration, the minimum never
 		// past the maximum.
@@ -570,7 +570,7 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		// Weeks of reads refill nothing they store.
 		for range 3 {
-			require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Remaining)
+			require.EqualValues(t, qty("1"), voteLine(t, w.alpha, customer).Remaining)
 			w.clock.advanceTo(mondayAfter(w.clock.Now()))
 		}
 		require.Empty(t, allowanceRows(t, w, customer), "reads write no row")
@@ -580,7 +580,7 @@ allowances:
 		want := []allowanceRow{{Meter: "translation-votes", Allowance: "votes", Remaining: 0, WindowStartsAt: monday}}
 		same(t, want, allowanceRows(t, w, customer), "one row: the balance as of this week's refill")
 		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 14))
-		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Remaining, "two weeks later the read refills it")
+		require.EqualValues(t, qty("1"), voteLine(t, w.alpha, customer).Remaining, "two weeks later the read refills it")
 		same(t, want, allowanceRows(t, w, customer), "and still writes nothing")
 	})
 
@@ -601,7 +601,7 @@ products:
 		grantAllowanceProduct(t, w.alpha, customer, "supporter", 24*30)
 		line := voteLine(t, w.alpha, customer)
 		require.Equal(t, "votes", line.Allowance, "one line per key")
-		require.EqualValues(t, 3*catalog.Unit, line.Capacity, "supporter's level is listed last: neither the sum of fourteen nor premium's larger ten")
+		require.EqualValues(t, qty("3"), line.Capacity, "supporter's level is listed last: neither the sum of fourteen nor premium's larger ten")
 		for i := range 3 {
 			require.Nil(t, vote(t, w.alpha, customer, fmt.Sprintf("vote-%d", i)).Refusal, "vote %d", i)
 		}
@@ -612,7 +612,7 @@ products:
 		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "votes-extra", billing.SetAllowanceParams{Meter: "translation-votes", Amount: "5",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 		require.NoError(t, err)
-		require.EqualValues(t, 5*catalog.Unit, customerAllowance(t, w.alpha, customer, "votes-extra").Remaining, "its own grant: the votes before it were the other's")
+		require.EqualValues(t, qty("5"), customerAllowance(t, w.alpha, customer, "votes-extra").Remaining, "its own grant: the votes before it were the other's")
 		require.Equal(t, ptr("votes"), vote(t, w.alpha, customer, "fifth").Refusal.Allowance, "the first still binds")
 	})
 
@@ -624,15 +624,15 @@ products:
 		grantAllowanceProduct(t, w.alpha, idle, "basic", 24*60)
 		grantAllowanceProduct(t, w.alpha, spender, "basic", 24*60)
 		aiSpend(t, w.alpha, spender, "week-zero", 1)
-		require.EqualValues(t, 10*catalog.Unit, aiLine(t, w.alpha, idle).Remaining)
-		require.EqualValues(t, 9*catalog.Unit, aiLine(t, w.alpha, spender).Remaining)
+		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, idle).Remaining)
+		require.EqualValues(t, qty("9"), aiLine(t, w.alpha, spender).Remaining)
 
 		// Three Mondays later the spender's stored balance has rolled over to
 		// thirty; the idle one, never stored, holds this week's ten: nothing is
 		// banked before a grant's first use.
 		w.clock.advanceTo(mondayAfter(w.clock.Now()).AddDate(0, 0, 14))
-		require.EqualValues(t, 10*catalog.Unit, aiLine(t, w.alpha, idle).Remaining, "no refills banked before its first use")
-		require.EqualValues(t, 30*catalog.Unit, aiLine(t, w.alpha, spender).Remaining)
+		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, idle).Remaining, "no refills banked before its first use")
+		require.EqualValues(t, qty("30"), aiLine(t, w.alpha, spender).Remaining)
 		require.Empty(t, allowanceRows(t, w, idle), "and the idle customer still stores nothing")
 	})
 
@@ -648,7 +648,7 @@ products:
 		proroll := grantAllowanceProduct(t, w.alpha, downgraded, "proroll", 24*60)
 		aiSpend(t, w.alpha, rolled, "premium", 3)
 		aiSpend(t, w.alpha, downgraded, "proroll", 1)
-		require.EqualValues(t, 60*catalog.Unit, aiLine(t, w.alpha, downgraded).Capacity, "proroll's level is the last it qualifies for")
+		require.EqualValues(t, qty("60"), aiLine(t, w.alpha, downgraded).Capacity, "proroll's level is the last it qualifies for")
 
 		// Thursday: basic, listed after premium, wins and keeps premium's
 		// seven; losing proroll mid-week reads the week's one used against
@@ -656,10 +656,10 @@ products:
 		w.clock.advanceTo(t0.AddDate(0, 0, 1))
 		grantAllowanceProduct(t, w.alpha, rolled, "basic", 24*60)
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), proroll.ID, billing.RevokeProductAccessParams{Reason: "downgrade"}))
-		require.EqualValues(t, 30*catalog.Unit, aiLine(t, w.alpha, rolled).Capacity, "basic's level")
-		require.EqualValues(t, 7*catalog.Unit, aiLine(t, w.alpha, rolled).Remaining)
-		require.EqualValues(t, 30*catalog.Unit, aiLine(t, w.alpha, downgraded).Capacity)
-		require.EqualValues(t, 9*catalog.Unit, aiLine(t, w.alpha, downgraded).Remaining, "the new amount less what the week used")
+		require.EqualValues(t, qty("30"), aiLine(t, w.alpha, rolled).Capacity, "basic's level")
+		require.EqualValues(t, qty("7"), aiLine(t, w.alpha, rolled).Remaining)
+		require.EqualValues(t, qty("30"), aiLine(t, w.alpha, downgraded).Capacity)
+		require.EqualValues(t, qty("9"), aiLine(t, w.alpha, downgraded).Remaining, "the new amount less what the week used")
 
 		// Two Mondays on: the weeks since each balance was stored reset under
 		// the terms it was stored with, and the current week takes basic's.
@@ -667,23 +667,23 @@ products:
 		// to ten each week, never rolling over; banked, never stored, holds
 		// this week's ten.
 		w.clock.advanceTo(t0.AddDate(0, 0, 14))
-		require.EqualValues(t, 30*catalog.Unit, aiLine(t, w.alpha, downgraded).Remaining, "basic's thirty, not proroll's sixty")
-		require.EqualValues(t, 10*catalog.Unit, aiLine(t, w.alpha, rolled).Remaining, "premium's weeks never rolled over")
-		require.EqualValues(t, 10*catalog.Unit, aiLine(t, w.alpha, banked).Remaining, "nothing banked before its first use")
+		require.EqualValues(t, qty("30"), aiLine(t, w.alpha, downgraded).Remaining, "basic's thirty, not proroll's sixty")
+		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, rolled).Remaining, "premium's weeks never rolled over")
+		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, banked).Remaining, "nothing banked before its first use")
 		aiSpend(t, w.alpha, banked, "banked", 5)
 
 		// Thursday: five left under basic, then pro, twenty a week without
 		// rollover: the week's amount moves by the difference.
 		w.clock.advanceTo(t0.AddDate(0, 0, 15))
 		grantAllowanceProduct(t, w.alpha, banked, "pro", 24*60)
-		require.EqualValues(t, 20*catalog.Unit, aiLine(t, w.alpha, banked).Capacity, "pro's level")
-		require.EqualValues(t, 15*catalog.Unit, aiLine(t, w.alpha, banked).Remaining)
+		require.EqualValues(t, qty("20"), aiLine(t, w.alpha, banked).Capacity, "pro's level")
+		require.EqualValues(t, qty("15"), aiLine(t, w.alpha, banked).Remaining)
 		w.clock.advanceTo(t0.AddDate(0, 0, 21))
-		require.EqualValues(t, 10*catalog.Unit, aiLine(t, w.alpha, rolled).Remaining, "its stored premium terms, until a spend stores basic's")
+		require.EqualValues(t, qty("10"), aiLine(t, w.alpha, rolled).Remaining, "its stored premium terms, until a spend stores basic's")
 		w.clock.advanceTo(t0.AddDate(0, 0, 29))
-		require.EqualValues(t, 20*catalog.Unit, aiLine(t, w.alpha, banked).Remaining, "pro's refills reset to twenty, never basic's")
+		require.EqualValues(t, qty("20"), aiLine(t, w.alpha, banked).Remaining, "pro's refills reset to twenty, never basic's")
 		aiSpend(t, w.alpha, banked, "pro", 1)
-		require.EqualValues(t, 19*catalog.Unit, aiLine(t, w.alpha, banked).Remaining)
+		require.EqualValues(t, qty("19"), aiLine(t, w.alpha, banked).Remaining)
 	})
 
 	t.Run("OR-J23-S85/a-sync-racing-exact-consumptions-takes-every-use-once", func(t *testing.T) {
@@ -709,8 +709,7 @@ allowances:
 		}
 		wg.Go(func() {
 			for i := range 20 {
-				ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: fmt.Sprintf("gate-%d", i), CustomerID: customer, Invoker: customer.String(),
-					InvokerType: billing.InvokerTypeCustomer, Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}})
+				ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: fmt.Sprintf("gate-%d", i), CustomerID: customer, Invoker: customer.String(), Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}})
 				if err != nil || !ticket.Allowed() {
 					t.Errorf("gate %d: %v", i, err)
 					return
@@ -729,9 +728,9 @@ allowances:
 		wg.Wait()
 		gateFlush(t, g)
 		line := voteLine(t, a.alpha, customer)
-		require.EqualValues(t, 41*catalog.Unit, line.Used, "one vote, twenty exact and twenty synced: none lost or taken twice")
+		require.EqualValues(t, qty("41"), line.Used, "one vote, twenty exact and twenty synced: none lost or taken twice")
 		// The grant holds the exact ones; the synced ones are the store's.
-		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Remaining: 979 * catalog.Unit, WindowStartsAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
+		same(t, []allowanceRow{{Meter: "translation-votes", Allowance: "votes-bulk", Remaining: qty("979"), WindowStartsAt: mondayAfter(a.clock.Now()).AddDate(0, 0, -7)}},
 			allowanceRows(t, a.world, customer))
 	})
 }

@@ -42,11 +42,10 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 	if railConfigs == nil {
 		railConfigs = r.railConfigs()
 	}
-	prober, err := subscriptions.NewStripeLivenessProber(ctx, railConfigs)
+	prober, err := NewStripeLivenessProber(ctx, railConfigs, r.stripeClients())
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("converge: rail client not configured (stripe): %w", err)
 	}
-	prober.HTTPClient = r.stripeClients().ReadOnlyClient(0)
 	svc := &StripeConvergeService{
 		DB:                           env.DB,
 		Clock:                        env.Clock,
@@ -76,7 +75,7 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 type StripeConvergeService struct {
 	DB                           *db.DB
 	Clock                        clockwork.Clock
-	Prober                       *subscriptions.HTTPStripeLivenessProber
+	Prober                       *HTTPStripeLivenessProber
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
@@ -146,7 +145,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		}
 	}
 
-	snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)
+	snap := StripeSnapshotFromLiveness(railSubID, rec, now)
 	res, err := reconcile.ConvergeSubscriptionFromSnapshot(ctx, s.Log, s.DB, s.SubscriptionLifecycleService, sub, snap, now, 0)
 	if err != nil {
 		return sub.CustomerID, fmt.Errorf("stripe converge: %w", err)
@@ -165,7 +164,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 // One canceled after its first invoice was paid lands too when it can, its
 // bills recorded, then ends as Stripe says; one that cannot is forgotten, as
 // an ended subscription raises nothing.
-func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
+func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec StripeLivenessRecord, reader *HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
 	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing" && status != "canceled") {
 		// Nothing settled yet (incomplete signup, unpaid first invoice) — the
@@ -265,7 +264,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		if sub, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID); err != nil {
 			return err
 		}
-		_, err = subscriptions.RecordStripeBill(ctx, d, sub, invoice, now)
+		_, err = RecordStripeBill(ctx, d, sub, invoice, now)
 		return err
 	})
 	if err != nil {
@@ -284,7 +283,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		if err != nil {
 			return sub.CustomerID, fmt.Errorf("stripe converge: reload %s: %w", railSubID, err)
 		}
-		snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)
+		snap := StripeSnapshotFromLiveness(railSubID, rec, now)
 		if _, err := reconcile.ConvergeSubscriptionFromSnapshot(ctx, s.Log, s.DB, s.SubscriptionLifecycleService, landed, snap, now, 0); err != nil {
 			return sub.CustomerID, fmt.Errorf("stripe converge: %w", err)
 		}
@@ -297,7 +296,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 // internal_price_id (purchase-stamped) first, then the Stripe price id.
 // unmapped is a Stripe price no price of ours binds; a lookup failure is an
 // error.
-func (s *StripeConvergeService) resolveFetchedPrice(ctx context.Context, rec subscriptions.StripeLivenessRecord) (uuid.UUID, *models.Price, bool, error) {
+func (s *StripeConvergeService) resolveFetchedPrice(ctx context.Context, rec StripeLivenessRecord) (uuid.UUID, *models.Price, bool, error) {
 	if idStr := normalize.FirstNonEmpty(rec.Metadata["internal_price_id"], rec.Metadata["price_id"]); idStr != "" {
 		if priceID, err := uuid.Parse(idStr); err == nil {
 			price, err := s.PriceService.GetByID(ctx, priceID)
@@ -325,9 +324,9 @@ func (s *StripeConvergeService) resolveFetchedPrice(ctx context.Context, rec sub
 // bill with latest_invoice. Each callback owns one local transaction. A bill
 // with a line on a price no price of ours binds is deferred, and returned by
 // that price: the subscription waits on it until it is mapped.
-func (s *StripeConvergeService) recordFetchedBills(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (map[string][]string, error) {
+func (s *StripeConvergeService) recordFetchedBills(ctx context.Context, sub *models.Subscription, rec StripeLivenessRecord, reader *HTTPStripeLivenessProber, now time.Time) (map[string][]string, error) {
 	deferred := map[string][]string{}
-	err := reader.VisitSubscriptionBills(ctx, sub.RailSubscriptionID, func(invoice subscriptions.StripeBill) error {
+	err := reader.VisitSubscriptionBills(ctx, sub.RailSubscriptionID, func(invoice StripeBill) error {
 		if invoice.CustomerID != rec.CustomerID {
 			return fmt.Errorf("Stripe invoice %s belongs to a different customer", invoice.ID)
 		}
@@ -354,7 +353,7 @@ func (s *StripeConvergeService) recordFetchedBills(ctx context.Context, sub *mod
 			if err != nil {
 				return err
 			}
-			_, err = subscriptions.RecordStripeBill(ctx, d, current, invoice, now)
+			_, err = RecordStripeBill(ctx, d, current, invoice, now)
 			return err
 		})
 	})
@@ -371,7 +370,7 @@ func firstDeferred(deferred map[string][]string) string {
 
 // keepDeferred keeps a held subscription as an orphan of the unmapped price
 // its deferred bills name.
-func (s *StripeConvergeService) keepDeferred(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord, price string, invoices []string, now time.Time) error {
+func (s *StripeConvergeService) keepDeferred(ctx context.Context, sub *models.Subscription, rec StripeLivenessRecord, price string, invoices []string, now time.Time) error {
 	u := webhooks.UnplacedSubscription{PSP: sub.PspID, Rail: string(models.RailStripe), Ref: sub.RailSubscriptionID, Price: price, Customer: rec.CustomerID,
 		Facts: map[string]any{"subscription_id": sub.ID, "held_price_id": sub.PriceID, "deferred_invoices": invoices}}
 	return u.Keep(ctx, s.DB, blocks.PriceUnmapped(sub.PspID, price))
@@ -386,7 +385,7 @@ func (s *StripeConvergeService) keepDeferred(ctx context.Context, sub *models.Su
 //     orphan of the price until it is mapped.
 //
 // Its orphan record clears only once no bill waits on an unmapped price.
-func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, deferred map[string][]string, now time.Time) error {
+func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, railSubID string, rec StripeLivenessRecord, deferred map[string][]string, now time.Time) error {
 	var (
 		waiting *models.Subscription
 		waitOn  string
@@ -505,7 +504,7 @@ func (s *StripeConvergeService) mirrorPortalResume(ctx context.Context, txdb *db
 // paidPriceMove returns the new local price when the Stripe price moved and
 // the latest paid invoice bills it. A portal upgrade whose invoice is still
 // open grants nothing. unmapped is a move onto a price no price of ours binds.
-func (s *StripeConvergeService) paidPriceMove(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord) (*models.Price, bool, error) {
+func (s *StripeConvergeService) paidPriceMove(ctx context.Context, sub *models.Subscription, rec StripeLivenessRecord) (*models.Price, bool, error) {
 	price, err := s.PriceService.GetByStripePriceID(ctx, rec.PriceID)
 	if db.IsNotFound(err) {
 		s.Log.WarnContext(ctx, "stripe converge: price moved at Stripe onto an unmapped price; keeping the paid tier", "stripe_price_id", rec.PriceID, "subscription_id", sub.ID)

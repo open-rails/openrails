@@ -34,8 +34,8 @@ allowances:
 		require.NotNil(t, refused, "the eleventh call")
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.DenyCode)
 		calls := customerAllowance(t, w.alpha, customer, "calls-per-minute")
-		require.EqualValues(t, 10*catalog.Unit, calls.Capacity)
-		require.EqualValues(t, 10*catalog.Unit, calls.Used)
+		require.EqualValues(t, qty("10"), calls.Capacity)
+		require.EqualValues(t, qty("10"), calls.Used)
 
 		// Half a GB a week admits half a unit: a balance.
 		store := func(id, gb string) *billing.Consumption {

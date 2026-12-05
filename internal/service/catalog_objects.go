@@ -436,12 +436,12 @@ func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.R
 
 // documentAllowanceFields are an allowance declaration's fields, whole, with the
 // defaults the apply gives them.
-func documentAllowanceFields(key string, d catalogwire.ApplyAllowance, scope allowanceScope) (map[string]json.RawMessage, error) {
-	def, err := declaredAllowance(key, d, scope)
+func documentAllowanceFields(key string, d catalogwire.ApplyAllowance, units currency.Registry) (map[string]json.RawMessage, error) {
+	def, err := declaredAllowance(key, d, units)
 	if err != nil {
 		return nil, err
 	}
-	return catalogAllowanceValues(def, scope.units), nil
+	return catalogAllowanceValues(def, units), nil
 }
 
 // emptyCatalogValue is a field at its default: a document leaves it out.

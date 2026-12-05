@@ -61,7 +61,7 @@ func CustomerNotificationActionRequested(kind string) bool {
 // CustomerNotificationOptional identifies routine charge confirmations.
 func CustomerNotificationOptional(kind string, data NotificationData) bool {
 	switch kind {
-	case "premium_renewed":
+	case "subscription_renewed":
 		return !data.DowngradeApplied
 	case "one_off_purchase_completed", "usage_charged":
 		return true
@@ -76,7 +76,7 @@ func CustomerNotificationOptional(kind string, data NotificationData) bool {
 // timestamps are RFC3339 instants — the same rules as every other wire shape,
 // so the JSONB round-trip never touches a float.
 type NotificationData struct {
-	// Reason qualifies premium_ended and subscription_canceled (user_cancel,
+	// Reason qualifies subscription_ended and subscription_canceled (user_cancel,
 	// admin, expired, non_recoverable, refund, chargeback, rail_cancel,
 	// access_ended, unknown) and invoice_collection_stopped
 	// (schedule_exhausted, non_recoverable) and balance_depleted
@@ -108,8 +108,8 @@ type NotificationData struct {
 	NewAmount        *int64           `json:"new_amount,omitempty,string"`
 	EffectiveAt      *time.Time       `json:"effective_at,omitempty"`
 
-	// Renewal receipt (premium_renewed): the renewed period, and whether it
-	// applied a scheduled downgrade. A start (premium_started) has its first
+	// Renewal receipt (subscription_renewed): the renewed period, and whether it
+	// applied a scheduled downgrade. A start (subscription_started) has its first
 	// period and, when it was charged, Amount.
 	PeriodStartsAt   *time.Time `json:"period_starts_at,omitempty"`
 	PeriodEndsAt     *time.Time `json:"period_ends_at,omitempty"`

@@ -22,8 +22,10 @@ const (
 	creditExpiryBatch = 200
 )
 
-// CreditExpiryWorker scans elapsed grant deadlines with unspent credit. A
-// failed balance stays due while the pass continues to other balances.
+// CreditExpiryWorker scans elapsed grant deadlines with unspent credit, a
+// credit allowance's ledger.AllowanceFoldDelay after its window ends, so the
+// window's late usage still draws it. A failed balance stays due while the
+// pass continues to other balances.
 type CreditExpiryWorker struct {
 	DB     *db.DB
 	Ledger *ledger.Service
@@ -31,12 +33,12 @@ type CreditExpiryWorker struct {
 }
 
 func (w CreditExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
-	return w.DB.GenDirectory().CreditExpiryDueBy(ctx, at)
+	return w.DB.GenDirectory().CreditExpiryDueBy(ctx, gen.CreditExpiryDueByParams{Now: at, AllowanceNow: at.Add(-ledger.AllowanceFoldDelay)})
 }
 
 func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 	now := workerNow(w.Ledger.Clock())
-	args := gen.ListDueCreditExpiriesParams{Now: now, RowLimit: creditExpiryBatch}
+	args := gen.ListDueCreditExpiriesParams{Now: now, AllowanceNow: now.Add(-ledger.AllowanceFoldDelay), RowLimit: creditExpiryBatch}
 	type balance struct {
 		merchant, customer uuid.UUID
 		currency           string

@@ -468,13 +468,18 @@ func validateNotificationEndpoint(field, endpoint, producer, secret string) erro
 var EndpointPolicy = httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
 
 // ValidateEventNotices checks a merchant's event notice destination: an https
-// URL (http on a loopback host) and a signing secret Standard Webhooks takes.
+// URL (http on a loopback host) whose host is no private, link-local or
+// metadata address (EndpointPolicy), and a signing secret Standard Webhooks
+// takes.
 // Nil is none.
 func ValidateEventNotices(n *billing.EventNoticesConfig) error {
 	if n == nil {
 		return nil
 	}
 	if err := validateIssuer(n.URL); err != nil {
+		return fmt.Errorf("event_notices.url: %w", err)
+	}
+	if err := EndpointPolicy.ValidateURL(n.URL); err != nil {
 		return fmt.Errorf("event_notices.url: %w", err)
 	}
 	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {

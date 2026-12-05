@@ -86,9 +86,6 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	if params.ExpectedRevision != nil && *params.ExpectedRevision < 0 {
 		return nil, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
-	if err := s.refuseUsageSettings(params.MerchantSettings); err != nil {
-		return nil, err
-	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -154,7 +151,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
-		if err := s.refuseLevelTierRemoval(ctx, mid, settings); err != nil {
+		if err := s.refuseLevelTierRemoval(ctx, mid, held.Value.MerchantSettings.TrustTiers, settings); err != nil {
 			return nil, err
 		}
 		if usage := settings.Config.UsageBilling; usage != nil {
@@ -227,11 +224,11 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	}
 }
 
-// refuseLevelTierRemoval refuses settings that no longer declare a trust
-// tier an allowance's level names.
-func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
+// refuseLevelTierRemoval refuses settings that stop declaring a trust tier
+// served declares and an allowance's level names.
+func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, served []billing.TrustTier, settings merchantconfig.Settings) error {
 	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), settings.TierOrder)
+		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), merchantconfig.DeclaredTiers(served), settings.TierOrder)
 		if err != nil || why == "" {
 			return err
 		}
@@ -337,9 +334,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.TrustTiers != nil {
 		current.TrustTiers = patch.TrustTiers
-	}
-	if patch.DelegatedInvokerWastedSpendLimits != nil {
-		current.DelegatedInvokerWastedSpendLimits = patch.DelegatedInvokerWastedSpendLimits
 	}
 	if patch.Currencies != nil {
 		current.Currencies = patch.Currencies

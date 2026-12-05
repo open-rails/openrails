@@ -508,7 +508,7 @@ func (r *Runtime) CheckBookIdentity(ctx context.Context) {
 		r.Log.ErrorContext(ctx, "billing book identity unreadable: provider writes stay readonly", logx.Err(err))
 	case !armed:
 		r.Log.ErrorContext(ctx, "this database is a copy of the billing book (another cluster, database or schema than the one it was armed in): "+
-			"every provider write stays readonly. Once every other copy is stopped, run `openrails book arm --by NAME`")
+			"every provider write stays readonly. Once every other copy is stopped, arm it: `openrails book arm --by NAME`, or Engine.ArmBook in an embedded host")
 	}
 }
 

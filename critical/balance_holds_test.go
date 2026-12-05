@@ -26,8 +26,15 @@ func balanceHold(customer billing.CustomerID, amount int64) []billing.UsageHold 
 // reads it: what other streams hold, never the observer's own.
 func balanceView(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID) billing.ViewAllowance {
 	t.Helper()
-	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{walletView(customer)}})
-	line := lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance)
+	return balanceLineOf(t, w, observer, walletView(customer))
+}
+
+// balanceLineOf is the balance line of view's customer in its currency, as
+// the observer's view reads it.
+func balanceLineOf(t *testing.T, w *world, observer billing.UsageStreamID, view billing.ViewParams) billing.ViewAllowance {
+	t.Helper()
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{view}})
+	line := lineOf(t, viewOf(t, out, view.CustomerID), catalog.BalanceAllowance)
 	require.Equal(t, line.Capacity-line.Used-line.Held, line.Remaining)
 	return line
 }
@@ -77,7 +84,7 @@ func TestBalanceHolds(t *testing.T) {
 		require.EqualValues(t, 1000, line.Capacity)
 		require.EqualValues(t, 100, line.Used, "pending usage is spent for sure")
 		require.EqualValues(t, 300, line.Remaining, "available is the balance less what is spent and held")
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
 			customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance), "the customer's limits read the same")
 		// A hold is not money: the balance moves only as usage settles.
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)

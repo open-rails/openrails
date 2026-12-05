@@ -343,7 +343,7 @@ func TestCallbackContracts(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// No pass runs: only the thin notice can settle the invoice.
-		passlessFleet(t, a.world)
+		quietFleet(t, a.world)
 		p.core.SendThinEventsTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_thin")
 		sale := saleInput(t, a, p)
 		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}

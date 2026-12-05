@@ -87,7 +87,7 @@ func TestConfigurationHistory(t *testing.T) {
 		a := newAuthorityWorld(t)
 		solo, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD"), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		duo, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "duo", DisplayName: "Duo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
@@ -294,12 +294,17 @@ products:
 			require.NoError(t, err)
 
 			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 2)
-			var outside []billing.LogEntry
-			for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
-				if e.Source == billing.LogSourceReload {
-					outside = append(outside, e)
+			// Reloads since the API's write: the world's setup wrote Vault too.
+			reloaded := func() []billing.LogEntry {
+				var out []billing.LogEntry
+				for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
+					if e.Source == billing.LogSourceReload && *changeOf(t, e).Revision > *changeOf(t, written).Revision {
+						out = append(out, e)
+					}
 				}
+				return out
 			}
+			outside := reloaded()
 			require.Len(t, outside, 1, "two replicas loading one Vault edit record it once")
 			require.Equal(t, billing.LogActorVault, outside[0].Actor)
 			require.Equal(t, billing.LogActionUpdate, outside[0].Action)
@@ -309,13 +314,7 @@ products:
 			require.EqualValues(t, *changeOf(t, written).Revision+1, *changeOf(t, outside[0]).Revision, "the entry names the Vault version it records")
 
 			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 1)
-			again := 0
-			for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
-				if e.Source == billing.LogSourceReload {
-					again++
-				}
-			}
-			require.Equal(t, 1, again, "a later load records nothing new")
+			require.Len(t, reloaded(), 1, "a later load records nothing new")
 		})
 		t.Run("file", func(t *testing.T) {
 			w := newWorld(t)
@@ -423,7 +422,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, show.Revision, read.Revision)
 		require.Positive(t, read.Revision)
-		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 3_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("3 USD")}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
 		require.NoError(t, err)

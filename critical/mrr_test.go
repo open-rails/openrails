@@ -246,17 +246,17 @@ func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S01/new-expansion-contraction-churn-reactivation-once-normalised-per-currency", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		alice := customerOf(a.alice)
-		daily := mrrPlan(t, a.alpha, "mrr-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
-		annual := mrrPlan(t, a.alpha, "mrr-annual", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
-		quarterly := mrrPlan(t, a.alpha, "mrr-quarterly", billing.CreatePriceParams{Currency: "EUR", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(3)}})
-		weekly := mrrPlan(t, a.alpha, "mrr-weekly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		daily := mrrPlan(t, a.alpha, "mrr-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		annual := mrrPlan(t, a.alpha, "mrr-annual", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("120 USD"), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		quarterly := mrrPlan(t, a.alpha, "mrr-quarterly", billing.CreatePriceParams{Currency: "EUR", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 EUR"), BillingIntervalMonths: ptr(3)}})
+		weekly := mrrPlan(t, a.alpha, "mrr-weekly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("7 USD"), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 
 		// A day's price counts 730.485 hours a month.
 		first := buyMRRPlan(t, a, provider, daily, 10_000_000, "mrr-daily")
 		same(t, billing.SubscriptionMRR{Amount: dailyTenMRR, Currency: "USD"}, mrrOf(t, a.alpha, first.ID))
 		// A yearly price, 8760 hours, counts a twelfth.
 		yearly := buyMRRPlan(t, a, provider, annual, 120_000_000, "mrr-annual")
-		same(t, billing.SubscriptionMRR{Amount: 10_000_000, Currency: "USD"}, mrrOf(t, a.alpha, yearly.ID))
+		same(t, billing.SubscriptionMRR{Amount: amount("10 USD"), Currency: "USD"}, mrrOf(t, a.alpha, yearly.ID))
 		// The merchant ends the year now: the customer keeps MRR, less.
 		_, err := a.alpha.Subscriptions().Cancel(t.Context(), yearly.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the yearly plan", RevokeAccess: true})
 		require.NoError(t, err)
@@ -269,7 +269,7 @@ func TestMRR(t *testing.T) {
 		require.NotEqual(t, first.ID, again.ID)
 		// A quarter of calendar months counts a third, in its own currency.
 		euro := buyMRRPlan(t, a, provider, quarterly, 30_000_000, "mrr-quarterly")
-		same(t, billing.SubscriptionMRR{Amount: 10_000_000, Currency: "EUR"}, mrrOf(t, a.alpha, euro.ID))
+		same(t, billing.SubscriptionMRR{Amount: amount("10 EUR"), Currency: "EUR"}, mrrOf(t, a.alpha, euro.ID))
 		// A week counts 52 of them over 12 months.
 		week := buyMRRPlan(t, a, provider, weekly, 7_000_000, "mrr-weekly")
 		same(t, billing.SubscriptionMRR{Amount: weeklyMRR, Currency: "USD"}, mrrOf(t, a.alpha, week.ID))
@@ -348,7 +348,7 @@ func TestMRR(t *testing.T) {
 		require.NoError(t, err)
 		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "lower-membership", DisplayName: "Lower membership", TierGroup: ptr("membership-level"), TierRank: 1, Entitlements: []string{"membership:lower"}})
 		require.NoError(t, err)
-		smaller, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "lower-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		smaller, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "lower-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		downgrade := billing.ChangeSubscriptionParams{PriceID: &smaller.ID, Reason: "Customer asked for the smaller plan"}
@@ -403,7 +403,7 @@ func TestMRR(t *testing.T) {
 		held := tw.subscriptions(t, alice)
 		require.Len(t, held, 1)
 		sub := held[0]
-		same(t, billing.SubscriptionMRR{Amount: 9_000_000, Currency: "USD"}, mrrOf(t, tw.alpha, sub.ID))
+		same(t, billing.SubscriptionMRR{Amount: amount("9 USD"), Currency: "USD"}, mrrOf(t, tw.alpha, sub.ID))
 
 		tw.send(t, "customer.subscription.updated", tw.stripe.PortalCancelAtPeriodEnd(remote, true))
 		completedOnce(t, tw.fleet, kindConverge)
@@ -411,7 +411,7 @@ func TestMRR(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status, "the portal cancel is the customer's period-end cancel")
 		require.NotNil(t, canceled.MRR)
-		require.EqualValues(t, 9_000_000, canceled.MRR.Amount)
+		require.EqualValues(t, amount("9 USD"), canceled.MRR.Amount)
 		require.NotNil(t, canceled.MRR.Scheduled)
 		require.Equal(t, billing.ScheduledMRRChurn, canceled.MRR.Scheduled.Kind)
 		require.EqualValues(t, -9_000_000, canceled.MRR.Scheduled.Amount)
@@ -427,7 +427,7 @@ func TestMRR(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
 		require.NotNil(t, resumed.MRR)
-		same(t, billing.SubscriptionMRR{Amount: 9_000_000, Currency: "USD"}, *resumed.MRR)
+		same(t, billing.SubscriptionMRR{Amount: amount("9 USD"), Currency: "USD"}, *resumed.MRR)
 		require.Equal(t, []string{mrrKind("USD", "new", 9_000_000)}, mrrKinds(mrrMoves(t, tw.world, tw.alpha, alice)), "the resume removes the churn")
 	})
 
@@ -438,12 +438,12 @@ func TestMRR(t *testing.T) {
 		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
 		require.NoError(t, err)
 		plus, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
-			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
+			Currency: "USD", UnitAmount: ptr(amount("20 USD")), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		bob := customerOf(a.bob)
 		// Bob buys the membership on CCBill's FlexForm.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
+			ExpectedTotal: ptr(amount("10 USD")), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
 		require.Nil(t, session.InvoiceID)
@@ -513,8 +513,8 @@ func TestMRR(t *testing.T) {
 		require.NotNil(t, settings.Accounting)
 		require.Equal(t, "America/New_York", settings.Accounting.Timezone)
 		alice := customerOf(a.alice)
-		small := mrrPlan(t, a.alpha, "mrr-year-small", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
-		large := mrrPlan(t, a.alpha, "mrr-year-large", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 240_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		small := mrrPlan(t, a.alpha, "mrr-year-small", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("120 USD"), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		large := mrrPlan(t, a.alpha, "mrr-year-large", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("240 USD"), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 
 		// Saturday 18:00 EDT, Sunday 23:30 EST and Monday 00:15 EST: UTC
 		// days would put the second and third on one day.

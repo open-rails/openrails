@@ -77,13 +77,23 @@ func ListCustomerAllowances(r *httprequest.Request) {
 	listCustomerAllowances(r, billing.CustomerID(id))
 }
 
-// ListMyAllowances is where the signed-in customer stands on every allowance.
+// ListMyAllowances is where the signed-in customer stands on every allowance:
+// its own read issues what its credit allowances owe first.
 func ListMyAllowances(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
-	listCustomerAllowances(r, customer)
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.ListMyAllowances(r.Request.Context(), customer)
+	if err != nil {
+		writeRefusal(r, err, "allowance read failed")
+		return
+	}
+	r.SuccessJSON(out)
 }
 
 func listCustomerAllowances(r *httprequest.Request, customer billing.CustomerID) {

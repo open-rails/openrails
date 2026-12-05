@@ -369,6 +369,44 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 	return items, nil
 }
 
+const listCustomersCollection = `-- name: ListCustomersCollection :many
+SELECT id AS customer_id, default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+`
+
+type ListCustomersCollectionParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersCollectionRow struct {
+	CustomerID             uuid.UUID
+	DefaultPaymentMethodID *uuid.UUID
+	CollectionRevokedAt    *time.Time
+}
+
+// The named customers' default cards and whether each revoked collection,
+// GetCustomerCollection for many; a customer with no row is absent.
+func (q *Queries) ListCustomersCollection(ctx context.Context, arg ListCustomersCollectionParams) ([]ListCustomersCollectionRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersCollection, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersCollectionRow
+	for rows.Next() {
+		var i ListCustomersCollectionRow
+		if err := rows.Scan(&i.CustomerID, &i.DefaultPaymentMethodID, &i.CollectionRevokedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomersDefaultPaymentMethods = `-- name: ListCustomersDefaultPaymentMethods :many
 SELECT id AS customer_id, default_payment_method_id::uuid AS default_payment_method_id
 FROM billing.customers

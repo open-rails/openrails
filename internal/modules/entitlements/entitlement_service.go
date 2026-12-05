@@ -87,24 +87,6 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 	return out, nil
 }
 
-// FirstLiveAccess returns the customer's newest live window at at, or nil.
-func (s *EntitlementService) FirstLiveAccess(ctx context.Context, customer uuid.UUID, at time.Time) (*models.ProductAccess, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Gen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, LiveOnly: true, AtTime: at, FetchLimit: 1})
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	r := rows[0]
-	return models.ProductAccessFromGen(gen.BillingProductAccess{
-		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID,
-		SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt, GrantedEndsAt: r.GrantedEndsAt,
-		RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Quantity: r.Quantity,
-	}), nil
-}
-
 // AccessExistsBySource reports whether a source already gave the product. A
 // purchase gives it once: a revoked or retracted window is final.
 func (s *EntitlementService) AccessExistsBySource(ctx context.Context, sourceType models.AccessSourceType, sourceID string, product uuid.UUID) (bool, error) {

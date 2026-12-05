@@ -25,6 +25,7 @@ func TestNoticeEndpointsAreCheckedPerIssuer(t *testing.T) {
 			Issuers: []billing.NotificationsIssuer{issuer("https://two.example", "https://two.example/inbox")}}, ""},
 		{"issuers only", billing.NotificationsConfig{Issuers: []billing.NotificationsIssuer{issuer("https://two.example", "https://two.example/inbox")}}, ""},
 		{"loopback", billing.NotificationsConfig{URL: "http://127.0.0.1:8080/inbox", Secrets: secret}, ""},
+		{"private address", billing.NotificationsConfig{URL: "https://10.0.0.7/inbox", Secrets: secret}, "not publicly routable"},
 		{"a secret without a url", billing.NotificationsConfig{Secrets: secret}, "names no url"},
 		{"an issuer named twice", billing.NotificationsConfig{Issuers: []billing.NotificationsIssuer{
 			issuer("https://two.example", "https://two.example/inbox"), issuer("https://two.example", "https://three.example/inbox")}}, "named twice"},
@@ -36,6 +37,30 @@ func TestNoticeEndpointsAreCheckedPerIssuer(t *testing.T) {
 		{"no secret", billing.NotificationsConfig{URL: "https://one.example/inbox"}, "signing_secret"},
 	} {
 		err := ValidateNotifications(&c.n)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// An event notice destination is held to the same addresses.
+func TestEventNoticeDestinationsReachPublicOrLoopbackAddresses(t *testing.T) {
+	secret := billing.NotificationsSecrets{SigningSecret: webhook.NewSecret()}
+	for _, c := range []struct {
+		name string
+		n    *billing.EventNoticesConfig
+		want string
+	}{
+		{"nil is none", nil, ""},
+		{"public https", &billing.EventNoticesConfig{URL: "https://shop.example/openrails/events", Secrets: secret}, ""},
+		{"loopback", &billing.EventNoticesConfig{URL: "http://127.0.0.1:8080/events", Secrets: secret}, ""},
+		{"private address", &billing.EventNoticesConfig{URL: "https://10.0.0.7/events", Secrets: secret}, "not publicly routable"},
+		{"metadata service", &billing.EventNoticesConfig{URL: "https://169.254.169.254/latest/meta-data", Secrets: secret}, "not publicly routable"},
+		{"shared address", &billing.EventNoticesConfig{URL: "https://100.64.0.1/events", Secrets: secret}, "not publicly routable"},
+		{"http off loopback", &billing.EventNoticesConfig{URL: "http://shop.example/events", Secrets: secret}, "must be https"},
+		{"missing secret", &billing.EventNoticesConfig{URL: "https://shop.example/events"}, "signing_secret"},
+	} {
+		err := ValidateEventNotices(c.n)
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}

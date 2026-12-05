@@ -212,11 +212,13 @@ func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now
 	if lines == nil {
 		return nil, nil, decision{}, nil
 	}
-	costs, err := pr.costs(lines, r, string(p.Currency), set.SpendRates)
-	if err != nil {
-		return nil, nil, decision{}, err
+	d := v.decide(*set, func(included free) ([]int64, error) {
+		return pr.costs(lines, r, string(p.Currency), set.SpendRates, included)
+	}, now, down)
+	if d.err != nil {
+		return nil, nil, decision{}, d.err
 	}
-	return set, v, v.decide(*set, costs, now, down), nil
+	return set, v, d, nil
 }
 
 func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams) (*Ticket, error) {
@@ -336,7 +338,7 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 	for i, tk := range t.takes {
 		lines[i] = tk.line
 	}
-	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates)
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates, t.view.freeOf(lines, time.Now(), t.takes))
 	if err != nil {
 		costs = make([]int64, len(t.takes))
 		for i, tk := range t.takes {
@@ -383,7 +385,7 @@ func (g *gateState) release(t *Ticket) {
 // attributes when the gate has one.
 func (g *gateState) record(ctx context.Context, item billing.UsageEvent) error {
 	g.ensureStarted()
-	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, InvokerType: item.InvokerType, Currency: item.Currency,
+	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, Currency: item.Currency,
 		Usage: &billing.UsageEstimate{EventType: item.EventType}}
 	v, takes := g.holdRecord(attrsKey(p), p, item)
 	if err := g.enqueue(ctx, item, v, takes, nil); err != nil {
@@ -410,7 +412,7 @@ func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing
 	if lines == nil {
 		return v, nil
 	}
-	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates)
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates, v.freeOf(lines, time.Now(), nil))
 	if err != nil {
 		return v, nil
 	}

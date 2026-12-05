@@ -552,10 +552,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 	})
 	t.Run("OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)

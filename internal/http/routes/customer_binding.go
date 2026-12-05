@@ -3,6 +3,7 @@ package routes
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,12 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 			}
 			if !billingauth.Interactive(identity) {
 				refuseCode(r, route, a, billing.CodeInvokerScopedPrincipal, "")
+				return
+			}
+			// OAuth tokens acting as a mapped customer must explicitly carry
+			// ScopeSelf; native sessions have no OAuth scope capability.
+			if scoped, ok := v.(interface{ Scopes() []string }); ok && !asserted(v) && !slices.Contains(scoped.Scopes(), billing.ScopeSelf) {
+				refuseCode(r, route, a, billing.CodePermissionRequired, "")
 				return
 			}
 			binding, err := e.resolveMappedCustomer(r.Request, v)

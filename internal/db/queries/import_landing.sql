@@ -156,26 +156,10 @@ UPDATE billing.customers c SET created_at = e.at
 FROM e
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = e.id AND e.at < c.created_at;
 
--- name: CountImportReads :many
--- How many of each named import's subscriptions still wait for a read of
--- their provider, or for the schedule a charge names.
-SELECT i.id AS import_id,
-    (SELECT count(*) FROM billing.import_records r WHERE r.merchant_id = i.merchant_id AND r.import_id = i.id
-        AND r.state = 'awaiting_read' AND r.kind = 'subscription')::bigint AS awaiting_read,
-    (SELECT count(*) FROM billing.import_records r WHERE r.merchant_id = i.merchant_id AND r.import_id = i.id
-        AND r.state = 'awaiting_schedule' AND r.kind = 'subscription')::bigint AS awaiting_schedule
-FROM billing.imports i
-WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[]);
-
 -- name: ListImportsOfSubscriptions :many
 -- The imports the named subscriptions landed from.
 SELECT DISTINCT r.import_id FROM billing.import_records r
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'subscription' AND r.object_id = ANY(sqlc.arg(ids)::uuid[]);
-
--- name: ImportAwaitsReads :one
--- Whether any of the import's subscriptions still waits for a read.
-SELECT EXISTS (SELECT 1 FROM billing.import_records r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-    AND r.import_id = sqlc.arg(import_id)::uuid AND r.state IN ('awaiting_read', 'awaiting_schedule') AND r.kind = 'subscription')::boolean AS awaits;
 
 -- name: LandBookContacts :many
 -- What a host's book says of its customers' contacts, dated its as_of: a new

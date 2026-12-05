@@ -44,7 +44,7 @@ const (
 var defaults = map[models.NotificationEventType]bool{
 	models.NotificationOneOffPurchaseCompleted:       true,
 	models.NotificationRefundCompleted:               true,
-	models.NotificationPremiumStarted:                true,
+	models.NotificationSubscriptionStarted:           true,
 	models.NotificationPaymentMethodFailed:           true,
 	models.NotificationPaymentAuthenticationRequired: true,
 	models.NotificationPaymentMethodUpdateRequired:   true,
@@ -52,8 +52,8 @@ var defaults = map[models.NotificationEventType]bool{
 	models.NotificationInvoiceCollectionStopped:      true,
 	models.NotificationSubscriptionRepriceScheduled:  true,
 
-	models.NotificationPremiumRenewed:                  false,
-	models.NotificationPremiumEnded:                    false,
+	models.NotificationSubscriptionRenewed:             false,
+	models.NotificationSubscriptionEnded:               false,
 	models.NotificationPaymentMethodAutoUpdated:        false,
 	models.NotificationAccountDelinquent:               false,
 	models.NotificationAccountDelinquencyClosed:        false,
@@ -85,13 +85,13 @@ func EventTypes() []string {
 	return out
 }
 
-// confirmedEndings are the reasons whose premium_ended confirms a
+// confirmedEndings are the reasons whose subscription_ended confirms a
 // cancellation: the customer's, failed payments' or staff's. An ending
 // caused by a chargeback, the provider or the end of the paid term sends
 // none by default.
-var confirmedEndings = []subscriptions.PremiumEndReason{
-	subscriptions.PremiumEndReasonUserCancel, subscriptions.PremiumEndReasonAdmin,
-	subscriptions.PremiumEndReasonExpired, subscriptions.PremiumEndReasonNonRecoverable,
+var confirmedEndings = []subscriptions.SubscriptionEndReason{
+	subscriptions.SubscriptionEndReasonUserCancel, subscriptions.SubscriptionEndReasonAdmin,
+	subscriptions.SubscriptionEndReasonExpired, subscriptions.SubscriptionEndReasonNonRecoverable,
 }
 
 // checkoutSources are the payment issues a customer meets in checkout,
@@ -103,8 +103,8 @@ var checkoutSources = []string{"customer_checkout", "customer_subscription_chang
 func byDefault(eventType string, data billing.NotificationData) bool {
 	kind := models.NotificationEventType(eventType)
 	switch {
-	case kind == models.NotificationPremiumEnded:
-		return slices.Contains(confirmedEndings, subscriptions.PremiumEndReason(data.Reason))
+	case kind == models.NotificationSubscriptionEnded:
+		return slices.Contains(confirmedEndings, subscriptions.SubscriptionEndReason(data.Reason))
 	case notice.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
 		return false
 	case kind == models.NotificationPaymentMethodFailed && data.RecoveryAction == billing.NotificationRecoveryResubscribe:

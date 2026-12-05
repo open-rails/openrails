@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -26,12 +27,12 @@ type catalogPlan struct {
 	fields   map[string]bool
 	renamed  map[string]json.RawMessage
 	archive  []catalogObject
-	// scope is what its allowances' amounts and levels are read against.
-	scope allowanceScope
+	// units are the merchant's own units its allowances' amounts are read in.
+	units currency.Registry
 }
 
-func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool, scope allowanceScope) (catalogPlan, error) {
-	plan := catalogPlan{scope: scope, document: catalogwire.Application{
+func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool, units currency.Registry) (catalogPlan, error) {
+	plan := catalogPlan{units: units, document: catalogwire.Application{
 		SchemaVersion: params.SchemaVersion,
 		Products:      map[string]catalogwire.ApplyProduct{},
 		Meters:        map[string]catalogwire.ApplyMeter{},
@@ -107,7 +108,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 		}
 	}
 	for key, decl := range params.Allowances {
-		fields, err := documentAllowanceFields(key, decl, scope)
+		fields, err := documentAllowanceFields(key, decl, units)
 		if st := live[allowanceObject(key)]; err != nil || st == nil || !catalogFieldsEqual(st, fields) {
 			plan.document.Allowances[key] = decl
 		}

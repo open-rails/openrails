@@ -20,7 +20,6 @@ type UsageOutcome string
 
 const (
 	UsageSucceeded UsageOutcome = "succeeded"
-	UsageFailed    UsageOutcome = "failed"
 	// UsageRefused is an item a sync refused: kept with its code, counted
 	// nowhere.
 	UsageRefused UsageOutcome = "refused"
@@ -32,13 +31,12 @@ const (
 // does not keep, dates the posting intake queues.
 type UsageEvent struct {
 	// EventID is the identity: EventID of (merchant, Source, ID).
-	EventID     uuid.UUID
-	CustomerID  billing.CustomerID
-	Currency    string
-	EventType   string
-	Invoker     string
-	InvokerType string
-	Outcome     UsageOutcome
+	EventID    uuid.UUID
+	CustomerID billing.CustomerID
+	Currency   string
+	EventType  string
+	Invoker    string
+	Outcome    UsageOutcome
 	// Refusal is a refused item's error code.
 	Refusal billing.ErrorCode
 	Source  string
@@ -51,12 +49,10 @@ type UsageEvent struct {
 	PeriodEndsAt   time.Time
 	// Properties are the event's, as compact JSON.
 	Properties string
-	// Stated is a host-stated amount; Charged and Forgiven split failed usage.
-	Stated   *int64
-	Charged  int64
-	Forgiven int64
-	Charges  []UsageCharge
-	Limits   []UsageLimit
+	// Stated is a host-stated amount: a dynamic price's.
+	Stated  *int64
+	Charges []UsageCharge
+	Limits  []UsageLimit
 }
 
 // UsageCharge is a meter cell of an item under PriceID, the price version in
@@ -79,8 +75,8 @@ type UsageLimit struct {
 }
 
 const insertUsage = "INSERT INTO {database}.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
-	"properties, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
+	"outcome, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
+	"properties, stated, `charges.meter`, `charges.cell`, `charges.price_id`, " +
 	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
 // InsertUsage has the store take a sync's events, waiting until it has. It
@@ -110,8 +106,8 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 		c := chargeColumns(e.Charges)
 		l := limitColumns(e.Limits)
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
-			e.InvokerType, string(e.Outcome), string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
-			e.PeriodStartsAt.UTC(), e.Properties, e.Stated, e.Charged, e.Forgiven,
+			string(e.Outcome), string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
+			e.PeriodStartsAt.UTC(), e.Properties, e.Stated,
 			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
@@ -123,8 +119,8 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 // as its earliest copy holds it, by event id: an earlier attempt of a resend,
 // or an earlier copy of the event by any path. The first copy wins whichever
 // customer it names: intake answers such an event as stored. Each event is
-// looked up by its id within the merchant through the by_event projection
-// (merchant, event id), so a lookup reads about one granule per id; since,
+// looked up by its id within the merchant through the by_event bloom filter
+// on event_id, so a lookup reads about one granule per id; since,
 // the earliest such a copy could have been, keeps the read to recent
 // partitions. The ids are asked for storedChunk at a time, so no query
 // outgrows ClickHouse's max_query_size.
@@ -140,7 +136,7 @@ func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUI
 			keys = append(keys, "'"+id.String()+"'")
 		}
 		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id, stream_id, occurred_at,
-       admitted_at, period_starts_at, properties, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
+       admitted_at, period_starts_at, properties, stated, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events
 WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s
@@ -158,7 +154,7 @@ ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 			var ends []*time.Time
 			var units []int64
 			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
-				&e.AdmittedAt, &e.PeriodStartsAt, &e.Properties, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
+				&e.AdmittedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
 				return err
 			}
 			e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)

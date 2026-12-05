@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/user-intelligence/inbox"
 	uinotify "github.com/open-rails/user-intelligence/notify"
@@ -802,7 +803,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
 		// Notices are delivered by their jobs: the fleet runs them.
 		quietFleet(t, a.world)
-		key := noticeOf(a.alpha, "subscription:"+canceled.ID.UUID().String()+":premium_ended")
+		key := noticeOf(a.alpha, "subscription:"+canceled.ID.UUID().String()+":subscription_ended")
 		eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, erin.ID), []string{key}) }, 20*time.Second, 20*time.Millisecond,
 			"the member is told its access ended")
 
@@ -816,6 +817,44 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, customerOf(erin)).Status)
 		eventually(t, func() bool { return len(noticeIDs(t, inbox, erin.ID)) == 0 }, 20*time.Second, 20*time.Millisecond,
 			"the restored access withdraws the access-ended notice")
+	})
+
+	t.Run("OR-J39-S94/a-renewal-paid-after-its-held-access-ended-withdraws-the-access-ended-notice", func(t *testing.T) {
+		// Held renewals suspend access at their allowance: the subscription
+		// stays active, so only the renewal can tell the product is back.
+		var inbox *notifypg.Store
+		a, p, sub := purchasedMembershipWith(t, 7*24, suspendHeld, accountInbox(t, &inbox))
+		due := *sub.CurrentPeriodEndsAt
+		fleet := quietFleet(t, a.world)
+		page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		require.NoError(t, err)
+		var graceEnds *time.Time
+		for _, g := range page.Items {
+			if g.SourceType == "grace" {
+				graceEnds = g.EndsAt
+			}
+		}
+		require.NotNil(t, graceEnds, "the paid period carries a bounded renewal grace")
+
+		// No pass renews it within its grace: access ends, and the
+		// access-ended pass tells it.
+		a.clock.advanceTo(graceEnds.Add(time.Minute))
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		id := sub.CustomerID.UUID()
+		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		key := noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":subscription_ended")
+		eventually(t, func() bool { return slices.Contains(noticeIDs(t, inbox, a.alice.ID), key) }, 20*time.Second, 20*time.Millisecond,
+			"the member is told its access ended")
+
+		// The next pass renews the period late, and its access is back.
+		require.False(t, runPass(t, fleet))
+		renewalSettled(t, a, p, sub, due)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
+		eventually(t, func() bool { return !slices.Contains(noticeIDs(t, inbox, a.alice.ID), key) }, 20*time.Second, 20*time.Millisecond,
+			"the renewal withdraws the access-ended notice")
 	})
 
 	t.Run("OR-J39-S55/a-resolution-delivered-before-an-older-failures-retry-leaves-the-notice-withdrawn", func(t *testing.T) {
@@ -1014,7 +1053,7 @@ func TestNoticesFollowState(t *testing.T) {
 			kinds = append(kinds, data.NoticeKind)
 		}
 		slices.Sort(kinds)
-		require.Equal(t, []string{"payment_method_failed", "payment_method_update_required", "premium_ended"}, kinds,
+		require.Equal(t, []string{"payment_method_failed", "payment_method_update_required", "subscription_ended"}, kinds,
 			"the paid renewal resolves its case's notices")
 		queued := map[string]bool{}
 		for _, args := range messageArgs(t, a.world) {

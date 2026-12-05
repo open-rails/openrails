@@ -41,7 +41,7 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.prepare(ctx, mid.UUID(), p.Events)
+	b, err := s.prepare(ctx, mid.UUID(), uuid.Nil, p.Events)
 	if err != nil {
 		return nil, err
 	}

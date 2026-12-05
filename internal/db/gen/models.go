@@ -87,8 +87,9 @@ type BillingCatalogAllowance struct {
 	UsagePeriodInterval *string
 	UsagePeriodAnchor   *string
 	UsagePeriodKind     *string
-	Overage             string
-	Overrun             string
+	// What happens once it is used up: refuse refuses; charge includes the usage that fits it, judged at each use's instant, and usage beyond it continues, priced by the meter's metered price.
+	Overage string
+	Overrun string
 	// At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.
 	MaxRolloverAmount int64
 	MinRolloverAmount int64
@@ -97,6 +98,16 @@ type BillingCatalogAllowance struct {
 	Revision               int64
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
+}
+
+// Each revision of an allowance: the amount and levels it gave from effective_from until the next. Billing judges a use of an allowance with overage charge by the revision in force at its instant, so an edit never re-judges usage before it. Retention: permanent, never pruned.
+type BillingCatalogAllowanceVersion struct {
+	MerchantID    uuid.UUID
+	AllowanceKey  string
+	Revision      int64
+	Amount        int64
+	Levels        []byte
+	EffectiveFrom time.Time
 }
 
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
@@ -109,6 +120,15 @@ type BillingCatalogGrant struct {
 	Revision     int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+// Each revision of a catalog grant: the keys it granted from effective_from until the next. Allowance levels read the grants in force at each use, so a grant applies from when it was made, never before. Retention: permanent, never pruned.
+type BillingCatalogGrantVersion struct {
+	MerchantID    uuid.UUID
+	Tier          string
+	Revision      int64
+	Entitlements  []string
+	EffectiveFrom time.Time
 }
 
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
@@ -127,6 +147,20 @@ type BillingCatalogMeter struct {
 	Dimensions []byte
 	// Advances on every change to the meter definition.
 	Revision int64
+}
+
+// Where a customer's meter that allowances with overage charge include stood at checkpoint_at, a midnight older than the ingest window, so no usage before it still arrives: billing walks the meter's charged usage from it, not from the start. The fold job moves it forward, at most daily, never back.
+type BillingChargeCheckpoint struct {
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	MeterKey     string
+	CheckpointAt time.Time
+	// Each allowance's window that ends after checkpoint_at, with the meter's usage of it so far: [{allowance, period, starts_at, ends_at, used}], used in micro-units as a string.
+	Windows []byte
+	// What the allowances left billable before checkpoint_at of each priced line of a pricing period still read: [{currency, period_starts_at, price_id, cell, units}], units in micro-units as a string.
+	Excess    []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // A purchase in progress: a draft the customer edits (their cart, one per customer, priced on every read), then frozen terms once they start to pay. Settlement makes a paid invoice. Retention: a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.
@@ -600,7 +634,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge or chargeback; NULL on a priced line.
+	// A usage line's kind: metered:<meter>, running_charge, chargeback, units:<unit> (a merchant's units bought on account) or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool
@@ -1499,6 +1533,16 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 }
 
+// A change to a customer's trust tiers in one currency: the tier staff assigned and the tier it earned, as its receivable held them from changed_at on. Written by the statement that changes them; allowance levels read the tiers in force at each use. Retention: permanent, never pruned.
+type BillingTierChange struct {
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	Currency     string
+	ChangedAt    time.Time
+	AssignedTier *string
+	EarnedTier   *string
+}
+
 // A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).
 type BillingUsageAccount struct {
 	MerchantID uuid.UUID
@@ -1514,7 +1558,7 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
-// What each write added to a usage invoice line (a posting, a failed charge, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
+// What each write added to a usage invoice line (a posting, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
 type BillingUsageLinePosting struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1594,7 +1638,7 @@ type BillingWalletGrant struct {
 	// What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). A grant of usage given back (source usage_reversal) is worth its amount at face.
 	PaidAmount   int64
 	PaidCurrency *string
-	// The label the funding named, part of its once-only key; usage_reversal for usage given back.
+	// The label the funding named, part of its once-only key; usage_reversal for usage given back, allowance for a credit allowance's window.
 	Source string
 	// The funding's own id: the caller's key, or the payment that bought the grant. Unique per customer.
 	SourceID *string

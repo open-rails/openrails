@@ -181,43 +181,6 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 	return i, err
 }
 
-const addUsageFailedLine = `-- name: AddUsageFailedLine :exec
-WITH line AS (
-  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
-  VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
-      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
-      $7::text, $2::bigint, $2::bigint, $7::text, $3::timestamptz)
-  RETURNING l.id
-)
-INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
-SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
-`
-
-type AddUsageFailedLineParams struct {
-	MerchantID uuid.UUID
-	Amount     int64
-	Now        time.Time
-	ID         uuid.UUID
-	InvoiceID  uuid.UUID
-	CustomerID uuid.UUID
-	Source     string
-}
-
-// What a failed usage charge left owed beyond the wallet, added to the
-// draft's line of its event type's failed usage.
-func (q *Queries) AddUsageFailedLine(ctx context.Context, arg AddUsageFailedLineParams) error {
-	_, err := q.db.Exec(ctx, addUsageFailedLine,
-		arg.MerchantID,
-		arg.Amount,
-		arg.Now,
-		arg.ID,
-		arg.InvoiceID,
-		arg.CustomerID,
-		arg.Source,
-	)
-	return err
-}
-
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
@@ -2445,6 +2408,39 @@ type VoidUsageInvoiceParams struct {
 
 func (q *Queries) VoidUsageInvoice(ctx context.Context, arg VoidUsageInvoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, voidUsageInvoice, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const writeDownChargebackLine = `-- name: WriteDownChargebackLine :execrows
+WITH line AS (
+  UPDATE billing.invoice_lines
+  SET unit_amount = amount - $2::bigint, amount = amount - $2::bigint
+  WHERE merchant_id = $1::uuid AND invoice_id = $4::uuid AND source = 'chargeback'
+  RETURNING id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, -$2::bigint, $3::timestamptz FROM line
+`
+
+type WriteDownChargebackLineParams struct {
+	MerchantID uuid.UUID
+	Amount     int64
+	Now        time.Time
+	InvoiceID  uuid.UUID
+}
+
+// What a won dispute took off a reopened debt, off its chargeback line, as
+// one dated posting: an update, so the line never reads below zero.
+func (q *Queries) WriteDownChargebackLine(ctx context.Context, arg WriteDownChargebackLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeDownChargebackLine,
+		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
+		arg.InvoiceID,
+	)
 	if err != nil {
 		return 0, err
 	}

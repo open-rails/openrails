@@ -42,7 +42,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"provider_intents",
-	"product_access", "allowance_log", "allowance_balances", "disputes", "payments", "subscriptions",
+	"product_access", "allowance_log", "allowance_balances", "charge_checkpoints", "tier_changes", "disputes", "payments", "subscriptions",
 	"checkout_session_lines", "checkout_sessions",
 	// receivables: their settings and earned tier; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
@@ -93,6 +93,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsAllowanceLog(ctx, id)
 	case "allowance_balances":
 		return q.CountMerchantRowsAllowanceBalances(ctx, id)
+	case "charge_checkpoints":
+		return q.CountMerchantRowsChargeCheckpoints(ctx, id)
+	case "tier_changes":
+		return q.CountMerchantRowsTierChanges(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
@@ -163,6 +167,10 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsAllowanceLog(ctx, id)
 	case "allowance_balances":
 		return q.PurgeMerchantRowsAllowanceBalances(ctx, id)
+	case "charge_checkpoints":
+		return q.PurgeMerchantRowsChargeCheckpoints(ctx, id)
+	case "tier_changes":
+		return q.PurgeMerchantRowsTierChanges(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":

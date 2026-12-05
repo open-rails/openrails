@@ -325,7 +325,7 @@ func TestCustomerDirectory(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
 		// Beta's staff make a customer of Alice, who never signed in there.
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("5 USD")}}}
 		_, err := w.beta.Customers().Update(t.Context(), alice, settings)
 		require.NoError(t, err)
 		made, err := w.beta.Customers().Get(t.Context(), alice)
@@ -473,7 +473,7 @@ func TestCustomerDirectory(t *testing.T) {
 		// Both merchants make a customer of Alice, who signed in at neither;
 		// beta declares her contact, in words her account's hold none of.
 		record := "beta-own-record-" + uuid.NewString()[:8]
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("5 USD")}}}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			_, err := client.Customers().Update(t.Context(), alice, settings)
 			require.NoError(t, err)

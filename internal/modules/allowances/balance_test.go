@@ -106,6 +106,25 @@ func TestSettleResets(t *testing.T) {
 	require.True(t, ok)
 	require.EqualValues(t, 2, next)
 
+	// A resize moves the open window's end: lengthened, the window runs on
+	// from its start; shortened past now, it has ended and resets.
+	twoDays, hour := daily, daily
+	twoDays.UsagePeriod.Interval, hour.UsagePeriod.Interval = "2 days", "1 hour"
+	held := &Stored{Key: "daily", Terms: daily.Terms(), Balance: 1, Window: opened.Window}
+	longer := settle(twoDays, held, wednesday.Add(30*time.Hour))
+	require.True(t, longer.Window.EndsAt.Equal(opened.Window.StartsAt.Add(48*time.Hour)), "%s", longer.Window.EndsAt)
+	require.EqualValues(t, 1, longer.Balance, "the same window")
+	require.True(t, longer.Moved, "the new end is stored")
+	shorter := settle(hour, held, wednesday.Add(3*time.Hour))
+	require.False(t, shorter.Window.Open)
+	require.True(t, shorter.Window.StartsAt.Equal(opened.Window.StartsAt.Add(time.Hour)), "closed at its new end")
+	require.EqualValues(t, 2, shorter.Balance)
+	// The next use opens one of the new length at its bucket: an hour's
+	// buckets are minutes, where the store counts a synced use of that instant.
+	reopened := shorter.Spent(hour, 1, wednesday.Add(3*time.Hour+28*time.Second))
+	require.True(t, reopened.Window.StartsAt.Equal(wednesday.Add(3*time.Hour)), "%s", reopened.Window.StartsAt)
+	require.True(t, reopened.Window.EndsAt.Equal(wednesday.Add(4*time.Hour)), "%s", reopened.Window.EndsAt)
+
 	// An allowance that never resets never refreshes.
 	ever := Definition{Key: "ever", Amount: 5}
 	require.EqualValues(t, 2, settle(ever, &Stored{Key: "ever", Terms: ever.Terms(), Balance: 2, Window: Window{StartsAt: Epoch, Open: true}}, monday.AddDate(1, 0, 0)).Balance)
@@ -369,4 +388,21 @@ func TestSettleMovingAnchors(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, w.StartsAt.Equal(floored.AddDate(0, 1, 0)), "the bucket from 08:00 holds the renewal at 13:47")
 	require.True(t, w.EndsAt.Equal(floored.AddDate(0, 2, 0)))
+}
+
+// A use at the instant read counts, as one dated past it does at it: a
+// first use at noon read at noon opens its window holding it.
+func TestSettleCountsUsageAtNow(t *testing.T) {
+	noon := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	fiveHours := Definition{Key: "five-hour", Meter: "work", Amount: 100,
+		UsagePeriod: catalog.UsagePeriod{Interval: "5 hours", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}}
+	weekly := Definition{Key: "weekly", Meter: "work", Amount: 300,
+		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
+	for _, d := range []Definition{fiveHours, weekly} {
+		for _, at := range []time.Time{noon, noon.Add(time.Minute)} {
+			s, err := Settle(d, nil, Anchors{}, noon, []Use{{Start: at, Units: 80}})
+			require.NoError(t, err)
+			require.EqualValues(t, [2]int64{80, d.Amount - 80}, [2]int64{s.Used, s.Balance}, "%s, a use at %s", d.Key, at)
+		}
+	}
 }
