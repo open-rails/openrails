@@ -288,8 +288,8 @@ function areaOf(
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",
     }
-  // The forecast is the pending actions' own, without the configuration.
-  if (under("/ops/forecast"))
+  // Pending actions (/ops/pending-actions, alias /ops/forecast) uses pending_actions access, not merchant_config.
+  if (under("/ops/pending-actions") || under("/ops/forecast"))
     return {
       name: "pending actions",
       allowed:

@@ -1153,9 +1153,12 @@ export const billingAdminMessages = {
   disarmed: "disarmed",
   "The forecast assumes writes full, rebills released and destructive actions armed.":
     "The forecast assumes writes full, rebills released and destructive actions armed.",
+  "This list assumes writes full, rebills released and destructive actions armed.":
+    "This list assumes writes full, rebills released and destructive actions armed.",
   "Nothing runs under readonly writes. An approved action runs once writes are above readonly. Deny works now.":
     "Nothing runs under readonly writes. An approved action runs once writes are above readonly. Deny works now.",
   Forecast: "Forecast",
+  "Pending actions": "Pending actions",
   "Nothing here has run. As of ": "Nothing here has run. As of ",
   Category: "Category",
   "All categories": "All categories",
