@@ -614,7 +614,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status, string(raw))
 		require.NotNil(t, changed.SubscriptionID)
-		require.NotEqual(t, sub.ID, *changed.SubscriptionID)
+		require.Equal(t, sub.ID, *changed.SubscriptionID, "the engine mutates the subscription in place")
 		upgraded, err := a.alpha.Subscriptions().Get(t.Context(), *changed.SubscriptionID)
 		require.NoError(t, err)
 		upgradeDue := *upgraded.CurrentPeriodEndsAt

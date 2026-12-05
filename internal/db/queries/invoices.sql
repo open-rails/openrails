@@ -105,6 +105,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND 
 ORDER BY period_starts_at DESC
 LIMIT 1;
 
+-- name: GetAcceptedUpgradeInvoiceBySourceKey :one
+-- The paid accepted_upgrade adjustment invoice recorded for a customer-scoped
+-- idempotency key, used to replay zero-charge immediate upgrades idempotently.
+SELECT * FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND origin = 'subscription'
+  AND subscription_bill_kind = 'adjustment'
+  AND source_kind = 'accepted_upgrade'
+  AND source_key = sqlc.arg(source_key)::text
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
 -- name: CreateInvoiceLine :exec
 INSERT INTO billing.invoice_lines (
     merchant_id, id, invoice_id, customer_id, "position", price_id, product_id, description,

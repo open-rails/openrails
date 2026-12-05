@@ -53,9 +53,11 @@ type InitialMembershipTerms struct {
 	AcceptedAt      time.Time `json:"accepted_at"`
 	PeriodStart     time.Time `json:"period_start"`
 	PeriodEnd       time.Time `json:"period_end"`
-	// Replaces is set on an engine tier upgrade: accepting this membership
-	// supersedes that one. Amount is then the prorated charge and
-	// RecurringAmount the new price every renewal bills.
+	// Replaces is set on an engine tier upgrade: SubscriptionID is the existing
+	// membership itself, which mutates in place onto the new price, product,
+	// seats, and fresh period [PeriodStart, PeriodEnd). Amount is the prorated
+	// charge (0 when unused credit equals the new price) and RecurringAmount
+	// the new price every renewal bills.
 	Replaces *ReplacedMembership `json:"replaces,omitempty"`
 	// Adds is set on a seat increase: SubscriptionID is the membership itself,
 	// which keeps its period. Amount is the added seats' prorated charge for
@@ -158,7 +160,7 @@ func (t InitialMembershipTerms) Validate() error {
 		}
 	}
 	if r := t.Replaces; r != nil {
-		if t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || r.SubscriptionID == t.SubscriptionID || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount <= 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
+		if t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || r.SubscriptionID != t.SubscriptionID || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount < 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
 			return errors.New("engine upgrade terms contradict the membership they replace")
 		}
 	}

@@ -166,9 +166,9 @@ var operationShapes = func() map[string]shape {
 			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution}),
 		"initial_membership.payload": keys("request_fingerprint:digest purchase_idempotency_key psp email e2e_run_id requested_price").with(map[string]shape{
-			"terms": keys("collection_policy subscription_id payment_id customer_id psp_id product_id price_id payment_method_id product_name quantity " +
+			"terms": keys("rail collection_policy subscription_id payment_id customer_id psp_id product_id price_id payment_method_id own_card awaiting_method product_name quantity " +
 				"amount:amount recurring_amount:amount currency accepted_at period_start period_end pending cancel_after_initial access_duration_hours " +
-				"provider_access_default recurring_interval_months calendar_anchor calendar_access_default").
+				"provider_access_default recurring_interval_hours recurring_interval_months calendar_anchor calendar_access_default").
 				with(map[string]shape{"replaces": keys("subscription_id price_id period_end credit:amount"), "adds": keys("from_quantity")}),
 			"instrument": instrument, "custodian_binding": hyperswitch,
 			"native_schedule": keys("plan_id start_date day_frequency plan_payments").

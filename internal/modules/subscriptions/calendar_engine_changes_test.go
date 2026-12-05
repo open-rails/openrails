@@ -48,19 +48,41 @@ func TestInitialMembershipTermsCalendarValidation(t *testing.T) {
 		require.NoError(t, baseCalendarInitialTerms(leapJan31, leapFeb29, 1).Validate())
 	})
 
-	t.Run("engine upgrade replacing existing membership validates for monthly and annual", func(t *testing.T) {
+	t.Run("engine upgrade mutating existing membership in place validates for monthly and annual", func(t *testing.T) {
 		jan31 := time.Date(2026, 1, 31, 10, 0, 0, 0, time.UTC)
 		feb28 := time.Date(2026, 2, 28, 10, 0, 0, 0, time.UTC)
 		terms := baseCalendarInitialTerms(jan31, feb28, 1)
 		terms.Amount = 15_000_000
 		terms.RecurringAmount = 20_000_000
 		terms.Replaces = &ReplacedMembership{
-			SubscriptionID: uuid.New(),
+			SubscriptionID: terms.SubscriptionID,
 			PriceID:        uuid.New(),
 			PeriodEnd:      time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC),
 			Credit:         5_000_000,
 		}
 		require.NoError(t, terms.Validate())
+
+		// Refuses mismatched SubscriptionID on in-place upgrade
+		mismatched := terms
+		mismatched.Replaces = &ReplacedMembership{
+			SubscriptionID: uuid.New(),
+			PriceID:        terms.Replaces.PriceID,
+			PeriodEnd:      terms.Replaces.PeriodEnd,
+			Credit:         terms.Replaces.Credit,
+		}
+		require.Error(t, mismatched.Validate())
+
+		// Zero-charge exact-price upgrade validates with nil PaymentID
+		zeroCharge := terms
+		zeroCharge.Amount = 0
+		zeroCharge.PaymentID = uuid.Nil
+		zeroCharge.Replaces = &ReplacedMembership{
+			SubscriptionID: terms.SubscriptionID,
+			PriceID:        terms.Replaces.PriceID,
+			PeriodEnd:      terms.Replaces.PeriodEnd,
+			Credit:         terms.RecurringAmount,
+		}
+		require.NoError(t, zeroCharge.Validate())
 
 		// Annual calendar upgrade on leap day
 		leapFeb29 := time.Date(2028, 2, 29, 10, 0, 0, 0, time.UTC)
@@ -69,7 +91,7 @@ func TestInitialMembershipTermsCalendarValidation(t *testing.T) {
 		annual.Amount = 190_000_000
 		annual.RecurringAmount = 200_000_000
 		annual.Replaces = &ReplacedMembership{
-			SubscriptionID: uuid.New(),
+			SubscriptionID: annual.SubscriptionID,
 			PriceID:        uuid.New(),
 			PeriodEnd:      time.Date(2028, 3, 15, 10, 0, 0, 0, time.UTC),
 			Credit:         10_000_000,

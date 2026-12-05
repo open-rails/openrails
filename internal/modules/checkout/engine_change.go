@@ -32,9 +32,10 @@ import (
 //
 //   - A tier upgrade, effective now: one engine charge of new price × seats −
 //     unused credit (QuoteModelBUpgrade) on the subscription's saved card, run
-//     as an initial_membership operation for a successor membership that
-//     replaces this one, keeps its own card or follows the default as it did,
-//     and opens a fresh period of the new cadence.
+//     as an initial_membership operation (or committed directly when credit
+//     equals the new price) that mutates this membership in place — keeping its
+//     SubscriptionID, checkout session, mandate, and card binding — and opens a
+//     fresh period of the new cadence.
 //   - More seats, effective now: one engine charge of the added seats for the
 //     rest of the period, run as an initial_membership operation that changes
 //     this membership in place; its period and price stay.
@@ -54,8 +55,7 @@ var (
 )
 
 // engineUpgradeQuote prices an engine upgrade to target at quantity seats at
-// now and freezes the successor membership terms. The preview and the charge
-// share it.
+// now and freezes the in-place upgrade terms. The preview and the charge share it.
 func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, target *models.Price, product *models.Product, quantity *int, paid PeriodPaid, now time.Time) (subscriptions.InitialMembershipTerms, error) {
 	var terms subscriptions.InitialMembershipTerms
 	if sub.Status != models.StatusActive || (sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(now)) {
@@ -73,15 +73,18 @@ func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, t
 	if err != nil {
 		return terms, err
 	}
-	if quote.ChargeNow <= 0 {
+	if quote.ChargeNow < 0 {
 		return terms, ErrTierChangeCreditExceedsPrice
 	}
 	terms = subscriptions.InitialMembershipTerms{
-		CollectionPolicy: models.CollectionPolicyEngine, SubscriptionID: uuidutil.NewV7(), PaymentID: uuidutil.NewV7(),
+		CollectionPolicy: models.CollectionPolicyEngine, SubscriptionID: sub.ID,
 		CustomerID: sub.CustomerID, PSPID: sub.PspID, ProductID: product.ID, PriceID: target.ID, PaymentMethodID: *charged, OwnCard: sub.PaymentMethodID != nil,
 		ProductName: product.DisplayName, Quantity: subscriptions.CloneQuantity(quantity), Amount: quote.ChargeNow, RecurringAmount: upgrade.New.Micros, Currency: target.Currency, AccessDurationHours: target.AccessDurationHours, RecurringIntervalHours: target.BillingIntervalHours,
 		AcceptedAt: quote.PeriodStart, PeriodStart: quote.PeriodStart, PeriodEnd: quote.PeriodEnd,
 		Replaces: &subscriptions.ReplacedMembership{SubscriptionID: sub.ID, PriceID: sub.PriceID, PeriodEnd: sub.CurrentPeriodEndsAt.UTC(), Credit: quote.Credit},
+	}
+	if quote.ChargeNow > 0 {
+		terms.PaymentID = uuidutil.NewV7()
 	}
 	if target.BillingIntervalMonths != nil {
 		months := *target.BillingIntervalMonths
@@ -151,7 +154,54 @@ func (s *Collector) processEngineUpgrade(ctx context.Context, req *SubscriptionC
 	if err != nil {
 		return nil, err
 	}
-	return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
+	if terms.Amount > 0 {
+		return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
+	}
+	if req.Staff {
+		return nil, errStaffImmediateCharge
+	}
+	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
+	database := s.deps.db
+	var replayed *TierChangeResponse
+	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := database.NewWithPgxTx(tx)
+		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: c.sub.MerchantID, ID: c.sub.CustomerID}); err != nil {
+			return err
+		}
+		if existing, found, err := s.replayZeroChargeEngineUpgrade(ctx, d, key, req, user); err != nil {
+			return err
+		} else if found {
+			replayed = existing
+			return nil
+		}
+		if _, err := subscriptions.LockReplacedMembership(ctx, d, terms, c.sub.Rail, true); err != nil {
+			return err
+		}
+		slot := intents.MembershipSlot{MerchantID: c.sub.MerchantID, CustomerID: c.sub.CustomerID, ProductID: terms.ProductID, At: terms.AcceptedAt, Changes: &c.sub.ID}
+		if err := slot.Refuse(ctx, d.Gen(ctx)); err != nil {
+			return err
+		}
+		_, err := s.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, terms, c.sub.Rail, "", "", key, staffChange(req), nil)
+		return err
+	})
+	if err != nil {
+		return nil, s.engineUpgradeRefusal(ctx, err, c.sub)
+	}
+	if replayed != nil {
+		return replayed, nil
+	}
+	subID := billing.SubscriptionID(c.sub.ID)
+	end := terms.PeriodEnd
+	money := moneyutil.Wire{}
+	resp := &TierChangeResponse{
+		Status: "succeeded", Effective: "now", PriceID: c.price.PublicID, Quantity: subscriptions.CloneQuantity(terms.Quantity), Rail: billing.Rail(c.sub.Rail), SubscriptionID: &subID,
+		Currency: catalog.Currency(terms.Currency), AmountDueNow: "0", NextChargeAmount: money.Amount(terms.RecurringAmount, terms.Currency), NextChargeDate: &end,
+		Message: "Upgraded to " + terms.ProductName,
+	}
+	if money.Err != nil {
+		return nil, money.Err
+	}
+	return resp, nil
 }
 
 // addEngineSeats charges more seats now. Seats that cost nothing (the period
@@ -488,7 +538,11 @@ func (s *Collector) previewEngineUpgrade(ctx context.Context, resp *TierChangePr
 	end := terms.PeriodEnd
 	money := moneyutil.Wire{}
 	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(terms.Amount, terms.Currency), money.Amount(terms.RecurringAmount, terms.Currency), &end
-	resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(terms.Amount, terms.Currency), formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
+	if terms.Amount == 0 {
+		resp.Message = fmt.Sprintf("No charge now. You'll be charged %s on %s.", formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
+	} else {
+		resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(terms.Amount, terms.Currency), formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
+	}
 	return resp, money.Err
 }
 
@@ -513,9 +567,9 @@ func seatsText(q *int) string {
 	return fmt.Sprintf(" for %d seats", *q)
 }
 
-// engineChangeResponse renders an engine change charged now: the changed
-// membership while unresolved; once paid, the successor of an upgrade or the
-// same membership with its new seats.
+// engineChangeResponse renders an engine change charged now: the same
+// membership while unresolved and once paid, mutated in place with its new
+// plan or seats.
 func engineChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID) (*TierChangeResponse, error) {
 	p, err := subscriptions.DecodeInitialMembershipPayload(in)
 	if err != nil {

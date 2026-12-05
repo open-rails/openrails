@@ -3,20 +3,24 @@ package checkout
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A durable tier change — an NMI upgrade (nmi_upgrade_intent.go) or a Stripe
@@ -132,13 +136,93 @@ func (s *Collector) ReplayTierChange(ctx context.Context, req *SubscriptionChang
 		in, err = store.GetByIdempotencyKey(ctx, InitialMembershipIdempotencyKey(key))
 	}
 	if db.IsNotFound(err) {
-		return nil, false, nil
+		return s.replayZeroChargeEngineUpgrade(ctx, s.deps.db, key, req, user)
 	}
 	if err != nil {
 		return nil, false, err
 	}
 	response, err := s.replayTierChangeOperation(ctx, in, req, user)
 	return response, true, err
+}
+
+// replayZeroChargeEngineUpgrade answers retries of a zero-charge exact-price
+// engine upgrade whose durable accepted_upgrade invoice was keyed by the
+// request's customer-scoped Idempotency-Key.
+func (s *Collector) replayZeroChargeEngineUpgrade(ctx context.Context, d *db.DB, key string, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, bool, error) {
+	if d == nil || s.deps.prices == nil {
+		return nil, false, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	inv, err := d.Gen(ctx).GetAcceptedUpgradeInvoiceBySourceKey(ctx, gen.GetAcceptedUpgradeInvoiceBySourceKeyParams{
+		MerchantID: mid.UUID(),
+		SourceKey:  key,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if inv.SubscriptionID == nil {
+		return nil, true, tierChangeIdempotencyConflict()
+	}
+	lines, err := d.Gen(ctx).ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceIds: []uuid.UUID{inv.ID}})
+	if err != nil {
+		return nil, true, err
+	}
+	var line *gen.BillingInvoiceLine
+	for i := range lines {
+		if lines[i].Source == nil && lines[i].PriceID != nil {
+			line = &lines[i]
+			break
+		}
+	}
+	if line == nil {
+		return nil, true, tierChangeIdempotencyConflict()
+	}
+	price, err := s.deps.prices.GetByID(ctx, *line.PriceID)
+	if err != nil {
+		return nil, true, err
+	}
+	lineQty := models.DerefIntPtr(line.Quantity)
+	requestedPrice := strings.TrimSpace(req.PriceID)
+	priceMatches := requestedPrice != "" && (requestedPrice == price.PublicID.String() || requestedPrice == price.ID.String() || (price.Key != "" && requestedPrice == price.Key))
+	if user == nil || !sameCustomer(inv.CustomerID.String(), user.ID) ||
+		(req.SubscriptionID != uuid.Nil && req.SubscriptionID != *inv.SubscriptionID) ||
+		!priceMatches ||
+		(req.Quantity != nil && !subscriptions.SameQuantity(req.Quantity, lineQty)) {
+		return nil, true, tierChangeIdempotencyConflict()
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, *inv.SubscriptionID)
+	if err != nil {
+		return nil, true, err
+	}
+	recurring, err := seatPrice(price, lineQty)
+	if err != nil {
+		return nil, true, err
+	}
+	subID := billing.SubscriptionID(*inv.SubscriptionID)
+	money := moneyutil.Wire{}
+	resp := &TierChangeResponse{
+		Status:           "succeeded",
+		Effective:        "now",
+		PriceID:          price.PublicID,
+		Quantity:         subscriptions.CloneQuantity(lineQty),
+		Rail:             billing.Rail(sub.Rail),
+		SubscriptionID:   &subID,
+		Currency:         catalog.Currency(inv.Currency),
+		AmountDueNow:     money.Amount(inv.Total, inv.Currency),
+		NextChargeAmount: money.Amount(recurring, inv.Currency),
+		NextChargeDate:   utcPtr(inv.PeriodEndsAt),
+		Message:          "Upgraded to " + line.Description,
+	}
+	if money.Err != nil {
+		return nil, true, money.Err
+	}
+	return resp, true, nil
 }
 
 // replayTierChangeOperation answers a request that names an existing
