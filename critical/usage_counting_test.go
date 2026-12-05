@@ -218,7 +218,7 @@ func TestUsageCounting(t *testing.T) {
 		// Another stream's sync of the same new customer opens nothing the
 		// held one is still opening: it settles at once.
 		started := time.Now()
-		settleUsage(t, w.alpha, other, unitItems(customer, 1, 1)...)
+		settleUsage(t, w.alpha, other, unitItems(customer, 3, 1)...)
 		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's transaction")
 		let()
 		require.NoError(t, <-done)
@@ -293,8 +293,12 @@ func TestUsageCounting(t *testing.T) {
 		require.True(t, ended.Usage.PeriodEndsAt.Equal(monthEnd), "the ended month's invoice: %s", ended.Usage.PeriodEndsAt)
 		require.NotEqual(t, billing.InvoiceDraft, ended.Status, "issued at its posting")
 		require.EqualValues(t, 7, ended.Total, "its usage alone")
-		require.Zero(t, failedCharged(t, w, customer), "the failure's window began after the period: it posts with the next")
-		dollars(t, w.alpha, customer, 300, 7)
+		// The failure's hour ended at 01:00: its family posts an hour later,
+		// into the next period's draft.
+		require.Len(t, invoices, 2)
+		require.True(t, invoices[1].Usage.PeriodStartsAt.Equal(monthEnd), "the next month's draft: %s", invoices[1].Usage.PeriodStartsAt)
+		require.EqualValues(t, 300, failedCharged(t, w, customer), "the failure's window began after the period: it posts with the next")
+		dollars(t, w.alpha, customer, 0, 307)
 	})
 
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {

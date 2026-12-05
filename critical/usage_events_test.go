@@ -59,7 +59,7 @@ func storedCopies(t *testing.T, w *world, id string) uint64 {
 }
 
 // accountsOf counts the customer's customers and usage_accounts rows, and
-// its queued postings: the receivables whose usage is due to bill.
+// its queued postings: the usage accounts whose usage is due to post.
 func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers, accounts, postings int) {
 	t.Helper()
 	for table, n := range map[string]*int{"customers": &customers, "usage_accounts": &accounts} {
@@ -70,8 +70,8 @@ func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers,
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+
 			" WHERE merchant_id = $1 AND "+column+" = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(n))
 	}
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "receivables"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND usage_due_at IS NOT NULL", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&postings))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND post_due_at IS NOT NULL", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&postings))
 	return customers, accounts, postings
 }
 

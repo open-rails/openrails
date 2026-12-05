@@ -123,6 +123,18 @@ func allowanceKeys(lines []billing.CustomerAllowance) []string {
 	return out
 }
 
+// allowanceCapacities are the customer's lines' capacities by allowance key,
+// balance lines aside.
+func allowanceCapacities(lines []billing.CustomerAllowance) map[string]int64 {
+	out := map[string]int64{}
+	for _, l := range lines {
+		if l.Allowance != catalog.BalanceAllowance {
+			out[l.Allowance] = l.Capacity
+		}
+	}
+	return out
+}
+
 // allowanceLine is the customer's one line on the declared allowance key,
 // whatever balance lines it has beside it.
 func allowanceLine(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) billing.CustomerAllowance {
@@ -228,7 +240,7 @@ func TestUsageAllowances(t *testing.T) {
 			"spend":     {Meter: "input-tokens", Amount: "1 USD", UsagePeriod: week},
 			"unmetered": {Meter: "undeclared", Amount: "1", UsagePeriod: week},
 			"negative":  {Meter: "bank-tokens", Amount: "-2", UsagePeriod: week},
-			"fraction":  {Meter: "bank-tokens", Amount: "1.5", UsagePeriod: week},
+			"fraction":  {Meter: "bank-tokens", Amount: "1.0000001", UsagePeriod: week},
 			"dollars":   {Amount: "10 USD", UsagePeriod: week},
 			"minute":    {Meter: "bank-tokens", Amount: "1", UsagePeriod: &catalog.UsagePeriod{Interval: "1m"}},
 			// What an allowance with overage charge includes lapses with its
@@ -322,12 +334,12 @@ products:
 		customer := billing.CustomerID(uuid.New())
 		none, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Empty(t, allowanceKeys(none.Items), "a base of zero with no level is none")
+		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 0}, allowanceCapacities(none.Items), "a base of zero with no level gives none, and binds")
 		boosted := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, boosted, "boost", 24)
 		only, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: boosted})
 		require.NoError(t, err)
-		require.Equal(t, []string{"weekly"}, allowanceKeys(only.Items), "boost's level gives the week alone")
+		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 1500 * catalog.Unit}, allowanceCapacities(only.Items), "boost's level gives the week alone")
 		pro := grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		grantAllowanceProduct(t, w.alpha, customer, "boost", 24)
 		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
@@ -342,7 +354,7 @@ products:
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
 		ended, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Empty(t, allowanceKeys(ended.Items), "a revoked product gives nothing, and leaves the customer subject to no limit")
+		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 0}, allowanceCapacities(ended.Items), "a revoked product gives nothing: each line refuses what it counts")
 		other := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, other, "boost", 24)
 		require.EqualValues(t, 1500*catalog.Unit, customerAllowance(t, w.alpha, other, "weekly").Capacity, "capacity is per customer")
@@ -459,10 +471,9 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var bobs billing.ListPage[billing.CustomerAllowance]
 		require.NoError(t, json.Unmarshal(raw, &bobs))
-		require.Equal(t, []string{"weekly"}, allowanceKeys(bobs.Items), "a customer reads the allowances its levels give it")
+		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 1500 * catalog.Unit}, allowanceCapacities(bobs.Items), "a customer reads the amounts its levels give it")
 		for _, line := range bobs.Items {
 			require.Equal(t, bob, line.CustomerID, "a customer reads only its own limits")
-			require.EqualValues(t, 1500*catalog.Unit, line.Capacity)
 		}
 		status, raw = a.request(t, http.MethodGet, "/v1/me/allowances", "", nil)
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))

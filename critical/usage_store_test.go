@@ -116,8 +116,8 @@ var allTime = eventstore.HistoryFilter{From: time.Unix(0, 0).UTC(), To: time.Dat
 
 // billedUsage is a merchant's usage as billing reads it, the rollups up to
 // their mark and the raw events after it: history's requests (its event
-// rows) and meter quantity, the pricing periods' quantity and the limits'
-// units (failed-usage windows aside).
+// rows) and meter quantity, the pricing periods' quantity in dollars and
+// walletUnit, and its allowances' units.
 type billedUsage struct {
 	Requests, Quantity, PeriodQuantity, Units int64
 }
@@ -151,10 +151,12 @@ UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND m
 	}
 	require.NoError(t, rows.Err())
 	rows.Close()
-	periods, err := store.UsagePeriods(ctx, customers, "USD", time.Unix(0, 0).UTC())
-	require.NoError(t, err)
-	for _, p := range periods {
-		out.PeriodQuantity += p.Quantity
+	for _, currency := range []string{"USD", walletUnit} {
+		periods, err := store.UsagePeriods(ctx, customers, currency, time.Unix(0, 0).UTC())
+		require.NoError(t, err)
+		for _, p := range periods {
+			out.PeriodQuantity += p.Quantity
+		}
 	}
 	limits, err := store.LimitUsage(ctx, customers, time.Unix(0, 0).UTC())
 	require.NoError(t, err)
