@@ -12,6 +12,12 @@ var (
 	// that a write did not commit; retry with the same operation identity.
 	ErrUnreachable = errors.New("openrails: unreachable")
 
+	// ErrResponseTooLarge is an answer longer than the client reads of its
+	// route: MaxSyncResponseBytes for a stream's sync, 1 MiB for any other.
+	// OpenRails answered, so a write may have committed: retry it with the
+	// same operation identity, asking for less. It is not ErrUnreachable.
+	ErrResponseTooLarge = errors.New("openrails: response too large")
+
 	// ErrInvalid is a malformed/rejected request (HTTP 400 family).
 	ErrInvalid = errors.New("openrails: invalid request")
 	// ErrUnauthorized is a missing/invalid credential (HTTP 401).

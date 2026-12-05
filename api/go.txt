@@ -753,6 +753,7 @@ pkg openrails/billing, const MaxRunningChargeRatePerHour untyped int = 100000000
 pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
 pkg openrails/billing, const MaxSyncBodyBytes untyped int = 8388608
 pkg openrails/billing, const MaxSyncHolds untyped int = 10000
+pkg openrails/billing, const MaxSyncResponseBytes untyped int = 4194304
 pkg openrails/billing, const MaxSyncViews untyped int = 1000
 pkg openrails/billing, const MaxUsageBuckets untyped int = 1000
 pkg openrails/billing, const MaxUsageEventBytes untyped int = 4194304
@@ -4264,6 +4265,7 @@ pkg openrails/billing, var ErrRefundRailUnavailable error
 pkg openrails/billing, var ErrRefundUnsupported error
 pkg openrails/billing, var ErrRenamesDisabled error
 pkg openrails/billing, var ErrRequestBodyTooLarge error
+pkg openrails/billing, var ErrResponseTooLarge error
 pkg openrails/billing, var ErrUnauthorized error
 pkg openrails/billing, var ErrUnreachable error
 pkg openrails/billing, var ErrUsageNotPriced error

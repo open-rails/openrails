@@ -504,10 +504,11 @@ func viewParams(p billing.AdmitParams) billing.ViewParams {
 }
 
 // unreachable reports a call failure the gate takes as OpenRails
-// unreachable: a transport failure, 5xx or 429.
+// unreachable: a transport failure, 5xx or 429. An answer too long to read
+// came from OpenRails: it is not one.
 func unreachable(err error) bool {
 	var se *billing.StatusError
-	return err != nil && (!errors.As(err, &se) || overloaded(se.Status))
+	return err != nil && !errors.Is(err, billing.ErrResponseTooLarge) && (!errors.As(err, &se) || overloaded(se.Status))
 }
 
 // overloaded reports a status the gate takes as OpenRails unreachable.

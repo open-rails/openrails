@@ -49,6 +49,9 @@ type fakeViews struct {
 	busyUntil time.Time
 	// refuse answers the next sync with that status.
 	refuse int
+	// maxViews, when set, answers a sync asking for more views past
+	// billing.MaxSyncResponseBytes, as a server that answered them all.
+	maxViews int
 	// hold keeps the next request in flight until it closes; held closes
 	// once it is held (holdNext).
 	hold, held chan struct{}
@@ -293,6 +296,9 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
+	if f.maxViews > 0 && len(p.Views) > f.maxViews {
+		_, _ = w.Write([]byte(strings.Repeat(" ", billing.MaxSyncResponseBytes)))
+	}
 }
 
 func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except billing.UsageStreamID) billing.View {
@@ -629,6 +635,55 @@ func TestGateSpendsItsShareWhileUnreachable(t *testing.T) {
 		}
 		if total < 40 {
 			t.Fatalf("two gates spent only %d offline", total)
+		}
+	})
+}
+
+// An answer too long to read came from OpenRails: the gate stays online,
+// asks again for the views its requests wait on, fewer at a time, and
+// decides every request.
+func TestGateAsksFewerViewsAfterAnAnswerTooLongToRead(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
+	f.maxViews = 40
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+		const n = 150
+		errs := make(chan error, n)
+		admit := func(i int) {
+			tk, err := g.Admit(t.Context(), work(billing.CustomerID(uuid.New()), fmt.Sprintf("cold-%d", i), 1))
+			if err == nil && !tk.Allowed() {
+				err = fmt.Errorf("refused: %+v", tk.Refusal())
+			}
+			errs <- err
+		}
+		// The first request's sync is held while the others ask for views.
+		release := make(chan struct{})
+		held := f.holdNext(release)
+		go admit(0)
+		<-held
+		for i := 1; i < n; i++ {
+			go admit(i)
+		}
+		synctest.Wait()
+		close(release)
+		for range n {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if g.g.offline().on() {
+			t.Fatal("an answer too long to read took the gate offline")
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		asked := make([]int, len(f.syncs))
+		for i, p := range f.syncs {
+			asked[i] = len(p.Views)
+		}
+		if slices.Max(asked) <= f.maxViews || asked[len(asked)-1] > f.maxViews {
+			t.Fatalf("syncs asked for %v views; want one past %d, then fewer", asked, f.maxViews)
 		}
 	})
 }

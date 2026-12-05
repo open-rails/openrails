@@ -32,11 +32,21 @@ func (id *UsageStreamID) UnmarshalText(text []byte) error {
 
 // Bounds of one SyncUsage call beyond its events (MaxUsageEvents,
 // MaxUsageEventBytes): a request body of at most MaxSyncBodyBytes with its
-// holds and views.
+// holds and views, and a reply of at most MaxSyncResponseBytes.
+//
+// A reply carries its stream, gates and the refusal of each refused event
+// whole; views take what they leave. A view that would take the reply past
+// MaxSyncResponseBytes is answered null with every one after it, and asked
+// again by the next sync, as when the sync's time runs out: views never
+// crowd out the events' answer. 4 MiB holds MaxSyncViews views of a balance
+// and a metered price (about 1 KB each) beside a full batch's refusals of
+// ordinary ids (about 2 MB); views of many allowance lines (each about
+// 0.5 KB) take several syncs.
 const (
-	MaxSyncBodyBytes = 8 << 20
-	MaxSyncViews     = 1000
-	MaxSyncHolds     = 10_000
+	MaxSyncBodyBytes     = 8 << 20
+	MaxSyncResponseBytes = 4 << 20
+	MaxSyncViews         = 1000
+	MaxSyncHolds         = 10_000
 )
 
 // SyncUsageParams is one sync of a gate's usage stream, its session: the
