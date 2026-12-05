@@ -36,7 +36,7 @@ func readLimitedWebhookBody(r *httprequest.Request, maxBytes int64) ([]byte, boo
 	if r.Request == nil || r.Request.Body == nil {
 		return []byte{}, true
 	}
-	r.Request.Body = http.MaxBytesReader(nil, r.Request.Body, maxBytes)
+	r.Request.Body = http.MaxBytesReader(r.Writer(), r.Request.Body, maxBytes)
 	body, err := readRequestBody(r.Request.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError

@@ -35,8 +35,7 @@ import (
 // string, key and number of a JSON value; a new table or column is screened
 // as it is archived. What an engine writes that may look card-like is exempt
 // only at its own column and path, and only in its own form: identifiers
-// below, columnShapes and operationShapes (shapes.go). payments.metadata is
-// application metadata, copied verbatim.
+// below, columnShapes and operationShapes (shapes.go).
 
 // row is one archived row: its table's archived columns' values, NULL as nil,
 // and each JSON column's parsed value.
@@ -206,9 +205,6 @@ func pgNumbers(v any) bool {
 	return true
 }
 
-// opaque are JSON values an application writes and reads back unchanged.
-var opaque = map[string]bool{"payments.metadata": true}
-
 // identifiers are text columns that may hold an identifier the card scan
 // would misread; what is left of a value without it is screened.
 var identifiers = map[string]func(r row, v string) string{
@@ -279,7 +275,6 @@ func operationKey(r row, v string) string {
 // column it or a row check reads. CheckSchemaSnapshot holds both to the schema.
 func screenedColumns() []string {
 	names := slices.Collect(maps.Keys(identifiers))
-	names = append(names, slices.Collect(maps.Keys(opaque))...)
 	names = append(names, slices.Collect(maps.Keys(columnShapes))...)
 	names = append(names, "provider_intents.payload", "provider_intents.result_evidence")
 	slices.Sort(names)
@@ -297,7 +292,7 @@ var readColumns = []string{
 
 // secretPrefixes are credentials' own prefixes, refused anywhere in text;
 // logx.ContainsSecretKey reads the same shapes on a word boundary.
-var secretPrefixes = []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"}
+var secretPrefixes = []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_", "pus_", "key_prod_", "key_test_", "hvb."}
 
 // safeText reports whether s holds neither a card number nor a secret.
 func safeText(s string) bool { return !secretText(s) && !cardguard.ContainsPAN(s) }
@@ -356,9 +351,6 @@ func (t *tablePlan) inspect(values []*string) error {
 				return fmt.Errorf("%s: %w", name, errText)
 			}
 		case jsonText:
-			if opaque[name] {
-				continue
-			}
 			if err := r.screenJSON(r.json[i], r.shapeOf(c.Name), nil); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}

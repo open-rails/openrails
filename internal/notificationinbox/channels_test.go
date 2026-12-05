@@ -3,6 +3,7 @@ package notificationinbox
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 // A customer's issuer picks its endpoint, else the default; the host's own
@@ -38,6 +41,9 @@ func TestTheCustomersIssuerPicksItsEndpoint(t *testing.T) {
 // what a person may read of it, an endpoint's own code only when it is a
 // short code.
 func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
+	prevPolicy := config.EndpointPolicy
+	config.EndpointPolicy = httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
+	t.Cleanup(func() { config.EndpointPolicy = prevPolicy })
 	var status int
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
