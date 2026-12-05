@@ -113,7 +113,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrNotFound, "proof resolution must not admit an absent customer")
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventCustomerCreated)}, Limit: 100})
 		require.NoError(t, err)
-		for _, e := range events.Events {
+		for _, e := range events.Data {
 			require.NotEqual(t, other.String(), e.Subject.ID, "proof resolution must not announce an absent customer")
 		}
 		stale := authtest.StaleSession(t, a.auth, a.aliceToken)

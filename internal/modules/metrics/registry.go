@@ -299,7 +299,7 @@ var Dimensions = []Dimension{
 	{Name: "attribution_affiliate", Description: "the affiliate the merchant reported, empty when none"},
 	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return)", Values: []string{"payment", "refund", "chargeback", "dispute_won"}},
 	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_won", Values: []string{"sale", "refund", "chargeback", "dispute_won"}},
-	{Name: "rate_card", Description: "metered event type (the usage's event_type; the key rate cards price)"},
+	{Name: "event_type", Description: "metered event type (the usage's event_type)"},
 	{Name: "card_brand", Description: "card brand on the payment (empty when not card-based)"},
 	{Name: "token_type", Description: "credential form presented at charge time: network_token | pan_via_proxy (custodian-held FPAN via proxy) | psp_token (the PSP's own stored credential) | unknown (legacy/non-card); authorization_rate by token_type = the network-token uplift", Values: []string{"network_token", "pan_via_proxy", "psp_token", "unknown"}},
 	{Name: "customer_type", Description: "who bought, when the checkout was created: new (a first purchase, never a subscriber) | returning (bought before, or subscribes now) | reactivated (subscribed before, to nothing now); on cash, the payment's own checkout's, empty for renewals", Values: []string{"", "new", "returning", "reactivated"}},
@@ -777,22 +777,22 @@ var families = map[Family]familySpec{
 	FamUsage: {
 		Kind: "store",
 		DimExprs: map[string]string{
-			"currency":  `currency`,
-			"customer":  `customer_id`,
-			"invoker":   `invoker`,
-			"outcome":   `outcome`,
-			"rate_card": `event_type`,
+			"currency":   `currency`,
+			"customer":   `customer_id`,
+			"invoker":    `invoker`,
+			"outcome":    `outcome`,
+			"event_type": `event_type`,
 		},
 		DimValues: map[string][]string{"outcome": usageOutcomes},
 	},
 	FamUsageCharged: {
 		Kind: "store",
 		DimExprs: map[string]string{
-			"currency":  `currency`,
-			"customer":  `customer_id`,
-			"invoker":   `invoker`,
-			"outcome":   `outcome`,
-			"rate_card": `event_type`,
+			"currency":   `currency`,
+			"customer":   `customer_id`,
+			"invoker":    `invoker`,
+			"outcome":    `outcome`,
+			"event_type": `event_type`,
 		},
 		DimValues: map[string][]string{"outcome": usageOutcomes},
 	},
@@ -1153,7 +1153,7 @@ var (
 	// A checkout's facts, on checkouts, sales and the cash they brought.
 	checkoutFactDims = []string{"customer_type", "country", "country_source", "language", "attribution_source", "attribution_medium", "attribution_campaign", "attribution_referrer", "attribution_affiliate"}
 	checkoutDims     = append([]string{"currency", "origin", "surface", "purchase_number", "product_id", "price_id"}, checkoutFactDims...)
-	usageDims        = []string{"currency", "customer", "invoker", "outcome", "rate_card"}
+	usageDims        = []string{"currency", "customer", "invoker", "outcome", "event_type"}
 	creditDims       = []string{"currency", "product_id", "customer"}
 	creditsSoldDims  = []string{"currency", "product_id"}
 	webhookDims      = []string{"rail", "psp"}
@@ -1684,7 +1684,7 @@ var declared = []Measure{
 		Description: "distinct customers with any usage in the bucket (the API platform's WAU/MAU)",
 		Formula:     "COUNT(DISTINCT customers) over usage history",
 		Expr:        `COUNT(DISTINCT ud.customer_id)`,
-		Dims:        []string{"currency", "rate_card"}},
+		Dims:        []string{"currency", "event_type"}},
 	// --- revenue on the accrual basis, and balances, computed on read ----------------
 	{Name: "recognized_revenue", Class: ClassAdditive, Family: FamRevenue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "revenue on the accrual basis, signed by account: subscription, one-time, usage and breakage revenue add; refunds, chargebacks and revenue adjustments subtract; the total is net revenue. A paid line's service earns its money as each accounting month ends, at each change to its money and at its end; usage as it accrues; credit as it is spent or lapses, at its grant's rate. cash is the cash basis",

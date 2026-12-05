@@ -139,10 +139,10 @@ func TestUsageContracts(t *testing.T) {
 			return page
 		}
 		own := report(a.aliceToken)
-		require.Len(t, own.Rows, 1)
-		require.Equal(t, decUSD(200), own.Rows[0].Amount)
-		require.EqualValues(t, 1, own.Rows[0].EventCount)
-		require.Equal(t, decUSD(300), report(a.bobToken).Rows[0].Amount)
+		require.Len(t, own.Data, 1)
+		require.Equal(t, decUSD(200), own.Data[0].Amount)
+		require.EqualValues(t, 1, own.Data[0].EventCount)
+		require.Equal(t, decUSD(300), report(a.bobToken).Data[0].Amount)
 	})
 
 	t.Run("OR-J24-S04/grouped-pagination-retains-exact-customer-totals", func(t *testing.T) {
@@ -170,8 +170,8 @@ func TestUsageContracts(t *testing.T) {
 			var page billing.Usage
 			require.NoError(t, json.Unmarshal(raw, &page))
 			require.Equal(t, alice, page.CustomerID)
-			require.Len(t, page.Rows, 1)
-			all = append(all, page.Rows...)
+			require.Len(t, page.Data, 1)
+			all = append(all, page.Data...)
 			if i < 2 {
 				require.NotNil(t, page.NextCursor)
 				q.Set("cursor", *page.NextCursor)
@@ -191,14 +191,14 @@ func TestUsageContracts(t *testing.T) {
 		var scoped billing.Usage
 		require.NoError(t, json.Unmarshal(raw, &scoped))
 		require.Equal(t, bob, scoped.CustomerID)
-		require.Empty(t, scoped.Rows, "a pagination position cannot select another customer's groups")
+		require.Empty(t, scoped.Data, "a pagination position cannot select another customer's groups")
 		q.Del("cursor")
 		status, raw = a.request(t, http.MethodGet, "/v1/me/usage?"+q.Encode(), a.bobToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &scoped))
-		require.Len(t, scoped.Rows, 1)
-		require.Equal(t, "foreign", scoped.Rows[0].Key)
-		require.Equal(t, decUSD(900), scoped.Rows[0].Amount)
+		require.Len(t, scoped.Data, 1)
+		require.Equal(t, "foreign", scoped.Data[0].Key)
+		require.Equal(t, decUSD(900), scoped.Data[0].Amount)
 		q.Set("group_by", "resource")
 		status, raw = a.request(t, http.MethodGet, "/v1/me/usage?"+q.Encode(), a.aliceToken, nil)
 		require.Equal(t, http.StatusBadRequest, status, "usage keeps no free-form resource to group by: %s", raw)

@@ -24,17 +24,11 @@ export function createCreditEndpoints(client: AdminClient) {
       signal,
     })
 
-  // A grant is a batch of one; the batch route is all or none.
-  const createWalletGrant = async (
-    customer: string,
-    body: WalletGrantInput
-  ) => {
-    const out = await api<{ items: WalletGrant[] }>("/wallet-grants", {
+  const createWalletGrant = (customer: string, body: WalletGrantInput) =>
+    api<WalletGrant>("/wallet-grants", {
       method: "POST",
-      body: { items: [{ customer_id: customer, ...body }] },
+      body: { customer_id: customer, ...body },
     })
-    return out.items[0]
-  }
 
   const listWalletTransactions = (
     customer: string,

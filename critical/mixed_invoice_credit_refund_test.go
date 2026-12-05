@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/intents"
@@ -104,7 +105,7 @@ func mixedPendingRefund(t *testing.T) {
 	p.lostRefundResponse = true
 	p.mu.Unlock()
 	params := billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}
-	_, _ = a.alpha.Payments().Refund(t.Context(), "credit-pack-return", payment, params)
+	_, _ = a.alpha.Payments().Refund(t.Context(), payment, params, openrails.WithIdempotencyKey("credit-pack-return"))
 	refunded := 0
 	for _, effect := range p.effects(t) {
 		if effect.Kind == "refund" {
@@ -121,7 +122,7 @@ func mixedPendingRefund(t *testing.T) {
 	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 	grantID := paymentGrant(t, a.alpha, m.customer, payment)
 	grant := grantMatchesTransactions(t, a.world, grantID)
-	require.Equal(t, billing.WalletGrantActive, grant.State)
+	require.Equal(t, billing.WalletGrantActive, grant.Status)
 	require.Equal(t, decCredits(0), grant.RefundedAmount)
 	require.EqualValues(t, 10_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
@@ -163,7 +164,7 @@ func mixedPendingRefund(t *testing.T) {
 	// the 20 the pack holds. The gift and the later top-up remain.
 	walletBalance(t, a.alpha, m.customer, 6_000_000, 0, 6_000_000)
 	grant = grantMatchesTransactions(t, a.world, grantID)
-	require.Equal(t, billing.WalletGrantSpent, grant.State)
+	require.Equal(t, billing.WalletGrantSpent, grant.Status)
 	require.Equal(t, decCredits(20_000_000), grant.RefundedAmount)
 	transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), a.alpha, "ListWalletTransactions", m.customer, billing.WalletTransactionListParams{Currency: walletUnit})
 	require.NoError(t, err)
@@ -191,7 +192,7 @@ func mixedRefusedRefund(t *testing.T) {
 	p.mu.Lock()
 	p.refuseRefund = true
 	p.mu.Unlock()
-	_, _ = a.alpha.Payments().Refund(t.Context(), "credit-pack-refused", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"})
+	_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}, openrails.WithIdempotencyKey("credit-pack-refused"))
 	var statuses []string
 	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" WHERE merchant_id = $1 AND refunded_payment_id = $2",
 		a.alpha.MerchantID().UUID(), payment.UUID())
@@ -239,7 +240,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	p.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		_, _ = a.alpha.Payments().Refund(t.Context(), "credit-pack-refused-across-lapse", payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Return part of the credit pack"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Return part of the credit pack"}, openrails.WithIdempotencyKey("credit-pack-refused-across-lapse"))
 		close(done)
 	}()
 	select {
@@ -268,7 +269,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	require.Equal(t, decCredits(0), grant.RemainingAmount)
 	require.Equal(t, decCredits(25_000_000), grant.ExpiredAmount)
 	require.Equal(t, decCredits(0), grant.RefundedAmount)
-	require.Equal(t, billing.WalletGrantExpired, grant.State)
+	require.Equal(t, billing.WalletGrantExpired, grant.Status)
 	require.Equal(t, []int64{-25_000_000}, grantTransactions(t, a.world, grantID, "expire"))
 	require.Empty(t, grantTransactions(t, a.world, grantID, "refund"))
 	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000}, revenueIn(t, a.alpha, instants(*grant.ExpiresAt, a.clock.Now().Add(time.Hour)), "USD"),
@@ -296,7 +297,7 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 	p.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		_, _ = a.alpha.Payments().Refund(t.Context(), "arrears-pack-refused", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}, openrails.WithIdempotencyKey("arrears-pack-refused"))
 		close(done)
 	}()
 	select {
@@ -350,7 +351,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	p.mu.Lock()
 	p.lostRefundResponse = true
 	p.mu.Unlock()
-	_, _ = a.alpha.Payments().Refund(t.Context(), "excess-first", payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part back"})
+	_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part back"}, openrails.WithIdempotencyKey("excess-first"))
 	walletBalance(t, a.alpha, m.customer, 7, 0, 7)
 	// Keep the first refund unresolved while the second settles.
 	p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" },
@@ -365,7 +366,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	p.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		_, _ = a.alpha.Payments().Refund(t.Context(), "excess-second", payment, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Rest back"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Rest back"}, openrails.WithIdempotencyKey("excess-second"))
 		close(done)
 	}()
 	select {
@@ -436,7 +437,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	p.mu.Lock()
 	p.lostRefundResponse = true
 	p.mu.Unlock()
-	_, _ = a.alpha.Payments().Refund(t.Context(), "arrears-excess-first", payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part back"})
+	_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part back"}, openrails.WithIdempotencyKey("arrears-excess-first"))
 	walletBalance(t, a.alpha, m.customer, 7, 0, 7)
 	// Keep the first refund unresolved while the second settles.
 	p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" },
@@ -451,7 +452,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	p.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		_, _ = a.alpha.Payments().Refund(t.Context(), "arrears-excess-second", payment, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Rest back"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Rest back"}, openrails.WithIdempotencyKey("arrears-excess-second"))
 		close(done)
 	}()
 	select {
@@ -494,7 +495,7 @@ func mixedReversals(t *testing.T) {
 	t.Run("full-refund", func(t *testing.T) {
 		payment := m.buy(t, "mixed-full-refund")
 		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "mixed-full-refund", payment, billing.RefundPaymentParams{Full: true, Reason: "Refund the invoice"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Refund the invoice"}, openrails.WithIdempotencyKey("mixed-full-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.Equal(t, decUSD(-100_000_000), refund.Amount)
@@ -513,11 +514,11 @@ func mixedReversals(t *testing.T) {
 	t.Run("credit-line-first-then-the-rest", func(t *testing.T) {
 		payment := m.buy(t, "mixed-split-refund")
 		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-		first, err := a.alpha.Payments().Refund(t.Context(), "mixed-half", payment, billing.RefundPaymentParams{Amount: decUSD(50_000_000), Reason: "Half back"})
+		first, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(50_000_000), Reason: "Half back"}, openrails.WithIdempotencyKey("mixed-half"))
 		require.NoError(t, err)
 		require.Equal(t, decUSD(-50_000_000), first.Amount)
 		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
-		rest, err := a.alpha.Payments().Refund(t.Context(), "mixed-rest", payment, billing.RefundPaymentParams{Full: true, Reason: "The rest"})
+		rest, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "The rest"}, openrails.WithIdempotencyKey("mixed-rest"))
 		require.NoError(t, err)
 		require.Equal(t, decUSD(-50_000_000), rest.Amount, "the rest is the toolkit's and needs no credit")
 		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
@@ -568,7 +569,7 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	m.notice(t, "evt_credit_line_dispute", "charge.dispute.created", dispute)
 	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "toolkit-return", payment, billing.RefundPaymentParams{Amount: decUSD(90_000_000), Reason: "Return the toolkit"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(90_000_000), Reason: "Return the toolkit"}, openrails.WithIdempotencyKey("toolkit-return"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.Equal(t, decUSD(-90_000_000), refund.Amount)

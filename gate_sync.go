@@ -1547,7 +1547,8 @@ func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool)
 	case errors.Is(err, billing.ErrResponseTooLarge):
 		g.shrinkLocked(0, len(head))
 	case err != nil:
-		if code, ok := billing.ErrorCodeFrom(err); ok && code == billing.CodeUsageStreamNotFound {
+		var status *billing.StatusError
+		if errors.As(err, &status) && status.Code == billing.CodeResourceNotFound && status.Param != nil && *status.Param == "stream_id" {
 			moved = g.takeLocked(stream)
 		}
 	default:

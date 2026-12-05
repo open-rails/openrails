@@ -248,7 +248,10 @@ func TestUsageRecovery(t *testing.T) {
 		events := erasureEvents(t, w)
 		stop := ".usage_events UPDATE"
 		conn.fail.Store(&stop)
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
 		require.Equal(t, river.EventKindJobSnoozed, awaitErasure(t, events), "the first run stops part way")
 		store := embedded.Graph(w.engine).Runtime.DB.EventStore()
 		eventually(t, func() bool { return store.Availability() == nil }, 15*time.Second, 20*time.Millisecond, "event store probe clears transient unavailability")

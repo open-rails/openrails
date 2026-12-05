@@ -72,7 +72,7 @@ function Records() {
   const adminRead = useAdminArea()
   const psps = usePSPs()
   const [params, setParams] = useSearchParams()
-  const state = (params.get("state") ?? "unmatched") as PSPImportRecord["state"]
+  const status = (params.get("status") ?? "unmatched") as PSPImportRecord["status"]
   const kind = (params.get("kind") || undefined) as
     PSPImportRecord["kind"] | undefined
   const paging = useUrlCursor(50)
@@ -81,23 +81,23 @@ function Records() {
   const { data, isPending, isFetching } = useQuery(
     importQueries.records(
       id,
-      { state, kind },
+      { status, kind },
       paging.size,
       paging.cursor || undefined
     )
   )
   // A re-link or apply moves the records: each change of the import's
   // status the detail's poll sees reloads them.
-  const status = imp?.status
-  const seen = React.useRef(status)
+  const importStatus = imp?.status
+  const seen = React.useRef(importStatus)
   React.useEffect(() => {
-    if (!status) return
-    if (seen.current && seen.current !== status)
+    if (!importStatus) return
+    if (seen.current && seen.current !== importStatus)
       void queryClient.invalidateQueries({
         queryKey: [...importKeys.import(id), "records"],
       })
-    seen.current = status
-  }, [status, id, importKeys, queryClient])
+    seen.current = importStatus
+  }, [importStatus, id, importKeys, queryClient])
   const ids = [
     ...new Set(data?.data.flatMap((r) => (r.customer ? [r.customer] : []))),
   ]
@@ -140,10 +140,10 @@ function Records() {
             <Button
               key={s}
               size="sm"
-              variant={s === state ? "secondary" : "ghost"}
-              aria-pressed={s === state}
+              variant={s === status ? "secondary" : "ghost"}
+              aria-pressed={s === status}
               title={text(RECORD_STATES[s][1])}
-              onClick={() => set("state", s)}
+              onClick={() => set("status", s)}
             >
               {text(RECORD_STATES[s][0])}
             </Button>
@@ -232,7 +232,7 @@ function Records() {
                     {r.reason}
                   </TableCell>
                   <TableCell className="space-x-1 text-right whitespace-nowrap">
-                    {editable && staged(r.state) && imp && (
+                    {editable && staged(r.status) && imp && (
                       <RecordActions
                         imp={imp}
                         record={r}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
@@ -15,7 +16,7 @@ import (
 )
 
 // MerchantControls reads the merchant's operator controls, live.
-func (s *Service) MerchantControls(ctx context.Context) (*billing.MerchantControls, error) {
+func (s *Service) MerchantControls(ctx context.Context) (*ops.MerchantControls, error) {
 	mid, err := s.controlsMerchant(ctx)
 	if err != nil {
 		return nil, err
@@ -30,7 +31,7 @@ func (s *Service) MerchantControls(ctx context.Context) (*billing.MerchantContro
 // UpdateMerchantControls changes the controls params names at once and
 // records the change, with its reason, as the staff member the context
 // admitted; a control already at its value records nothing.
-func (s *Service) UpdateMerchantControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
+func (s *Service) UpdateMerchantControls(ctx context.Context, params ops.UpdateMerchantControlsParams) (*ops.MerchantControls, error) {
 	reason := strings.TrimSpace(params.Reason)
 	if reason == "" || len(reason) > 2000 {
 		return nil, apperr.Invalidf("reason is required (at most 2000 bytes)").WithParam("reason")
@@ -89,9 +90,9 @@ func (s *Service) controlsMerchant(ctx context.Context) (billing.MerchantID, err
 	return merchant.Require(ctx)
 }
 
-func merchantControlsView(c controls.Controls) *billing.MerchantControls {
-	out := &billing.MerchantControls{
-		Writes: billing.ProviderWrites(c.Writes.String()), RebillsHeld: c.RebillsHeld, DestructiveArmed: c.DestructiveArmed,
+func merchantControlsView(c controls.Controls) *ops.MerchantControls {
+	out := &ops.MerchantControls{
+		Writes: ops.ProviderWrites(c.Writes.String()), RebillsHeld: c.RebillsHeld, DestructiveArmed: c.DestructiveArmed,
 		CatalogSource: c.CatalogSource, BookArmed: c.BookArmed, FirstPullCompletedAt: c.FirstPullCompletedAt,
 	}
 	if c.ChangedBy != "" {

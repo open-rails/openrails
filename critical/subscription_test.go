@@ -78,7 +78,7 @@ func TestSubscriptions(t *testing.T) {
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		settled, completed := 0, 0
-		for _, event := range facts.Events {
+		for _, event := range facts.Data {
 			if event.Type == "payment.settled" {
 				settled++
 			}

@@ -704,7 +704,7 @@ func TestCCBillIdentity(t *testing.T) {
 		require.True(t, entitledTo(t, a.alpha, dave, "ccbill:member"))
 		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", unapplied[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, closed.State, "the rebill resolves the reactivation's incident")
+		require.Equal(t, billing.IncidentResolved, closed.Status, "the rebill resolves the reactivation's incident")
 	})
 
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {

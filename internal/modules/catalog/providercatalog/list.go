@@ -53,7 +53,7 @@ func (c *Catalogs) Scope(ctx context.Context, ref string) (merchants.PSPScope, e
 	if err != nil {
 		return scope, err
 	} else if !found {
-		return scope, apperr.New(http.StatusNotFound, billing.CodePSPNotFound, fmt.Sprintf("PSP %s not found", psp)).WithParam("psp")
+		return scope, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, fmt.Sprintf("PSP %s not found", psp)).WithParam("psp")
 	}
 	return scope, nil
 }

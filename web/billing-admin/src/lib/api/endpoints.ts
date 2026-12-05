@@ -73,7 +73,7 @@ export interface ProductGrant {
 // acknowledge; scope deployment the deployment's own (root's alone).
 export interface IncidentFilter {
   scope?: "deployment"
-  state?: Incident["state"]
+  status?: Incident["status"]
   severity?: string
   type?: string
   needs_person?: boolean
@@ -157,8 +157,8 @@ export const ATTEMPT_FILTERS = [
   "subscription_id",
   "renewal_due_at",
   "transaction_id",
-  "since",
-  "until",
+  "from",
+  "to",
 ] as const
 
 export type CycleFilters = Partial<
@@ -172,8 +172,8 @@ export const CYCLE_FILTERS = [
   "outcome",
   "psp_id",
   "subscription_id",
-  "due_since",
-  "due_until",
+  "due_from",
+  "due_to",
 ] as const
 
 // filtersFrom reads the named filters from a console URL.
@@ -303,20 +303,16 @@ export function createEndpoints(client: AdminClient) {
   // grantProductAccess grants one product free; the customer holds its keys
   // while the grant is live.
   const grantProductAccess = (customerId: string, grant: ProductGrant) =>
-    api<{ items: RawProductAccessGrant[] }>(`/product-access`, {
+    api<RawProductAccessGrant>(`/product-access`, {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: {
-        items: [
-          {
-            customer_id: customerId,
-            product_id: grant.productId,
-            ...(grant.hours ? { hours: grant.hours } : {}),
-            ...(grant.endsAt ? { ends_at: grant.endsAt } : {}),
-            ...(grant.reason ? { reason: grant.reason } : {}),
-            ...(grant.note ? { note: grant.note } : {}),
-          },
-        ],
+        customer_id: customerId,
+        product_id: grant.productId,
+        ...(grant.hours ? { hours: grant.hours } : {}),
+        ...(grant.endsAt ? { ends_at: grant.endsAt } : {}),
+        ...(grant.reason ? { reason: grant.reason } : {}),
+        ...(grant.note ? { note: grant.note } : {}),
       },
     })
 

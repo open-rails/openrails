@@ -34,9 +34,9 @@ func TestCreditAtomicity(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 1)
 		require.Equal(t, decCredits(50), ledger.Items[0].Amount)
-		after, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
+		after, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: before.NextCursor, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, after.Events)
+		require.Empty(t, after.Data)
 		// The earlier item's valid receipt identity must have rolled back too.
 		corrected, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{first, existing})
 		require.NoError(t, err)

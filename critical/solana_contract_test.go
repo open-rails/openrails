@@ -361,7 +361,7 @@ func (s *solanaWorld) noAccess(t *testing.T, invoice billing.Invoice) {
 	require.False(t, access.Entitlements["chain:paid"])
 	events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
-	require.Empty(t, events.Events)
+	require.Empty(t, events.Data)
 }
 
 func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature string) {
@@ -381,7 +381,7 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 	require.True(t, access.Entitlements["chain:paid"])
 	events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 2)
+	require.Len(t, events.Data, 2)
 }
 
 func (s *solanaWorld) walletTransaction(t *testing.T, invoice billing.Invoice) *solanago.Transaction {
@@ -459,7 +459,7 @@ func (s *solanaWorld) renewed(t *testing.T, sub *billing.Subscription, end time.
 	require.EqualValues(t, 80_000_000, s.node.Balance(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	facts, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, facts.Events, 2)
+	require.Len(t, facts.Data, 2)
 }
 
 func TestSolanaContracts(t *testing.T) {
@@ -500,7 +500,7 @@ func TestSolanaContracts(t *testing.T) {
 				// An open bill holds nothing; owning the product does.
 				billFor(t, s.authorityWorld, "bill-before-transfer", price.ID)
 				if held {
-					_, err := s.alpha.Access().Grant(t.Context(), "owned-before-transfer", []billing.CreateProductAccessParams{{CustomerID: customerOf(s.alice), ProductID: product.ID, Reason: billing.GrantReasonComp}})
+					_, err := s.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customerOf(s.alice), ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("owned-before-transfer"))
 					require.NoError(t, err)
 				}
 				s.clock.Advance(time.Second)
@@ -809,7 +809,7 @@ func TestSolanaContracts(t *testing.T) {
 				require.EqualValues(t, 90_000_000, s.node.Balance(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 				facts, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 				require.NoError(t, err)
-				require.Len(t, facts.Events, 1)
+				require.Len(t, facts.Data, 1)
 			})
 		}
 	})

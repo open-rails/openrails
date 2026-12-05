@@ -30,7 +30,7 @@ func eventsOf(t *testing.T, client *openrails.Client, kind string) []billing.Eve
 	t.Helper()
 	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{kind}, Limit: 100})
 	require.NoError(t, err)
-	return page.Events
+	return page.Data
 }
 
 // usageInvoicesOf are the customer's issued usage invoices, by due date.

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"iter"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/helpers/eventlog"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/service"
 )
@@ -34,9 +36,6 @@ func paged[P, T any](ctx context.Context, c *Client, route string, params *P, cu
 	})
 }
 
-// none adapts an operation that answers nothing.
-func none(err error) (struct{}, error) { return struct{}{}, err }
-
 // Catalog is what the merchant sells, and moving subscribers between prices.
 type Catalog struct{ c *Client }
 
@@ -45,23 +44,46 @@ func (c *Client) Catalog() Catalog { return Catalog{c} }
 
 // Apply makes the merchant's catalog the document: each object it declares
 // matches its declaration, whole, and each product and price key it does not
-// declare is archived; applying it again changes nothing. When objects fail,
+// declare is archived; applying it again changes nothing. Pass
+// WithIdempotencyKey to replay a receipt across retries. When objects fail,
 // the others still apply and Apply answers the receipt with a
 // catalog_apply_failed *billing.StatusError whose CatalogReceipt it is. A
 // merchant whose catalog source is the dashboard refuses it
 // (catalog_managed_by_dashboard).
-func (g Catalog) Apply(ctx context.Context, doc *catalog.Application) (*billing.CatalogApplicationReceipt, error) {
+func (g Catalog) Apply(ctx context.Context, doc *catalog.Application, opts ...CallOption) (*billing.CatalogApplicationReceipt, error) {
 	if doc == nil {
 		doc = &catalog.Application{}
 	}
-	receipt, err := call(ctx, g.c, "POST /v1/catalog/apply", nil, "", doc, func(ctx context.Context, s *service.Service) (*billing.CatalogApplicationReceipt, error) {
-		return s.ApplyCatalog(ctx, *doc)
+	key := resolveCallOptions(opts).idempotencyKey
+	receipt, err := call(ctx, g.c, "POST /v1/catalog/apply", nil, key, doc, func(ctx context.Context, s *service.Service) (*billing.CatalogApplicationReceipt, error) {
+		return s.ApplyCatalogWithKey(ctx, key, *doc)
 	})
 	var failed *billing.StatusError
 	if errors.As(err, &failed) && failed.CatalogReceipt != nil {
 		receipt = failed.CatalogReceipt
 	}
 	return receipt, err
+}
+
+// GetDocument reads the merchant's live catalog as the document Apply takes.
+func (g Catalog) GetDocument(ctx context.Context) (*catalog.Application, error) {
+	return call(ctx, g.c, "GET /v1/catalog/document", nil, "", nil, func(ctx context.Context, s *service.Service) (*catalog.Application, error) {
+		return s.CatalogDocument(ctx)
+	})
+}
+
+// CreateProduct creates a product.
+func (g Catalog) CreateProduct(ctx context.Context, params billing.CreateProductParams) (*billing.Product, error) {
+	return call(ctx, g.c, "POST /v1/products", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Product, error) {
+		return s.CreateProduct(ctx, params)
+	})
+}
+
+// GetProduct reads a product with its current prices.
+func (g Catalog) GetProduct(ctx context.Context, id billing.ProductID) (*billing.Product, error) {
+	return call(ctx, g.c, "GET /v1/products/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Product, error) {
+		return s.GetProduct(ctx, id)
+	})
 }
 
 // ListProducts lists products, newest first, with their current prices;
@@ -71,11 +93,49 @@ func (g Catalog) ListProducts(ctx context.Context, params billing.ProductListPar
 	return pages(&params.Cursor, func() (billing.ListPage[billing.Product], error) { return g.c.products(ctx, params) })
 }
 
+// UpdateProduct changes a product's fields; omitted ones keep their values.
+func (g Catalog) UpdateProduct(ctx context.Context, id billing.ProductID, params billing.UpdateProductParams) (*billing.Product, error) {
+	return call(ctx, g.c, "PATCH /v1/products/{id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.Product, error) {
+		return s.UpdateProduct(ctx, id, params)
+	})
+}
+
+// DeleteProduct deletes a product nothing ever referred to, with its prices.
+func (g Catalog) DeleteProduct(ctx context.Context, id billing.ProductID, params billing.DeleteProductParams) (*billing.DeleteResult, error) {
+	return call(ctx, g.c, "DELETE /v1/products/{id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.DeleteResult, error) {
+		if err := s.DeleteProduct(ctx, id, params); err != nil {
+			return nil, err
+		}
+		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
+	})
+}
+
+// CreatePrice creates a fixed or metered price on a product.
+func (g Catalog) CreatePrice(ctx context.Context, params billing.CreatePriceParams) (*billing.Price, error) {
+	return call(ctx, g.c, "POST /v1/prices", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Price, error) {
+		return s.CreatePrice(ctx, params)
+	})
+}
+
+// GetPrice reads a price.
+func (g Catalog) GetPrice(ctx context.Context, id billing.PriceID) (*billing.Price, error) {
+	return call(ctx, g.c, "GET /v1/prices/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Price, error) {
+		return s.GetPrice(ctx, id)
+	})
+}
+
 // ListPrices lists prices, archived versions when asked: what a line's or a
 // subscription's price was.
 func (g Catalog) ListPrices(ctx context.Context, params billing.PriceListParams) iter.Seq2[billing.Price, error] {
 	return pages(&params.Cursor, func() (billing.ListPage[billing.Price], error) {
 		return cachedRead[billing.ListPage[billing.Price]](ctx, g.c, readPrices, params)
+	})
+}
+
+// UpdatePrice changes a price's fields; omitted ones keep their values.
+func (g Catalog) UpdatePrice(ctx context.Context, id billing.PriceID, params billing.UpdatePriceParams) (*billing.Price, error) {
+	return call(ctx, g.c, "PATCH /v1/prices/{id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.Price, error) {
+		return s.UpdatePrice(ctx, id, params)
 	})
 }
 
@@ -91,6 +151,25 @@ func (g Catalog) PreviewMigration(ctx context.Context, params billing.CreatePric
 func (g Catalog) Migrate(ctx context.Context, params billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
 	return call(ctx, g.c, "POST /v1/price-migrations", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.PriceMigration, error) {
 		return s.CreatePriceMigration(ctx, params)
+	})
+}
+
+// ListMigrations lists the merchant's price migrations, newest first.
+func (g Catalog) ListMigrations(ctx context.Context, params billing.PriceMigrationListParams) iter.Seq2[billing.PriceMigration, error] {
+	return paged(ctx, g.c, "GET /v1/price-migrations", &params, &params.Cursor, (*service.Service).ListPriceMigrations)
+}
+
+// GetMigration reads one price migration with its moves counted.
+func (g Catalog) GetMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigration, error) {
+	return call(ctx, g.c, "GET /v1/price-migrations/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.PriceMigration, error) {
+		return s.GetPriceMigration(ctx, id)
+	})
+}
+
+// CancelMigration stops a migration's moves not yet applied or pushed.
+func (g Catalog) CancelMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error) {
+	return call(ctx, g.c, "POST /v1/price-migrations/{id}/cancel", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.PriceMigrationCancel, error) {
+		return s.CancelPriceMigration(ctx, id)
 	})
 }
 
@@ -120,22 +199,34 @@ func (g Access) List(ctx context.Context, params billing.EntitlementListParams) 
 	return paged(ctx, g.c, "GET /v1/entitlements", &params, &params.Cursor, (*service.Service).ListEntitlements)
 }
 
+// CreateGrant grants one product free to one customer. Pass WithIdempotencyKey
+// (required) so retries replay the same grant.
+func (g Access) CreateGrant(ctx context.Context, params billing.CreateProductAccessParams, opts ...CallOption) (*billing.ProductAccessGrant, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call(ctx, g.c, "POST /v1/product-access", nil, key, params, func(ctx context.Context, s *service.Service) (*billing.ProductAccessGrant, error) {
+		return s.CreateProductAccess(ctx, key, params)
+	})
+}
+
 // Grant grants products free (comps and trials), across customers, all or
-// none. A retry with idempotencyKey answers the same grants.
-func (g Access) Grant(ctx context.Context, idempotencyKey string, grants []billing.CreateProductAccessParams) ([]billing.ProductAccessGrant, error) {
-	out, err := call(ctx, g.c, "POST /v1/product-access", nil, idempotencyKey, billing.CreateProductAccessBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateProductAccessBatchResult, error) {
-		granted, err := s.GrantProductAccess(ctx, idempotencyKey, grants)
+// none. Pass WithIdempotencyKey (required) so retries replay the same grants.
+func (g Access) Grant(ctx context.Context, grants []billing.CreateProductAccessParams, opts ...CallOption) ([]billing.ProductAccessGrant, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	out, err := call(ctx, g.c, "POST /v1/product-access/batch", nil, key, billing.CreateProductAccessBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateProductAccessBatchResult, error) {
+		granted, err := s.GrantProductAccess(ctx, key, grants)
 		return billing.CreateProductAccessBatchResult{Items: granted}, err
 	})
 	return out.Items, err
 }
 
 // Revoke ends a grant; one not yet started is removed. Again changes nothing.
-func (g Access) Revoke(ctx context.Context, id billing.ProductAccessID, params billing.RevokeProductAccessParams) error {
-	_, err := call(ctx, g.c, "POST /v1/product-access/{id}/revoke", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (struct{}, error) {
-		return none(s.RevokeProductAccess(ctx, id, params))
+func (g Access) Revoke(ctx context.Context, id billing.ProductAccessID, params billing.RevokeProductAccessParams) (*billing.DeleteResult, error) {
+	return call(ctx, g.c, "POST /v1/product-access/{id}/revoke", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.DeleteResult, error) {
+		if err := s.RevokeProductAccess(ctx, id, params); err != nil {
+			return nil, err
+		}
+		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
 	})
-	return err
 }
 
 // ListGrants lists grants, newest first: the one to revoke.
@@ -149,6 +240,11 @@ type Customers struct{ c *Client }
 // Customers is the handle's customer operations.
 func (c *Client) Customers() Customers { return Customers{c} }
 
+// List lists the merchant's customers, newest first.
+func (g Customers) List(ctx context.Context, params billing.CustomerListParams) iter.Seq2[billing.Customer, error] {
+	return paged(ctx, g.c, "GET /v1/customers", &params, &params.Cursor, (*service.Service).ListCustomers)
+}
+
 // Get reads a customer: key, contact, settings, default card and, per
 // currency, balance and payment summary.
 func (g Customers) Get(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
@@ -157,11 +253,22 @@ func (g Customers) Get(ctx context.Context, id billing.CustomerID) (*billing.Cus
 	})
 }
 
+// Create makes one customer OpenRails has not billed yet and returns its
+// customer record.
+func (g Customers) Create(ctx context.Context, params billing.CreateCustomerParams) (*billing.Customer, error) {
+	return call(ctx, g.c, "POST /v1/customers", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Customer, error) {
+		return s.CreateCustomer(ctx, params)
+	})
+}
+
 // Ensure makes the customers OpenRails has not billed yet, so they are
 // listed and read like any other. Again changes nothing.
 func (g Customers) Ensure(ctx context.Context, ids []billing.CustomerID) error {
-	_, err := call(ctx, g.c, "POST /v1/customers", nil, "", billing.EnsureCustomersParams{CustomerIDs: ids}, func(ctx context.Context, s *service.Service) (struct{}, error) {
-		return none(s.EnsureCustomers(ctx, ids))
+	_, err := call(ctx, g.c, "POST /v1/customers/batch", nil, "", billing.EnsureCustomersParams{CustomerIDs: ids}, func(ctx context.Context, s *service.Service) (billing.EnsureCustomersResult, error) {
+		if err := s.EnsureCustomers(ctx, ids); err != nil {
+			return billing.EnsureCustomersResult{}, err
+		}
+		return billing.EnsureCustomersResult{CustomerIDs: ids}, nil
 	})
 	return err
 }
@@ -177,21 +284,60 @@ func (g Customers) Update(ctx context.Context, id billing.CustomerID, params bil
 // Delete is the customer's account deletion: its live subscriptions are
 // canceled as an account deletion, then its personal data is erased. Its
 // billing records stay.
-func (g Customers) Delete(ctx context.Context, id billing.CustomerID) error {
-	_, err := call(ctx, g.c, "DELETE /v1/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (struct{}, error) {
-		return none(s.DeleteCustomer(ctx, id))
+func (g Customers) Delete(ctx context.Context, id billing.CustomerID) (*billing.DeleteResult, error) {
+	return call(ctx, g.c, "DELETE /v1/customers/{customer_id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.DeleteResult, error) {
+		if err := s.DeleteCustomer(ctx, id); err != nil {
+			return nil, err
+		}
+		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
 	})
-	return err
+}
+
+// CreateWalletGrant grants prepaid credit to one customer. SourceID makes its
+// retry answer the same grant.
+func (g Customers) CreateWalletGrant(ctx context.Context, params billing.CreateWalletGrantParams) (*billing.WalletGrant, error) {
+	return call(ctx, g.c, "POST /v1/wallet-grants", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.WalletGrant, error) {
+		return s.CreateWalletGrant(ctx, params)
+	})
 }
 
 // Credit grants prepaid credit across customers, all or none: top-ups the
 // host sells itself. A grant's SourceID makes its retry answer it again.
 func (g Customers) Credit(ctx context.Context, grants []billing.CreateWalletGrantParams) ([]billing.WalletGrant, error) {
-	out, err := call(ctx, g.c, "POST /v1/wallet-grants", nil, "", billing.CreateWalletGrantBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateWalletGrantBatchResult, error) {
+	out, err := call(ctx, g.c, "POST /v1/wallet-grants/batch", nil, "", billing.CreateWalletGrantBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateWalletGrantBatchResult, error) {
 		credited, err := s.CreateWalletGrants(ctx, grants)
 		return billing.CreateWalletGrantBatchResult{Items: credited}, err
 	})
 	return out.Items, err
+}
+
+// GetWalletGrant reads one wallet grant.
+func (g Customers) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) (*billing.WalletGrant, error) {
+	return call(ctx, g.c, "GET /v1/wallet-grants/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.WalletGrant, error) {
+		return s.GetWalletGrant(ctx, id)
+	})
+}
+
+// ListWalletGrants lists wallet grants, newest first.
+func (g Customers) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) iter.Seq2[billing.WalletGrant, error] {
+	return paged(ctx, g.c, "GET /v1/wallet-grants", &params, &params.Cursor, (*service.Service).ListWalletGrants)
+}
+
+// GetWallet reads a customer's wallet in params.Currency.
+func (g Customers) GetWallet(ctx context.Context, id billing.CustomerID, params billing.GetWalletParams) (*billing.Wallet, error) {
+	return call(ctx, g.c, "GET /v1/customers/{customer_id}/wallet", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.Wallet, error) {
+		return s.GetWallet(ctx, id, string(params.Currency))
+	})
+}
+
+// ListWalletTransactions lists a customer's wallet transactions in one
+// currency, newest first.
+func (g Customers) ListWalletTransactions(ctx context.Context, id billing.CustomerID, params billing.WalletTransactionListParams) iter.Seq2[billing.WalletTransaction, error] {
+	return pages(&params.Cursor, func() (billing.ListPage[billing.WalletTransaction], error) {
+		return call(ctx, g.c, "GET /v1/customers/{customer_id}/wallet/transactions", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.WalletTransaction], error) {
+			return s.ListWalletTransactions(ctx, id, params)
+		})
+	})
 }
 
 // CreateToken mints an access token for params.CustomerID as the merchant's
@@ -237,6 +383,15 @@ type Checkouts struct{ c *Client }
 // Checkouts is the handle's checkout operations.
 func (c *Client) Checkouts() Checkouts { return Checkouts{c} }
 
+// List lists checkout sessions, newest first.
+func (g Checkouts) List(ctx context.Context, params billing.CheckoutSessionListParams) iter.Seq2[billing.CheckoutSession, error] {
+	return pages(&params.Cursor, func() (billing.ListPage[billing.CheckoutSession], error) {
+		return call(ctx, g.c, "GET /v1/checkout-sessions", nil, "", params, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.CheckoutSession], error) {
+			return s.ListCheckoutSessions(ctx, billing.CustomerID{}, params)
+		})
+	})
+}
+
 // Preview prices a purchase for one customer: per-line refusals, the total
 // and what can pay it.
 func (g Checkouts) Preview(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
@@ -245,11 +400,12 @@ func (g Checkouts) Preview(ctx context.Context, params billing.PreviewParams) (*
 	})
 }
 
-// Create prepares a purchase with its PayURL. A retry with idempotencyKey
-// answers the same session.
-func (g Checkouts) Create(ctx context.Context, idempotencyKey string, params billing.CreateCheckoutSessionParams) (*billing.CheckoutSession, error) {
-	return call(ctx, g.c, "POST /v1/checkout-sessions", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
-		out, _, err := s.CreateMerchantCheckoutSession(ctx, params, idempotencyKey)
+// Create prepares a purchase with its PayURL. Pass WithIdempotencyKey
+// (required) so retries replay the same session.
+func (g Checkouts) Create(ctx context.Context, params billing.CreateCheckoutSessionParams, opts ...CallOption) (*billing.CheckoutSession, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call(ctx, g.c, "POST /v1/checkout-sessions", nil, key, params, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
+		out, _, err := s.CreateMerchantCheckoutSession(ctx, params, key)
 		return out, err
 	})
 }
@@ -261,20 +417,41 @@ func (g Checkouts) Get(ctx context.Context, id billing.CheckoutSessionID) (*bill
 	})
 }
 
+// Expire abandons an open checkout session.
+func (g Checkouts) Expire(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	return call(ctx, g.c, "POST /v1/checkout-sessions/{id}/expire", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.CheckoutSession, error) {
+		return s.ExpireCheckoutSession(ctx, id, uuid.Nil)
+	})
+}
+
 // Invoices is the merchant's invoices.
 type Invoices struct{ c *Client }
 
 // Invoices is the handle's invoice operations.
 func (c *Client) Invoices() Invoices { return Invoices{c} }
 
+// List lists invoices, newest first.
+func (g Invoices) List(ctx context.Context, params billing.InvoiceListParams) iter.Seq2[billing.Invoice, error] {
+	return paged(ctx, g.c, "GET /v1/invoices", &params, &params.Cursor, (*service.Service).ListMerchantInvoices)
+}
+
+// Preview prices lines for one customer as a merchant invoice would freeze
+// them.
+func (g Invoices) Preview(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
+	return call(ctx, g.c, "POST /v1/invoices/preview", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Preview, error) {
+		return s.PreviewMerchantInvoice(ctx, params)
+	})
+}
+
 // Create creates an unpaid invoice for one customer, paid later on the
 // host's site, or with CollectionMethod charge_automatically charged to their
 // default card and retried on the dunning policy; one in the merchant's own
-// units is paid from the balance at once. A retry with idempotencyKey answers
-// it.
-func (g Invoices) Create(ctx context.Context, idempotencyKey string, params billing.CreateInvoiceParams) (*billing.Invoice, error) {
-	return call(ctx, g.c, "POST /v1/invoices", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
-		out, _, err := s.CreateMerchantInvoice(ctx, params, idempotencyKey)
+// units is paid from the balance at once. Pass WithIdempotencyKey (required)
+// so retries replay the same invoice.
+func (g Invoices) Create(ctx context.Context, params billing.CreateInvoiceParams, opts ...CallOption) (*billing.Invoice, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call(ctx, g.c, "POST /v1/invoices", nil, key, params, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
+		out, _, err := s.CreateMerchantInvoice(ctx, params, key)
 		return out, err
 	})
 }
@@ -286,11 +463,30 @@ func (g Invoices) Get(ctx context.Context, id billing.InvoiceID) (*billing.Invoi
 	})
 }
 
+// Void voids an open merchant invoice.
+func (g Invoices) Void(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+	return call(ctx, g.c, "POST /v1/invoices/{id}/void", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
+		return s.VoidMerchantInvoice(ctx, id)
+	})
+}
+
 // Payments is money received and refunded.
 type Payments struct{ c *Client }
 
 // Payments is the handle's payment operations.
 func (c *Client) Payments() Payments { return Payments{c} }
+
+// List lists payments, newest first.
+func (g Payments) List(ctx context.Context, params billing.PaymentListParams) iter.Seq2[billing.Payment, error] {
+	return paged(ctx, g.c, "GET /v1/payments", &params, &params.Cursor, (*service.Service).ListPayments)
+}
+
+// Create records money the merchant received outside OpenRails for one invoice.
+func (g Payments) Create(ctx context.Context, params billing.RecordExternalPaymentParams) (*billing.Payment, error) {
+	return call(ctx, g.c, "POST /v1/payments", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
+		return s.RecordExternalPaymentView(ctx, params)
+	})
+}
 
 // Get reads a payment with its refunds.
 func (g Payments) Get(ctx context.Context, id billing.PaymentID) (*billing.Payment, error) {
@@ -300,11 +496,12 @@ func (g Payments) Get(ctx context.Context, id billing.PaymentID) (*billing.Payme
 }
 
 // Refund refunds a charge through its rail: "succeeded" once the provider
-// confirmed it, "pending" while it settles on its own. A retry with
-// idempotencyKey answers the same refund.
-func (g Payments) Refund(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error) {
-	return call(ctx, g.c, "POST /v1/payments/{id}/refunds", []string{id.String()}, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
-		out, _, err := s.RefundPayment(ctx, idempotencyKey, id, params)
+// confirmed it, "pending" while it settles on its own. Pass WithIdempotencyKey
+// (required) so retries replay the same refund.
+func (g Payments) Refund(ctx context.Context, id billing.PaymentID, params billing.RefundPaymentParams, opts ...CallOption) (*billing.Payment, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call(ctx, g.c, "POST /v1/payments/{id}/refunds", []string{id.String()}, key, params, func(ctx context.Context, s *service.Service) (*billing.Payment, error) {
+		out, _, err := s.RefundPayment(ctx, key, id, params)
 		return out, err
 	})
 }
@@ -391,8 +588,8 @@ func (g Merchant) Update(ctx context.Context, params billing.UpdateMerchantConfi
 // GetControls reads the merchant's operator controls, never from a cache:
 // its provider writes, whether its rebills are held, whether its
 // destructive actions are armed, and the last change.
-func (g Merchant) GetControls(ctx context.Context) (*billing.MerchantControls, error) {
-	return call(ctx, g.c, "GET /v1/controls", nil, "", nil, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
+func (g Merchant) GetControls(ctx context.Context) (*ops.MerchantControls, error) {
+	return call(ctx, g.c, "GET /v1/controls", nil, "", nil, func(ctx context.Context, s *service.Service) (*ops.MerchantControls, error) {
 		return s.MerchantControls(ctx)
 	})
 }
@@ -401,8 +598,8 @@ func (g Merchant) GetControls(ctx context.Context) (*billing.MerchantControls, e
 // change with params.Reason; the next operation runs under them. Over HTTP
 // only a person's credential changes them (person_required otherwise); in
 // process, the host or the person it acts for.
-func (g Merchant) UpdateControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
-	return call(ctx, g.c, "PATCH /v1/controls", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
+func (g Merchant) UpdateControls(ctx context.Context, params ops.UpdateMerchantControlsParams) (*ops.MerchantControls, error) {
+	return call(ctx, g.c, "PATCH /v1/controls", nil, "", params, func(ctx context.Context, s *service.Service) (*ops.MerchantControls, error) {
 		return s.UpdateMerchantControls(ctx, params)
 	})
 }
@@ -422,7 +619,7 @@ func (c *Client) Events() eventlog.Reader {
 		if err != nil {
 			return eventlog.Page{}, err
 		}
-		params := billing.EventListParams{After: q.After, Types: q.Types, Limit: q.Limit}
+		params := billing.EventListParams{Cursor: q.After, Types: q.Types, Limit: q.Limit}
 		p, err := call(ctx, c, "GET /v1/events", nil, "", params, func(ctx context.Context, s *service.Service) (billing.EventPage, error) {
 			return s.ListEvents(ctx, params)
 		})
@@ -436,7 +633,7 @@ func (c *Client) Events() eventlog.Reader {
 			return eventlog.Page{}, err
 		}
 		out := eventlog.Page{Events: []eventlog.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
-		for _, e := range p.Events {
+		for _, e := range p.Data {
 			out.Events = append(out.Events, eventlog.Event{ID: e.ID, Source: e.Source, Scope: e.MerchantID.String(), Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: eventlog.Subject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: e.Data})
 		}
 		return out, nil

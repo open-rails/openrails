@@ -88,7 +88,7 @@ func TestFindingAlerts(t *testing.T) {
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventIncidentOpened), string(billing.HostEventIncidentUpdated)}, Limit: 100})
 		require.NoError(t, err)
 		var types []string
-		for _, e := range events.Events {
+		for _, e := range events.Data {
 			types = append(types, e.Type)
 		}
 		require.ElementsMatch(t, []string{string(billing.HostEventIncidentOpened), string(billing.HostEventIncidentUpdated)}, types, "opened, then graver")
@@ -224,7 +224,7 @@ func TestFindingAlerts(t *testing.T) {
 		// removal is refused and trips the merchant's breaker.
 		for i := range 4 {
 			code, raw := remove(i)
-			require.Equal(t, http.StatusNoContent, code, string(raw))
+			require.Equal(t, http.StatusOK, code, string(raw))
 		}
 		code, raw := remove(4)
 		require.Equal(t, http.StatusTooManyRequests, code, string(raw))

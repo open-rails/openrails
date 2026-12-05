@@ -69,7 +69,7 @@ func TestIncidentFilters(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		clearItem(t, a.world, database, incidents.LedgerUnbooked, "event-1")
 		resolved := incidentByID(t, a.alpha, closed)
-		require.Equal(t, billing.IncidentResolved, resolved.State)
+		require.Equal(t, billing.IncidentResolved, resolved.Status)
 		require.Nil(t, resolved.SnoozedUntil)
 		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+taken.String()+"/acknowledge", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -92,8 +92,8 @@ func TestIncidentFilters(t *testing.T) {
 		require.NotContains(t, bell, repairing)
 		require.Equal(t, []billing.IncidentID{taken}, listed(t, a, a.aliceToken, "acknowledged=true"))
 		// A closed incident needs no one.
-		require.Empty(t, listed(t, a, a.aliceToken, "state=resolved&needs_person=true"))
-		require.Contains(t, listed(t, a, a.aliceToken, "state=resolved"), closed)
+		require.Empty(t, listed(t, a, a.aliceToken, "status=resolved&needs_person=true"))
+		require.Contains(t, listed(t, a, a.aliceToken, "status=resolved"), closed)
 		// The in-process client takes the same.
 		page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents",
 			billing.IncidentListParams{NeedsPerson: true, Acknowledged: ptr(false), PageRequest: billing.PageRequest{Limit: 100}})
@@ -310,7 +310,7 @@ func TestIncidentItemActions(t *testing.T) {
 		done := itemOf(t, o.a, o.a.aliceToken, o.incident)
 		require.NotNil(t, done.ClearedAt, "its stop succeeded")
 		f := incidentByID(t, o.a.alpha, o.incident)
-		require.Equal(t, billing.IncidentResolved, f.State)
+		require.Equal(t, billing.IncidentResolved, f.Status)
 		require.NotNil(t, f.ResolvedBy, "as its approver's")
 	})
 
@@ -367,7 +367,7 @@ func TestIncidentItemActions(t *testing.T) {
 		waits := func(by string) {
 			t.Helper()
 			f := incidentByID(t, o.a.alpha, o.incident)
-			require.Equal(t, billing.IncidentOpen, f.State, "%s leaves it open while its stop may run", by)
+			require.Equal(t, billing.IncidentOpen, f.Status, "%s leaves it open while its stop may run", by)
 			item := itemOf(t, o.a, o.a.aliceToken, o.incident)
 			require.Nil(t, item.ClearedAt, by)
 			require.Equal(t, approved.Operations, item.Operations, by)
@@ -394,7 +394,7 @@ func TestIncidentItemActions(t *testing.T) {
 		// approver's.
 		o.stopsRun(t)
 		f := incidentByID(t, o.a.alpha, o.incident)
-		require.Equal(t, billing.IncidentResolved, f.State)
+		require.Equal(t, billing.IncidentResolved, f.Status)
 		require.NotNil(t, f.ResolvedBy, "as its approver's")
 	})
 
@@ -489,7 +489,7 @@ func TestIncidentConsole(t *testing.T) {
 		f := incidentByID(t, a.alpha, id)
 		require.NotNil(t, f.AcknowledgedAt)
 		require.Nil(t, f.SnoozedUntil, "woken")
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 	})
 
 	t.Run("OR-J38-S157/console-hold-releases-the-count-it-holds", func(t *testing.T) {
@@ -536,7 +536,7 @@ func TestIncidentConsole(t *testing.T) {
 			nil, "console-incident-dismissed-with-a-reason")
 		require.Equal(t, 1, counts["POST /v1/incidents/"+id.String()+"/dismiss"], "a blank reason sends nothing")
 		f := incidentByID(t, a.alpha, id)
-		require.Equal(t, billing.IncidentDismissed, f.State)
+		require.Equal(t, billing.IncidentDismissed, f.Status)
 		require.NotNil(t, f.Reason)
 		require.Equal(t, "Expected during the migration", *f.Reason)
 		require.NotNil(t, f.ResolvedBy, "it names who dismissed it")

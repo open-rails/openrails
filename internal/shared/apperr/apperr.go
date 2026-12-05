@@ -5,8 +5,10 @@
 package apperr
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -39,6 +41,16 @@ func Conflictf(format string, args ...any) *Error {
 
 // ItemParam names field of the i-th item of a batch: items[i].field.
 func ItemParam(i int, field string) string { return fmt.Sprintf("items[%d].%s", i, field) }
+
+// StripSingleItemParam removes the "items[0]." prefix from an *Error's Param
+// when a single-resource endpoint delegates validation to its batch sibling.
+func StripSingleItemParam(err error) error {
+	var e *Error
+	if errors.As(err, &e) && strings.HasPrefix(e.Param, "items[0].") {
+		return e.WithParam(strings.TrimPrefix(e.Param, "items[0]."))
+	}
+	return err
+}
 
 // WithParam returns a copy naming the offending request field.
 func (e *Error) WithParam(param string) *Error {

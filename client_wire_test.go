@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/helpers/eventlog"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/http/wireform"
@@ -41,10 +42,13 @@ func (w *wire) RoundTrip(req *http.Request) (*http.Response, error) {
 		body, _ = io.ReadAll(req.Body)
 	}
 	w.sent, w.bodies = append(w.sent, req), append(w.bodies, string(body))
-	answer := `{"data":[],"next_cursor":null,"items":[]}`
+	answer := `{"data":[],"has_more":false,"next_cursor":null,"items":[]}`
+	if req.URL.Path == "/v1/catalog/document" {
+		answer = `{"schema_version":1}`
+	}
 	if w.pages > 0 {
 		w.pages--
-		answer = `{"data":[{}],"next_cursor":"next"}`
+		answer = `{"data":[{}],"has_more":true,"next_cursor":"next"}`
 	}
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
@@ -82,20 +86,55 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	ctx := t.Context()
 	customer, sub, pay := billing.CustomerID(uuid.New()), billing.SubscriptionID(uuid.New()), billing.PaymentID(uuid.New())
 	invoice, session, grant := billing.InvoiceID(uuid.New()), billing.CheckoutSessionID(uuid.New()), billing.ProductAccessID(uuid.New())
+	prod, walletGrant, mig := billing.ProductID(uuid.New()), billing.WalletGrantID(uuid.New()), billing.PriceMigrationID(uuid.New())
+	price, _ := billing.ParsePriceID("pro:monthly:v1")
+	rev := int64(3)
 	for _, c := range []struct {
 		route, path, key string
 		in               any
 		run              func(*Client) error
 	}{
-		{"POST /v1/catalog/apply", "/v1/catalog/apply", "", &catalog.Application{SchemaVersion: 1}, func(c *Client) error {
-			_, err := c.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: 1})
+		{"POST /v1/catalog/apply", "/v1/catalog/apply", "apply-1", &catalog.Application{SchemaVersion: 1}, func(c *Client) error {
+			_, err := c.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: 1}, WithIdempotencyKey("apply-1"))
+			return err
+		}},
+		{"GET /v1/catalog/document", "/v1/catalog/document", "", nil, func(c *Client) error {
+			_, err := c.Catalog().GetDocument(ctx)
+			return err
+		}},
+		{"POST /v1/products", "/v1/products", "", billing.CreateProductParams{Key: "pro", DisplayName: "Pro"}, func(c *Client) error {
+			_, err := c.Catalog().CreateProduct(ctx, billing.CreateProductParams{Key: "pro", DisplayName: "Pro"})
+			return err
+		}},
+		{"GET /v1/products/{id}", "/v1/products/" + prod.String(), "", nil, func(c *Client) error {
+			_, err := c.Catalog().GetProduct(ctx, prod)
 			return err
 		}},
 		{routeProducts, "/v1/products", "", billing.ProductListParams{TierGroup: "pro"}, func(c *Client) error {
 			return drain(c.Catalog().ListProducts(ctx, billing.ProductListParams{TierGroup: "pro"}))
 		}},
+		{"PATCH /v1/products/{id}", "/v1/products/" + prod.String(), "", billing.UpdateProductParams{}, func(c *Client) error {
+			_, err := c.Catalog().UpdateProduct(ctx, prod, billing.UpdateProductParams{})
+			return err
+		}},
+		{"DELETE /v1/products/{id}", "/v1/products/" + prod.String(), "", billing.DeleteProductParams{ExpectedRevision: &rev}, func(c *Client) error {
+			_, err := c.Catalog().DeleteProduct(ctx, prod, billing.DeleteProductParams{ExpectedRevision: &rev})
+			return err
+		}},
+		{"POST /v1/prices", "/v1/prices", "", billing.CreatePriceParams{ProductID: prod}, func(c *Client) error {
+			_, err := c.Catalog().CreatePrice(ctx, billing.CreatePriceParams{ProductID: prod})
+			return err
+		}},
+		{"GET /v1/prices/{id}", "/v1/prices/pro:monthly:v1", "", nil, func(c *Client) error {
+			_, err := c.Catalog().GetPrice(ctx, price)
+			return err
+		}},
 		{routePrices, "/v1/prices", "", billing.PriceListParams{Key: "monthly"}, func(c *Client) error {
 			return drain(c.Catalog().ListPrices(ctx, billing.PriceListParams{Key: "monthly"}))
+		}},
+		{"PATCH /v1/prices/{id}", "/v1/prices/pro:monthly:v1", "", billing.UpdatePriceParams{}, func(c *Client) error {
+			_, err := c.Catalog().UpdatePrice(ctx, price, billing.UpdatePriceParams{})
+			return err
 		}},
 		{"POST /v1/price-migrations/preview", "/v1/price-migrations/preview", "", billing.CreatePriceMigrationParams{PriceKey: "a"}, func(c *Client) error {
 			_, err := c.Catalog().PreviewMigration(ctx, billing.CreatePriceMigrationParams{PriceKey: "a"})
@@ -105,6 +144,17 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{PriceKey: "a"})
 			return err
 		}},
+		{"GET /v1/price-migrations", "/v1/price-migrations", "", billing.PriceMigrationListParams{PriceKey: "a"}, func(c *Client) error {
+			return drain(c.Catalog().ListMigrations(ctx, billing.PriceMigrationListParams{PriceKey: "a"}))
+		}},
+		{"GET /v1/price-migrations/{id}", "/v1/price-migrations/" + mig.String(), "", nil, func(c *Client) error {
+			_, err := c.Catalog().GetMigration(ctx, mig)
+			return err
+		}},
+		{"POST /v1/price-migrations/{id}/cancel", "/v1/price-migrations/" + mig.String() + "/cancel", "", nil, func(c *Client) error {
+			_, err := c.Catalog().CancelMigration(ctx, mig)
+			return err
+		}},
 		{routeCheck, "/v1/entitlements/check", "", billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true}, func(c *Client) error {
 			_, err := c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true})
 			return err
@@ -112,21 +162,33 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		{"GET /v1/entitlements", "/v1/entitlements", "", billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}}, func(c *Client) error {
 			return drain(c.Access().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}}))
 		}},
-		{"POST /v1/product-access", "/v1/product-access", "comp-1", billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{{CustomerID: customer}}}, func(c *Client) error {
-			_, err := c.Access().Grant(ctx, "comp-1", []billing.CreateProductAccessParams{{CustomerID: customer}})
+		{"POST /v1/product-access", "/v1/product-access", "comp-single", billing.CreateProductAccessParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Access().CreateGrant(ctx, billing.CreateProductAccessParams{CustomerID: customer}, WithIdempotencyKey("comp-single"))
+			return err
+		}},
+		{"POST /v1/product-access/batch", "/v1/product-access/batch", "comp-1", billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{{CustomerID: customer}}}, func(c *Client) error {
+			_, err := c.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer}}, WithIdempotencyKey("comp-1"))
 			return err
 		}},
 		{"POST /v1/product-access/{id}/revoke", "/v1/product-access/" + grant.String() + "/revoke", "", billing.RevokeProductAccessParams{Reason: "r"}, func(c *Client) error {
-			return c.Access().Revoke(ctx, grant, billing.RevokeProductAccessParams{Reason: "r"})
+			_, err := c.Access().Revoke(ctx, grant, billing.RevokeProductAccessParams{Reason: "r"})
+			return err
 		}},
 		{"GET /v1/product-access", "/v1/product-access", "", billing.ProductAccessListParams{LiveOnly: true}, func(c *Client) error {
 			return drain(c.Access().ListGrants(ctx, billing.ProductAccessListParams{LiveOnly: true}))
+		}},
+		{"GET /v1/customers", "/v1/customers", "", billing.CustomerListParams{Members: true}, func(c *Client) error {
+			return drain(c.Customers().List(ctx, billing.CustomerListParams{Members: true}))
 		}},
 		{"GET /v1/customers/{customer_id}", "/v1/customers/" + customer.String(), "", nil, func(c *Client) error {
 			_, err := c.Customers().Get(ctx, customer)
 			return err
 		}},
-		{"POST /v1/customers", "/v1/customers", "", billing.EnsureCustomersParams{CustomerIDs: []billing.CustomerID{customer}}, func(c *Client) error {
+		{"POST /v1/customers", "/v1/customers", "", billing.CreateCustomerParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Customers().Create(ctx, billing.CreateCustomerParams{CustomerID: customer})
+			return err
+		}},
+		{"POST /v1/customers/batch", "/v1/customers/batch", "", billing.EnsureCustomersParams{CustomerIDs: []billing.CustomerID{customer}}, func(c *Client) error {
 			return c.Customers().Ensure(ctx, []billing.CustomerID{customer})
 		}},
 		{"PATCH /v1/customers/{customer_id}", "/v1/customers/" + customer.String(), "", billing.UpdateCustomerParams{}, func(c *Client) error {
@@ -134,11 +196,30 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			return err
 		}},
 		{"DELETE /v1/customers/{customer_id}", "/v1/customers/" + customer.String(), "", nil, func(c *Client) error {
-			return c.Customers().Delete(ctx, customer)
+			_, err := c.Customers().Delete(ctx, customer)
+			return err
 		}},
-		{"POST /v1/wallet-grants", "/v1/wallet-grants", "", billing.CreateWalletGrantBatchParams{Items: []billing.CreateWalletGrantParams{{CustomerID: customer}}}, func(c *Client) error {
+		{"POST /v1/wallet-grants", "/v1/wallet-grants", "", billing.CreateWalletGrantParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Customers().CreateWalletGrant(ctx, billing.CreateWalletGrantParams{CustomerID: customer})
+			return err
+		}},
+		{"POST /v1/wallet-grants/batch", "/v1/wallet-grants/batch", "", billing.CreateWalletGrantBatchParams{Items: []billing.CreateWalletGrantParams{{CustomerID: customer}}}, func(c *Client) error {
 			_, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer}})
 			return err
+		}},
+		{"GET /v1/wallet-grants/{id}", "/v1/wallet-grants/" + walletGrant.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().GetWalletGrant(ctx, walletGrant)
+			return err
+		}},
+		{"GET /v1/wallet-grants", "/v1/wallet-grants", "", billing.WalletGrantListParams{CustomerID: customer}, func(c *Client) error {
+			return drain(c.Customers().ListWalletGrants(ctx, billing.WalletGrantListParams{CustomerID: customer}))
+		}},
+		{"GET /v1/customers/{customer_id}/wallet", "/v1/customers/" + customer.String() + "/wallet", "", billing.GetWalletParams{Currency: "USD"}, func(c *Client) error {
+			_, err := c.Customers().GetWallet(ctx, customer, billing.GetWalletParams{Currency: "USD"})
+			return err
+		}},
+		{"GET /v1/customers/{customer_id}/wallet/transactions", "/v1/customers/" + customer.String() + "/wallet/transactions", "", billing.WalletTransactionListParams{Currency: "USD"}, func(c *Client) error {
+			return drain(c.Customers().ListWalletTransactions(ctx, customer, billing.WalletTransactionListParams{Currency: "USD"}))
 		}},
 		{"GET /v1/subscriptions", "/v1/subscriptions", "", billing.SubscriptionListParams{CustomerID: customer}, func(c *Client) error {
 			return drain(c.Subscriptions().List(ctx, billing.SubscriptionListParams{CustomerID: customer}))
@@ -151,24 +232,49 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "ban"})
 			return err
 		}},
+		{"GET /v1/checkout-sessions", "/v1/checkout-sessions", "", billing.CheckoutSessionListParams{CustomerID: customer}, func(c *Client) error {
+			return drain(c.Checkouts().List(ctx, billing.CheckoutSessionListParams{CustomerID: customer}))
+		}},
 		{"POST /v1/checkout-sessions/preview", "/v1/checkout-sessions/preview", "", billing.PreviewParams{CustomerID: customer}, func(c *Client) error {
 			_, err := c.Checkouts().Preview(ctx, billing.PreviewParams{CustomerID: customer})
 			return err
 		}},
 		{"POST /v1/checkout-sessions", "/v1/checkout-sessions", "sale-1", billing.CreateCheckoutSessionParams{CustomerID: customer}, func(c *Client) error {
-			_, err := c.Checkouts().Create(ctx, "sale-1", billing.CreateCheckoutSessionParams{CustomerID: customer})
+			_, err := c.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer}, WithIdempotencyKey("sale-1"))
 			return err
 		}},
 		{"GET /v1/checkout-sessions/{id}", "/v1/checkout-sessions/" + session.String(), "", nil, func(c *Client) error {
 			_, err := c.Checkouts().Get(ctx, session)
 			return err
 		}},
+		{"POST /v1/checkout-sessions/{id}/expire", "/v1/checkout-sessions/" + session.String() + "/expire", "", nil, func(c *Client) error {
+			_, err := c.Checkouts().Expire(ctx, session)
+			return err
+		}},
+		{"GET /v1/invoices", "/v1/invoices", "", billing.InvoiceListParams{CustomerID: customer}, func(c *Client) error {
+			return drain(c.Invoices().List(ctx, billing.InvoiceListParams{CustomerID: customer}))
+		}},
+		{"POST /v1/invoices/preview", "/v1/invoices/preview", "", billing.PreviewParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Invoices().Preview(ctx, billing.PreviewParams{CustomerID: customer})
+			return err
+		}},
 		{"POST /v1/invoices", "/v1/invoices", "bill-1", billing.CreateInvoiceParams{CustomerID: customer}, func(c *Client) error {
-			_, err := c.Invoices().Create(ctx, "bill-1", billing.CreateInvoiceParams{CustomerID: customer})
+			_, err := c.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer}, WithIdempotencyKey("bill-1"))
 			return err
 		}},
 		{"GET /v1/invoices/{id}", "/v1/invoices/" + invoice.String(), "", nil, func(c *Client) error {
 			_, err := c.Invoices().Get(ctx, invoice)
+			return err
+		}},
+		{"POST /v1/invoices/{id}/void", "/v1/invoices/" + invoice.String() + "/void", "", nil, func(c *Client) error {
+			_, err := c.Invoices().Void(ctx, invoice)
+			return err
+		}},
+		{"GET /v1/payments", "/v1/payments", "", billing.PaymentListParams{CustomerID: customer}, func(c *Client) error {
+			return drain(c.Payments().List(ctx, billing.PaymentListParams{CustomerID: customer}))
+		}},
+		{"POST /v1/payments", "/v1/payments", "", billing.RecordExternalPaymentParams{InvoiceID: invoice}, func(c *Client) error {
+			_, err := c.Payments().Create(ctx, billing.RecordExternalPaymentParams{InvoiceID: invoice})
 			return err
 		}},
 		{"GET /v1/payments/{id}", "/v1/payments/" + pay.String(), "", nil, func(c *Client) error {
@@ -176,7 +282,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			return err
 		}},
 		{"POST /v1/payments/{id}/refunds", "/v1/payments/" + pay.String() + "/refunds", "refund-1", billing.RefundPaymentParams{Full: true}, func(c *Client) error {
-			_, err := c.Payments().Refund(ctx, "refund-1", pay, billing.RefundPaymentParams{Full: true})
+			_, err := c.Payments().Refund(ctx, pay, billing.RefundPaymentParams{Full: true}, WithIdempotencyKey("refund-1"))
 			return err
 		}},
 		{routeStartCharge, "/v1/running-charges", "", billing.StartRunningChargeParams{Reference: "job"}, func(c *Client) error {
@@ -206,15 +312,15 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Merchant().GetControls(ctx)
 			return err
 		}},
-		{"PATCH /v1/controls", "/v1/controls", "", billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "review"}, func(c *Client) error {
-			_, err := c.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "review"})
+		{"PATCH /v1/controls", "/v1/controls", "", ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesReadOnly), Reason: "review"}, func(c *Client) error {
+			_, err := c.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesReadOnly), Reason: "review"})
 			return err
 		}},
 		{"POST /v1/billing-import", "/v1/billing-import", "", billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()}, func(c *Client) error {
 			_, err := c.Merchant().Import(ctx, billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()})
 			return err
 		}},
-		{"GET /v1/events", "/v1/events", "", billing.EventListParams{After: "c", Limit: 10}, func(c *Client) error {
+		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {
 			_, err := c.Events().ListEvents(ctx, eventlog.Query{After: "c", Limit: 10})
 			return err
 		}},
@@ -251,7 +357,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 				if req.URL.RawQuery != "" || w.bodies[0] != "" {
 					t.Errorf("sent query %q, body %q", req.URL.RawQuery, w.bodies[0])
 				}
-			case method == http.MethodGet:
+			case method == http.MethodGet || method == http.MethodDelete:
 				q, err := wireform.Encode(c.in)
 				if err != nil {
 					t.Fatal(err)

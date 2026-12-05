@@ -104,7 +104,7 @@ func TestDunningSchedule(t *testing.T) {
 						a.clock.Advance(24 * time.Hour)
 					}
 				}
-				held := func(state billing.IncidentState) billing.Incident {
+				held := func(state billing.IncidentStatus) billing.Incident {
 					found := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, state)
 					require.Len(t, found, 1)
 					require.Equal(t, state == "", found[0].NeedsPerson)

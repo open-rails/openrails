@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -80,7 +81,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	walletBalance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
 	for _, id := range []billing.WalletGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID} {
 		grant := grantMatchesTransactions(t, w, id)
-		require.Equal(t, billing.WalletGrantActive, grant.State)
+		require.Equal(t, billing.WalletGrantActive, grant.Status)
 		require.Equal(t, grant.Amount, grant.RemainingAmount)
 	}
 
@@ -110,7 +111,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.Equal(t, decCredits(2_000_000), grant.SpentAmount)
 	require.Equal(t, decCredits(1_000_000), grant.ExpiredAmount)
 	require.Equal(t, decCredits(0), grant.RemainingAmount)
-	require.Equal(t, billing.WalletGrantExpired, grant.State)
+	require.Equal(t, billing.WalletGrantExpired, grant.Status)
 	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
 	// Refund: a chargeback of the invoice withdraws the pack, which reads
@@ -121,7 +122,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	grant = grantMatchesTransactions(t, w, pack.ID)
 	require.Equal(t, decCredits(25_000_000), grant.RefundedAmount)
 	require.Equal(t, decCredits(0), grant.SpentAmount)
-	require.Equal(t, billing.WalletGrantRefunded, grant.State)
+	require.Equal(t, billing.WalletGrantRefunded, grant.Status)
 	require.Equal(t, decCredits(4_000_000), grantMatchesTransactions(t, w, otherGrant[0].ID).RemainingAmount)
 	walletBalance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
@@ -131,7 +132,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	grant = grantMatchesTransactions(t, w, pack.ID)
 	require.Equal(t, decCredits(25_000_000), grant.RefundedAmount)
 	require.Equal(t, decCredits(0), grant.RemainingAmount)
-	require.Equal(t, billing.WalletGrantRefunded, grant.State)
+	require.Equal(t, billing.WalletGrantRefunded, grant.Status)
 	require.Equal(t, decCredits(4_000_000), grantMatchesTransactions(t, w, otherGrant[0].ID).RemainingAmount)
 	walletBalance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
@@ -162,14 +163,14 @@ func refundedPackRaisesNoGrantIncident(t *testing.T) {
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"}, openrails.WithIdempotencyKey("pack-return"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: m.customer, Currency: walletUnit})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
-	require.Equal(t, billing.WalletGrantRefunded, grantMatchesTransactions(t, a.world, grants.Items[0].ID).State)
+	require.Equal(t, billing.WalletGrantRefunded, grantMatchesTransactions(t, a.world, grants.Items[0].ID).Status)
 
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)

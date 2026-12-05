@@ -14,9 +14,9 @@ import (
 
 // Catalog refusals. Status and code are the contract; messages are not.
 var (
-	ErrProductNotFound  = apperr.New(http.StatusNotFound, billing.CodeProductNotFound, "product not found")
-	ErrPriceNotFound    = apperr.New(http.StatusNotFound, billing.CodePriceNotFound, "price not found")
-	ErrPriceKeyNotFound = apperr.New(http.StatusNotFound, billing.CodePriceKeyNotFound, "price key not found")
+	ErrProductNotFound  = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "product not found").WithParam("product")
+	ErrPriceNotFound    = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price not found").WithParam("price")
+	ErrPriceKeyNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price key not found").WithParam("price_key")
 	// ErrPriceKeyCadenceConflict: a defaulted price key is held by a price on
 	// another cadence (billing.ErrPriceKeyCadenceConflict).
 	ErrPriceKeyCadenceConflict = apperr.New(http.StatusConflict, billing.CodePriceKeyCadenceConflict, "default price key is held by a price on another cadence")

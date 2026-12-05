@@ -99,10 +99,10 @@ type DeleteProductParams struct {
 type ProductListParams struct {
 	PageRequest
 	IDs          []ProductID `form:"ids,comma"`
-	Keys         []string    `form:"keys"`
+	Keys         []string    `form:"keys,comma"`
 	Archived     *bool       `form:"archived"`
 	TierGroup    string      `form:"tier_group"`
-	Entitlements []string    `form:"entitlement"`
+	Entitlements []string    `form:"entitlement,comma"`
 	ForSale      *bool       `form:"for_sale"`
 }
 

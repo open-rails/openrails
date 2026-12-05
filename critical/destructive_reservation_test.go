@@ -99,7 +99,7 @@ func TestDestructiveReservations(t *testing.T) {
 	t.Run("OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget", func(t *testing.T) {
 		w := newReservationWorld(t)
 		status, _, raw := w.revoke(t, w.grants[0])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		w.learnActor(t, w.grants[0])
 
 		// Past ReservationLife a reservation that never started holds no
@@ -107,7 +107,7 @@ func TestDestructiveReservations(t *testing.T) {
 		w.reserve(t, nil)
 		w.clock.Advance(destructive.ReservationLife + time.Minute)
 		status, _, raw = w.revoke(t, w.grants[1])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 
 		// A reservation refused at its start by a trip ends without effect:
 		// the third revocation trips the merchant's breaker, and the retry of
@@ -125,13 +125,13 @@ func TestDestructiveReservations(t *testing.T) {
 	t.Run("OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again", func(t *testing.T) {
 		w := newReservationWorld(t)
 		status, _, raw := w.revoke(t, w.grants[0])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		w.learnActor(t, w.grants[0])
 		// The revocation of grant 1 was admitted, then never started.
 		stale := w.reserve(t, &w.grants[1])
 		w.clock.Advance(destructive.ReservationLife + time.Minute)
 		status, _, raw = w.revoke(t, w.grants[2])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		// Its retry finds the reservation, which no longer holds budget, so
 		// it is admitted again: the merchant's two of the hour are spent, and
 		// it is refused rather than overspending.

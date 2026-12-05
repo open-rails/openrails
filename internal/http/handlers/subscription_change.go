@@ -210,7 +210,11 @@ func writeChangeTierError(r *httprequest.Request, err error) {
 	}
 	var tierErr *checkout.TierChangeError
 	if errors.As(err, &tierErr) {
-		r.ErrorCode(tierErr.Code, tierErr.Message)
+		apiErr := api.Coded(tierErr.Code, tierErr.Message)
+		if tierErr.Param != "" {
+			apiErr = apiErr.WithParam(tierErr.Param)
+		}
+		r.APIError(apiErr)
 		return
 	}
 	var declined *checkout.TierChangeDeclinedError

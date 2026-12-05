@@ -445,6 +445,7 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 			break
 		}
 	}
+	page.HasMore = cut.HasMore
 	page.Next = cut.Next
 	for _, row := range cut.Items {
 		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], priceReferences: refs, Reg: reg}

@@ -378,7 +378,7 @@ allowances:
 		require.Equal(t, billing.PSPImportCustomer, records[vault].Kind, "the vault's record is its staged customer")
 		require.Equal(t, "manual", deref(records[vault].LinkedVia))
 		eventually(t, func() bool {
-			return iw.records(t, imp.ID)[legacy].State == billing.PSPImportRead
+			return iw.records(t, imp.ID)[legacy].Status == billing.PSPImportRead
 		}, time.Minute, 100*time.Millisecond, "the landed schedule is read")
 		require.Len(t, iw.nmi.Sales(), 3, "the seeded sales only: nothing was charged")
 		require.Empty(t, iw.nmi.Calls())
@@ -404,7 +404,7 @@ allowances:
 		completedOnce(t, tw.fleet, kindConverge)
 		require.Equal(t, "price.unmapped", tw.orphan(t, sub).Kind)
 		incident := tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["price_gold"]
-		require.Equal(t, billing.IncidentOpen, incident.State)
+		require.Equal(t, billing.IncidentOpen, incident.Status)
 		product := tw.stripeProduct(t, "gold", "member:gold")
 
 		consoleBrowser(t, tw.authorityWorld,
@@ -421,7 +421,7 @@ allowances:
 		require.True(t, price.Archived)
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
 		require.Empty(t, tw.orphans(t), "it landed: its item cleared")
-		require.Equal(t, billing.IncidentResolved, tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["price_gold"].State)
+		require.Equal(t, billing.IncidentResolved, tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["price_gold"].Status)
 	})
 
 	t.Run("OR-J38-S85/console-dashboard-shows-merchant-units-at-their-scale", func(t *testing.T) {
@@ -535,9 +535,15 @@ func TestMerchantConsoleActions(t *testing.T) {
 		a.clock.Advance(time.Hour)
 		grants := destructiveAccesses(t, a, 6, "console-hold-access")
 		for _, grant := range grants[:5] {
-			require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+			{
+				_, err := a.alphaRemote.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+				require.NoError(t, err)
+			}
 		}
-		require.Error(t, a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke trips the merchant's breaker")
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			require.Error(t, err, "the sixth revoke trips the merchant's breaker")
+		}
 		trip := onlyTrip(t, a.alpha)
 		// An open incident with a long action, as an undeclared PSP account
 		// raises.
@@ -558,7 +564,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
 		require.NotNil(t, ended.EndedAt)
 		require.False(t, ended.EndedAt.After(a.clock.Now()), "End access now ended it")
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).Status)
 	})
 
 	t.Run("OR-J38-S121/console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry-a-failed-one", func(t *testing.T) {
@@ -846,7 +852,10 @@ func TestMerchantConsoleActions(t *testing.T) {
 		quietFleet(t, a.world)
 		users := []billing.CustomerID{keptCustomer(t, a, "first-erased"), keptCustomer(t, a, "second-erased")}
 		for _, id := range users {
-			require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), id))
+			{
+				_, err := a.alphaRemote.Customers().Delete(t.Context(), id)
+				require.NoError(t, err)
+			}
 		}
 		state := func(target billing.CustomerID) string {
 			t.Helper()
@@ -867,7 +876,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}, "hold": hold.ID.String()}, nil,
 			"console-erasure-hold-resolves-for-one-who-also-manages-customers")
 		require.Equal(t, 2, counts["POST /v1/incidents/"+hold.ID.String()+"/resolve"], "refused, then resolved")
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).Status)
 		eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
 			"the waiting erasure runs once the hold is resolved")
 	})

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/checkout"
@@ -206,7 +207,7 @@ func TestCheckoutDraft(t *testing.T) {
 		// Deleting the new draft leaves the frozen session; with no draft, a
 		// removal finds nothing.
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/checkout-sessions/draft", laptop, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		_, found := myDraft(t, a, a.aliceToken)
 		require.False(t, found)
 		status, raw = a.request(t, http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+after.ID.String(), laptop, billing.SetDraftLineParams{Quantity: ptr(0)})
@@ -323,7 +324,7 @@ func TestCheckoutDraft(t *testing.T) {
 			}
 			return out
 		}
-		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		require.NotNil(t, board.Profile)
 		require.False(t, board.Profile.Checkouts, "a draft is no checkout")
@@ -331,7 +332,7 @@ func TestCheckoutDraft(t *testing.T) {
 
 		paid := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "left-out-sale")
 		require.NotNil(t, paid.CheckoutSessionID)
-		board, err = invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		board, err = invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		require.True(t, board.Profile.Checkouts)
 		require.Equal(t, map[string]int64{"paid/paid": 1}, checkouts(), "the purchase counts; the draft beside it does not")

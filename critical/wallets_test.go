@@ -15,6 +15,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -212,7 +213,7 @@ func creditsBelowFace(t *testing.T) {
 	walletBalance(t, a.alpha, s.customer, 50_000_000, 0, 50_000_000)
 	require.Equal(t, map[string]int64{"usage_revenue": 40_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "$50 of credit spent earns $40")
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "s71-the-rest", payment, billing.RefundPaymentParams{Amount: decUSD(40_000_000), Reason: "The unspent rest"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(40_000_000), Reason: "The unspent rest"}, openrails.WithIdempotencyKey("s71-the-rest"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.Equal(t, []int64{-50_000_000}, grantTransactions(t, w, grant, "refund"), "$40 back takes the $50 left")
@@ -399,7 +400,7 @@ func voidThenWinKept(t *testing.T) {
 // is refused, so a refund of the merchant's choosing is never read as one.
 func staffOverpaymentReasonRefused(t *testing.T) {
 	a, customer, payment, _ := cardCollectedUsage(t)
-	_, err := a.alpha.Payments().Refund(t.Context(), "s75-overpayment", payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Overpaid", RefundReason: billing.RefundOverpayment})
+	_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Overpaid", RefundReason: billing.RefundOverpayment}, openrails.WithIdempotencyKey("s75-overpayment"))
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
 	require.Equal(t, "refund_reason", *refusal.Param)
 	require.Empty(t, overpaymentRefunds(t, a.world, customer))

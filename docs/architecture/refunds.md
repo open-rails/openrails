@@ -136,7 +136,7 @@ money at a rail, so it is never refundable through OpenRails.
   `GET /v1/disputes/{id}` (`merchant:customer:read`);
   `GET /v1/dispute-programs`; `GET /v1/me/payments`.
 - Error codes: `idempotency_key_required`, `idempotency_key_reused`,
-  `invalid_param`, `payment_not_found`, `payment_not_refundable`,
+  `invalid_param`, `resource_not_found`, `payment_not_refundable`,
   `refund_unsupported`, `refund_rail_unavailable`, `refund_failed`,
   `payment_exceeds_due`, `invoice_not_payable`, `invoice_has_recurring_line`.
 - Merchant settings: `provider_refund_access` (`revoke_on_full`, `revoke_on_any`,

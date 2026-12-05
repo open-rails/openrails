@@ -172,7 +172,7 @@ func codes(list ...billing.ErrorCode) []billing.ErrorCode {
 		}
 	}
 	slices.Sort(list)
-	return list
+	return slices.Compact(list)
 }
 
 // Route is one route of the HTTP API: the catalog entry that mounts it, gates

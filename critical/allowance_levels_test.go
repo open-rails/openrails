@@ -109,7 +109,10 @@ func TestAllowanceLevels(t *testing.T) {
 
 		// Losing premium: the base's one vote, and the week's vote counts
 		// against it.
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			require.NoError(t, err)
+		}
 		votes := customerAllowance(t, w.alpha, customer, "votes")
 		require.Equal(t, catalog.Decimal("1"), votes.Capacity)
 		require.Equal(t, catalog.Decimal("1"), votes.Used)
@@ -117,7 +120,10 @@ func TestAllowanceLevels(t *testing.T) {
 		require.Equal(t, billing.DenyAllowanceExhausted, consumeOne(t, w.alpha, customer, "vote-2", "vote").Refusal.DenyCode)
 
 		// Losing trusted: the base's ten a minute and two hundred an hour.
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), trusted.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), trusted.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			require.NoError(t, err)
+		}
 		got := capacities(t, w.alpha, customer)
 		require.EqualValues(t, 10, got["api-calls-per-minute"])
 		require.EqualValues(t, 200, got["api-calls-per-hour"])
@@ -181,7 +187,7 @@ func TestAllowanceLevels(t *testing.T) {
 		status, raw = a.request(t, http.MethodPut, "/v1/allowances/tally", a.alphaKey.Secret, json.RawMessage(`{"meter": "votes", "unit": "votes", "amount": "1"}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "tally")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "api-credits", billing.SetAllowanceParams{Amount: "10 USD",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}})
 		require.NoError(t, err)
@@ -199,7 +205,7 @@ func TestAllowanceLevels(t *testing.T) {
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1m"}})
 		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "ambiguous")
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "burst")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 
 		burst, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "burst", billing.SetAllowanceParams{Meter: "api-calls", Amount: "5",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
@@ -273,7 +279,7 @@ products:
 			require.Equal(t, http.StatusBadRequest, status, "%s: %s", name, raw)
 		}
 		_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "GetAllowance", "refused")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 	})
 
 	t.Run("OR-J23-S108/concurrent-exact-consumptions-take-a-days-last-unit-once", func(t *testing.T) {

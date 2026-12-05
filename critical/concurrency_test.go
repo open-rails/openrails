@@ -20,6 +20,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
@@ -75,7 +76,7 @@ func heldStripeRefund(t *testing.T, s *sales, paid billing.PaymentID, key string
 	t.Helper()
 	alpha := s.a.alpha.MerchantID()
 	setWritePosture(t, s.a.world, "readonly", alpha)
-	refund, err := s.a.alpha.Payments().Refund(t.Context(), key, paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	setWritePosture(t, s.a.world, "full", alpha)
@@ -265,7 +266,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	}
 	inline := make(chan answer, 1)
 	go func() {
-		refund, err := s.a.alpha.Payments().Refund(context.WithoutCancel(t.Context()), "s20-201-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"})
+		refund, err := s.a.alpha.Payments().Refund(context.WithoutCancel(t.Context()), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"}, openrails.WithIdempotencyKey("s20-201-refund"))
 		inline <- answer{refund, err}
 	}()
 	select {
@@ -300,7 +301,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	refund, err := s.a.alpha.Payments().Get(t.Context(), a.refund.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the reservation completes with Stripe's refund")
-	_, err = s.a.alpha.Payments().Refund(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
+	_, err = s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"}, openrails.WithIdempotencyKey("s20-201-reissue"))
 	requireCode(t, err, billing.CodePaymentNotRefundable)
 	require.Len(t, s.p.core.Refunds(), 1)
 }
@@ -314,7 +315,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	w := s.a.world
 	paid := s.buy(t, "s20-202-sale")
 	setWritePosture(t, w, "readonly", s.a.alpha.MerchantID())
-	refund, err := s.a.alpha.Payments().Refund(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"}, openrails.WithIdempotencyKey("s20-202-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	id := operationOf(t, w, intents.TypeRefund, paid.ID)

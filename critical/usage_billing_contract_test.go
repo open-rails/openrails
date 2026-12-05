@@ -524,8 +524,8 @@ func TestUsageBillingContracts(t *testing.T) {
 				balance(t, a.alpha, customer, 0, 0, 0)
 				events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
 				require.NoError(t, err)
-				require.Len(t, events.Events, 1)
-				cleared := events.Events[0]
+				require.Len(t, events.Data, 1)
+				cleared := events.Data[0]
 				require.Equal(t, "delinquency.cleared", cleared.Type)
 				require.Equal(t, a.alpha.MerchantID(), cleared.MerchantID)
 				require.Equal(t, customer.String(), cleared.Subject.ID)
@@ -542,7 +542,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				repeated, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
 				require.NoError(t, err)
-				require.Len(t, repeated.Events, 1, "replaying evaluation must not emit another clearance")
+				require.Len(t, repeated.Data, 1, "replaying evaluation must not emit another clearance")
 				p.money(t, 0, 0)
 			})
 		}
@@ -572,7 +572,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				cleared := func() int {
 					events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
 					require.NoError(t, err)
-					return len(events.Events)
+					return len(events.Data)
 				}
 				require.Equal(t, 1, cleared(), "the change itself clears the customer; no pass ran")
 				runRegistered(t, fleet, "openrails.billing_pass", 1)

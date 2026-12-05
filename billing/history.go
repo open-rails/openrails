@@ -131,11 +131,11 @@ type LogEntry struct {
 }
 
 // LogListParams filters a history, newest first: one object's entries
-// (ObjectID needs ObjectType), and those at or after Since and before Until.
+// (ObjectID needs ObjectType), and those in [From, To).
 type LogListParams struct {
 	PageRequest
 	ObjectType LogObjectType `form:"object_type"`
 	ObjectID   string        `form:"object_id"`
-	Since      time.Time     `form:"since"`
-	Until      time.Time     `form:"until"`
+	From       time.Time     `form:"from"`
+	To         time.Time     `form:"to"`
 }

@@ -141,14 +141,14 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		session, err := bill.Checkouts().Create(c, key, billing.CreateCheckoutSessionParams{
+		session, err := bill.Checkouts().Create(c, billing.CreateCheckoutSessionParams{
 			CustomerID: customer,
 			Lines:      []billing.LineParams{{PriceID: price}},
 			PayURL: &billing.CheckoutPayURLParams{
 				SuccessURL: s.PublicURL + "/?checkout={CHECKOUT_SESSION_ID}",
 				CancelURL:  new(s.PublicURL + "/"),
 			},
-		})
+		}, openrails.WithIdempotencyKey(key))
 		if err != nil || session.PayURL == nil {
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return

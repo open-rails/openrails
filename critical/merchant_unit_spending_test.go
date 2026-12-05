@@ -403,7 +403,7 @@ func unitPricedProduct(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), `"param":"payment"`)
 	// The merchant's backend buys in units for the customer.
-	bought, err := a.alpha.Invoices().Create(t.Context(), "potion-by-backend", billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: potion}}})
+	bought, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: potion}}}, openrails.WithIdempotencyKey("potion-by-backend"))
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, bought.Status)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 345, 0, 345)
@@ -591,9 +591,9 @@ func unitOverrun(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var usage billing.Usage
 	require.NoError(t, json.Unmarshal(raw, &usage))
-	require.Len(t, usage.Rows, 1)
-	require.Equal(t, "image", usage.Rows[0].Key)
-	require.Equal(t, decIn(28, "GOLD"), usage.Rows[0].Amount, "the customer's usage in the unit is what it cost")
+	require.Len(t, usage.Data, 1)
+	require.Equal(t, "image", usage.Data[0].Key)
+	require.Equal(t, decIn(28, "GOLD"), usage.Data[0].Amount, "the customer's usage in the unit is what it cost")
 }
 
 func unitExpiry(t *testing.T) {
@@ -614,7 +614,7 @@ func unitExpiry(t *testing.T) {
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	grant = grants(t, a.alpha, s.alice, "GOLD")[0]
-	require.Equal(t, billing.WalletGrantExpired, grant.State)
+	require.Equal(t, billing.WalletGrantExpired, grant.Status)
 	require.Equal(t, decIn(350, "GOLD"), grant.ExpiredAmount)
 	require.Equal(t, decIn(50, "GOLD"), grant.SpentAmount)
 	var expired []unitMove
@@ -645,7 +645,7 @@ func unitExpiry(t *testing.T) {
 	b.clock.Advance(26 * time.Hour)
 	runRegistered(t, quietFleet(t, b.world), "openrails.billing_pass", 1)
 	grant = grants(t, b.alpha, lapsing, "GOLD")[0]
-	require.Equal(t, billing.WalletGrantExpired, grant.State)
+	require.Equal(t, billing.WalletGrantExpired, grant.Status)
 	require.Equal(t, decIn(8, "GOLD"), grant.SpentAmount, "the grant pays the usage of its life")
 	require.Equal(t, decIn(2, "GOLD"), grant.ExpiredAmount)
 	require.Equal(t, map[string]int64{"": 8}, usageCharged(t, b, lapsing, captured))
@@ -699,7 +699,7 @@ func unitRefundByGrant(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 300, 0, 300)
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "a-quarter", payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "A quarter back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "A quarter back"}, openrails.WithIdempotencyKey("a-quarter"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.Equal(t, decUSD(-5_000_000), refund.Amount, "the refund is dollars")
@@ -776,7 +776,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	p.mu.Lock()
 	p.lostRefundResponse = true
 	p.mu.Unlock()
-	_, _ = a.alpha.Payments().Refund(t.Context(), "r1", payment, billing.RefundPaymentParams{Amount: decUSD(15_000_000), Reason: "Part back"})
+	_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(15_000_000), Reason: "Part back"}, openrails.WithIdempotencyKey("r1"))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 
 	// R2 settles first and takes 300 GOLD. R1 can take the remaining 100.

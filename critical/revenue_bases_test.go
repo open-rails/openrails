@@ -13,7 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -55,7 +57,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	m.notice(t, "evt_bases_won", "charge.dispute.closed", m.p.core.ChargeDispute("dp_bases", m.charge, "won", "fraudulent"))
 	require.False(t, runPass(t, fleet))
 	a.clock.Advance(2 * 24 * time.Hour)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("bases-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.False(t, runPass(t, fleet))
@@ -188,7 +190,7 @@ func accountingBasis(t *testing.T) {
 	})
 	sellOnce(t, a, p, "bases-basis", "USD", 10_000_000)
 
-	leads := func(board *billing.Dashboard) []string {
+	leads := func(board *ops.Dashboard) []string {
 		var chart []string
 		for _, w := range board.Widgets {
 			require.NotContains(t, []string{"kpi-cash", "kpi-revenue"}, w.ID, "no revenue tile")
@@ -198,12 +200,12 @@ func accountingBasis(t *testing.T) {
 		}
 		return chart
 	}
-	cash, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	cash, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.Equal(t, []string{"cash", "recognized_revenue"}, leads(cash))
 	require.Equal(t, len(dashboard.DefaultWidgets(*cash.Profile, billing.AccountingCash)), len(cash.Widgets))
 	accrual := dashboard.DefaultWidgets(*cash.Profile, billing.AccountingAccrual)
-	require.Equal(t, []string{"recognized_revenue", "cash"}, leads(&billing.Dashboard{Widgets: accrual}), "accrual is the default")
+	require.Equal(t, []string{"recognized_revenue", "cash"}, leads(&ops.Dashboard{Widgets: accrual}), "accrual is the default")
 
 	// Both bases answer on either merchant.
 	both := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, Range: &billing.MetricsRange{Last: "1d"},

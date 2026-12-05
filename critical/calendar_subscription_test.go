@@ -194,7 +194,7 @@ products:
 		require.Equal(t, 1, *copyInvoice.Lines[0].BillingIntervalMonths)
 		require.Nil(t, copyInvoice.Lines[0].BillingIntervalHours)
 		require.Len(t, provider.effects(t), 3, "archive transfer never collects a payment")
-		refund, err := a.alpha.Payments().Refund(t.Context(), "calendar-first-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund the initial calendar period"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund the initial calendar period"}, openrails.WithIdempotencyKey("calendar-first-refund"))
 		require.NoError(t, err)
 		require.EqualValues(t, -10_000_000, parseUSD(t, refund.Amount))
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessRefunded, "", ""), "the calendar line identifies its exact initial access window")

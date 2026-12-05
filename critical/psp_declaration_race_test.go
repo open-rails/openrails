@@ -159,7 +159,7 @@ func pspKeyMoves(t *testing.T) {
 			moved = told[0]
 		}
 		require.Equal(t, moved.ID, told[0].ID, "move %d sees the open incident again", n+1)
-		require.Equal(t, billing.IncidentOpen, told[0].State)
+		require.Equal(t, billing.IncidentOpen, told[0].Status)
 		require.True(t, told[0].NeedsPerson)
 		require.EqualValues(t, 1, told[0].Episode)
 		require.Equal(t, []string{"psps/ccbill"}, incidentItems(t, w.alpha, told[0].ID), "an item per key")

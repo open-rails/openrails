@@ -26,7 +26,7 @@ func (s *Collector) SubscriptionChangeOptions(ctx context.Context, subscriptionI
 	}
 	sub, err := s.deps.subscriptions.GetByID(ctx, subscriptionID)
 	if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
-		return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
+		return nil, &TierChangeError{Code: billing.CodeResourceNotFound, Param: "subscription", Message: "subscription not found"}
 	}
 	if err := validateTierChangeSubscriptionStatus(sub); err != nil {
 		return nil, err

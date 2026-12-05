@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 )
 
 // A plan sold through several PSPs is one plan: its provider prices on its
@@ -39,7 +40,7 @@ func providerVariants(t *testing.T) {
 	require.NoError(t, err)
 	plans := func() bool {
 		t.Helper()
-		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		for _, w := range board.Widgets {
 			if w.ID == "section-plans" || strings.HasPrefix(w.ID, "kpi-net-expansion") || w.ID == "entry-plans" {

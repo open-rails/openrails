@@ -23,7 +23,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		input := saleInput(t, a, provider)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "receipt-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("receipt-invoice"))
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, invoice.Payment.Status, "an untouched cart has no admitted payment")

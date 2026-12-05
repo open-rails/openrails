@@ -30,7 +30,7 @@ func TestCreditLifecycleSurface(t *testing.T) {
 		}
 		current, err := invoke[*billing.WalletGrant](t.Context(), a.alphaRemote, "GetWalletGrant", grant.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.WalletGrantActive, current.State)
+		require.Equal(t, billing.WalletGrantActive, current.Status)
 		require.Equal(t, grant.Amount, current.RemainingAmount)
 	})
 }

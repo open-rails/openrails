@@ -70,7 +70,7 @@ func (im *Importer) handOne(ctx context.Context, d *db.DB, q *gen.Queries, row g
 	if data.PlanTerms != nil {
 		o.Facts["terms"] = data.PlanTerms
 	}
-	switch billing.PSPImportRecordState(r.State) {
+	switch billing.PSPImportRecordStatus(r.State) {
 	case billing.PSPImportBlocked, billing.PSPImportUnmatched:
 	default:
 		return nil

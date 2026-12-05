@@ -114,9 +114,10 @@ func (m *model) schema(t reflect.Type) *obj {
 		return newObj("type", "object",
 			"properties", newObj(
 				"data", newObj("type", "array", "items", m.schema(pageItem(t))),
+				"has_more", newObj("type", "boolean"),
 				"next_cursor", newObj("type", []string{"string", "null"}),
 			),
-			"required", []string{"data", "next_cursor"})
+			"required", []string{"data", "has_more", "next_cursor"})
 	}
 	return newObj("$ref", "#/components/schemas/"+m.names[t])
 }

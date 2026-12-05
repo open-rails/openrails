@@ -73,7 +73,7 @@ func TestProviderReads(t *testing.T) {
 		require.NotNil(t, due, "the decline attempted a renewal")
 		// The import's sale was CCBill's rebill of the period before: the
 		// decline's renewal is the one due since.
-		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueFrom: now})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))

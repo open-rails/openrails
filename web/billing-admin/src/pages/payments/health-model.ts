@@ -423,8 +423,8 @@ export function listURL(
   const psp = pspId ?? scope.psp?.id
   if (psp) p.set("psp_id", psp)
   if (range) {
-    p.set("since", range.from)
-    p.set("until", range.to)
+    p.set("from", range.from)
+    p.set("to", range.to)
   }
   return `/payments?${p.toString()}`
 }

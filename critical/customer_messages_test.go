@@ -72,7 +72,7 @@ func TestEventLog(t *testing.T) {
 		// rests on the stream head, which is the trailing notification fact.
 		page, err := eventlog.List(ctx, database, mid, currency.Registry{}, billing.EventListParams{Limit: 10}, time.Now())
 		require.NoError(t, err)
-		for _, e := range page.Events {
+		for _, e := range page.Data {
 			require.Equal(t, "host", e.Source, "internal notification facts are excluded from external ListEvents")
 		}
 		require.False(t, page.HasMore)
@@ -100,11 +100,11 @@ func TestEventLog(t *testing.T) {
 		purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", fmt.Sprint(inventory.TotalRows))
 		require.Equal(t, inventory.TotalRows, purged.Rows)
 
-		next, err := eventlog.List(ctx, database, mid, currency.Registry{}, billing.EventListParams{After: page.NextCursor}, time.Now())
+		next, err := eventlog.List(ctx, database, mid, currency.Registry{}, billing.EventListParams{Cursor: page.NextCursor}, time.Now())
 		require.NoError(t, err, "a cursor resting on a purged notification fact reads on")
-		require.Len(t, next.Events, 1)
-		require.Equal(t, "host", next.Events[0].Source)
-		require.Equal(t, hostevents.ID("after-notifications"), next.Events[0].ID)
+		require.Len(t, next.Data, 1)
+		require.Equal(t, "host", next.Data[0].Source)
+		require.Equal(t, hostevents.ID("after-notifications"), next.Data[0].ID)
 		require.False(t, next.HasMore)
 		var erasedPositions []int64
 		var erasedIDs []string
@@ -132,19 +132,19 @@ func TestEventLog(t *testing.T) {
 		}
 		start, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{})
 		require.NoError(t, err)
-		require.Empty(t, start.Events)
+		require.Empty(t, start.Data)
 		require.NotEmpty(t, start.NextCursor)
 		appendFact("old-1")
 		appendFact("old-2")
-		middle, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{After: start.NextCursor, Limit: 1})
+		middle, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{Cursor: start.NextCursor, Limit: 1})
 		require.NoError(t, err)
-		require.Len(t, middle.Events, 1)
-		require.Equal(t, hostevents.ID("old-1"), middle.Events[0].ID)
+		require.Len(t, middle.Data, 1)
+		require.Equal(t, hostevents.ID("old-1"), middle.Data[0].ID)
 		appendFact("old-3")
-		caughtUp, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{After: middle.NextCursor})
+		caughtUp, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{Cursor: middle.NextCursor})
 		require.NoError(t, err)
-		require.Len(t, caughtUp.Events, 2)
-		require.Equal(t, hostevents.ID("old-3"), caughtUp.Events[1].ID)
+		require.Len(t, caughtUp.Data, 2)
+		require.Equal(t, hostevents.ID("old-3"), caughtUp.Data[1].ID)
 		require.False(t, caughtUp.HasMore)
 		head, err := database.GenDirectory().GetEventLogStream(ctx, mid.UUID())
 		require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestEventLog(t *testing.T) {
 		requireExpired := func() {
 			t.Helper()
 			for _, cursor := range []string{start.NextCursor, middle.NextCursor} {
-				_, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{After: cursor})
+				_, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{Cursor: cursor})
 				var refusal *billing.StatusError
 				require.ErrorAs(t, err, &refusal)
 				require.Equal(t, http.StatusGone, refusal.Status)
@@ -170,9 +170,9 @@ func TestEventLog(t *testing.T) {
 			}
 		}
 		requireExpired()
-		page, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{After: caughtUp.NextCursor})
+		page, err := invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{Cursor: caughtUp.NextCursor})
 		require.NoError(t, err)
-		require.Empty(t, page.Events)
+		require.Empty(t, page.Data)
 		n, err := eventlog.Prune(ctx, database, time.Now(), 1000)
 		require.NoError(t, err)
 		require.Equal(t, 3, n)
@@ -183,12 +183,12 @@ func TestEventLog(t *testing.T) {
 		appendFact("new-1")
 		appendFact("new-2")
 		appendFact("old-1")
-		page, err = invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{After: caughtUp.NextCursor})
+		page, err = invoke[*billing.EventPage](ctx, w.alpha, "ListEvents", billing.EventListParams{Cursor: caughtUp.NextCursor})
 		require.NoError(t, err)
-		require.Len(t, page.Events, 3)
-		require.Equal(t, hostevents.ID("new-1"), page.Events[0].ID)
-		require.Equal(t, hostevents.ID("new-2"), page.Events[1].ID)
-		require.Equal(t, hostevents.ID("old-1"), page.Events[2].ID)
+		require.Len(t, page.Data, 3)
+		require.Equal(t, hostevents.ID("new-1"), page.Data[0].ID)
+		require.Equal(t, hostevents.ID("new-2"), page.Data[1].ID)
+		require.Equal(t, hostevents.ID("old-1"), page.Data[2].ID)
 		require.False(t, page.HasMore)
 	})
 	t.Run("OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest", func(t *testing.T) {
@@ -437,11 +437,11 @@ func eventLog(t *testing.T, client *openrails.Client) []billing.Event {
 	for {
 		page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", params)
 		require.NoError(t, err)
-		events = append(events, page.Events...)
+		events = append(events, page.Data...)
 		if !page.HasMore {
 			return events
 		}
-		params.After = page.NextCursor
+		params.Cursor = page.NextCursor
 	}
 }
 
@@ -590,10 +590,10 @@ func TestCustomerMessages(t *testing.T) {
 			invoice := paidCheckoutInvoice(t, a, raw)
 			require.NotNil(t, invoice.Payment.PaymentID)
 			params := billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer asked"}
-			first, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
+			first, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, params, openrails.WithIdempotencyKey("receipt-refund"))
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, first.Status)
-			replay, err := a.alpha.Payments().Refund(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
+			replay, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, params, openrails.WithIdempotencyKey("receipt-refund"))
 			require.NoError(t, err)
 			require.Equal(t, first.ID, replay.ID)
 			liveMoney(t, a.world)
@@ -669,7 +669,7 @@ func TestCustomerMessages(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.Payments().Refund(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"})
+		_, err = a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"}, openrails.WithIdempotencyKey("refund-not-cancel"))
 		require.NoError(t, err)
 		current := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, current.CanceledAt, "a refund never cancels")
@@ -818,7 +818,7 @@ func TestCustomerMessages(t *testing.T) {
 		p.mu.Lock()
 		p.lostRefundResponse = true
 		p.mu.Unlock()
-		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-completed-late", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer asked"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("refund-completed-late"))
 		p.mu.Lock()
 		p.lostRefundResponse = false
 		p.mu.Unlock()
@@ -850,7 +850,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
 		alice := customerOf(a.alice)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "receipt-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: messageSale(t, a)})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: messageSale(t, a)}, openrails.WithIdempotencyKey("receipt-invoice"))
 		require.NoError(t, err)
 		paid := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: money("10 USD"), TransactionID: "receipt-bank-transfer"}
 		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", paid)
@@ -996,7 +996,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.NoError(t, err)
 		productB, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass-b", DisplayName: "Pass B"})
 		require.NoError(t, err)
-		_, err = w.alpha.Access().Grant(t.Context(), "pass-a", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		_, err = w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("pass-a"))
 		require.NoError(t, err)
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
@@ -1013,10 +1013,10 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.Equal(t, 2, accessEndedNotices(t, w, customer), "B's ending does not stand in for A's")
 
 		secondCustomer := billing.CustomerID(uuid.New())
-		_, err = w.alpha.Access().Grant(t.Context(), "both-passes", []billing.CreateProductAccessParams{
+		_, err = w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{
 			{CustomerID: secondCustomer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp},
 			{CustomerID: secondCustomer, ProductID: productB.ID, Hours: ptr(1), Reason: billing.GrantReasonComp},
-		})
+		}, openrails.WithIdempotencyKey("both-passes"))
 		require.NoError(t, err)
 		w.clock.Advance(90 * time.Minute)
 		id2 := secondCustomer.UUID()
@@ -1137,22 +1137,25 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		paidFilter := billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100}
 		page, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", paidFilter)
 		require.NoError(t, err)
-		require.Len(t, page.Events, 1)
+		require.Len(t, page.Data, 1)
 		require.False(t, page.HasMore)
 		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased))
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "erasure clears the customer's notification facts from the log")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice), "another customer's facts stay")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased), "its billing facts stay")
-		paidFilter.After = page.NextCursor
+		paidFilter.Cursor = page.NextCursor
 		next, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", paidFilter)
 		require.NoError(t, err, "a cursor resting on an erased fact reads on")
-		require.Len(t, next.Events, 1)
+		require.Len(t, next.Data, 1)
 		var paidData struct {
 			CustomerID string `json:"customer_id"`
 		}
-		require.NoError(t, json.Unmarshal(next.Events[0].Data, &paidData))
+		require.NoError(t, json.Unmarshal(next.Data[0].Data, &paidData))
 		require.Equal(t, alice.String(), paidData.CustomerID)
 		jobsBeforeReplay := len(messageArgs(t, a.world))
 		factID := trailing.ID
@@ -1251,7 +1254,7 @@ func messageSale(t *testing.T, a *authorityWorld) []billing.LineParams {
 // payment outside any PSP.
 func paidExternally(t *testing.T, a *authorityWorld, customer billing.CustomerID, lines []billing.LineParams, key string) {
 	t.Helper()
-	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines})
+	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "bank-" + key})
 	require.NoError(t, err)
@@ -1434,7 +1437,7 @@ func invoiceCompletedFor(t *testing.T, client *openrails.Client, customer billin
 	t.Helper()
 	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100})
 	require.NoError(t, err)
-	for _, e := range page.Events {
+	for _, e := range page.Data {
 		var data struct {
 			CustomerID string `json:"customer_id"`
 		}

@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		price := hostProduct(t, a.alpha, "mapped-customer")
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("mapped-invoice"))
 		require.NoError(t, err)
 		link := uuid.NewString()
 		credential := &bindingAuthenticator{Authenticator: a.auth.Authenticator()}
@@ -146,7 +147,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		_, err = a.alpha.Customers().Get(t.Context(), missing)
 		require.ErrorIs(t, err, billing.ErrNotFound, "mapping does not provision a customer")
 		otherCustomer := billing.CustomerID(uuid.New())
-		otherInvoice, err := a.alpha.Invoices().Create(t.Context(), "other-customer-invoice", billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		otherInvoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("other-customer-invoice"))
 		require.NoError(t, err)
 		payment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(10_000_000), TransactionID: "mapped-owned-receipt"})
 		require.NoError(t, err)
@@ -224,12 +225,12 @@ func TestCustomerBindingContracts(t *testing.T) {
 	t.Run("OR-J01-S63/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(settings map[string]any) { settings["MappedCustomers"] = true })
 		// A new merchant is readonly and takes no bill until its operator turns writes on.
-		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants["alpha"].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
+		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants["alpha"].ID.String(), "ID": string(ops.ProviderWritesFull)}, nil))
 		customer := w.Merchants["alpha"].CustomerID
 		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		price := hostProduct(t, w.alpha, "standalone-mapped")
-		invoice, err := w.alpha.Invoices().Create(t.Context(), "standalone-mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := w.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("standalone-mapped-invoice"))
 		require.NoError(t, err)
 		path := "/__mapped/alpha/me/invoices/" + invoice.ID.String()
 		status, raw := w.request(t, http.MethodGet, path, w.AliceToken, nil)
@@ -247,9 +248,9 @@ func TestCustomerBindingContracts(t *testing.T) {
 		voided, err := invoke[*billing.Invoice](t.Context(), w.alpha, "VoidInvoice", invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
-		session, err := w.alpha.Checkouts().Create(t.Context(), "standalone-mapped-checkout", billing.CreateCheckoutSessionParams{
+		session, err := w.alpha.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{
 			CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
-		})
+		}, openrails.WithIdempotencyKey("standalone-mapped-checkout"))
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
 		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open checkouts")
@@ -271,7 +272,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("mapped-membership-invoice"))
 		require.NoError(t, err)
 		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (openrails.CustomerBinding, error) {
 			actor, err := a.auth.ResolveTenantActor(r.Context(), v)

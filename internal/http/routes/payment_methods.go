@@ -17,7 +17,7 @@ var paymentMethodsRoutes = []Route{
 		Doc: "DeletePaymentMethod removes an owned unused card only after its holder confirms deletion. Existing " +
 			"subscriptions and accepted payments block removal; retries recover the same operation and financial " +
 			"records remain available.",
-		Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "payment_method_delete_failed", "payment_method_delete_unsupported", "rate_limit_exceeded", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "payment_method_delete_failed", "payment_method_delete_unsupported", "rate_limit_exceeded", "resource_conflict", "resource_not_found", "service_unavailable"),
 		ErrorMetadata: paymentMethodRemovalMetadata, Handler: h(handlers.DeleteCustomerPaymentMethod)},
 	{Method: PUT, Path: "/v1/me/default-payment-method", Group: Customer, Auth: AuthCustomer,
 		Request: billing.SetDefaultPaymentMethodParams{}, Responses: []Reply{{200, billing.DefaultPaymentMethod{}}}, Errors: codes("authentication_required", "card_declined", "default_payment_method_invalid", "invalid_param", "payment_method_not_psp_vaulted", "payment_method_psp_mismatch", "payment_method_same_vault", "payment_method_stale", "payment_method_update_failed", "payment_provider_rejected", "rebill_terms_committed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.SetDefaultPaymentMethod)},
@@ -28,7 +28,7 @@ var paymentMethodsRoutes = []Route{
 	{Method: PATCH, Path: "/v1/me/payment-methods/{id}", Group: Customer, Auth: AuthCustomer,
 		Request: billing.UpdatePaymentMethodParams{}, Responses: []Reply{{200, billing.PaymentMethod{}}}, Errors: codes("card_requires_https", "invalid_param", "payment_method_not_usable", "payment_method_update_unsupported", "payment_provider_rejected", "provider_outcome_unknown", "resource_not_found", "service_unavailable"), Handler: h(handlers.UpdatePaymentMethod)},
 	{Method: DELETE, Path: "/v1/me/payment-methods/{id}", Group: Customer, Auth: AuthCustomer,
-		Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "payment_method_delete_failed", "payment_method_delete_unsupported", "rate_limit_exceeded", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "payment_method_delete_failed", "payment_method_delete_unsupported", "rate_limit_exceeded", "resource_conflict", "resource_not_found", "service_unavailable"),
 		ErrorMetadata: paymentMethodRemovalMetadata, Handler: h(handlers.DeletePaymentMethod)},
 	{Method: POST, Path: "/v1/me/payment-methods/{id}/confirm", Group: Customer, Auth: AuthCustomer,
 		Request: billing.ConfirmPaymentMethodParams{}, Responses: []Reply{{200, billing.PaymentMethod{}}}, Errors: codes("card_declined", "invalid_param", "payment_method_stale", "payment_provider_rejected", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ConfirmPaymentMethod)},

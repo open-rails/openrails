@@ -1,8 +1,9 @@
-package billing
+package ops
 
 import (
 	"time"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 )
 
@@ -33,7 +34,7 @@ type MerchantControls struct {
 	DestructiveArmed bool `json:"destructive_armed"`
 	// CatalogSource is the catalog's one writer: a file the operator applies,
 	// or the dashboard. Switching keeps the catalog as it is.
-	CatalogSource CatalogSource `json:"catalog_source"`
+	CatalogSource billing.CatalogSource `json:"catalog_source"`
 	// BookArmed: this database is the billing book's live copy. In a copy
 	// nothing reaches a provider, whatever Writes says.
 	BookArmed bool `json:"book_armed"`
@@ -50,9 +51,9 @@ type MerchantControls struct {
 // UpdateMerchantControlsParams changes a merchant's controls; an omitted
 // field keeps its value. Reason is required and recorded with the change.
 type UpdateMerchantControlsParams struct {
-	Writes           catalog.Field[ProviderWrites] `json:"writes,omitzero"`
-	RebillsHeld      catalog.Field[bool]           `json:"rebills_held,omitzero"`
-	DestructiveArmed catalog.Field[bool]           `json:"destructive_armed,omitzero"`
-	CatalogSource    catalog.Field[CatalogSource]  `json:"catalog_source,omitzero"`
-	Reason           string                        `json:"reason"`
+	Writes           catalog.Field[ProviderWrites]        `json:"writes,omitzero"`
+	RebillsHeld      catalog.Field[bool]                  `json:"rebills_held,omitzero"`
+	DestructiveArmed catalog.Field[bool]                  `json:"destructive_armed,omitzero"`
+	CatalogSource    catalog.Field[billing.CatalogSource] `json:"catalog_source,omitzero"`
+	Reason           string                               `json:"reason"`
 }

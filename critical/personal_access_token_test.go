@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -23,7 +24,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		a, provider := newPaymentWorldWithAuth(t, personalAccessTokens)
 		input := saleInput(t, a, provider)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "pat-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("pat-invoice"))
 		require.NoError(t, err)
 		session, _ := authenticateCustomerProof(t, a.auth, a.auth.Authenticator(), a.aliceToken, nil)
 		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), session.Identity(), iam.NewPersonalAccessToken{

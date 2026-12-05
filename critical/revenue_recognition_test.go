@@ -343,7 +343,10 @@ func TestRevenueRecognition(t *testing.T) {
 		// Revoked five days in: 120 of 720 hours earned, the rest forfeited.
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
-		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
+		{
+			_, err := a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"})
+			require.NoError(t, err)
+		}
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
@@ -461,7 +464,10 @@ func TestRevenueRecognition(t *testing.T) {
 		require.EqualValues(t, 9_000_000, paidRevenue(t, a.alpha, a.world), "the pass, deferred; the tax is no revenue")
 
 		// Revoked before it began: forfeited whole at its start.
-		require.NoError(t, a.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(granted.ID), billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
+		{
+			_, err := a.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(granted.ID), billing.RevokeProductAccessParams{Reason: "Ended by the merchant"})
+			require.NoError(t, err)
+		}
 		same(t, []lineService{{Starts: from, Ends: until, Ended: &from}}, invoiceServices(t, a.world, paid.Invoice.ID))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, from.Add(time.Hour))

@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -1115,7 +1116,7 @@ func TestNoticesFollowState(t *testing.T) {
 			a, accounts, sub := stripeMembership(t, accountInbox(t, &inbox))
 			fleet := quietFleet(t, a.world)
 			stripeDecline(t, a, accounts, fleet, sub)
-			changePosture(t, a, billing.ProviderWritesReadOnly)
+			changePosture(t, a, ops.ProviderWritesReadOnly)
 			stripeCardUpdated(t, a, accounts, sub, "mastercard", "4444")
 			return a, accounts, fleet, sub, inbox
 		}
@@ -1126,7 +1127,7 @@ func TestNoticesFollowState(t *testing.T) {
 			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "a readonly merchant's notice reaches no inbox")
 
 			// Writes come back: the held notice arrives at once.
-			changePosture(t, a, billing.ProviderWritesFull)
+			changePosture(t, a, ops.ProviderWritesFull)
 			eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, a.alice.ID), []string{card(a, sub)}) }, 20*time.Second, 20*time.Millisecond,
 				"raised writes wake the held notice")
 			noticesDelivered(t, a.world)
@@ -1152,7 +1153,7 @@ func TestNoticesFollowState(t *testing.T) {
 			}, 20*time.Second, 20*time.Millisecond, "the resolution is delivered while writes are readonly")
 
 			// Writes come back: the older, held ask arrives and is ignored.
-			changePosture(t, a, billing.ProviderWritesFull)
+			changePosture(t, a, ops.ProviderWritesFull)
 			noticesDelivered(t, a.world)
 			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "the held ask cannot revive a resolved notice")
 		})
@@ -1515,7 +1516,7 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var resolved billing.Incident
 		require.NoError(t, json.Unmarshal(raw, &resolved))
-		require.Equal(t, billing.IncidentResolved, resolved.State)
+		require.Equal(t, billing.IncidentResolved, resolved.Status)
 		eventually(t, func() bool { return len(told(box.operator)) == 0 }, 20*time.Second, 20*time.Millisecond, "resolved, its notice is withdrawn")
 		require.Contains(t, told(deployment), incidents.SolanaCranker, "the cranker's stays with the deployment")
 	})

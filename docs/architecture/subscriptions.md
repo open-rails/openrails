@@ -138,7 +138,7 @@ Staff routes need `merchant:customer:read` or `merchant:customer:manage` by `Lev
 
 Checks:
 - `Route.Needs` in `internal/http/routes/permissions.go`.
-- `ownSubscription` answers `subscription_not_found` for another's id.
+- `ownSubscription` answers `resource_not_found` for another's id.
 - OR-J16-S05: a failing pass holds back no other merchant's renewal.
 
 ### 5. Contracts match the code

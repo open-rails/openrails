@@ -173,7 +173,7 @@ func TestIntentsCancel(t *testing.T) {
 		// A staff refund held while writes are readonly is canceled: never
 		// sent, it releases what it reserved and the charge is refundable again.
 		setWritePosture(t, w, "readonly", s.a.alpha.MerchantID())
-		held, err := s.a.alpha.Payments().Refund(t.Context(), "j43-s18-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Issued by mistake"})
+		held, err := s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Issued by mistake"}, openrails.WithIdempotencyKey("j43-s18-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, held.Status)
 		refund := operationOf(t, w, intents.TypeRefund, paid.ID)
@@ -184,7 +184,7 @@ func TestIntentsCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentFailed, released.Status, "the canceled refund's reservation is released")
 		setWritePosture(t, w, "full", s.a.alpha.MerchantID())
-		_, err = s.a.alpha.Payments().Refund(t.Context(), "j43-s18-again", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "The refund meant"})
+		_, err = s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "The refund meant"}, openrails.WithIdempotencyKey("j43-s18-again"))
 		require.NoError(t, err, "the whole charge is refundable again")
 
 		// Waiting operations a cancel leaves: a refund past its send fence, a

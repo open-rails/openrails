@@ -476,7 +476,7 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 	if err != nil {
 		return billing.ListPage[billing.Invoice]{}, err
 	}
-	out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, len(page.Items)), Next: page.Next}
+	out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
 	for i, o := range page.Items {
 		if out.Items[i], err = o.View(nil, nil); err != nil {
 			return billing.ListPage[billing.Invoice]{}, err

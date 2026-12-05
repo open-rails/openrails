@@ -66,14 +66,14 @@ var (
 
 	ErrPriceCurrencyMismatch  = apperr.New(http.StatusUnprocessableEntity, billing.CodePriceChangeCurrencyMismatch, "the target price must be in the subscription's currency")
 	ErrPriceTargetArchived    = apperr.New(http.StatusUnprocessableEntity, billing.CodePriceChangeTargetArchived, "the target price is archived")
-	ErrPriceMigrationNotFound = apperr.New(http.StatusNotFound, billing.CodePriceMigrationNotFound, "price migration not found")
+	ErrPriceMigrationNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price migration not found").WithParam("price_migration")
 	// ErrPriceMigrationInProgress refuses a migration of prices a live one
 	// already moves.
 	ErrPriceMigrationInProgress = apperr.New(http.StatusConflict, billing.CodePriceMigrationInProgress, "a live price migration already moves these prices' subscribers; cancel it first")
 
-	errMigrationPriceNotFound   = apperr.New(http.StatusNotFound, billing.CodePriceNotFound, "price not found")
-	errMigrationProductNotFound = apperr.New(http.StatusNotFound, billing.CodeProductNotFound, "product not found")
-	errMigrationKeyNotFound     = apperr.New(http.StatusNotFound, billing.CodePriceKeyNotFound, "no price holds this key")
+	errMigrationPriceNotFound   = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price not found").WithParam("price")
+	errMigrationProductNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "product not found").WithParam("product")
+	errMigrationKeyNotFound     = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no price holds this key").WithParam("price_key")
 )
 
 // DefaultPriceIncreaseNoticeDays is the notice window for a price increase

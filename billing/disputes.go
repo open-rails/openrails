@@ -192,8 +192,8 @@ type Dispute struct {
 }
 
 // DisputeListParams selects disputes, newest first; every field is optional,
-// and a list matches any of its values. Since and Until bound disputed_at to
-// [Since, Until).
+// and a list matches any of its values. From and To bound disputed_at to
+// [From, To).
 type DisputeListParams struct {
 	PageRequest
 	Kind       []DisputeKind   `form:"kind,comma"`
@@ -203,8 +203,8 @@ type DisputeListParams struct {
 	PSPID      PSPID           `form:"psp_id"`
 	CustomerID CustomerID      `form:"customer_id"`
 	PaymentID  PaymentID       `form:"payment_id"`
-	Since      time.Time       `form:"since"`
-	Until      time.Time       `form:"until"`
+	From       time.Time       `form:"from"`
+	To         time.Time       `form:"to"`
 }
 
 // DisputeProgram is a dispute monitoring program OpenRails evaluates.

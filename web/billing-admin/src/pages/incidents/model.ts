@@ -2,7 +2,7 @@ import type { Incident } from "@openrails/billing-ui/wire"
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const
 
-export const STATES: [Incident["state"], string][] = [
+export const STATES: [Incident["status"], string][] = [
   ["open", "Open"],
   ["resolved", "Resolved"],
   ["dismissed", "Dismissed"],
@@ -89,7 +89,7 @@ export const holdAction = (action: string) =>
 // holdActions are what a merchant's open hold does with every operation it
 // holds.
 export const holdActions = (i: Incident) =>
-  !i.deployment && i.state === "open" ? i.actions.filter(holdAction) : []
+  !i.deployment && i.status === "open" ? i.actions.filter(holdAction) : []
 
 // UNMAPPED_PRICE begins the subject of the orphans an unmapped provider
 // price keeps: price.unmapped:<psp>:<ref>; ref is the provider's reference.

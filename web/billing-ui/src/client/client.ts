@@ -947,7 +947,7 @@ function buildBillingClient(
       const res = await send(`/me/payment-methods/${id(paymentMethodId)}`, {
         method: "DELETE",
       })
-      if (res.status !== 204)
+      if (res.status !== 200)
         throw localError(
           "invalid_response",
           "Card removal was not confirmed. Please try again."

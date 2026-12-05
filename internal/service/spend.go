@@ -189,7 +189,7 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 	if err := s.rt.RequireEventStore("usage history"); err != nil {
 		return nil, err
 	}
-	out := &billing.Usage{CustomerID: customer, Currency: catalog.Currency(report.currency), From: report.from, To: report.to, GroupBy: report.groupBy, Rows: []billing.UsageRow{}}
+	out := &billing.Usage{CustomerID: customer, Currency: catalog.Currency(report.currency), From: report.from, To: report.to, GroupBy: report.groupBy, Data: []billing.UsageRow{}}
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		zone := report.zone
 		if zone == nil {
@@ -225,10 +225,11 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 		page := pagination.Cut(groups, report.limit, func(g usageGroup) any {
 			return usageCursor{Amount: g.amount, Key: g.key, Currency: report.currency, Zone: params.Timezone, GroupBy: report.groupBy, From: report.from, To: report.to}
 		})
+		out.HasMore = page.HasMore
 		if page.Next != "" {
 			out.NextCursor = &page.Next
 		}
-		out.Rows = groupRows(&money, report.currency, page.Items, report.groupBy)
+		out.Data = groupRows(&money, report.currency, page.Items, report.groupBy)
 		return money.Err
 	})
 	if err != nil {

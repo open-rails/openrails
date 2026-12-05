@@ -5,11 +5,12 @@ import (
 	"slices"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
 // Profile is what the merchant's data shows it sells.
-type Profile = billing.DashboardProfile
+type Profile = ops.DashboardProfile
 
 // Empty reports a merchant with no activity yet.
 func Empty(p Profile) bool { return p == Profile{} }
@@ -161,7 +162,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 	case p.Usage && p.Credits:
 		charts = append(charts, wide(chart("usage-vs-credits", "Usage against credits sold", "line", series([]string{"usage_charged", "credits_sold"}))))
 	case p.Usage:
-		charts = append(charts, chart("usage-by-rate-card", "Usage charged by event", "bar", series([]string{"usage_charged"}, "rate_card")))
+		charts = append(charts, chart("usage-by-event-type", "Usage charged by event", "bar", series([]string{"usage_charged"}, "event_type")))
 	case p.Credits:
 		charts = append(charts, chart("credits-sold", "Credits sold", "line", series([]string{"credits_sold"})))
 	}
@@ -237,16 +238,16 @@ var ForecastMeasures = []string{"expected_renewal_revenue", "renewals_due", "sch
 // customers' and the merchant's cancel decisions on the day they were made,
 // not when access ends; a cancel a resume took back, or one no source dated,
 // on none.
-var VoluntaryCancels = billing.DashboardChart{Measures: []string{"cancellations"},
+var VoluntaryCancels = ops.DashboardChart{Measures: []string{"cancellations"},
 	Filters: map[string][]string{"cancel_type": {"user", "merchant"}, "reversed": {"false"}}, Label: "Cancellations each day"}
 
 // FailedPaymentEnds is what the involuntary churn tile draws each day: the
 // customers whose MRR went to none for a failed payment, on that day.
-var FailedPaymentEnds = billing.DashboardChart{Measures: []string{"subscribers_lost"},
+var FailedPaymentEnds = ops.DashboardChart{Measures: []string{"subscribers_lost"},
 	Filters: map[string][]string{"churn_type": {"involuntary"}}, Label: "Ended for failed payment each day"}
 
 // charted is w drawing chart by day in place of its figure.
-func charted(w Widget, chart billing.DashboardChart) Widget {
+func charted(w Widget, chart ops.DashboardChart) Widget {
 	chart.Measures, chart.By, chart.Filters = slices.Clone(chart.Measures), slices.Clone(chart.By), maps.Clone(chart.Filters)
 	w.Chart = &chart
 	return w
@@ -254,12 +255,12 @@ func charted(w Widget, chart billing.DashboardChart) Widget {
 
 // AtRiskByReason is the at-risk tile's chart: its MRR apart by why it is at
 // risk (a subscription under each of its reasons).
-var AtRiskByReason = billing.DashboardChart{Measures: []string{"mrr_at_risk"}, By: []string{"risk_reason"},
+var AtRiskByReason = ops.DashboardChart{Measures: []string{"mrr_at_risk"}, By: []string{"risk_reason"},
 	Filters: map[string][]string{"risk_reason": AtRiskReasons}, Label: "At-risk MRR by reason"}
 
 // RenewalsPaid is the first-try tile's chart: the renewals paid on their first
 // attempt beside those paid by the end of their retries.
-var RenewalsPaid = billing.DashboardChart{Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"},
+var RenewalsPaid = ops.DashboardChart{Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"},
 	Label: "Renewals paid: first try and after retries"}
 
 // memberProducts keeps non-archived products, falling back to all when every

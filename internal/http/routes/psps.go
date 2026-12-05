@@ -38,20 +38,20 @@ var pspsRoutes = []Route{
 			"(at most MaxBatchItems ids), or its transactions in [from, to) again (at most 92 days). Reads run in " +
 			"the background, write nothing to the provider, and record money facts; anything else they find is " +
 			"proposed. CreatePSPImport reads the whole account.",
-		Request: billing.CreateProviderReadParams{}, Responses: []Reply{{202, billing.ProviderReadRequest{}}}, Errors: codes("invalid_param", "psp_not_found", "service_unavailable"), Handler: h(handlers.CreateProviderRead)},
+		Request: billing.CreateProviderReadParams{}, Responses: []Reply{{202, billing.ProviderReadRequest{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.CreateProviderRead)},
 	{Method: POST, Path: "/v1/psps", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSP", When: FeatureMerchantConfigManages,
 		Doc: "CreatePSP arms a PSP. Credentials are write-only and are checked with the provider before anything " +
 			"is stored. It needs merchant configuration held in Vault.",
 		Request: billing.CreatePSPParams{}, Responses: []Reply{{201, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_claim_requires_proof", "psp_environment_refused", "psp_exists", "psp_key_taken"), Handler: h(handlers.CreatePSP)},
 	{Method: GET, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSP",
 		Doc:       "GetPSP reads one PSP.",
-		Responses: []Reply{{200, billing.PSP{}}}, Errors: codes("invalid_param", "psp_not_found", "service_unavailable"), Handler: h(handlers.GetPSP)},
+		Responses: []Reply{{200, billing.PSP{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetPSP)},
 	// Settings change, credentials rotate and the PSP archives here. Archiving
 	// never calls the provider: a terminated account archives too.
 	{Method: PATCH, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdatePSP", When: FeatureMerchantConfigManages,
 		Doc: "UpdatePSP changes a PSP's settings, rotates its credentials (checked with the provider first) or " +
 			"archives it. It needs merchant configuration held in Vault.",
-		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_last_active", "psp_not_found"), Handler: h(handlers.UpdatePSP)},
+		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
 	// Which PSP a purchase would get, and why. A projection of the
 	// PSP catalog, so it takes the same read.
 	{Method: POST, Path: "/v1/psps/routing-preview", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "PreviewPSPRouting",

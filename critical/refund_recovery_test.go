@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -81,7 +82,7 @@ func TestRefundRecovery(t *testing.T) {
 		for _, key := range []string{"overlap-first", "overlap-second"} {
 			go func() {
 				<-start
-				refund, err := a.alpha.Payments().Refund(t.Context(), key, payment, billing.RefundPaymentParams{Amount: decUSD(20_000_000), Reason: "Overlapping request"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(20_000_000), Reason: "Overlapping request"}, openrails.WithIdempotencyKey(key))
 				answers <- answer{refund, err}
 			}()
 		}
@@ -101,7 +102,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, decUSD(20_000_000), read.AmountRefunded)
 		require.Len(t, read.Refunds, 1)
-		final, err := a.alpha.Payments().Refund(t.Context(), "overlap-remainder", payment, billing.RefundPaymentParams{Full: true, Reason: "Return remainder"})
+		final, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Return remainder"}, openrails.WithIdempotencyKey("overlap-remainder"))
 		require.NoError(t, err)
 		require.Equal(t, decUSD(-10_000_000), final.Amount)
 		var debited, refunded int64
@@ -128,7 +129,7 @@ func TestRefundRecovery(t *testing.T) {
 		p.lostRefundResponse = true
 		p.mu.Unlock()
 		params := billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Refund with response lost"}
-		_, _ = a.alpha.Payments().Refund(t.Context(), "refund-response-lost", payment, params)
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, params, openrails.WithIdempotencyKey("refund-response-lost"))
 		effects := p.effects(t)
 		require.Len(t, effects, 2, "provider must actually have returned money before the loss")
 		var refundID string
@@ -184,7 +185,7 @@ func TestRefundRecovery(t *testing.T) {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == decUSD(10_000_000)
 		}, 20*time.Second, 20*time.Millisecond)
-		replay, err := a.alpha.Payments().Refund(t.Context(), "refund-response-lost", payment, params)
+		replay, err := a.alpha.Payments().Refund(t.Context(), payment, params, openrails.WithIdempotencyKey("refund-response-lost"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, replay.Status)
 		require.Equal(t, decUSD(-10_000_000), replay.Amount)
@@ -210,7 +211,7 @@ func TestRefundRecovery(t *testing.T) {
 					func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 						return answer(r, http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"refund unavailable"}}`), nil
 					})
-				refund, err := a.alpha.Payments().Refund(t.Context(), "unseen", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("unseen"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentPending, refund.Status)
 				row := refundOperation(t, a, payment, "unseen", false)
@@ -290,7 +291,7 @@ func TestRefundRecovery(t *testing.T) {
 			payment := *invoice.Payment.PaymentID
 			refundOf := func(key string, want billing.PaymentStatus) {
 				t.Helper()
-				refund, err := a.alpha.Payments().Refund(t.Context(), key, payment, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Part of the order"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Part of the order"}, openrails.WithIdempotencyKey(key))
 				require.NoError(t, err)
 				require.Equal(t, want, refund.Status, key)
 			}
@@ -480,7 +481,7 @@ func TestRefundRecovery(t *testing.T) {
 						return answer(r, http.StatusOK, `{"response":"3","response_code":"300","response_text":"`+text+`"}`), nil
 					})
 				}
-				refund, err := a.alpha.Payments().Refund(t.Context(), "refused", payment, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("refused"))
 				row := refundOperation(t, a, payment, "refused", false)
 				require.NotNil(t, row.LastFailureReason)
 				reason := *row.LastFailureReason
@@ -533,7 +534,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.NotEqual(t, billing.PaymentPending, reversal.Status)
 				}
 				p.core.ClearIntercepts()
-				refund, err = a.alpha.Payments().Refund(t.Context(), "remainder", payment, billing.RefundPaymentParams{Full: true, Reason: "Return the remainder"})
+				refund, err = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Return the remainder"}, openrails.WithIdempotencyKey("remainder"))
 				if profile == "already-refunded" {
 					code, ok := billing.ErrorCodeFrom(err)
 					require.True(t, ok)
@@ -556,7 +557,7 @@ func TestRefundRecovery(t *testing.T) {
 				other := p.core.AddSale(nmimock.Sale{Vault: sale.Vault, Currency: "USD", Amount: "5.00", At: a.clock.Now()})
 				foreignRefund := p.core.Refund(other.TransactionID, 500)
 				if profile == "lost-request" {
-					_, err := a.alpha.Payments().Refund(t.Context(), "recorded", payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "First partial refund"})
+					_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "First partial refund"}, openrails.WithIdempotencyKey("recorded"))
 					require.NoError(t, err)
 				}
 				p.core.Intercept(nmiRefundRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
@@ -567,7 +568,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, response.Body.Close())
 					return answer(r, http.StatusServiceUnavailable, ""), nil
 				})
-				refund, err := a.alpha.Payments().Refund(t.Context(), "unknown", payment, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("unknown"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentPending, refund.Status)
 				p.core.ClearIntercepts()
@@ -646,7 +647,7 @@ func TestRefundRecovery(t *testing.T) {
 					reservation, err := a.alpha.Payments().Get(t.Context(), refund.ID)
 					require.NoError(t, err)
 					require.Equal(t, billing.PaymentFailed, reservation.Status)
-					remaining, err := a.alpha.Payments().Refund(t.Context(), "released-remainder", payment, billing.RefundPaymentParams{Full: true, Reason: "Refund the released remainder"})
+					remaining, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Refund the released remainder"}, openrails.WithIdempotencyKey("released-remainder"))
 					require.NoError(t, err)
 					require.Equal(t, decUSD(-4_000_000), remaining.Amount)
 				}

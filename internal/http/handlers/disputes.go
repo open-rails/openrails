@@ -33,7 +33,7 @@ func ListDisputes(r *httprequest.Request) {
 	params := gen.ListDisputesParams{
 		MerchantID: mid, Kinds: texts(query.Kind), Statuses: texts(query.Status), Reasons: texts(query.Reason), Networks: texts(query.Network),
 		PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID), PaymentID: idOf(query.PaymentID),
-		Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
+		Since: timeutil.Instant(query.From), Until: timeutil.Instant(query.To),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {

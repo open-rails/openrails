@@ -109,7 +109,7 @@ func resetNoticeEndpoints(ctx context.Context, q *gen.Queries, before, after gen
 // HostEvent is f as its incident.* event states it.
 func HostEvent(f gen.BillingIncident) billing.IncidentHostEvent {
 	e := billing.IncidentHostEvent{IncidentID: billing.IncidentID(f.ID), Type: f.Type, Subject: f.Subject, Severity: f.Severity,
-		State: billing.IncidentState(f.State), Episode: f.Episode}
+		Status: billing.IncidentStatus(f.State), Episode: f.Episode}
 	if f.PspID != nil {
 		psp := billing.PSPID(*f.PspID)
 		e.PSPID = &psp

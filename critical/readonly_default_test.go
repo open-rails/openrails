@@ -20,6 +20,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
@@ -58,9 +59,9 @@ func (l *writeLog) writes() []string {
 // new one, and no change recorded.
 func requireNewMerchantControls(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	c, err := invoke[*billing.MerchantControls](t.Context(), client, "GetMerchantControls")
+	c, err := invoke[*ops.MerchantControls](t.Context(), client, "GetMerchantControls")
 	require.NoError(t, err)
-	require.Equal(t, billing.ProviderWritesReadOnly, c.Writes, "a new merchant writes nothing")
+	require.Equal(t, ops.ProviderWritesReadOnly, c.Writes, "a new merchant writes nothing")
 	require.True(t, c.RebillsHeld, "its renewals wait")
 	require.False(t, c.DestructiveArmed)
 	require.Equal(t, billing.CatalogSourceFile, c.CatalogSource, "its catalog comes from a file")
@@ -138,9 +139,9 @@ func TestReadonlyDefault(t *testing.T) {
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "before-writes")
 
 		// An embedded host turns writes on in its own setup.
-		after, err := invoke[*billing.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "host setup: the PSP is reviewed"})
+		after, err := invoke[*ops.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesFull), Reason: "host setup: the PSP is reviewed"})
 		require.NoError(t, err)
-		require.Equal(t, billing.ProviderWritesFull, after.Writes)
+		require.Equal(t, ops.ProviderWritesFull, after.Writes)
 		require.True(t, after.RebillsHeld, "a control not named keeps its value")
 		require.Equal(t, "host", *after.ChangedBy)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "after-host-writes"})
@@ -152,7 +153,7 @@ func TestReadonlyDefault(t *testing.T) {
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "after-cli-readonly")
 
 		// The console's route: a person, with a reason.
-		_, err = invoke[*billing.MerchantControls](t.Context(), a.alphaRemote, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "an API key"})
+		_, err = invoke[*ops.MerchantControls](t.Context(), a.alphaRemote, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesFull), Reason: "an API key"})
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodePersonRequired, refused.Code, "an API key does not turn writes on")
@@ -160,12 +161,12 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, "a change needs its reason: %s", raw)
 		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full", "rebills_held": false, "reason": "incident resolved"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var console billing.MerchantControls
+		var console ops.MerchantControls
 		require.NoError(t, json.Unmarshal(raw, &console))
-		require.Equal(t, billing.ProviderWritesFull, console.Writes)
+		require.Equal(t, ops.ProviderWritesFull, console.Writes)
 		require.False(t, console.RebillsHeld)
 		require.Equal(t, a.alice.ID, *console.ChangedBy)
-		read, err := invoke[*billing.MerchantControls](t.Context(), a.alphaRemote, "GetMerchantControls")
+		read, err := invoke[*ops.MerchantControls](t.Context(), a.alphaRemote, "GetMerchantControls")
 		require.NoError(t, err)
 		same(t, console, *read, "configuration readers see the controls")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput2(t, a, p), map[string]string{"Idempotency-Key": "after-console-writes"})
@@ -378,7 +379,7 @@ func TestReadonlyMessages(t *testing.T) {
 		// Readonly takes no new bill, so each is opened while the merchant writes.
 		bills := map[string]billing.InvoiceID{}
 		for _, key := range []string{"queued-then-readonly", "recorded-readonly", "after-writes"} {
-			invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: alice, Lines: lines})
+			invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			bills[key] = invoice.ID
 		}

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -538,8 +539,8 @@ func TestDeclineCauses(t *testing.T) {
 		// The overview shows the executive payment health tiles and PSP cut,
 		// every one answering; the finer cuts and monthly renewal series remain
 		// queryable directly.
-		widgets := dashboard.DefaultWidgets(billing.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
-		shown := map[string]billing.DashboardWidget{}
+		widgets := dashboard.DefaultWidgets(ops.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
+		shown := map[string]ops.DashboardWidget{}
 		for _, w := range widgets {
 			shown[w.ID] = w
 		}

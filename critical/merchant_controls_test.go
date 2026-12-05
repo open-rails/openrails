@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -238,7 +239,7 @@ func TestMerchantControls(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.NotEmpty(t, payments.Items)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "held-staff-refund", payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"}, openrails.WithIdempotencyKey("held-staff-refund"))
 		require.NoError(t, err, "a staff refund runs under a rebill hold")
 		require.Negative(t, parseUSD(t, refund.Amount))
 		eventually(t, func() bool {
@@ -480,7 +481,7 @@ func TestMerchantControls(t *testing.T) {
 			require.False(t, step.inEffect(), "%s is not in effect before its change", step.column)
 			status, raw := a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{step.column: step.after, "reason": step.reason})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			var c billing.MerchantControls
+			var c ops.MerchantControls
 			require.NoError(t, json.Unmarshal(raw, &c))
 			require.Equal(t, a.alice.ID, *c.ChangedBy)
 			require.Equal(t, step.reason, *c.Reason)

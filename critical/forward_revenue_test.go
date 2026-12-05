@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -226,7 +227,7 @@ func expectedRenewals(t *testing.T) {
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
 
 	// The overview leads with the same query, read the same, then MRR.
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.Equal(t, "kpi-expected-renewals", board.Widgets[0].ID)
 	require.Equal(t, "forecast", board.Widgets[0].Viz)

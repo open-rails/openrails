@@ -102,7 +102,7 @@ export interface BillingCustomerSummaryProps extends Connection {
 
 // An account that never reached billing has no customer yet: that is a state, not a failure.
 const missingCustomer = (error: Error) =>
-  error instanceof ApiError && error.code === "customer_not_found"
+  error instanceof ApiError && error.code === "resource_not_found"
 
 /** A bounded preview for the host's customer or user page. */
 export function BillingCustomerSummary(props: BillingCustomerSummaryProps) {

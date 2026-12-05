@@ -29,7 +29,7 @@ import { importProgress, successor } from "./progress"
 
 export const selectClass = "h-8 w-full rounded-md border bg-background px-2"
 
-type RecordState = PSPImportRecord["state"]
+type RecordState = PSPImportRecord["status"]
 
 // RECORD_STATES are a record's states in review order, staged then landed,
 // each with its label and what it means.

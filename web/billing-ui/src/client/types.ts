@@ -22,6 +22,10 @@ export const listPageSchema = <T extends z.ZodType>(item: T) =>
       .array(item)
       .nullish()
       .transform((v) => v ?? []),
+    has_more: z
+      .boolean()
+      .nullish()
+      .transform((v) => v ?? false),
     next_cursor: z
       .string()
       .nullish()
@@ -30,6 +34,7 @@ export const listPageSchema = <T extends z.ZodType>(item: T) =>
 
 export interface ListPage<T> {
   data: T[]
+  has_more: boolean
   next_cursor: string | null
 }
 
@@ -773,8 +778,9 @@ export const usageSchema = z.object({
   to: time,
   /** `event_type | invoker | meter`; kept open for new values. */
   group_by: z.string(),
-  rows: z.array(usageRowSchema),
+  data: z.array(usageRowSchema),
   discount: amount,
+  has_more: z.boolean(),
   next_cursor: z
     .string()
     .nullish()

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
@@ -91,7 +92,7 @@ func TestPSPReconcile(t *testing.T) {
 		require.False(t, gold.Provider.Retired, "an implausible roster flags no bound plan")
 		recs := iw.records(t, first.ID)
 		for _, s := range schedules {
-			require.Equal(t, billing.PSPImportRead, recs[s].State, "an implausible roster takes no record into its import")
+			require.Equal(t, billing.PSPImportRead, recs[s].Status, "an implausible roster takes no record into its import")
 		}
 	})
 
@@ -103,7 +104,7 @@ func TestPSPReconcile(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: member.Customer})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the pull recorded the provider's charge")
-		for _, state := range []billing.IncidentState{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
+		for _, state := range []billing.IncidentStatus{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
 			require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeMissing, "", state), "no %s incident records the charge it applied", state)
 		}
 		// Read again, it stays applied and raises nothing.
@@ -159,7 +160,7 @@ func TestPSPReconcile(t *testing.T) {
 
 		status, _ = iw.request(t, http.MethodPost, "/v1/psps/refresh", iw.aliceToken, nil)
 		require.Equal(t, http.StatusMethodNotAllowed, status, "no refresh route: the pull is a PSP import (/psps/{id} takes no POST)")
-		require.Equal(t, billing.PSPImportRead, iw.records(t, busy.ID)[alice].State, "what a read settled stays settled")
+		require.Equal(t, billing.PSPImportRead, iw.records(t, busy.ID)[alice].Status, "what a read settled stays settled")
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1, "nothing lands twice")
 	})
 
@@ -275,7 +276,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:read"}})
 		require.NoError(t, err)
 		start := a.clock.Now().UTC().Truncate(time.Microsecond)
-		native, err := a.alpha.Access().Grant(t.Context(), "native-staff", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}})
+		native, err := a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}}, openrails.WithIdempotencyKey("native-staff"))
 		require.NoError(t, err)
 		require.Len(t, native, 1)
 		database, err := producerDB(a.pool, a.schema)

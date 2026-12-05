@@ -486,13 +486,13 @@ func TestCCBillAdminRefund(t *testing.T) {
 			dataLink.SetStatus(oneSale(keptSale, a.clock.Now()))
 			sale := flexFormSale(t, a, lines, page)
 
-			_, err := a.alpha.Payments().Refund(t.Context(), "part", sale.ID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Half back"})
+			_, err := a.alpha.Payments().Refund(t.Context(), sale.ID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Half back"}, openrails.WithIdempotencyKey("part"))
 			require.ErrorIs(t, err, billing.ErrRefundUnsupported)
 			require.ErrorContains(t, err, "part of payment")
 			require.Zero(t, smsCalls(dataLink, "refundTransaction"))
 
 			params := billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}
-			refund, err := a.alpha.Payments().Refund(t.Context(), "whole", sale.ID, params)
+			refund, err := a.alpha.Payments().Refund(t.Context(), sale.ID, params, openrails.WithIdempotencyKey("whole"))
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentPending, refund.Status, "CCBill's notice books it")
 			require.Equal(t, decUSD(-10_000_000), refund.Amount)
@@ -500,7 +500,7 @@ func TestCCBillAdminRefund(t *testing.T) {
 			require.Len(t, refunds, 1)
 			require.Equal(t, keptSale, refunds[0].SubscriptionID)
 			require.Equal(t, "10.00", refunds[0].Amount)
-			again, err := a.alpha.Payments().Refund(t.Context(), "whole", sale.ID, params)
+			again, err := a.alpha.Payments().Refund(t.Context(), sale.ID, params, openrails.WithIdempotencyKey("whole"))
 			require.NoError(t, err)
 			require.Equal(t, refund.ID, again.ID, "a replay is the same refund")
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
@@ -520,7 +520,7 @@ func TestCCBillAdminRefund(t *testing.T) {
 			ccbillRenewal(t, a, keptSale, rebill, "10.00", a.clock.Now(), 30)
 			for _, transaction := range []string{keptTransaction, rebill} {
 				charge := ccbillCharge(t, a, transaction)
-				_, err := a.alpha.Payments().Refund(t.Context(), "whole-"+transaction, charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
+				_, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}, openrails.WithIdempotencyKey("whole-"+transaction))
 				require.ErrorIs(t, err, billing.ErrRefundUnsupported)
 				require.ErrorContains(t, err, "holds 2 charges")
 			}

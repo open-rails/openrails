@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -120,11 +121,11 @@ func recurringCredits(t *testing.T) {
 			renewalPayment = payment.ID
 		}
 	}
-	refund, err := a.alpha.Payments().Refund(t.Context(), "credit-renewal-refund", renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"}, openrails.WithIdempotencyKey("credit-renewal-refund"))
 	require.NoError(t, err)
 	require.Equal(t, catalog.Decimal("-20"), refund.Amount)
 	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
-	replay, err := a.alpha.Payments().Refund(t.Context(), "credit-renewal-refund", renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"})
+	replay, err := a.alpha.Payments().Refund(t.Context(), renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"}, openrails.WithIdempotencyKey("credit-renewal-refund"))
 	require.NoError(t, err)
 	require.Equal(t, refund.ID, replay.ID)
 	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
@@ -133,10 +134,10 @@ func recurringCredits(t *testing.T) {
 	require.Len(t, grantsAfterRefund.Items, 2)
 	for _, grant := range grantsAfterRefund.Items {
 		if grant.ID == first.ID {
-			require.Equal(t, billing.WalletGrantActive, grant.State)
+			require.Equal(t, billing.WalletGrantActive, grant.Status)
 			require.Equal(t, money("25 USD"), grant.RemainingAmount, "initial cycle's lot is untouched by renewal refund")
 		} else {
-			require.Equal(t, billing.WalletGrantRefunded, grant.State)
+			require.Equal(t, billing.WalletGrantRefunded, grant.Status)
 			require.Equal(t, catalog.Decimal("0"), grant.RemainingAmount)
 			require.Equal(t, money("25 USD"), grant.RefundedAmount)
 		}
@@ -331,7 +332,7 @@ func recurringLotPartialRefund(t *testing.T) {
 	require.Equal(t, map[string]int64{"usage_revenue": amount("24 USD")}, revenueIn(t, a.alpha, window(a.world), "USD"), "the first lot's $20 and 5 credits of the renewal's")
 	require.EqualValues(t, amount("16 USD"), held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "renewal-half-back", renewal, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Half back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), renewal, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Half back"}, openrails.WithIdempotencyKey("renewal-half-back"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.Equal(t, decUSD(-10_000_000), refund.Amount)

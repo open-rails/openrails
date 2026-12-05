@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -31,7 +32,7 @@ func TestPaymentReplay(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		var accepted []billing.Invoice
 		for _, key := range []string{"first-independent-invoice", "second-independent-invoice"} {
-			invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+			invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 			accepted = append(accepted, *invoice)
@@ -131,12 +132,12 @@ func TestPaymentReplay(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		first, err := a.alpha.Invoices().Create(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines})
+		first, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines}, openrails.WithIdempotencyKey("merchant-invoice-key"))
 		require.NoError(t, err)
-		replayed, err := a.alpha.Invoices().Create(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines})
+		replayed, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines}, openrails.WithIdempotencyKey("merchant-invoice-key"))
 		require.NoError(t, err)
 		require.Equal(t, first.ID, replayed.ID, "the same request answers its invoice")
-		_, err = a.alpha.Invoices().Create(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: bob, Lines: input.Lines})
+		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: bob, Lines: input.Lines}, openrails.WithIdempotencyKey("merchant-invoice-key"))
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
 		bobs, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: bob})
 		require.NoError(t, err)

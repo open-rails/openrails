@@ -2,7 +2,7 @@
 
 `*openrails.Client` is one merchant's billing, the same type in every path: in process from an embedded engine, over HTTP from a standalone server or the hosted platform. Its operations are grouped by task, each a short method on a group the handle hands out (`shop.Subscriptions().Cancel(ctx, id, params)`). Each operation names the route that serves it and runs that route's checks in both paths: in process it then calls OpenRails' service directly, with no JSON and no HTTP; remote it sends the route. A route with no operation is [HTTP-only](#http-only-operations). Running the engine is [embedded.md](embedded.md); running a server is [standalone.md](standalone.md); the HTTP API without Go is [without the Go client](#without-the-go-client).
 
-Import `github.com/open-rails/openrails` and its types from `github.com/open-rails/openrails/billing` and `/catalog`. Every operation takes `ctx` first, then typed ids (`billing.CustomerID`, `billing.PriceID`, …), a params struct, and a positional `idempotencyKey` where it moves money or grants something. Amounts and meter quantities are exact major-unit base-10 decimal strings (`catalog.Decimal`, e.g. `"4.99"`, `"10"`, `"0.25"`); each currency's maximum decimal precision is in `catalog.Currencies()` (`Currency.Units()` for one), and meter quantities allow up to 6 decimal places (`catalog.UnitScale`). Lists are `iter.Seq2[T, error]` that read page by page, stopping at the first error.
+Import `github.com/open-rails/openrails` and its types from `github.com/open-rails/openrails/billing` and `/catalog`. Every operation takes `ctx` first, then typed ids (`billing.CustomerID`, `billing.PriceID`, …), a params struct, and optional `openrails.CallOption`s (such as `openrails.WithIdempotencyKey`) where it moves money, applies a catalog, or grants something. Amounts and meter quantities are exact major-unit base-10 decimal strings (`catalog.Decimal`, e.g. `"4.99"`, `"10"`, `"0.25"`); each currency's maximum decimal precision is in `catalog.Currencies()` (`Currency.Units()` for one), and meter quantities allow up to 6 decimal places (`catalog.UnitScale`). Lists are `iter.Seq2[T, error]` that read page by page, stopping at the first error.
 
 ## Handles
 
@@ -37,7 +37,7 @@ if err != nil {
 return remote.Merchant(merchant) // every call checks the server answered for this merchant
 ```
 
-A customer is your user's UUID (`billing.CustomerID`). A customer who never touched billing holds nothing; that is never an error, but `Customers.Get` answers `404 customer_not_found` until `Customers.Ensure` makes it.
+A customer is your user's UUID (`billing.CustomerID`). A customer who never touched billing holds nothing; that is never an error, but `Customers.Get` answers `404 resource_not_found` until `Customers.Ensure` makes it.
 
 ## Credentials
 
@@ -113,11 +113,13 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 
 | Method | Use it to |
 |---|---|
-| `Apply` | make the merchant's catalog a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`): it is the whole catalog, so every product and price key it leaves out is archived; a one-product document archives all the others |
-| `ListProducts` | products with their current prices; filter by `Keys`, `IDs`, `Entitlements`, `ForSale`, `Archived` |
-| `ListPrices` | prices, archived versions included when asked: what a line's or subscription's price was |
+| `Apply` | make the merchant's catalog a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`): it is the whole catalog, so every product and price key it leaves out is archived; a one-product document archives all the others; accepts `openrails.WithIdempotencyKey` |
+| `GetDocument` | read the live catalog as a document that applies back unchanged, archived objects left out |
+| `CreateProduct`, `GetProduct`, `ListProducts`, `UpdateProduct`, `DeleteProduct` | create, read, list (filter by `Keys`, `IDs`, `Entitlements`, `ForSale`, `Archived`), update, or delete a product without billing history |
+| `CreatePrice`, `GetPrice`, `ListPrices`, `UpdatePrice` | create, read, list (archived versions included when asked), or update a price |
 | `PreviewMigration` | what moving a price's subscribers would do, each rail's counts, writing nothing |
 | `Migrate` | move the subscribers of one price, or every version of a price key, to another at their renewals |
+| `ListMigrations`, `GetMigration`, `CancelMigration` | list, read, or cancel price migrations |
 
 
 The database is the catalog. Each merchant's catalog has one writer, its `catalog_source` control: `file` (the default), where an operator applies **documents** (`Apply`, [the guide's example](guide.md#a-minimal-integration)) and the catalog routes refuse writes (`409 catalog_managed_by_file`), or `dashboard`, where the console and HTTP **edit** it and applying a document is refused (`409 catalog_managed_by_dashboard`). `Merchant().UpdateControls` or `openrails merchant catalog file|dashboard` switches it; the catalog stays as it is. Starting OpenRails never applies one.
@@ -141,7 +143,7 @@ return err
 
 A document is the whole catalog. Applying it makes each product, price key, meter, allowance and grant it declares match its declaration, whole: an omitted field is its default. A product or price key it does not declare is archived, never deleted; a meter or allowance it does not declare is kept. Archiving a metered price stops rating usage on its meter. Applying it again changes nothing. `GET /v1/catalog/document` reads the live catalog, of any size, as a document that applies back unchanged, archived objects left out: the start of a file for a merchant moving from the dashboard. `DELETE /v1/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one; the `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
 
-Objects apply independently. One that fails (a price no method can sell, a provider that does not answer for a new provider price, a write that refuses it) is named in the receipt's `Failed`, the others apply, and `Apply` answers the receipt with a `catalog_apply_failed` `*billing.StatusError` whose `CatalogReceipt` it is (`422` over HTTP). Fix the file and apply it again. Over HTTP, a retry with the first request's `Idempotency-Key` answers its receipt.
+Objects apply independently. One that fails (a price no method can sell, a provider that does not answer for a new provider price, a write that refuses it) is named in the receipt's `Failed`, the others apply, and `Apply` answers the receipt with a `catalog_apply_failed` `*billing.StatusError` whose `CatalogReceipt` it is (`422` over HTTP). Fix the file and apply it again. A retry with the same `openrails.WithIdempotencyKey` (or `Idempotency-Key` header over HTTP) answers its receipt.
 
 `default_entitlements` replaces the list of keys granted to every customer. `entitlement_replacements` renames or removes entitlement keys across products in one operation, before product declarations: a key's holders keep it under its new name. A document whose products still grant a key it replaces is refused.
 
@@ -162,7 +164,7 @@ for _, post := range posts {
 return shop.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: products})
 ```
 
-A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public route reads the catalog: your server reads it and puts products in its own pages with `billing.BuyerPrices`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits (products, prices, meters, allowances, provider prices), the editable snapshot, price history and verification are the console's and HTTP's ([HTTP-only](#http-only-operations)).
+A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public route reads the catalog: your server reads it and puts products in its own pages with `billing.BuyerPrices`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits for meters, allowances and provider prices, plus price history and verification, are the console's and HTTP's ([HTTP-only](#http-only-operations)).
 
 ## Entitlements and access
 
@@ -174,7 +176,8 @@ An entitlement is a plain string a product grants. A customer holds a key during
 |---|---|
 | `Check` | which of up to 100 keys (and 10 prefixes) a customer holds now or `At` an instant, with seat quantities; `Tenure` adds each key's elapsed access in seconds, for loyalty rules |
 | `List` | keys held, by customer or by key: a page of users in one call |
-| `Grant` | grant up to 100 products free, all or none, for `Hours`, until `EndsAt`, or indefinitely; takes `idempotencyKey` |
+| `CreateGrant` | grant one product free for `Hours`, until `EndsAt`, or indefinitely; accepts `openrails.WithIdempotencyKey` |
+| `Grant` | grant up to 100 products free, all or none, for `Hours`, until `EndsAt`, or indefinitely; accepts `openrails.WithIdempotencyKey` |
 | `ListGrants` | the windows of products customers hold, bought, subscribed or granted: the grant to revoke |
 | `Revoke` | revoke one window, with a reason |
 
@@ -197,12 +200,12 @@ return check.Entitlements, nil
 ```
 
 ```go guide:grant-access
-_, err := shop.Access().Grant(ctx, key, []billing.CreateProductAccessParams{{
+_, err := shop.Access().Grant(ctx, []billing.CreateProductAccessParams{{
 	CustomerID: customer,
 	ProductID:  product,
 	Hours:      new(7 * 24), // after its latest live window; nil with no EndsAt is indefinite
 	Reason:     billing.GrantReasonComp,
-}})
+}}, openrails.WithIdempotencyKey(key))
 return err
 ```
 
@@ -212,18 +215,23 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 | Method | Use it to |
 |---|---|
+| `List` | list and search customers |
 | `Get` | read one: settings, balances (available, accrued, rate and when it runs out), arrears, payment summaries, default card, contact |
-| `Ensure` | make customers not billed yet, so they are listed and read like any other; ensuring one again changes nothing |
+| `Create` | create one customer not billed yet |
+| `Ensure` | make up to 100 customers not billed yet in a batch, so they are listed and read like any other; ensuring one again changes nothing |
 | `Update` | set the customer's key, its own credit and collection terms, limits and usage suspension, invoice profile and low-balance lines; currency settings merge by currency, limits by key |
 | `Delete` | the account's deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased; its billing stays |
-| `Credit` | fund balances directly ([credits](#credits)) |
+| `CreateWalletGrant` | fund one customer's balance directly ([credits](#credits)) |
+| `Credit` | fund up to 100 balances directly in a batch ([credits](#credits)) |
+| `GetWalletGrant`, `ListWalletGrants` | read or list wallet grants |
+| `GetWallet`, `ListWalletTransactions` | read a customer's wallet or list its balance movements |
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 
 **Trust.** OpenRails earns no trust tier from what a customer paid. A trust system of your own reads each customer's `PaymentSummaries` (per currency, what it paid net of refunds and chargebacks, and when it first paid) and the event log, and sets with `Update` the customer's own credit limits, collection terms (`UsageBilling`'s `CollectionThreshold`, `DelinquencyGraceDays`, `DelinquencyFloor`), limits (`Limits`, on the merchant's [limits](merchant-configuration.md#usage-terms-and-limits)) and `UsageSuspended`, which refuses its usage (`usage_suspended`) and changes nothing else. Each such change needs a `Reason`; `GET /v1/customers/{customer_id}/changes` lists them with who made each. Catalog allowances, what customers buy, take no customer's own amount.
 
-**Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant. Set a customer's key before sending usage by it: usage naming a key no customer holds is refused for good (`customer_not_found`), not held until one does. An account deletion (`Delete`) clears the customer's key with its other personal data; when the erasure is held past its budget, the key stays until the hold clears. A merchant purge clears every customer's key.
+**Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant. Set a customer's key before sending usage by it: usage naming a key no customer holds is refused for good (`resource_not_found`), not held until one does. An account deletion (`Delete`) clears the customer's key with its other personal data; when the erasure is held past its budget, the key stays until the hold clears. A merchant purge clears every customer's key.
 
 ```go guide:customers
 c, err := shop.Customers().Get(ctx, customer) // settings, balances, contact; 404 if it never billed
@@ -290,14 +298,14 @@ A button opens the customer's checkout session (`POST /v1/me/checkout-sessions`)
 
 ```go guide:checkout
 // key is made when the buyer decides, stored, and resent on every retry.
-session, err := shop.Checkouts().Create(ctx, key, billing.CreateCheckoutSessionParams{
+session, err := shop.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{
 	CustomerID: customer,
 	Lines:      []billing.LineParams{{PriceID: price}},
 	PayURL: &billing.CheckoutPayURLParams{
 		SuccessURL: "https://shop.example/thanks?checkout={CHECKOUT_SESSION_ID}",
 		CancelURL:  new("https://shop.example/cart"),
 	},
-})
+}, openrails.WithIdempotencyKey(key))
 if err != nil {
 	return "", err
 }
@@ -317,17 +325,22 @@ return *session.PayURL, nil // redirect the buyer there
 | Method | Use it to |
 |---|---|
 | `Preview` | price a purchase: line refusals, the total and the payment options |
-| `Create` | freeze a customer's purchase, optionally with a hosted link; takes `idempotencyKey` |
+| `Create` | freeze a customer's purchase, optionally with a hosted link; accepts `openrails.WithIdempotencyKey` |
 | `Get` | read a purchase: verify it at `success_url` before fulfilling |
+| `List` | list checkout sessions |
+| `Expire` | expire an open checkout session early |
 
 ### Invoices
 
 | Method | Use it to |
 |---|---|
-| `Create` | issue a bill paid later on your site, or charged to the customer's default card and retried on the dunning policy (`CollectionMethod`); one in the merchant's own units is paid from the balance at once; takes `idempotencyKey` |
+| `Preview` | price an invoice before issuing it |
+| `Create` | issue a bill paid later on your site, or charged to the customer's default card and retried on the dunning policy (`CollectionMethod`); one in the merchant's own units is paid from the balance at once; accepts `openrails.WithIdempotencyKey` |
 | `Get` | read a bill, or the paid invoice a checkout produced |
+| `List` | list invoices |
+| `Void` | void an open invoice |
 
-Listing, voiding, waiving and marking invoices uncollectible, expiring checkouts and reading renewals are support work in the console; a lost create is recovered by replaying its key.
+Waiving and marking invoices uncollectible and reading renewals are support work in the console; a lost create is recovered by replaying its key.
 
 ### Content-Security-Policy
 
@@ -383,16 +396,18 @@ Customers change plans in billing-ui; staff change, resume and move them in the 
 
 | Method | Use it to |
 |---|---|
+| `List` | list payments |
 | `Get` | a payment with its refunds and invoice |
-| `Refund` | refund through the PSP, in full or in part; `RefundReason` says why (default `requested_by_customer`), `Reason` in the merchant's words; a refund returning all the payment took ends the access it bought unless `KeepAccess`, and a partial one keeps it; takes `idempotencyKey` |
+| `Create` | record an external payment against an open invoice |
+| `Refund` | refund through the PSP, in full or in part; `RefundReason` says why (default `requested_by_customer`), `Reason` in the merchant's words; a refund returning all the payment took ends the access it bought unless `KeepAccess`, and a partial one keeps it; accepts `openrails.WithIdempotencyKey` |
 
 ```go guide:refund
 // key: one per refund decision; a retry with it refunds once
-return shop.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{
+return shop.Payments().Refund(ctx, payment, billing.RefundPaymentParams{
 	Full:         true,
 	RefundReason: billing.RefundRequestedByCustomer,
 	Reason:       "canceled within the first day",
-})
+}, openrails.WithIdempotencyKey(key))
 ```
 
 A refund through Solana is `refund_unsupported`, and so is a CCBill refund of anything but a subscription's one charge, whole: CCBill's DataLink refunds a subscription's first charge and cancels it, and its Refund notice books the refund, so the call answers `202` with the refund pending. After an upgrade, refund the new plan's charge, not the old plan's: the upgrade already credited the old plan's unused part, and nothing stops a refund of the old charge from paying that part back a second time. A settled refund or chargeback of a credit pack withdraws the credit its cash bought from the pack's own grant, as far as that grant still holds it; credit already spent stays spent, and no other credit is touched. A chargeback revokes the access its payment bought; so does a staff refund that returns all the payment took, unless `KeepAccess`, while a partial one keeps it; one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A refund never cancels a subscription, even one that revokes access to its latest period: renewal stays scheduled, and the next successful charge grants its own access. Cancel it as a separate action (`Subscriptions.Cancel`). Staff never start a card charge.
@@ -563,7 +578,7 @@ Credit and collection terms and abuse limits are merchant settings, with each cu
 
 Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and usage events, usage syncs (and so the gate), `GET /v1/me/usage`, usage metrics and metered prices answer `409 event_store_required` (`billing.ErrEventStoreRequired`); meters, limits, grants, strict admissions, customer limits and their resets, running charges and usage invoices still work.
 
-Usage arrives as events (`billing.UsageEvent`): sent in batches with `Usage().Create` (`POST /v1/usage/events`), or by a gate, which sends one per captured request on its usage sync. [Sending usage events](usage-events.md) is the field-by-field guide, with what changes coming from Stripe meters or OpenMeter. An event is its `source` and `id`, one event of one customer: sent again, by either path, it counts once per customer while the deployment keeps raw events (7 days by default) and is answered as its first copy was, refused with that copy's code or not; the same id sent for two customers is a sender error and may count for both. An event that does not decode is refused alone. An event with no `id` is given one, so its retry counts again. It names its customer by `customer_id` or by `customer_key`, its [key](#customers), exactly one (`400 invalid_param` otherwise); a key none of your customers holds refuses it alone (`404 customer_not_found`). On this route it may be dated up to the raw event retention less a day back (6 days by default), older being refused `422 usage_expired` (a gate's first send up to 35 days back; `timestamp`, receipt when absent). An event retried after raw retention with no `timestamp` is dated at its new receipt and counts again: give every event you may retry a `timestamp` as well as an `id`. Its `properties` are what its meters read, at most 4 KiB as compact JSON (`billing.MaxUsagePropertiesBytes`; strings, numbers, booleans and objects of them). Its `currency` is, when it names none, the one currency your metered prices price its event type in; when none does, several do or a price takes any currency, it is required. A batch is 1 to 10,000 events (`billing.MaxUsageEvents`) in at most 4 MiB, all taken or none: the answer lists the refused events by index, each kept with its code. Usage counts toward every limit that applies to it, in the windows current when its request was admitted (`admitted_at`, else its `timestamp`). Each meter prices it at the metered price of the plan its customer held when it occurred (the highest-ranked of two), else at the meter's default, the price on a product outside any tier group; with neither, a meter only plans price refuses the event (`422 usage_not_priced`), as an event type no meter reads is refused. Each price is in the version in force when the event arrives. The plans pricing one meter share one tier group at distinct ranks, beside at most one default: a catalog that would let a customer hold two prices on one meter is refused (`409 metered_price_overlap`). `GET /v1/meters/{key}` names the meter's default (`price_id`) and its plans' prices (`plan_price_ids`).
+Usage arrives as events (`billing.UsageEvent`): sent in batches with `Usage().Create` (`POST /v1/usage/events`), or by a gate, which sends one per captured request on its usage sync. [Sending usage events](usage-events.md) is the field-by-field guide, with what changes coming from Stripe meters or OpenMeter. An event is its `source` and `id`, one event of one customer: sent again, by either path, it counts once per customer while the deployment keeps raw events (7 days by default) and is answered as its first copy was, refused with that copy's code or not; the same id sent for two customers is a sender error and may count for both. An event that does not decode is refused alone. An event with no `id` is given one, so its retry counts again. It names its customer by `customer_id` or by `customer_key`, its [key](#customers), exactly one (`400 invalid_param` otherwise); a key none of your customers holds refuses it alone (`404 resource_not_found`). On this route it may be dated up to the raw event retention less a day back (6 days by default), older being refused `422 usage_expired` (a gate's first send up to 35 days back; `timestamp`, receipt when absent). An event retried after raw retention with no `timestamp` is dated at its new receipt and counts again: give every event you may retry a `timestamp` as well as an `id`. Its `properties` are what its meters read, at most 4 KiB as compact JSON (`billing.MaxUsagePropertiesBytes`; strings, numbers, booleans and objects of them). Its `currency` is, when it names none, the one currency your metered prices price its event type in; when none does, several do or a price takes any currency, it is required. A batch is 1 to 10,000 events (`billing.MaxUsageEvents`) in at most 4 MiB, all taken or none: the answer lists the refused events by index, each kept with its code. Usage counts toward every limit that applies to it, in the windows current when its request was admitted (`admitted_at`, else its `timestamp`). Each meter prices it at the metered price of the plan its customer held when it occurred (the highest-ranked of two), else at the meter's default, the price on a product outside any tier group; with neither, a meter only plans price refuses the event (`422 usage_not_priced`), as an event type no meter reads is refused. Each price is in the version in force when the event arrives. The plans pricing one meter share one tier group at distinct ranks, beside at most one default: a catalog that would let a customer hold two prices on one meter is refused (`409 metered_price_overlap`). `GET /v1/meters/{key}` names the meter's default (`price_id`) and its plans' prices (`plan_price_ids`).
 
 Each event is written to the event store before its call answers: once it answers, every view and allowance reads it, and the balance holds its price as pending. While the store is out of reach a call answers `503 service_unavailable` and stores nothing; send it again.
 
@@ -571,7 +586,7 @@ Each event is written to the event store before its call answers: once it answer
 
 Until it posts, usage is pending: a balance's `PendingAmount` (`Customers.Get`) at the prices it was taken at, already off `AvailableAmount`, so gates refuse as if it had posted. Usage is billed on one usage invoice per customer, currency and pricing period (`origin: usage`), `draft` while the period runs. It posts at the period's end, and earlier into the draft before a wallet grant's expiry, revocation or refund and before an invoice is paid from the balance; a top-up or grant posts nothing. A posting adds, per pricing period, meter cell and price version, the price of the period's whole usage less what earlier invoices billed, and what running charges accrued since they last posted, to the invoice's lines (a line's `usage`), and moves the balance with every movement naming the invoice (`invoice_id`): the grants first, then owed for the rest. At the period's end the invoice is issued: paid when the balance paid it all, else open with what is owed due, collected as its `collection_method` says. A tiered price is the price of the period's total however its usage arrived; a new price version or plan mid-period bills its own line from then on: a new version counts on from the old one's quantity, a new plan from zero, with its own tiers. A line bills the usage past what `charge` allowances include. Late usage of an issued period is billed on the next period's invoice, its line naming its period, negative where a volume price fell. Read what was used with `GET /v1/me/usage` (staff: `GET /v1/customers/{customer_id}/usage`), the period's invoice on `GET /v1/invoices?origin=usage`, or the metrics.
 
-**Usage over time.** `GET /v1/me/usage` totals a window by event type, invoker or meter (`group_by`), on the days of `timezone` (any IANA zone; the merchant's `accounting.timezone` when absent). `GET /v1/me/usage/series` answers the same groups per bucket: `interval` is `hour`, `day`, `week` (from Monday) or `month`, and the window widens to whole buckets of the zone, each named by its local start as a UTC instant (`starts_at`), empty ones included. Buckets start at each day's first instant, so a day the clocks change has 23 or 25 hours. A series of more than 1,000 buckets (`billing.MaxUsageBuckets`; a month by hour fits) is `400 too_many_buckets`. Staff read both under `/v1/customers/{customer_id}/usage`, whose path names the customer by its id or its key: a UUID is an id, anything else a key, and a key none of your customers holds is `404 customer_not_found`. Each event counts at the price it was taken at; where a volume tier's price falls as the period grows, the fall is the `discount` of the report and of its bucket, so amounts less discounts are what posts. History is kept by event type and meter for as long as the deployment runs; it does not keep the invoker, so `group_by=invoker` reads the raw events, kept as long as the deployment keeps them (7 days by default), and a window that starts before them is `400 usage_events_expired`.
+**Usage over time.** `GET /v1/me/usage` totals a window by event type, invoker or meter (`group_by`), on the days of `timezone` (any IANA zone; the merchant's `accounting.timezone` when absent). `GET /v1/me/usage/series` answers the same groups per bucket: `interval` is `hour`, `day`, `week` (from Monday) or `month`, and the window widens to whole buckets of the zone, each named by its local start as a UTC instant (`starts_at`), empty ones included. Buckets start at each day's first instant, so a day the clocks change has 23 or 25 hours. A series of more than 1,000 buckets (`billing.MaxUsageBuckets`; a month by hour fits) is `400 too_many_buckets`. Staff read both under `/v1/customers/{customer_id}/usage`, whose path names the customer by its id or its key: a UUID is an id, anything else a key, and a key none of your customers holds is `404 resource_not_found`. Each event counts at the price it was taken at; where a volume tier's price falls as the period grows, the fall is the `discount` of the report and of its bucket, so amounts less discounts are what posts. History is kept by event type and meter for as long as the deployment runs; it does not keep the invoker, so `group_by=invoker` reads the raw events, kept as long as the deployment keeps them (7 days by default), and a window that starts before them is `400 usage_events_expired`.
 
 **Usage billing** follows the merchant's `usage_billing` terms: a merchant with them turns owed usage and running charges into a usage invoice on the customer's monthly date, or when debt reaches the credit limit, and charges the default card; one without has none. No host setting turns it on or off, and it needs only PostgreSQL: metered prices need the event store, running charges do not. A customer spends on credit only with a valid default card and its agreement. Declined collection follows the renewal retry schedule; `send_invoice` invoices are never charged. An open usage invoice is collected the way the customer's invoice profile now says, from its next step.
 
@@ -684,9 +699,9 @@ The envelope: `id` (`evt_` for new host events; retained `hev_` ids may appear d
 
 These routes have no Go operation: they are support, operator and reporting work the console and the `openrails` CLI do, and any stack reaches them over HTTP ([routes.md](api/routes.md)). Each needs its route's permission.
 
-- **Catalog edits:** `/v1/products`, `/v1/prices`, `/v1/meters`, `/v1/allowances`, `/v1/provider-prices`, `GET /v1/catalog/document` (the live catalog as a document that applies back unchanged), price history and verification, and listing or canceling price migrations.
+- **Catalog edits:** `/v1/meters`, `/v1/allowances`, `/v1/provider-prices`, and price history and verification.
 - **Plan changes:** change, resume, preview, change options, a subscription's own card, its history and the dunning plan, under `/v1/subscriptions`; customers change plans in billing-ui (`/v1/me`).
-- **Support:** customer lists and search, payment methods, shared cards, wallet transactions, usage, allowance refills, invoice lists, voids, waivers and write-offs, checkout lists and expiry, renewals, payment lists and attempts, disputes and external payments.
+- **Support:** payment methods, shared cards, usage, allowance refills, invoice waivers and write-offs, renewals, payment attempts and disputes.
 - **Merchant operations:** PSPs (`/v1/psps`), custodians, connections, provider reads, the configuration history (`GET /v1/changes`), PSP imports, message previews and tests, the billing archive.
 - **Incidents and actions:** incidents with their actions, pending actions (`GET /v1/pending-actions`), provider intents and holds.
 - **Reporting:** metrics (`/v1/metrics/*`), the revenue report (`/v1/revenue-report`), dispute programs (`/v1/dispute-programs`), the dashboard (`/v1/dashboard`) and pending actions (`/v1/pending-actions`).
@@ -748,7 +763,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-An operation that can move money or grant something takes a key as `idempotencyKey` after `ctx`: `Checkouts.Create`, `Invoices.Create`, `Payments.Refund`, `Access.Grant`; a strict admission's is its `RequestID`. A key is 1 to 255 bytes and never card data. The same key and terms recover the operation in either path, a key used in process replaying over HTTP; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, wallet grants by customer and `SourceID`, usage events by source and id.
+An operation that can move money, apply a catalog, or grant something accepts `openrails.WithIdempotencyKey(key)`: `Catalog.Apply`, `Access.CreateGrant`, `Access.Grant`, `Checkouts.Create`, `Invoices.Create`, and `Payments.Refund`; a strict admission's key is its `RequestID`. A key is 1 to 255 bytes and never card data. The same key and terms recover the operation in either path, a key used in process replaying over HTTP; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, wallet grants by customer and `SourceID`, usage events by source and id.
 
 ## Caching
 
@@ -779,7 +794,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/invoices" \
   -H 'Content-Type: application/json' \
   -d '{"customer_id":"4d1c5f2e-…","lines":[{"price_id":"course-101:purchase:v1"}],
        "pay_url":{"success_url":"https://shop.example/thanks?invoice={INVOICE_ID}"}}'
-curl --fail-with-body "$OPENRAILS_API_URL/v1/events?type=invoice.paid&after=$CURSOR" \
+curl --fail-with-body "$OPENRAILS_API_URL/v1/events?type=invoice.paid&cursor=$CURSOR" \
   -H "Authorization: Bearer $OPENRAILS_API_KEY"
 curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/entitlements/check" \
   -H "Authorization: Bearer $OPENRAILS_API_KEY" -H 'Content-Type: application/json' \
@@ -788,10 +803,10 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/entitlements/check" \
 
 - **Merchant binding.** A request acts on the merchant its credential is bound to; nothing in the request selects one. Answers carry `OpenRails-Bound-Merchant`; send `OpenRails-Expected-Merchant: <uuid>` to refuse any other before the operation (`412 merchant_mismatch`).
 - **Bodies.** JSON with only declared fields: an unknown field is `400 unknown_field`, a malformed query `400 invalid_query`, a body over 1 MiB `413 request_body_too_large`.
-- **Lists** are `{"data": [...], "next_cursor": "..."}`; pass the cursor back as `?cursor=`, `null` on the last page. `?limit=` 1–500.
+- **Lists** are `{"data": [...], "has_more": true, "next_cursor": "..."}`; pass the cursor back as `?cursor=`, `has_more` is `false` and `next_cursor` is `null` on the last page. `?limit=` 1–500.
 - **Money and quantities** are exact major-unit base-10 decimal strings (`{"amount": "9.99", "currency": "USD"}`, `"0.25"` for a quarter meter unit); a JSON number, scientific notation, or non-zero digits past the currency's scale is refused. Format with no trailing zeros (`"10"`, `"9.99"`, `"0.0001"`, `"0"`). `GET /v1/config`'s `currencies` gives each currency's decimal precision; a merchant's own units are in `GET /v1/me/config`'s `currencies`, and meter quantities allow up to 6 decimal places. An incident's `evidence` and items and a change log entry's field values are diagnostic records served as stored: their amounts are native units of the currency beside them.
 - **Ids** are prefixed text accepted only in their own spelling (`prod_`, `sub_`, `pay_`, `pm_`, `in_`, `psp_`, `pin_`, `ust_`, …); customers and merchants are UUIDs; a price id is URL-encoded as a path segment.
-- **Times** are RFC 3339 UTC; absent values are `null`, empty lists `[]`. `DELETE` answers `204`.
+- **Times** are RFC 3339 UTC; absent values are `null`, empty lists `[]`. `DELETE` answers `200` with `{"id": "...", "deleted": true}`.
 - **Idempotency.** Routes marked `Idempotency-Key` in routes.md read the header.
 - **Customer routes** (`/v1/me`) take the customer's own credential: embedded, your app's sign-in; otherwise an `openrails:self` token. Browser routes answer any origin without credentials (`Access-Control-Allow-Origin: *`); staff routes send no CORS headers.
 - **Errors** are `{"error": {"type", "code", "message", "param", "metadata", "request_id"}}` ([errors](#errors)).

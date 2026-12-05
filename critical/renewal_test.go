@@ -113,8 +113,8 @@ func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *bil
 	}
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 2)
-	require.NotEqual(t, events.Events[0].ID, events.Events[1].ID)
+	require.Len(t, events.Data, 2)
+	require.NotEqual(t, events.Data[0].ID, events.Data[1].ID)
 }
 
 func TestRenewal(t *testing.T) {

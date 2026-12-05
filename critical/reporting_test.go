@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -44,8 +45,8 @@ func dashboardAccountingZone(t *testing.T) {
 	})
 	q := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day",
 		Range: &billing.MetricsRange{From: "2025-01-01T01:00:00Z", To: "2026-02-04T23:00:00Z"}}
-	widget := billing.DashboardWidget{ID: "cash", Title: "Cash", Viz: "line", Grid: billing.DashboardGrid{W: 6, H: 4}, Query: q}
-	_, err := invoke[*billing.Dashboard](t.Context(), a.alphaRemote, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{widget}})
+	widget := ops.DashboardWidget{ID: "cash", Title: "Cash", Viz: "line", Grid: ops.DashboardGrid{W: 6, H: 4}, Query: q}
+	_, err := invoke[*ops.Dashboard](t.Context(), a.alphaRemote, "SetDashboard", ops.SetDashboardParams{Widgets: []ops.DashboardWidget{widget}})
 	var refusal *billing.StatusError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, http.StatusBadRequest, refusal.Status)
@@ -256,7 +257,7 @@ func consolidatedMeasures(t *testing.T) {
 	a, p := m.a, m.p
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	refunded := m.buy(t, "j53-refunded")
-	refund, err := a.alpha.Payments().Refund(t.Context(), "j53-refund", refunded, billing.RefundPaymentParams{Amount: "30", Reason: "Part back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), refunded, billing.RefundPaymentParams{Amount: "30", Reason: "Part back"}, openrails.WithIdempotencyKey("j53-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	disputed := m.buy(t, "j53-disputed")
@@ -366,10 +367,10 @@ func healthOverview(t *testing.T) {
 	buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, board.IsDefault)
-	require.Equal(t, &billing.DashboardProfile{Subscriptions: true, CardPayments: true, Checkouts: true}, board.Profile)
+	require.Equal(t, &ops.DashboardProfile{Subscriptions: true, CardPayments: true, Checkouts: true}, board.Profile)
 	sections := map[string]bool{}
 	for _, w := range board.Widgets {
 		if w.Viz == dashboard.Heading {
@@ -403,10 +404,10 @@ func healthOverview(t *testing.T) {
 
 	// An empty merchant's overview is its four core preview tiles and nothing
 	// else, and every one of them answers.
-	empty, err := invoke[*billing.Dashboard](t.Context(), a.beta, "GetDashboard")
+	empty, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
-	require.Equal(t, &billing.DashboardProfile{}, empty.Profile)
+	require.Equal(t, &ops.DashboardProfile{}, empty.Profile)
 	require.Len(t, empty.Widgets, 4)
 	for _, w := range empty.Widgets {
 		require.Contains(t, []string{"kpi", dashboard.Forecast}, w.Viz, w.ID)
@@ -414,25 +415,25 @@ func healthOverview(t *testing.T) {
 	overviewAnswers(t, a.beta, empty.Widgets, "")
 
 	// Every profile's overview is a layout the merchant may save.
-	all := billing.DashboardProfile{Subscriptions: true, CardPayments: true, Usage: true, Credits: true, Checkouts: true}
+	all := ops.DashboardProfile{Subscriptions: true, CardPayments: true, Usage: true, Credits: true, Checkouts: true}
 	for bits := range 32 {
-		profile := billing.DashboardProfile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
+		profile := ops.DashboardProfile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
 		for _, basis := range []billing.AccountingBasis{billing.AccountingCash, billing.AccountingAccrual} {
-			saved, err := invoke[*billing.Dashboard](t.Context(), a.beta, "SetDashboard", billing.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
+			saved, err := invoke[*ops.Dashboard](t.Context(), a.beta, "SetDashboard", ops.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
 			require.NoError(t, err, "%+v %s", profile, basis)
 			require.False(t, saved.IsDefault)
 		}
 	}
-	saved, err := invoke[*billing.Dashboard](t.Context(), a.beta, "GetDashboard")
+	saved, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.Nil(t, saved.Profile)
 	require.Len(t, saved.Widgets, len(dashboard.DefaultWidgets(all, billing.AccountingAccrual)))
 	overviewAnswers(t, a.beta, saved.Widgets, "")
 
 	// Nothing saves a removed measure.
-	stale := billing.DashboardWidget{ID: "net", Title: "Net revenue", Viz: "stat", Grid: billing.DashboardGrid{W: 3, H: 2},
+	stale := ops.DashboardWidget{ID: "net", Title: "Net revenue", Viz: "stat", Grid: ops.DashboardGrid{W: 3, H: 2},
 		Query: billing.QueryMetricsParams{Measures: []string{"net_revenue"}, Range: &billing.MetricsRange{Last: "30d"}}}
-	_, err = invoke[*billing.Dashboard](t.Context(), a.beta, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{stale}})
+	_, err = invoke[*ops.Dashboard](t.Context(), a.beta, "SetDashboard", ops.SetDashboardParams{Widgets: []ops.DashboardWidget{stale}})
 	var refusal *billing.StatusError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, billing.CodeDashboardInvalid, refusal.Code)
@@ -444,7 +445,7 @@ var cashWidgets = []string{"kpi-cash", "cash-by-kind", "cash-by-psp"}
 // overviewAnswers runs every widget as the console draws it: under the
 // page's currency where all its measures take one, a kpi with its sparkline
 // by time. It returns each widget's rows.
-func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.DashboardWidget, currency string) map[string][]map[string]any {
+func overviewAnswers(t *testing.T, client *openrails.Client, widgets []ops.DashboardWidget, currency string) map[string][]map[string]any {
 	t.Helper()
 	schema, err := invoke[*billing.MetricsSchema](t.Context(), client, "GetMetricsSchema")
 	require.NoError(t, err)

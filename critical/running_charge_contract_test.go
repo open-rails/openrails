@@ -45,10 +45,10 @@ func TestRunningChargeContracts(t *testing.T) {
 				state, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				if profile == "before-stop" {
-					require.Equal(t, billing.RunningChargeRunning, state.State)
+					require.Equal(t, billing.RunningChargeRunning, state.Status)
 					require.Equal(t, decCredits(0), state.PostedAmount)
 				} else {
-					require.Equal(t, billing.RunningChargeStopped, state.State)
+					require.Equal(t, billing.RunningChargeStopped, state.Status)
 					require.Equal(t, decCredits(0), state.PostedAmount, "a stop posts nothing")
 				}
 				child.kill(t)
@@ -59,7 +59,7 @@ func TestRunningChargeContracts(t *testing.T) {
 				final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				require.Equal(t, started.ID, final.ID)
-				require.Equal(t, billing.RunningChargeStopped, final.State)
+				require.Equal(t, billing.RunningChargeStopped, final.Status)
 				require.Equal(t, decCredits(0), final.PostedAmount)
 				require.Equal(t, decCredits(900), final.ChargedAmount)
 				require.WithinDuration(t, stopAt, *final.StoppedAt, time.Microsecond)
@@ -99,7 +99,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		input := billing.StartRunningChargeParams{Reference: "compute/session-1", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600), MinimumAmount: decCredits(1000), Resource: "gpu"}
 		started, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeRunning, started.State)
+		require.Equal(t, billing.RunningChargeRunning, started.Status)
 		require.Equal(t, decCredits(0), started.ChargedAmount)
 		w.clock.Advance(900*time.Second + 500*time.Millisecond)
 		accruing, err := w.alpha.Charges().Get(t.Context(), input.Reference)
@@ -114,7 +114,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		startedAt := accruing.StartedAt
 		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(w.clock.Now())})
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, stopped.State)
+		require.Equal(t, billing.RunningChargeStopped, stopped.Status)
 		require.Equal(t, decCredits(900), stopped.ChargedAmount)
 		require.Equal(t, decCredits(0), stopped.PostedAmount)
 		walletBalance(t, w.alpha, customer, 100, 0, 1000)
@@ -199,7 +199,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.Equal(t, billing.CodeIdempotencyKeyReused, code)
 		replay, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, replay.State)
+		require.Equal(t, billing.RunningChargeStopped, replay.Status)
 		require.Equal(t, decCredits(300), replay.ChargedAmount)
 		input.RatePerHour = decCredits(7200)
 		_, err = w.alpha.Charges().Start(t.Context(), input)
@@ -236,7 +236,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, customer, b.AsOf))
 		events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.depleted"}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 1)
+		require.Len(t, events.Data, 1)
 		// The host owns stopping the resource. OpenRails reports depletion and
 		// continues accounting actual elapsed work until this explicit stop.
 		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{})
@@ -246,13 +246,13 @@ func TestRunningChargeContracts(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, final.State)
+		require.Equal(t, billing.RunningChargeStopped, final.Status)
 		require.Equal(t, decCredits(1000), final.ChargedAmount)
 		// Its accrual is pending until its period's end posts it.
 		walletBalance(t, w.alpha, customer, 0, 0, 1000)
 		events, err = invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.depleted"}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 1)
+		require.Len(t, events.Data, 1)
 	})
 	t.Run("depleted-pagination-skips-newer-active-charges-with-capacity", func(t *testing.T) {
 		w := newWorld(t, futureNoon)

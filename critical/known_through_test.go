@@ -146,7 +146,7 @@ func pspEvents(t *testing.T, client *openrails.Client, kind billing.HostEventTyp
 	t.Helper()
 	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(kind)}, Limit: 100})
 	require.NoError(t, err)
-	return page.Events
+	return page.Data
 }
 
 // troubleNotices counts the facts that tell the customers of a payment
@@ -306,7 +306,7 @@ func TestKnownThrough(t *testing.T) {
 		require.Zero(t, f.CatchUp.Canceled)
 		require.Zero(t, f.CatchUp.Unconfirmed)
 		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
-		require.Equal(t, billing.IncidentResolved, onlyIncidentOf(t, a.world, incidents.PSPStale).State, "caught up, its incident resolves")
+		require.Equal(t, billing.IncidentResolved, onlyIncidentOf(t, a.world, incidents.PSPStale).Status, "caught up, its incident resolves")
 		require.Zero(t, troubleNotices(t, a.world, b.customers), "no payment-failed, past-due or cancellation notice")
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})

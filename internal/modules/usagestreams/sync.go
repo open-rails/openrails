@@ -317,7 +317,7 @@ func (r *syncRun) lockStream() error {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
 		if mayBeForgotten(id, r.now) {
-			return apperr.New(http.StatusNotFound, billing.CodeUsageStreamNotFound, "the stream is older than the replay horizon and no longer kept").WithParam("stream_id")
+			return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the stream is older than the replay horizon and no longer kept").WithParam("stream_id")
 		}
 		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, MintedAt: mintedAt(id)})
 		if errors.Is(err, pgx.ErrNoRows) {

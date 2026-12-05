@@ -27,7 +27,7 @@ import (
 
 var (
 	// ErrPSPNotFound: the merchant has no such PSP.
-	ErrPSPNotFound = apperr.New(http.StatusNotFound, billing.CodePSPNotFound, "merchants: PSP not found")
+	ErrPSPNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "merchants: PSP not found").WithParam("psp")
 	// ErrPSPExists: the account is already a PSP, of this merchant or another.
 	ErrPSPExists = apperr.New(http.StatusConflict, billing.CodePSPExists, "merchants: the account is already a PSP")
 	// ErrPSPKeyTaken: another PSP holds the key.
@@ -174,7 +174,7 @@ func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, page billi
 	if err != nil {
 		return billing.ListPage[billing.PSP]{}, err
 	}
-	out := billing.ListPage[billing.PSP]{Items: make([]billing.PSP, 0, len(page.Items)), Next: page.Next}
+	out := billing.ListPage[billing.PSP]{Items: make([]billing.PSP, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
 	for _, p := range page.Items {
 		view := pspView(p, obligations[p.ID])
 		view.CardStorageOptions = s.cardStorageOptions(j, p)

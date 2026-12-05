@@ -10,12 +10,12 @@ import (
 // Comp gives a customer a product free for a week.
 func Comp(ctx context.Context, shop *openrails.Client, customer billing.CustomerID, product billing.ProductID, key string) error {
 	// guide:grant-access
-	_, err := shop.Access().Grant(ctx, key, []billing.CreateProductAccessParams{{
+	_, err := shop.Access().Grant(ctx, []billing.CreateProductAccessParams{{
 		CustomerID: customer,
 		ProductID:  product,
 		Hours:      new(7 * 24), // after its latest live window; nil with no EndsAt is indefinite
 		Reason:     billing.GrantReasonComp,
-	}})
+	}}, openrails.WithIdempotencyKey(key))
 	return err
 	// guide:end
 }

@@ -61,7 +61,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
 		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), RenewalDueAt: timeutil.Instant(query.RenewalDueAt),
-		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
+		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.From), Until: timeutil.Instant(query.To),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -134,7 +134,7 @@ var (
 
 // ListRenewals lists the merchant's renewals, latest due first.
 //
-//	GET /admin/renewals?owner&first_outcome&miss_reason&outcome&psp_id&subscription_id&due_since&due_until&limit&offset
+//	GET /admin/renewals?owner&first_outcome&miss_reason&outcome&psp_id&subscription_id&due_from&due_to&limit&cursor
 //
 // A text filter takes one value or a comma-separated list.
 func ListRenewals(r *httprequest.Request) {
@@ -191,7 +191,7 @@ func ListRenewals(r *httprequest.Request) {
 	now := r.Clock.Now()
 	params := gen.ListRenewalsParams{
 		MerchantID: mid, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, Owners: filled(query.Owner), FirstOutcomes: filled(query.FirstOutcome), MissReasons: filled(query.MissReason), Outcomes: outcomes,
-		PspID: idOf(query.PSPID), DueSince: timeutil.Instant(query.DueSince), DueUntil: timeutil.Instant(query.DueUntil),
+		PspID: idOf(query.PSPID), DueSince: timeutil.Instant(query.DueFrom), DueUntil: timeutil.Instant(query.DueTo),
 	}
 	if !query.SubscriptionID.IsZero() {
 		params.SubscriptionIds = []uuid.UUID{query.SubscriptionID.UUID()}

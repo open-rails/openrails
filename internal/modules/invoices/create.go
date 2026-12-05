@@ -318,7 +318,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err
 	}
-	return billing.ListPage[*Invoice]{Items: items, Next: cut.Next}, nil
+	return billing.ListPage[*Invoice]{Items: items, HasMore: cut.HasMore, Next: cut.Next}, nil
 }
 
 // ListByIDs reads the merchant's named invoices, newest first; unknown ones

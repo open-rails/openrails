@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"net/http"
+
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
@@ -63,7 +65,25 @@ func DeleteCustomer(r *httprequest.Request) {
 		writeRefusal(r, err, "customer deletion failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: customer.String(), Deleted: true})
+}
+
+// CreateCustomer ensures one customer exists and returns the customer record.
+func CreateCustomer(r *httprequest.Request) {
+	var params billing.CreateCustomerParams
+	if !r.BindJSON(&params) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.CreateCustomer(r.Request.Context(), params)
+	if err != nil {
+		writeRefusal(r, err, "customer create failed")
+		return
+	}
+	r.JSON(http.StatusCreated, out)
 }
 
 // EnsureCustomers makes the customers the body names that OpenRails has not
@@ -81,5 +101,5 @@ func EnsureCustomers(r *httprequest.Request) {
 		writeRefusal(r, err, "customer ensure failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.EnsureCustomersResult{CustomerIDs: params.CustomerIDs})
 }

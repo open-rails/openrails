@@ -386,7 +386,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 			return err
 		}
 		if len(found) == 0 {
-			return apperr.New(http.StatusNotFound, billing.CodeConsumptionNotFound, "no consumption has this id").WithParam("id")
+			return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no consumption has this id").WithParam("consumption")
 		}
 		customer := found[0].CustomerID
 		if err := lockCustomer(ctx, q, mid.UUID(), customer); err != nil {

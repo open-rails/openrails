@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/intents"
@@ -83,7 +84,7 @@ func TestZeroDecimalWire(t *testing.T) {
 		require.Len(t, creates, 1)
 		require.Equal(t, "1000", creates[0].Form.Get("amount"), "Stripe takes yen, its zero-decimal minor unit")
 		require.Equal(t, "jpy", creates[0].Form.Get("currency"))
-		refund, err := a.alpha.Payments().Refund(t.Context(), "yen-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: decIn(yen400, "JPY"), Reason: "Partial yen refund"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: decIn(yen400, "JPY"), Reason: "Partial yen refund"}, openrails.WithIdempotencyKey("yen-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.EqualValues(t, -yen400, parseDec(t, refund.Amount, knownScale("JPY")))
@@ -101,14 +102,14 @@ func TestZeroDecimalWire(t *testing.T) {
 	t.Run("OR-J09-S88/a-yen-sale-renewal-and-refund-reach-nmi-as-yen-with-two-decimals", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		// A one-time sale and its partial refund.
-		bill, err := a.alpha.Invoices().Create(t.Context(), "yen-nmi-sale", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: yenPrice(t, a, "yen-nmi-sale", false)}}})
+		bill, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: yenPrice(t, a, "yen-nmi-sale", false)}}}, openrails.WithIdempotencyKey("yen-nmi-sale"))
 		require.NoError(t, err)
 		paid := payNMICheckout(t, a, *bill, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		sales := yenSales(p)
 		require.Len(t, sales, 1)
 		require.Equal(t, "1000.00", sales[0].Amount, "NMI takes major units: ¥1,000, never ¥10")
-		_, err = a.alpha.Payments().Refund(t.Context(), "yen-nmi-refund", *paid.Payment.PaymentID, billing.RefundPaymentParams{Amount: decIn(yen400, "JPY"), Reason: "Partial yen refund"})
+		_, err = a.alpha.Payments().Refund(t.Context(), *paid.Payment.PaymentID, billing.RefundPaymentParams{Amount: decIn(yen400, "JPY"), Reason: "Partial yen refund"}, openrails.WithIdempotencyKey("yen-nmi-refund"))
 		require.NoError(t, err)
 		require.Equal(t, []string{"400.00"}, nmiRefundAmounts(t, p))
 		// A weekly engine membership renewed by OpenRails.

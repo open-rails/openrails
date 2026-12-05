@@ -545,7 +545,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				incidentID = incident.ID
 			}
 			require.Equal(t, incidentID, incident.ID)
-			require.Equal(t, billing.IncidentOpen, incident.State)
+			require.Equal(t, billing.IncidentOpen, incident.Status)
 			require.True(t, incident.NeedsPerson)
 			require.Equal(t, "high", incident.Severity)
 			require.Equal(t, row.ID.String(), incident.ItemKey)

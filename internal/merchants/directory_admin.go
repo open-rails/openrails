@@ -58,7 +58,7 @@ func (s *Service) ListDirectory(ctx context.Context, params billing.MerchantList
 		return nil, err
 	}
 	cut := pagination.Cut(rows, limit, func(row gen.ListPlatformMerchantsRow) any { return pagination.TimeID{At: row.CreatedAt, ID: row.ID} })
-	out := &billing.ListPage[billing.Merchant]{Items: make([]billing.Merchant, 0, len(cut.Items)), Next: cut.Next}
+	out := &billing.ListPage[billing.Merchant]{Items: make([]billing.Merchant, 0, len(cut.Items)), HasMore: cut.HasMore, Next: cut.Next}
 	for _, row := range cut.Items {
 		m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status)
 		m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt

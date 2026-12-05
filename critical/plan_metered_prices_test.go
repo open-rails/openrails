@@ -75,7 +75,7 @@ func planHolder(t *testing.T, client *openrails.Client, product billing.ProductI
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
 	fund(t, client, customer, "funded-"+customer.String(), 10_000)
-	_, err := client.Access().Grant(t.Context(), "plan-"+customer.String(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product, Reason: billing.GrantReasonComp}})
+	_, err := client.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("plan-"+customer.String()))
 	require.NoError(t, err)
 	return customer
 }
@@ -258,7 +258,7 @@ func planChangeOwnTerms(t *testing.T) {
 	onBasic := map[billing.CustomerID]billing.ProductAccessID{}
 	for _, c := range customers {
 		fund(t, w.alpha, c, "funded-"+c.String(), 1_000_000)
-		granted, err := w.alpha.Access().Grant(t.Context(), "basic-"+c.String(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: basic.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("basic-"+c.String()))
 		require.NoError(t, err)
 		onBasic[c] = granted[0].ID
 	}
@@ -272,8 +272,11 @@ func planChangeOwnTerms(t *testing.T) {
 
 	w.clock.Advance(time.Hour)
 	for _, c := range customers {
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[c], billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
-		_, err = w.alpha.Access().Grant(t.Context(), "pro-"+c.String(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), onBasic[c], billing.RevokeProductAccessParams{Reason: "moves to Pro"})
+			require.NoError(t, err)
+		}
+		_, err = w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: pro.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("pro-"+c.String()))
 		require.NoError(t, err)
 	}
 	w.clock.Advance(time.Minute)
@@ -319,13 +322,16 @@ func planOnlyRefused(t *testing.T) {
 	lapsed, revoked := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 	fund(t, w.alpha, lapsed, "funded-lapsed", 10_000)
 	fund(t, w.alpha, revoked, "funded-revoked", 10_000)
-	_, err := w.alpha.Access().Grant(t.Context(), "lapsing", []billing.CreateProductAccessParams{{CustomerID: lapsed, ProductID: basic.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+	_, err := w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: lapsed, ProductID: basic.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("lapsing"))
 	require.NoError(t, err)
-	grants, err := w.alpha.Access().Grant(t.Context(), "revoked", []billing.CreateProductAccessParams{{CustomerID: revoked, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+	grants, err := w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: revoked, ProductID: basic.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("revoked"))
 	require.NoError(t, err)
 	settleUsage(t, w.alpha, newStream(), usageInput(lapsed, "lapsed-held", 1), usageInput(revoked, "revoked-held", 1), usageInput(holder, "holder-held", 1))
 
-	require.NoError(t, w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"}))
+	{
+		_, err := w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"})
+		require.NoError(t, err)
+	}
 	w.clock.Advance(2 * time.Hour)
 	view := func(customer billing.CustomerID) billing.ViewParams {
 		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("compute")}

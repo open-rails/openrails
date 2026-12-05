@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 )
@@ -108,9 +109,9 @@ func wireDecimalsStoreNative(t *testing.T) {
 	require.Equal(t, "600", low[0]["available_amount"], "the log holds native units")
 	page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.low"}, Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, page.Events, 1)
+	require.Len(t, page.Data, 1)
 	var listed billing.BalanceHostEvent
-	require.NoError(t, json.Unmarshal(page.Events[0].Data, &listed))
+	require.NoError(t, json.Unmarshal(page.Data[0].Data, &listed))
 	require.Equal(t, [2]catalog.Decimal{decCredits(600), decCredits(600)}, [2]catalog.Decimal{listed.AvailableAmount, listed.LowBalanceAmount}, "and lists decimals")
 }
 
@@ -267,8 +268,8 @@ products:
 	require.Empty(t, receipt.Failed)
 	stored := productByKey(t, w.alpha, "top-up").CreditGrant
 	require.Equal(t, &catalog.UnitPrice{Amount: decUSD(1_000_000), Currency: "USD"}, stored.UnitPrice, "the unit's price is stored")
-	_, err = w.alpha.Invoices().Create(t.Context(), "top-up", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.New()),
-		Lines: []billing.LineParams{{PriceID: priceByKey(t, w.alpha, "top-up", "buy").ID}}})
+	_, err = w.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.New()),
+		Lines: []billing.LineParams{{PriceID: priceByKey(t, w.alpha, "top-up", "buy").ID}}}, openrails.WithIdempotencyKey("top-up"))
 	require.NoError(t, err)
 }
 

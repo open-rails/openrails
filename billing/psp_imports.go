@@ -95,29 +95,29 @@ const (
 	PSPImportTransaction  PSPImportRecordKind = "transaction"
 )
 
-// PSPImportRecordState is how far a staged object got.
-type PSPImportRecordState string
+// PSPImportRecordStatus is how far a staged object got.
+type PSPImportRecordStatus string
 
 const (
 	// PSPImportUnmatched: no rule or link names its customer.
-	PSPImportUnmatched PSPImportRecordState = "unmatched"
+	PSPImportUnmatched PSPImportRecordStatus = "unmatched"
 	// PSPImportConflict: rules name different customers, or what OpenRails
 	// holds contradicts it; Reason says how.
-	PSPImportConflict PSPImportRecordState = "conflict"
-	PSPImportLinked   PSPImportRecordState = "linked"
+	PSPImportConflict PSPImportRecordStatus = "conflict"
+	PSPImportLinked   PSPImportRecordStatus = "linked"
 	// PSPImportLanded: an apply landed it (a customer and its cards).
-	PSPImportLanded PSPImportRecordState = "landed"
+	PSPImportLanded PSPImportRecordStatus = "landed"
 	// PSPImportAwaitingSchedule: a subscription a book named only by one of
 	// its charges, until a read of its provider finds its schedule.
-	PSPImportAwaitingSchedule PSPImportRecordState = "awaiting_schedule"
+	PSPImportAwaitingSchedule PSPImportRecordStatus = "awaiting_schedule"
 	// PSPImportAwaitingRead: a subscription landed, awaiting a read of its
 	// provider; PSPImportRead once one settled it.
-	PSPImportAwaitingRead PSPImportRecordState = "awaiting_read"
-	PSPImportRead         PSPImportRecordState = "read"
+	PSPImportAwaitingRead PSPImportRecordStatus = "awaiting_read"
+	PSPImportRead         PSPImportRecordStatus = "read"
 	// PSPImportUnresolved: a read of its provider could not find it.
-	PSPImportUnresolved PSPImportRecordState = "unresolved"
+	PSPImportUnresolved PSPImportRecordStatus = "unresolved"
 	// PSPImportBlocked: linked, but it did not land; Reason says why.
-	PSPImportBlocked PSPImportRecordState = "blocked"
+	PSPImportBlocked PSPImportRecordStatus = "blocked"
 )
 
 // PSPImportRuleVia is where a rule looks a fact's value up.
@@ -164,11 +164,11 @@ type UpdatePSPImportParams struct {
 	Rules *[]PSPImportRule `json:"rules,omitempty"`
 }
 
-// PSPImportCount is how many staged objects of a kind are in a state.
+// PSPImportCount is how many staged objects of a kind are in a status.
 type PSPImportCount struct {
-	Kind    PSPImportRecordKind  `json:"kind"`
-	State   PSPImportRecordState `json:"state"`
-	Records int                  `json:"records"`
+	Kind    PSPImportRecordKind   `json:"kind"`
+	Status  PSPImportRecordStatus `json:"status"`
+	Records int                   `json:"records"`
 }
 
 // PSPImport is one PSP's pull and landing. HistoryThrough is how far its
@@ -202,16 +202,16 @@ type PSPImportFact struct {
 // PSPImportRecord is one staged provider object. Ref is the provider's id;
 // CustomerRef and SubscriptionRef name the provider objects it belongs to.
 type PSPImportRecord struct {
-	ID              PSPImportRecordID    `json:"id"`
-	Import          PSPImportID          `json:"import"`
-	Kind            PSPImportRecordKind  `json:"kind"`
-	Ref             string               `json:"ref"`
-	CustomerRef     *string              `json:"customer_ref"`
-	SubscriptionRef *string              `json:"subscription_ref"`
-	OccurredAt      *time.Time           `json:"occurred_at"`
-	Facts           []PSPImportFact      `json:"facts"`
-	State           PSPImportRecordState `json:"state"`
-	Customer        *CustomerID          `json:"customer"`
+	ID              PSPImportRecordID     `json:"id"`
+	Import          PSPImportID           `json:"import"`
+	Kind            PSPImportRecordKind   `json:"kind"`
+	Ref             string                `json:"ref"`
+	CustomerRef     *string               `json:"customer_ref"`
+	SubscriptionRef *string               `json:"subscription_ref"`
+	OccurredAt      *time.Time            `json:"occurred_at"`
+	Facts           []PSPImportFact       `json:"facts"`
+	Status          PSPImportRecordStatus `json:"status"`
+	Customer        *CustomerID           `json:"customer"`
 	// LinkedVia is how the customer was found: rule:<n>, manual, or the
 	// customer or subscription record it belongs to.
 	LinkedVia *string `json:"linked_via"`
@@ -236,9 +236,9 @@ type PSPImportListParams struct {
 type PSPImportRecordListParams struct {
 	PageRequest
 	// IDs instead reads 1 to MaxBatchItems named records in one page.
-	IDs   []PSPImportRecordID  `form:"ids,comma"`
-	State PSPImportRecordState `form:"state"`
-	Kind  PSPImportRecordKind  `form:"kind"`
+	IDs    []PSPImportRecordID   `form:"ids,comma"`
+	Status PSPImportRecordStatus `form:"status"`
+	Kind   PSPImportRecordKind   `form:"kind"`
 }
 
 // PSPImportPlan is a plan an import's staged subscriptions name, read from

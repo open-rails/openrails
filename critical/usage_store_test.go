@@ -684,8 +684,8 @@ func TestUsageStore(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var page billing.Usage
 			require.NoError(t, json.Unmarshal(raw, &page))
-			require.Len(t, page.Rows, 1)
-			return page.Rows[0]
+			require.Len(t, page.Data, 1)
+			return page.Data[0]
 		}
 		// 2 units at 100; then 1 more at 100 and 3 at 50.
 		first, second := report(evening), report(evening.Add(time.Hour))
@@ -883,7 +883,10 @@ products:
 		// The store's part is a job River retries until the store answers; it
 		// clears every copy the store holds.
 		events := erasureEvents(t, w)
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
 		for kind := awaitErasure(t, events); kind != river.EventKindJobCompleted; kind = awaitErasure(t, events) {
 			require.Equal(t, river.EventKindJobSnoozed, kind)
 			w.clock.Advance(time.Minute)
@@ -926,7 +929,10 @@ products:
 		require.Error(t, err)
 
 		events := erasureEvents(t, w)
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
 		for kind := awaitErasure(t, events); kind != river.EventKindJobCompleted; kind = awaitErasure(t, events) {
 			require.Equal(t, river.EventKindJobSnoozed, kind)
 			w.clock.Advance(time.Minute)

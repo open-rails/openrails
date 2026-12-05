@@ -128,7 +128,7 @@ func paymentSummaries(t *testing.T) {
 
 	s.chargeback(t, charged.ID, "dp_summary")
 	requirePaid(alice, amount("10 USD"), first)
-	_, err := s.a.alpha.Payments().Refund(t.Context(), "summary-refund", refunded.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundRequestedByCustomer})
+	_, err := s.a.alpha.Payments().Refund(t.Context(), refunded.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundRequestedByCustomer}, openrails.WithIdempotencyKey("summary-refund"))
 	require.NoError(t, err)
 	requirePaid(bob, amount("10 USD"), bobFirst)
 
@@ -282,7 +282,7 @@ func holdEntitlementProduct(t *testing.T, c *openrails.Client, customer billing.
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), c, "CreateProduct", billing.CreateProductParams{Key: "holds-" + key, DisplayName: key, Entitlements: []string{key}})
 	require.NoError(t, err)
-	_, err = c.Access().Grant(t.Context(), "holds-"+key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
+	_, err = c.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("holds-"+key))
 	require.NoError(t, err)
 }
 

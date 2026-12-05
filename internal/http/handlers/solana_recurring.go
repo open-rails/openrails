@@ -78,12 +78,12 @@ func authorizeSolanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID)
 	oldSub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return nil, api.Coded(billing.CodeSubscriptionNotFound, "")
+			return nil, api.Coded(billing.CodeResourceNotFound, "subscription not found").WithParam("subscription")
 		}
 		return nil, fmt.Errorf("load subscription: %w", err)
 	}
 	if oldSub.CustomerID != scope.Customer().UUID() {
-		return nil, api.Coded(billing.CodeSubscriptionNotFound, "")
+		return nil, api.Coded(billing.CodeResourceNotFound, "subscription not found").WithParam("subscription")
 	}
 	if oldSub.Rail != models.RailSolana {
 		return nil, api.Coded(billing.CodeSubscriptionChangeUnsupportedOnRail, "subscription is not a Solana subscription")
@@ -107,7 +107,7 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 	}
 	newPrice, err := r.State.PriceService.GetByPublicID(r.Request.Context(), typedNewPriceID)
 	if err != nil || newPrice == nil {
-		return nil, api.Coded(billing.CodePriceNotFound, "target price not found")
+		return nil, api.Coded(billing.CodeResourceNotFound, "target price not found").WithParam("price")
 	}
 	if !newPrice.IsPurchasable() {
 		return nil, api.Coded(billing.CodeSubscriptionChangeTargetInactive, "target price is not available")
@@ -125,7 +125,7 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 	}
 	newProduct, err := r.State.ProductService.GetByID(r.Request.Context(), newPrice.ProductID)
 	if err != nil || newProduct == nil {
-		return nil, api.Coded(billing.CodeProductNotFound, "target product not found")
+		return nil, api.Coded(billing.CodeResourceNotFound, "target product not found").WithParam("product")
 	}
 	oldProduct, err := r.State.ProductService.GetByID(r.Request.Context(), oldPrice.ProductID)
 	if err != nil || oldProduct == nil {

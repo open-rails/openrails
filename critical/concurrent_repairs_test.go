@@ -143,7 +143,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// Replica two's host stops it at once, naming no instant.
 		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{})
 		require.NoError(t, err, "a stop is never refused for another replica's clock")
-		require.Equal(t, billing.RunningChargeStopped, stopped.State)
+		require.Equal(t, billing.RunningChargeStopped, stopped.Status)
 		require.EqualValues(t, 602, parseCredits(t, stopped.ChargedAmount))
 		w.clock.Advance(time.Hour)
 		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)

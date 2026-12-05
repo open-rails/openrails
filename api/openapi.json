@@ -246,6 +246,9 @@
                         "$ref": "#/components/schemas/Invoice"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -255,6 +258,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -1000,6 +1004,9 @@
                         "$ref": "#/components/schemas/Invoice"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -1009,6 +1016,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -1439,6 +1447,9 @@
                         "$ref": "#/components/schemas/CheckoutSession"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -1448,6 +1459,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -1515,8 +1527,15 @@
           "customer"
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -2262,6 +2281,9 @@
                         "$ref": "#/components/schemas/CheckoutSession"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -2271,6 +2293,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -2629,6 +2652,7 @@
           "event_store_required",
           "idempotency_key_in_use",
           "idempotency_key_reused",
+          "invalid_param",
           "meter_price_conflict",
           "metered_price_overlap",
           "resource_conflict",
@@ -2721,6 +2745,9 @@
                         "$ref": "#/components/schemas/MerchantCurrency"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -2730,6 +2757,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -2804,6 +2832,9 @@
                         "$ref": "#/components/schemas/Meter"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -2813,6 +2844,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -2896,9 +2928,9 @@
           "invalid_param",
           "meter_in_use",
           "meter_price_conflict",
+          "resource_not_found",
           "revision_mismatch",
-          "usage_meter_invalid",
-          "usage_meter_not_found"
+          "usage_meter_invalid"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -2970,9 +3002,9 @@
           "invalid_param",
           "meter_in_use",
           "meter_price_conflict",
+          "resource_not_found",
           "revision_mismatch",
-          "usage_meter_invalid",
-          "usage_meter_not_found"
+          "usage_meter_invalid"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3038,10 +3070,10 @@
           "catalog_managed_by_file",
           "currency_unsupported",
           "metered_price_overlap",
-          "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3074,7 +3106,7 @@
             "name": "entitlement",
             "in": "query",
             "style": "form",
-            "explode": true,
+            "explode": false,
             "schema": {
               "type": "array",
               "items": {
@@ -3108,7 +3140,7 @@
             "name": "keys",
             "in": "query",
             "style": "form",
-            "explode": true,
+            "explode": false,
             "schema": {
               "type": "array",
               "items": {
@@ -3155,6 +3187,9 @@
                         "$ref": "#/components/schemas/Product"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -3164,6 +3199,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -3188,10 +3224,10 @@
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
           "metered_price_overlap",
-          "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3255,10 +3291,10 @@
           "catalog_benefit_overlap",
           "catalog_managed_by_file",
           "metered_price_overlap",
-          "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3330,10 +3366,10 @@
           "catalog_managed_by_file",
           "currency_unsupported",
           "metered_price_overlap",
-          "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3374,8 +3410,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -3395,7 +3438,7 @@
         "x-openrails-errors": [
           "catalog_managed_by_file",
           "product_in_use",
-          "product_not_found",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3464,13 +3507,10 @@
           "event_store_required",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "usage_meter_not_found"
+          "resource_not_found",
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3589,6 +3629,9 @@
                         "$ref": "#/components/schemas/Price"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -3598,6 +3641,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -3623,11 +3667,9 @@
           "catalog_managed_by_file",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3694,12 +3736,10 @@
           "catalog_managed_by_file",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "provider_price_unreadable",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3764,11 +3804,9 @@
           "catalog_managed_by_file",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3840,11 +3878,9 @@
           "catalog_managed_by_file",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3909,11 +3945,9 @@
           "catalog_managed_by_file",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -3975,6 +4009,9 @@
                         "$ref": "#/components/schemas/PriceKeyMovement"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -3984,6 +4021,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -4009,11 +4047,9 @@
           "catalog_managed_by_file",
           "metered_price_overlap",
           "price_key_cadence_conflict",
-          "price_key_not_found",
-          "price_not_found",
           "price_not_sellable",
-          "product_not_found",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -4252,6 +4288,9 @@
                         "$ref": "#/components/schemas/Subscription"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -4261,6 +4300,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -4394,7 +4434,7 @@
         },
         "x-openrails-errors": [
           "invalid_param",
-          "subscription_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -4470,7 +4510,7 @@
           "invalid_cursor",
           "invalid_param",
           "invalid_query",
-          "subscription_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -4543,8 +4583,8 @@
           "invalid_param",
           "payment_in_progress",
           "resource_conflict",
-          "subscription_not_active",
-          "subscription_not_found"
+          "resource_not_found",
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -4608,9 +4648,9 @@
           "invalid_param",
           "payment_method_stale",
           "provider_writes_disabled",
+          "resource_not_found",
           "service_unavailable",
-          "solana_rpc_unavailable",
-          "subscription_not_found"
+          "solana_rpc_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -4705,8 +4745,6 @@
           "payment_method_stale",
           "payment_provider_rejected",
           "price_change_currency_mismatch",
-          "price_not_found",
-          "product_not_found",
           "quantity_not_allowed",
           "rebill_terms_committed",
           "resource_conflict",
@@ -4727,8 +4765,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -4776,6 +4813,9 @@
                         "$ref": "#/components/schemas/SubscriptionChangeOption"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -4785,6 +4825,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -4813,8 +4854,7 @@
           "service_unavailable",
           "subscription_change_already_scheduled",
           "subscription_change_in_flight",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -4889,8 +4929,6 @@
           "payment_method_stale",
           "payment_provider_rejected",
           "price_change_currency_mismatch",
-          "price_not_found",
-          "product_not_found",
           "quantity_not_allowed",
           "resource_conflict",
           "resource_not_found",
@@ -4905,8 +4943,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -5051,10 +5088,8 @@
           "invalid_param",
           "price_change_currency_mismatch",
           "price_change_target_archived",
-          "price_key_not_found",
           "price_migration_in_progress",
-          "price_not_found",
-          "product_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -5134,6 +5169,9 @@
                         "$ref": "#/components/schemas/PriceMigration"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -5143,6 +5181,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -5230,9 +5269,7 @@
           "invalid_param",
           "price_change_currency_mismatch",
           "price_change_target_archived",
-          "price_key_not_found",
-          "price_not_found",
-          "product_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -5293,7 +5330,7 @@
         },
         "x-openrails-errors": [
           "invalid_param",
-          "price_migration_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -5354,7 +5391,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "invalid_param",
-          "price_migration_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -5411,11 +5448,11 @@
           "cancel_unsupported_on_rail",
           "invalid_param",
           "payment_in_progress",
+          "resource_not_found",
           "service_unavailable",
           "solana_rpc_unavailable",
           "solana_transaction_refused",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -5465,9 +5502,9 @@
           "invalid_param",
           "payment_method_stale",
           "provider_writes_disabled",
+          "resource_not_found",
           "service_unavailable",
-          "solana_rpc_unavailable",
-          "subscription_not_found"
+          "solana_rpc_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:customer"
@@ -5582,6 +5619,9 @@
                         "$ref": "#/components/schemas/Subscription"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -5591,6 +5631,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -5657,8 +5698,7 @@
         "x-openrails-errors": [
           "authentication_required",
           "invalid_param",
-          "resource_not_found",
-          "subscription_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:customer"
@@ -5735,8 +5775,7 @@
           "rebill_terms_committed",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable",
-          "subscription_not_found"
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -5817,8 +5856,6 @@
           "payment_method_stale",
           "payment_provider_rejected",
           "price_change_currency_mismatch",
-          "price_not_found",
-          "product_not_found",
           "provider_writes_disabled",
           "quantity_not_allowed",
           "rebill_terms_committed",
@@ -5841,8 +5878,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -5901,13 +5937,11 @@
           "card_declined",
           "customer_session_required",
           "invalid_param",
-          "payment_not_found",
           "payment_provider_rejected",
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
-          "subscription_change_refused",
-          "subscription_not_found"
+          "subscription_change_refused"
         ],
         "x-openrails-error-sets": [
           "tier:customer"
@@ -5943,6 +5977,9 @@
                         "$ref": "#/components/schemas/SubscriptionChangeOption"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -5952,6 +5989,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -5972,10 +6010,10 @@
           "authentication_required",
           "invalid_param",
           "resource_conflict",
+          "resource_not_found",
           "service_unavailable",
           "subscription_change_in_flight",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:customer"
@@ -6035,8 +6073,6 @@
           "payment_method_stale",
           "payment_provider_rejected",
           "price_change_currency_mismatch",
-          "price_not_found",
-          "product_not_found",
           "quantity_not_allowed",
           "resource_conflict",
           "resource_not_found",
@@ -6051,8 +6087,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -6088,7 +6123,7 @@
             "name": "entitlement",
             "in": "query",
             "style": "form",
-            "explode": true,
+            "explode": false,
             "schema": {
               "type": "array",
               "items": {
@@ -6159,7 +6194,7 @@
             "name": "entitlement",
             "in": "query",
             "style": "form",
-            "explode": true,
+            "explode": false,
             "schema": {
               "type": "array",
               "items": {
@@ -6240,7 +6275,7 @@
             "name": "entitlement",
             "in": "query",
             "style": "form",
-            "explode": true,
+            "explode": false,
             "schema": {
               "type": "array",
               "items": {
@@ -6287,6 +6322,9 @@
                         "$ref": "#/components/schemas/CustomerEntitlement"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -6296,6 +6334,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -6481,6 +6520,9 @@
                         "$ref": "#/components/schemas/ProductAccessGrant"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -6490,6 +6532,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -6525,7 +6568,81 @@
           "admin"
         ],
         "operationId": "CreateProductAccess",
-        "description": "CreateProductAccess grants 1 to billing.MaxBatchItems products free, across any customers, all or none; the answer is in request order. Each grant is a window of its product: the customer holds the product's current keys while it is live. idempotencyKey is required: a retry with it replays the first answer and grants nothing again; a retry with other items or terms is idempotency_key_reused. A retry after staff removed a window it granted (revoked before it started) is resource_conflict; grant again under a new key.",
+        "description": "CreateProductAccess grants one product free to one customer. idempotencyKey is required: a retry with it replays the first answer and grants nothing again; a retry with other terms is idempotency_key_reused.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductAccessParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductAccessGrant"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-operation-limit": "grant",
+        "x-openrails-errors": [
+          "authentication_required",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/product-access/batch": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateProductAccessBatch",
+        "description": "CreateProductAccessBatch grants 1 to billing.MaxBatchItems products free, across any customers, all or none; the answer is in request order. Each grant is a window of its product: the customer holds the product's current keys while it is live. idempotencyKey is required: a retry with it replays the first answer and grants nothing again; a retry with other items or terms is idempotency_key_reused. A retry after staff removed a window it granted (revoked before it started) is resource_conflict; grant again under a new key.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -6629,8 +6746,15 @@
           }
         },
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -6707,6 +6831,9 @@
                         "$ref": "#/components/schemas/CustomerEntitlement"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -6716,6 +6843,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -6818,6 +6946,9 @@
                         "$ref": "#/components/schemas/Customer"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -6827,6 +6958,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -6861,8 +6993,8 @@
         "tags": [
           "admin"
         ],
-        "operationId": "EnsureCustomers",
-        "description": "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
+        "operationId": "CreateCustomer",
+        "description": "CreateCustomer makes one customer OpenRails has not billed yet and returns its customer record. Ensuring one again returns the existing customer.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -6878,14 +7010,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EnsureCustomersParams"
+                "$ref": "#/components/schemas/CreateCustomerParams"
               }
             }
           }
         },
         "responses": {
-          "204": {
-            "description": "No Content"
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Customer"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -6903,7 +7042,8 @@
         },
         "x-openrails-errors": [
           "invalid_param",
-          "invalid_query"
+          "invalid_query",
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -6963,8 +7103,8 @@
           "root": "root:customer:read"
         },
         "x-openrails-errors": [
-          "customer_not_found",
           "invalid_customer_id",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -7033,11 +7173,11 @@
         },
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
-          "allowance_not_found",
           "currency_unsupported",
           "customer_key_taken",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -7072,8 +7212,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -7095,10 +7242,10 @@
           "invalid_param",
           "payment_in_progress",
           "resource_conflict",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable",
-          "subscription_not_active",
-          "subscription_not_found"
+          "subscription_not_active"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -7159,6 +7306,9 @@
                         "$ref": "#/components/schemas/LogEntry"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -7168,6 +7318,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -7195,6 +7346,68 @@
           "invalid_query",
           "service_credential_customer_scope_denied",
           "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customers/batch": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "EnsureCustomers",
+        "description": "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnsureCustomersParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnsureCustomersResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "invalid_query"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -7255,6 +7468,9 @@
                         "$ref": "#/components/schemas/SharedCard"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -7264,6 +7480,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -7301,8 +7518,8 @@
         "tags": [
           "admin"
         ],
-        "operationId": "CreateWalletGrants",
-        "description": "CreateWalletGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "operationId": "CreateWalletGrant",
+        "description": "CreateWalletGrant grants prepaid credit to one customer. SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set; one with a different amount, currency, expiry or funding source is refused with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -7318,7 +7535,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateWalletGrantBatchParams"
+                "$ref": "#/components/schemas/CreateWalletGrantParams"
               }
             }
           }
@@ -7329,7 +7546,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
+                  "$ref": "#/components/schemas/WalletGrant"
                 }
               }
             }
@@ -7339,7 +7556,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
+                  "$ref": "#/components/schemas/WalletGrant"
                 }
               }
             }
@@ -7450,6 +7667,9 @@
                         "$ref": "#/components/schemas/WalletGrant"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -7459,6 +7679,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -7482,6 +7703,81 @@
         "x-openrails-errors": [
           "invalid_cursor",
           "invalid_customer_id",
+          "service_credential_customer_scope_denied"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/wallet-grants/batch": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateWalletGrants",
+        "description": "CreateWalletGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWalletGrantBatchParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-operation-limit": "grant",
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "idempotency_key_reused",
+          "invalid_param",
           "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
@@ -7543,7 +7839,7 @@
         },
         "x-openrails-errors": [
           "invalid_param",
-          "wallet_grant_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -7625,6 +7921,9 @@
                         "$ref": "#/components/schemas/WalletTransaction"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -7634,6 +7933,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -7864,6 +8164,9 @@
                         "$ref": "#/components/schemas/WalletTransaction"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -7873,6 +8176,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -8200,9 +8504,9 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
-          "customer_not_found",
           "invalid_cursor",
           "invalid_customer_id",
+          "resource_not_found",
           "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
@@ -8321,8 +8625,8 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
-          "customer_not_found",
           "invalid_customer_id",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "too_many_buckets"
         ],
@@ -8388,8 +8692,8 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
-          "customer_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable",
           "usage_expired",
           "usage_not_priced",
@@ -8511,7 +8815,7 @@
             }
           },
           {
-            "name": "state",
+            "name": "status",
             "in": "query",
             "schema": {
               "type": "string",
@@ -8545,6 +8849,9 @@
                         "$ref": "#/components/schemas/RunningCharge"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -8554,6 +8861,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -8647,7 +8955,7 @@
         "x-openrails-errors": [
           "idempotency_key_reused",
           "invalid_param",
-          "running_charge_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -8707,7 +9015,7 @@
           "root": "root:usage:read"
         },
         "x-openrails-errors": [
-          "running_charge_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:application"
@@ -8760,6 +9068,9 @@
                         "$ref": "#/components/schemas/Allowance"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -8769,6 +9080,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -8850,7 +9162,7 @@
           "root": "root:catalog:read"
         },
         "x-openrails-errors": [
-          "allowance_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -8917,12 +9229,12 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
-          "allowance_not_found",
           "catalog_managed_by_file",
           "catalog_revision_conflict",
           "currency_unsupported",
           "invalid_param",
           "resource_conflict",
+          "resource_not_found",
           "revision_mismatch"
         ],
         "x-openrails-error-sets": [
@@ -8971,6 +9283,9 @@
                         "$ref": "#/components/schemas/CustomerAllowance"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -8980,6 +9295,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -9028,6 +9344,9 @@
                         "$ref": "#/components/schemas/CustomerAllowance"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -9037,6 +9356,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -9195,8 +9515,8 @@
           "root": "root:usage:manage"
         },
         "x-openrails-errors": [
-          "consumption_not_found",
-          "invalid_param"
+          "invalid_param",
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:application"
@@ -9258,13 +9578,12 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
-          "customer_not_found",
           "invalid_param",
           "resource_conflict",
+          "resource_not_found",
           "service_unavailable",
           "usage_expired",
           "usage_not_priced",
-          "usage_stream_not_found",
           "usage_value_missing"
         ],
         "x-openrails-error-sets": [
@@ -9336,11 +9655,11 @@
         },
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
-          "allowance_not_found",
           "allowance_not_granted",
           "idempotency_key_reused",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
@@ -9556,6 +9875,9 @@
                         "$ref": "#/components/schemas/Payment"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -9565,6 +9887,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -9748,7 +10071,6 @@
           "idempotency_key_required",
           "idempotency_key_reused",
           "invalid_param",
-          "payment_not_found",
           "payment_not_refundable",
           "rebill_terms_committed",
           "refund_failed",
@@ -9843,6 +10165,14 @@
                 ]
               },
               "maxItems": 100
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
             }
           },
           {
@@ -9980,14 +10310,6 @@
             }
           },
           {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
             "name": "source",
             "in": "query",
             "style": "form",
@@ -10008,6 +10330,14 @@
             }
           },
           {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
             "name": "transaction_id",
             "in": "query",
             "style": "form",
@@ -10018,14 +10348,6 @@
                 "type": "string"
               },
               "maxItems": 100
-            }
-          },
-          {
-            "name": "until",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "date-time"
             }
           },
           {
@@ -10052,6 +10374,9 @@
                         "$ref": "#/components/schemas/PaymentAttempt"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -10061,6 +10386,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -10173,6 +10499,14 @@
             }
           },
           {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
             "name": "kind",
             "in": "query",
             "style": "form",
@@ -10264,14 +10598,6 @@
             }
           },
           {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
             "name": "status",
             "in": "query",
             "style": "form",
@@ -10292,7 +10618,7 @@
             }
           },
           {
-            "name": "until",
+            "name": "to",
             "in": "query",
             "schema": {
               "type": "string",
@@ -10323,6 +10649,9 @@
                         "$ref": "#/components/schemas/Dispute"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -10332,6 +10661,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -10437,7 +10767,7 @@
             }
           },
           {
-            "name": "due_since",
+            "name": "due_from",
             "in": "query",
             "schema": {
               "type": "string",
@@ -10445,7 +10775,7 @@
             }
           },
           {
-            "name": "due_until",
+            "name": "due_to",
             "in": "query",
             "schema": {
               "type": "string",
@@ -10563,6 +10893,9 @@
                         "$ref": "#/components/schemas/Renewal"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -10572,6 +10905,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -10751,6 +11085,9 @@
                         "$ref": "#/components/schemas/Payment"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -10760,6 +11097,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -10853,6 +11191,9 @@
                         "$ref": "#/components/schemas/PaymentMethod"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -10862,6 +11203,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -10927,8 +11269,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -11055,6 +11404,9 @@
                         "$ref": "#/components/schemas/PaymentMethod"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -11064,6 +11416,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -11228,8 +11581,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -11392,6 +11752,9 @@
                         "$ref": "#/components/schemas/Mandate"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -11401,6 +11764,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -11579,6 +11943,9 @@
                         "$ref": "#/components/schemas/Custodian"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -11588,6 +11955,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -11696,6 +12064,9 @@
                         "$ref": "#/components/schemas/PSP"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -11705,6 +12076,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -11839,6 +12211,9 @@
                         "$ref": "#/components/schemas/Connection"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -11848,6 +12223,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -11908,6 +12284,9 @@
                         "$ref": "#/components/schemas/ProviderRead"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -11917,6 +12296,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -11997,7 +12377,7 @@
         },
         "x-openrails-errors": [
           "invalid_param",
-          "psp_not_found",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -12059,7 +12439,7 @@
         },
         "x-openrails-errors": [
           "invalid_param",
-          "psp_not_found",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -12132,8 +12512,8 @@
           "platform_vault_unavailable",
           "psp_credentials_rejected",
           "psp_last_active",
-          "psp_not_found",
           "psp_probe_limited",
+          "resource_not_found",
           "revision_mismatch",
           "service_unavailable"
         ],
@@ -12594,6 +12974,14 @@
             }
           },
           {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -12628,15 +13016,7 @@
             }
           },
           {
-            "name": "since",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          {
-            "name": "until",
+            "name": "to",
             "in": "query",
             "schema": {
               "type": "string",
@@ -12667,6 +13047,9 @@
                         "$ref": "#/components/schemas/LogEntry"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -12676,6 +13059,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -13012,7 +13396,7 @@
         "x-openrails-errors": [
           "invalid_param",
           "psp_import_in_progress",
-          "psp_not_found",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -13086,6 +13470,9 @@
                         "$ref": "#/components/schemas/PSPImport"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -13095,6 +13482,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -13119,7 +13507,7 @@
           "invalid_cursor",
           "invalid_param",
           "invalid_query",
-          "psp_not_found",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -13283,8 +13671,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -13368,7 +13763,7 @@
             }
           },
           {
-            "name": "state",
+            "name": "status",
             "in": "query",
             "schema": {
               "type": "string",
@@ -13409,6 +13804,9 @@
                         "$ref": "#/components/schemas/PSPImportRecord"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -13418,6 +13816,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -13512,6 +13911,9 @@
                         "$ref": "#/components/schemas/PSPImportPlan"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -13521,6 +13923,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -13752,6 +14155,9 @@
                         "$ref": "#/components/schemas/ProviderCatalogPrice"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -13761,6 +14167,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -13786,7 +14193,7 @@
           "invalid_param",
           "invalid_query",
           "provider_price_unreadable",
-          "psp_not_found",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -13804,7 +14211,7 @@
         "description": "ListEvents reads retained facts of the handle's merchant. Reading starts no worker and changes no delivery state. Persist NextCursor after processing.",
         "parameters": [
           {
-            "name": "after",
+            "name": "cursor",
             "in": "query",
             "schema": {
               "type": "string"
@@ -13821,7 +14228,7 @@
             "name": "type",
             "in": "query",
             "style": "form",
-            "explode": true,
+            "explode": false,
             "schema": {
               "type": "array",
               "items": {
@@ -14148,6 +14555,9 @@
                         "$ref": "#/components/schemas/DisputeStanding"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -14157,6 +14567,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -14364,7 +14775,7 @@
           "merchant_config"
         ],
         "operationId": "ListIncidents",
-        "description": "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found); params.NeedsPerson keeps the open ones that need a person, params.Acknowledged those a person did or did not acknowledge. params.Scope deployment lists the deployment's own incidents instead, which needs the route's root: permission.",
+        "description": "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.Status names another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found); params.NeedsPerson keeps the open ones that need a person, params.Acknowledged those a person did or did not acknowledge. params.Scope deployment lists the deployment's own incidents instead, which needs the route's root: permission.",
         "parameters": [
           {
             "name": "acknowledged",
@@ -14441,7 +14852,7 @@
             }
           },
           {
-            "name": "state",
+            "name": "status",
             "in": "query",
             "schema": {
               "type": "string",
@@ -14483,6 +14894,9 @@
                         "$ref": "#/components/schemas/Incident"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -14492,6 +14906,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -14646,6 +15061,9 @@
                         "$ref": "#/components/schemas/IncidentItem"
                       }
                     },
+                    "has_more": {
+                      "type": "boolean"
+                    },
                     "next_cursor": {
                       "type": [
                         "string",
@@ -14655,6 +15073,7 @@
                   },
                   "required": [
                     "data",
+                    "has_more",
                     "next_cursor"
                   ]
                 }
@@ -15045,7 +15464,6 @@
           "incident_facts_moved",
           "incident_not_actionable",
           "invalid_param",
-          "payment_not_found",
           "payment_not_refundable",
           "permission_required",
           "person_required",
@@ -17654,6 +18072,14 @@
           }
         }
       },
+      "CreateCustomerParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          }
+        }
+      },
       "CreateInvoiceParams": {
         "type": "object",
         "properties": {
@@ -19338,6 +19764,20 @@
           "payment_method_id"
         ]
       },
+      "DeleteResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ]
+      },
       "DismissIncidentParams": {
         "type": "object",
         "properties": {
@@ -19876,6 +20316,20 @@
           }
         }
       },
+      "EnsureCustomersResult": {
+        "type": "object",
+        "properties": {
+          "customer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "customer_ids"
+        ]
+      },
       "EntitlementChange": {
         "type": "object",
         "properties": {
@@ -20034,7 +20488,6 @@
           "code": {
             "type": "string",
             "enum": [
-              "allowance_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -20065,7 +20518,6 @@
               "checkout_session_not_draft",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
-              "consumption_not_found",
               "credential_expired",
               "credential_revoked",
               "csrf_origin_denied",
@@ -20075,7 +20527,6 @@
               "customer_email_required",
               "customer_issuer_mismatch",
               "customer_key_taken",
-              "customer_not_found",
               "customer_payment_unsupported",
               "customer_session_required",
               "dashboard_invalid",
@@ -20140,7 +20591,6 @@
               "payment_method_stale",
               "payment_method_update_failed",
               "payment_method_update_unsupported",
-              "payment_not_found",
               "payment_not_refundable",
               "payment_not_retryable",
               "payment_option_unavailable",
@@ -20152,13 +20602,9 @@
               "price_change_currency_mismatch",
               "price_change_target_archived",
               "price_key_cadence_conflict",
-              "price_key_not_found",
               "price_migration_in_progress",
-              "price_migration_not_found",
-              "price_not_found",
               "price_not_sellable",
               "product_in_use",
-              "product_not_found",
               "product_tier_group_conflict",
               "product_tier_group_in_use",
               "provider_outcome_unknown",
@@ -20171,7 +20617,6 @@
               "psp_import_in_progress",
               "psp_key_taken",
               "psp_last_active",
-              "psp_not_found",
               "psp_probe_limited",
               "purchase_review_resolved",
               "quantity_not_allowed",
@@ -20186,7 +20631,6 @@
               "resource_not_found",
               "revision_mismatch",
               "route_not_found",
-              "running_charge_not_found",
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
@@ -20210,7 +20654,6 @@
               "subscription_change_target_inactive",
               "subscription_change_unsupported_on_rail",
               "subscription_not_active",
-              "subscription_not_found",
               "subscription_paid_through",
               "subscription_resumable",
               "too_many_buckets",
@@ -20220,11 +20663,8 @@
               "usage_events_expired",
               "usage_expired",
               "usage_meter_invalid",
-              "usage_meter_not_found",
               "usage_not_priced",
-              "usage_stream_not_found",
               "usage_value_missing",
-              "wallet_grant_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -20311,7 +20751,7 @@
       "EventPage": {
         "type": "object",
         "properties": {
-          "events": {
+          "data": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Event"
@@ -20328,7 +20768,7 @@
           }
         },
         "required": [
-          "events",
+          "data",
           "next_cursor",
           "has_more",
           "retention_seconds"
@@ -20795,7 +21235,7 @@
           "severity": {
             "type": "string"
           },
-          "state": {
+          "status": {
             "type": "string",
             "enum": [
               "dismissed",
@@ -20966,7 +21406,7 @@
           "psp_id",
           "subject",
           "severity",
-          "state",
+          "status",
           "needs_person",
           "item_key",
           "open_items",
@@ -23998,7 +24438,7 @@
               "transaction"
             ]
           },
-          "state": {
+          "status": {
             "type": "string",
             "enum": [
               "awaiting_read",
@@ -24018,7 +24458,7 @@
         },
         "required": [
           "kind",
-          "state",
+          "status",
           "records"
         ]
       },
@@ -24178,7 +24618,7 @@
               "$ref": "#/components/schemas/PSPImportFact"
             }
           },
-          "state": {
+          "status": {
             "type": "string",
             "enum": [
               "awaiting_read",
@@ -24246,7 +24686,7 @@
           "subscription_ref",
           "occurred_at",
           "facts",
-          "state",
+          "status",
           "customer",
           "linked_via",
           "manual_price",
@@ -27788,7 +28228,7 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
-          "state": {
+          "status": {
             "type": "string",
             "enum": [
               "running",
@@ -27851,7 +28291,7 @@
           "customer_id",
           "currency",
           "rate_per_hour",
-          "state",
+          "status",
           "started_at",
           "stopped_at",
           "charged_amount",
@@ -29168,6 +29608,9 @@
                   "$ref": "#/components/schemas/SubscriptionHistoryEntry"
                 }
               },
+              "has_more": {
+                "type": "boolean"
+              },
               "next_cursor": {
                 "type": [
                   "string",
@@ -29177,6 +29620,7 @@
             },
             "required": [
               "data",
+              "has_more",
               "next_cursor"
             ]
           },
@@ -30180,7 +30624,7 @@
               "meter"
             ]
           },
-          "rows": {
+          "data": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/UsageRow"
@@ -30189,6 +30633,9 @@
           "discount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "has_more": {
+            "type": "boolean"
           },
           "next_cursor": {
             "oneOf": [
@@ -30208,8 +30655,9 @@
           "from",
           "to",
           "group_by",
-          "rows",
+          "data",
           "discount",
+          "has_more",
           "next_cursor"
         ]
       },
@@ -31227,7 +31675,7 @@
           "priority": {
             "type": "integer"
           },
-          "state": {
+          "status": {
             "type": "string",
             "enum": [
               "active",
@@ -31326,7 +31774,7 @@
           "expired_amount",
           "refunded_amount",
           "priority",
-          "state",
+          "status",
           "funding_source",
           "paid_amount",
           "paid_currency",
@@ -31478,7 +31926,6 @@
           "code": {
             "type": "string",
             "enum": [
-              "allowance_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -31509,7 +31956,6 @@
               "checkout_session_not_draft",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
-              "consumption_not_found",
               "credential_expired",
               "credential_revoked",
               "csrf_origin_denied",
@@ -31519,7 +31965,6 @@
               "customer_email_required",
               "customer_issuer_mismatch",
               "customer_key_taken",
-              "customer_not_found",
               "customer_payment_unsupported",
               "customer_session_required",
               "dashboard_invalid",
@@ -31584,7 +32029,6 @@
               "payment_method_stale",
               "payment_method_update_failed",
               "payment_method_update_unsupported",
-              "payment_not_found",
               "payment_not_refundable",
               "payment_not_retryable",
               "payment_option_unavailable",
@@ -31596,13 +32040,9 @@
               "price_change_currency_mismatch",
               "price_change_target_archived",
               "price_key_cadence_conflict",
-              "price_key_not_found",
               "price_migration_in_progress",
-              "price_migration_not_found",
-              "price_not_found",
               "price_not_sellable",
               "product_in_use",
-              "product_not_found",
               "product_tier_group_conflict",
               "product_tier_group_in_use",
               "provider_outcome_unknown",
@@ -31615,7 +32055,6 @@
               "psp_import_in_progress",
               "psp_key_taken",
               "psp_last_active",
-              "psp_not_found",
               "psp_probe_limited",
               "purchase_review_resolved",
               "quantity_not_allowed",
@@ -31630,7 +32069,6 @@
               "resource_not_found",
               "revision_mismatch",
               "route_not_found",
-              "running_charge_not_found",
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
@@ -31654,7 +32092,6 @@
               "subscription_change_target_inactive",
               "subscription_change_unsupported_on_rail",
               "subscription_not_active",
-              "subscription_not_found",
               "subscription_paid_through",
               "subscription_resumable",
               "too_many_buckets",
@@ -31664,11 +32101,8 @@
               "usage_events_expired",
               "usage_expired",
               "usage_meter_invalid",
-              "usage_meter_not_found",
               "usage_not_priced",
-              "usage_stream_not_found",
               "usage_value_missing",
-              "wallet_grant_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -31827,11 +32261,6 @@
     ]
   },
   "x-openrails-error-codes": {
-    "allowance_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The catalog declares no allowance under this key."
-    },
     "allowance_not_granted": {
       "status": 409,
       "type": "invalid_request_error",
@@ -31982,11 +32411,6 @@
       "type": "invalid_request_error",
       "meaning": "The checkout is complete or expired, or a draft, which is paid once frozen."
     },
-    "consumption_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No consumption has this id."
-    },
     "credential_expired": {
       "status": 401,
       "type": "authentication_error",
@@ -32031,11 +32455,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "Another customer of the merchant holds the key."
-    },
-    "customer_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The customer does not exist."
     },
     "customer_payment_unsupported": {
       "status": 400,
@@ -32357,11 +32776,6 @@
       "type": "invalid_request_error",
       "meaning": "This payment method cannot be updated through OpenRails."
     },
-    "payment_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The payment does not exist."
-    },
     "payment_not_refundable": {
       "status": 400,
       "type": "invalid_request_error",
@@ -32417,25 +32831,10 @@
       "type": "invalid_request_error",
       "meaning": "The product's default price key is held by a price on another cadence."
     },
-    "price_key_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No price holds this key."
-    },
     "price_migration_in_progress": {
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "A live price migration already moves these prices' subscribers; cancel it first."
-    },
-    "price_migration_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The price migration does not exist."
-    },
-    "price_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The price does not exist."
     },
     "price_not_sellable": {
       "status": 400,
@@ -32446,11 +32845,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "Records refer to the product; archive it instead."
-    },
-    "product_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The product does not exist."
     },
     "product_tier_group_conflict": {
       "status": 409,
@@ -32512,11 +32906,6 @@
       "type": "invalid_request_error",
       "meaning": "The PSP is the last active one on its rail; pass allow_last to archive it."
     },
-    "psp_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The PSP does not exist."
-    },
     "psp_probe_limited": {
       "status": 429,
       "type": "rate_limit_error",
@@ -32575,7 +32964,7 @@
     "resource_not_found": {
       "status": 404,
       "type": "invalid_request_error",
-      "meaning": "The addressed resource does not exist in this merchant."
+      "meaning": "The addressed resource does not exist in this merchant; param names the missing resource or parameter."
     },
     "revision_mismatch": {
       "status": 409,
@@ -32586,11 +32975,6 @@
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "No route matches the path."
-    },
-    "running_charge_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No running charge was started under this reference."
     },
     "scheduled_change_exists": {
       "status": 409,
@@ -32707,11 +33091,6 @@
       "type": "invalid_request_error",
       "meaning": "The subscription is not active."
     },
-    "subscription_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The subscription does not exist."
-    },
     "subscription_paid_through": {
       "status": 409,
       "type": "invalid_request_error",
@@ -32757,30 +33136,15 @@
       "type": "invalid_request_error",
       "meaning": "The meter definition is invalid."
     },
-    "usage_meter_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The usage meter does not exist."
-    },
     "usage_not_priced": {
       "status": 422,
       "type": "invalid_request_error",
       "meaning": "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."
     },
-    "usage_stream_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."
-    },
     "usage_value_missing": {
       "status": 422,
       "type": "invalid_request_error",
       "meaning": "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."
-    },
-    "wallet_grant_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The wallet grant does not exist."
     },
     "webhook_account_mismatch": {
       "status": 400,

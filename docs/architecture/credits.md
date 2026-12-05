@@ -13,7 +13,7 @@ A customer holds a wallet per currency or merchant unit and owes through a recei
 - **Rate and grant money**: a paid grant's face is worth its `paid_amount` pro rata: n left are worth `paid - floor(paid × (amount - n) ÷ amount)` (`ledger.Worth`), so the last unit carries the remainder; what is left is the credit liability, `balance`'s `deferred_revenue_credit`.
 - **Available**: the balance less its overdraft, pending usage and running-charge accrual (`ledger.ReadUnposted`, `billing.Wallet.AvailableAmount`). A spend outside the gates (an invoice paid from the wallet) also leaves what live gates hold (`MoneyService.WalletAvailable`). Timed expiry posts lapsed grants; spending skips them as soon as they lapse.
 - **Receivable**: a `receivables` row per customer and registry currency (never a unit): `amount_due` (`CHECK (amount_due >= 0)`), the sum of `total - amount_paid` over its draft, open and uncollectible usage invoices; `billing_mode`, `credit_limit`, the arrears billing schedule (`usage_billing_anchor`, `usage_next_bill_at`, `usage_period_starts_at`, `usage_minimum_invoice_amount`, `usage_due_at`) and its amount-due alert (`due_alert_amount`, `due_alerted_at`).
-- **Grant state** (`billing.WalletGrantState`), in precedence order: `refunded` when settled payment reversals took all of it, `voided`, `expired` after lapse, `spent` when none remains, `scheduled` before it is effective, and `active`. `refunded_amount` counts settled refunds and chargebacks.
+- **Grant status** (`billing.WalletGrantStatus`), in precedence order: `refunded` when settled payment reversals took all of it, `voided`, `expired` after lapse, `spent` when none remains, `scheduled` before it is effective, and `active`. `refunded_amount` counts settled refunds and chargebacks.
 
 ## How it works
 
@@ -67,7 +67,7 @@ What is owed is stored, so its alert is judged in the transaction that moves it 
   `POST /v1/usage/sync` (`merchant:usage:manage`).
 - Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: its `amount`, which a document writes with its currency or unit, or `currency`, `from_payment` and, in a unit, `unit_price`; `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`), `receivable.high` (`billing.ReceivableHostEvent`).
-- Error codes: `wallet_grant_not_found`, `currency_unsupported`, `idempotency_key_reused`,
+- Error codes: `resource_not_found`, `currency_unsupported`, `idempotency_key_reused`,
   `invalid_param`.
 - Docs: [credits](../client.md#credits),
   [merchant operations](../client.md#credits).
@@ -106,11 +106,11 @@ Staff routes need `merchant:customer:read` or `manage`, usage syncs `merchant:us
 Checks:
 - Each query in `internal/db/queries/wallet_grants.sql`, `wallets.sql`, `receivables.sql` and `purchased_credits.sql` filters `merchant_id`, but for the due-work probes marked `CROSS-MERCHANT`.
 - `GET /v1/wallet-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
-  `wallet_grant_not_found`.
+  `resource_not_found`.
 - OR-J22-S01 reads the customer through another merchant and sees nothing.
 
 ### 5. Contracts match the code
-The methods, `billing.WalletGrant`, `WalletGrantState`, `CreateWalletGrantParams`,
+The methods, `billing.WalletGrant`, `WalletGrantStatus`, `CreateWalletGrantParams`,
 `Wallet`, `Receivable`, `WalletTransaction` and the routes are in `api/go.txt` and `api/openapi.json`; the tables
 are in `api/schema.txt`. The in-process client calls the same routes as the remote
 one.

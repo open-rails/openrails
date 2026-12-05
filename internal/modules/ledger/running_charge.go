@@ -41,7 +41,7 @@ const (
 )
 
 // ErrRunningChargeNotFound: no charge was started under the reference.
-var ErrRunningChargeNotFound = apperr.New(http.StatusNotFound, billing.CodeRunningChargeNotFound, "no running charge was started under this reference")
+var ErrRunningChargeNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no running charge was started under this reference").WithParam("running_charge")
 
 func runningChargeInvalid(param, format string, args ...any) error {
 	return apperr.Invalidf(format, args...).WithParam(param)
@@ -417,13 +417,13 @@ func (s *Service) ListRunningCharges(ctx context.Context, params billing.Running
 	if present {
 		args.AfterID = &after.ID
 	}
-	switch params.State {
+	switch params.Status {
 	case "":
 	case billing.RunningChargeRunning, billing.RunningChargeStopped:
-		running := params.State == billing.RunningChargeRunning
+		running := params.Status == billing.RunningChargeRunning
 		args.Running = &running
 	default:
-		return page, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, `state must be "running" or "stopped"`).WithParam("state")
+		return page, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, `status must be "running" or "stopped"`).WithParam("status")
 	}
 	if !params.CustomerID.IsZero() {
 		customer := params.CustomerID.UUID()
@@ -528,7 +528,7 @@ func runningChargeFromRow(reg currency.Registry, row gen.BillingRunningCharge, n
 	w := moneyutil.Wire{Reg: reg}
 	out := &billing.RunningCharge{
 		ID: billing.RunningChargeID(row.ID), Reference: row.Reference, CustomerID: billing.CustomerID(row.CustomerID),
-		Currency: catalog.Currency(row.Currency), RatePerHour: w.Amount(row.RatePerHour, row.Currency), State: billing.RunningChargeRunning,
+		Currency: catalog.Currency(row.Currency), RatePerHour: w.Amount(row.RatePerHour, row.Currency), Status: billing.RunningChargeRunning,
 		StartedAt: row.StartedAt, PostedAmount: w.Amount(row.PostedAmount, row.Currency), AsOf: now,
 		OverdraftAmount: w.Amount(row.OverdraftAmount, row.Currency), Resource: row.Resource,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
@@ -536,7 +536,7 @@ func runningChargeFromRow(reg currency.Registry, row gen.BillingRunningCharge, n
 	through := now
 	if row.StoppedAt != nil {
 		through = *row.StoppedAt
-		out.State, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &through, through
+		out.Status, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &through, through
 	}
 	total, err := RunningChargeTotal(row.RatePerHour, row.StartedAt, through)
 	if err != nil {

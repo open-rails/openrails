@@ -93,7 +93,7 @@ func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, end
 	if _, ok := paymentpage.FromContext(r.Request.Context()); ok {
 		out = paymentpage.SavedCards(out)
 	}
-	r.SuccessJSON(billing.ListPage[billing.PaymentMethod]{Items: out, Next: methods.Next})
+	r.SuccessJSON(billing.ListPage[billing.PaymentMethod]{Items: out, HasMore: methods.HasMore, Next: methods.Next})
 }
 
 // CreatePaymentMethod (POST /me/payment-methods) saves a card with a PSP in
@@ -491,7 +491,7 @@ func deletePaymentMethod(r *httprequest.Request, customer billing.CustomerID) {
 		writeRefusal(r, err, "Failed to delete payment method")
 		return
 	}
-	r.Status(http.StatusNoContent)
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 // ownedPaymentMethod loads a method the customer owns; another customer's is

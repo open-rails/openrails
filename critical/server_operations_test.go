@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
@@ -35,7 +37,7 @@ func newServerOpsWorld(t *testing.T) (*standaloneWorld, *nmimock.Mock, *vaulttes
 		s["MappedCustomers"] = true
 	})
 	for _, slug := range []string{"alpha", "beta"} {
-		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants[slug].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
+		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants[slug].ID.String(), "ID": string(ops.ProviderWritesFull)}, nil))
 	}
 	return w, gateway, vault
 }
@@ -143,7 +145,7 @@ func TestServerOperations(t *testing.T) {
 
 		// Another merchant's call never reaches alpha's PSP.
 		code, status = w.serverCall(t, "server-update-psp", "beta", created.ID.String(), billing.UpdatePSPParams{TakesNewPayments: ptr(false)}, nil)
-		require.Equal(t, billing.CodePSPNotFound, code)
+		require.Equal(t, billing.CodeResourceNotFound, code)
 		require.Equal(t, http.StatusNotFound, status)
 		var foreign billing.ListPage[billing.PSP]
 		code, _ = w.serverCall(t, "server-list-psps", "beta", "", billing.PSPListParams{IDs: []billing.PSPID{created.ID}}, &foreign)
@@ -206,7 +208,7 @@ func TestServerOperations(t *testing.T) {
 
 		// The customer pays an invoice with a pay key.
 		price := hostProduct(t, w.alpha, "wallet-pass")
-		invoice, err := w.alpha.Invoices().Create(t.Context(), "wallet-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := w.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("wallet-invoice"))
 		require.NoError(t, err)
 		pay, err := json.Marshal(billing.PayParams{ExpectedTotal: decUSD(10_000_000), Reusable: ptr(true),
 			Payment: billing.PaymentParams{Token: gateway.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}})

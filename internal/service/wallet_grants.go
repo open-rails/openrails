@@ -29,6 +29,16 @@ const (
 	maxInvokerBytes  = 512
 )
 
+// CreateWalletGrant grants prepaid credit to one customer, reporting any
+// validation param without a batch prefix.
+func (s *Service) CreateWalletGrant(ctx context.Context, item billing.CreateWalletGrantParams) (*billing.WalletGrant, error) {
+	grants, err := s.CreateWalletGrants(ctx, []billing.CreateWalletGrantParams{item})
+	if err != nil {
+		return nil, apperr.StripSingleItemParam(err)
+	}
+	return &grants[0], nil
+}
+
 // CreateWalletGrants grants 1 to billing.MaxBatchItems customers prepaid
 // credit, all or none, in one transaction; the answer is in request order.
 // Each grant is idempotent on its customer and SourceID: an identical retry

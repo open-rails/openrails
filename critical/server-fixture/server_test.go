@@ -34,6 +34,7 @@ import (
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -328,7 +329,7 @@ func TestServerFixture(t *testing.T) {
 		// A hosted merchant's catalog is its dashboard's.
 		host, err := srv.Engine().Merchant(created.MerchantID)
 		require.NoError(t, err)
-		_, err = host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
+		_, err = host.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
 		require.NoError(t, err)
 		declareUnits(t, srv.Engine(), created.MerchantID, cfg.Units)
 		group := iam.GroupByID(created.GroupID)

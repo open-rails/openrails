@@ -47,7 +47,7 @@ func TestLogging(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		var refusal map[string]any
 		for _, record := range logs.records(t) {
-			if record["code"] == "customer_not_found" {
+			if record["code"] == "resource_not_found" {
 				refusal = record
 			}
 		}

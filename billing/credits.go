@@ -98,20 +98,20 @@ const (
 	WalletFundingImport    WalletFundingSource = "import"
 )
 
-// WalletGrantState is where a wallet grant stands. The first that holds
+// WalletGrantStatus is where a wallet grant stands. The first that holds
 // wins: refunded, when settled refunds or chargebacks took all of it,
 // whatever its expiry; voided, once voided; expired, past its expiry; spent,
 // when nothing is left (what refunds took is in RefundedAmount); scheduled,
 // before it is effective; else active.
-type WalletGrantState string
+type WalletGrantStatus string
 
 const (
-	WalletGrantActive    WalletGrantState = "active"
-	WalletGrantScheduled WalletGrantState = "scheduled"
-	WalletGrantSpent     WalletGrantState = "spent"
-	WalletGrantExpired   WalletGrantState = "expired"
-	WalletGrantRefunded  WalletGrantState = "refunded"
-	WalletGrantVoided    WalletGrantState = "voided"
+	WalletGrantActive    WalletGrantStatus = "active"
+	WalletGrantScheduled WalletGrantStatus = "scheduled"
+	WalletGrantSpent     WalletGrantStatus = "spent"
+	WalletGrantExpired   WalletGrantStatus = "expired"
+	WalletGrantRefunded  WalletGrantStatus = "refunded"
+	WalletGrantVoided    WalletGrantStatus = "voided"
 )
 
 // WalletGrant is one grant of prepaid credit in a customer's wallet, spent
@@ -133,7 +133,7 @@ type WalletGrant struct {
 	ExpiredAmount   catalog.Decimal     `json:"expired_amount"`
 	RefundedAmount  catalog.Decimal     `json:"refunded_amount"`
 	Priority        int                 `json:"priority"`
-	State           WalletGrantState    `json:"state"`
+	Status          WalletGrantStatus   `json:"status"`
 	FundingSource   WalletFundingSource `json:"funding_source"`
 	PaidAmount      catalog.Decimal     `json:"paid_amount"`
 	PaidCurrency    *catalog.Currency   `json:"paid_currency"`

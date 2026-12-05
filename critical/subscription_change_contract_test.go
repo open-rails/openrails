@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -224,7 +225,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.ElementsMatch(t, []int64{1000, 1500}, []int64{effects[0].Amount, effects[1].Amount})
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 2)
+		require.Len(t, events.Data, 2)
 		upgraded, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, upgraded.Items, 2, "the purchase and the upgrade charge on the same subscription")
@@ -392,7 +393,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.Payments().Refund(t.Context(), "goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Goodwill"})
+		_, err = a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("goodwill-part"))
 		require.NoError(t, err)
 		kept, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -432,7 +433,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 2)
-		_, err = a.alpha.Payments().Refund(t.Context(), "renewal-goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Goodwill"})
+		_, err = a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("renewal-goodwill-part"))
 		require.NoError(t, err)
 		_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(1)})
 		require.NoError(t, err)

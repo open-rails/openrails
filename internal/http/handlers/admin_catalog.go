@@ -114,7 +114,7 @@ func DeleteProduct(r *httprequest.Request) {
 		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 func productIDParam(r *httprequest.Request) (billing.ProductID, bool) {

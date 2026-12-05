@@ -124,6 +124,7 @@ export async function collectCursorPages<T>(
 // The cursor list envelope: next_cursor is null on the last page.
 export interface CursorEnvelope<T> {
   data: T[]
+  has_more: boolean
   next_cursor: string | null
 }
 

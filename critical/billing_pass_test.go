@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -465,7 +466,7 @@ func TestBillingPass(t *testing.T) {
 		aliceDue, bobDue := *alice.CurrentPeriodEndsAt, *bob.CurrentPeriodEndsAt
 		sameInstant(t, aliceDue.Add(5*time.Minute), bobDue)
 		fleet := quietFleet(t, a.world)
-		_, err = a.alpha.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(true), Reason: "critical: an incident"})
+		_, err = a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(true), Reason: "critical: an incident"})
 		require.NoError(t, err)
 		a.clock.advanceTo(aliceDue)
 
@@ -473,7 +474,7 @@ func TestBillingPass(t *testing.T) {
 		// renewal due and waits on her spend lock, which another spend holds.
 		holder, unlock := holdRow(t, a.world, "customers", alice.CustomerID.UUID(), "FOR NO KEY UPDATE")
 		defer unlock()
-		_, err = a.alpha.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(false), Reason: "critical: incident resolved"})
+		_, err = a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(false), Reason: "critical: incident resolved"})
 		require.NoError(t, err)
 		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "the release's run reaches alice's renewal")
 		require.Equal(t, 1, blockedBy(t, a.world, holder))
@@ -564,8 +565,8 @@ func TestBillingPass(t *testing.T) {
 		require.Zero(t, grantExpired(t, a.alpha, grants[0].ID))
 		tidied, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
-		require.Len(t, tidied.Events, 1, "the scans after the failed one still run")
-		require.Equal(t, invoice.ID.String(), tidied.Events[0].Subject.ID)
+		require.Len(t, tidied.Data, 1, "the scans after the failed one still run")
+		require.Equal(t, invoice.ID.String(), tidied.Data[0].Subject.ID)
 		restore()
 		// The next hour's pass never runs; the one after takes what is due.
 		a.clock.advanceTo(first.Add(2 * time.Hour))

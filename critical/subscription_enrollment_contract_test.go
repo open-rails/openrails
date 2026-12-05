@@ -90,7 +90,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 2)
+		require.Len(t, events.Data, 2)
 	})
 	t.Run("OR-J13-S03/imported-paid-introduction-retains-first-and-recurring-terms", func(t *testing.T) {
 		for _, introDays := range []int{2, 14} {

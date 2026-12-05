@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/hosttools"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
@@ -29,7 +30,7 @@ import (
 // catalogFrom switches the merchant's catalog source as its operator does.
 func catalogFrom(t *testing.T, host *openrails.Client, source billing.CatalogSource) {
 	t.Helper()
-	controls, err := host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(source), Reason: "critical: the catalog comes from the " + string(source)})
+	controls, err := host.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{CatalogSource: catalog.Value(source), Reason: "critical: the catalog comes from the " + string(source)})
 	require.NoError(t, err)
 	require.Equal(t, source, controls.CatalogSource)
 }

@@ -196,7 +196,10 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		// 150 stay paid. Of 100 more at 250, all are past the week's; of 400
 		// more at 1,000, all fit the 600 left.
 		at(2 * time.Hour)
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), lostGrant.ID, billing.RevokeProductAccessParams{Reason: "ended"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), lostGrant.ID, billing.RevokeProductAccessParams{Reason: "ended"})
+			require.NoError(t, err)
+		}
 		grantAllowanceProduct(t, w.alpha, gained, "gold", 24*7)
 		at(3 * time.Hour)
 		settleUsage(t, w.alpha, newStream(), tokenUse(lost, "after-gold", 100))

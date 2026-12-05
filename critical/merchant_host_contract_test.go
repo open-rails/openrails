@@ -164,7 +164,10 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, err)
 		for _, w := range access.Items {
 			if w.Status == "active" {
-				require.NoError(t, a.alpha.Access().Revoke(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
+				{
+					_, err := a.alpha.Access().Revoke(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"})
+					require.NoError(t, err)
+				}
 			}
 		}
 		deleted, err := directory.SoftDelete(t.Context(), id)

@@ -149,10 +149,10 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 			r.APIError(api.Coded(billing.CodeInvalidParam, `scope must be "merchant" or "deployment"`).WithParam("scope"))
 			return
 		}
-		switch p.State {
+		switch p.Status {
 		case "", billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed:
 		default:
-			r.APIError(api.Coded(billing.CodeInvalidParam, `state must be "open", "resolved" or "dismissed"`).WithParam("state"))
+			r.APIError(api.Coded(billing.CodeInvalidParam, `status must be "open", "resolved" or "dismissed"`).WithParam("status"))
 			return
 		}
 		ids, ok := listIDs(r, p.IDs)
@@ -206,7 +206,7 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		if present {
 			afterRank, afterAt, afterID = &after.Rank, &after.At, &after.ID
 		}
-		state, typ, severity := optional(string(p.State)), optional(strings.TrimSpace(p.Type)), optional(strings.TrimSpace(p.Severity))
+		state, typ, severity := optional(string(p.Status)), optional(strings.TrimSpace(p.Type)), optional(strings.TrimSpace(p.Severity))
 		var rows []gen.BillingIncident
 		if mid == uuid.Nil {
 			rows, err = q.ListDeploymentIncidents(ctx, gen.ListDeploymentIncidentsParams{State: state, Type: typ, Severity: severity,
@@ -234,7 +234,7 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 			r.InternalError("list incidents failed", err)
 			return
 		}
-		r.SuccessJSON(billing.ListPage[billing.Incident]{Items: out, Next: page.Next})
+		r.SuccessJSON(billing.ListPage[billing.Incident]{Items: out, HasMore: page.HasMore, Next: page.Next})
 	}
 }
 

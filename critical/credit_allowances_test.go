@@ -230,7 +230,7 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		require.Equal(t, 1, g.Priority)
 		require.Equal(t, billing.WalletFundingGrant, g.FundingSource)
 		require.Equal(t, catalog.Decimal("0"), g.PaidAmount)
-		require.Equal(t, billing.WalletGrantActive, g.State)
+		require.Equal(t, billing.WalletGrantActive, g.Status)
 		issued := issuedCredits(t, w, customer)
 		require.Len(t, issued, 1)
 		requireWeek(t, issued[0], week, 100*credit)
@@ -471,7 +471,7 @@ func TestCreditAllowanceDeclarations(t *testing.T) {
 		require.Equal(t, "max_rollover_amount", *failure.Param)
 		require.Contains(t, failure.Message, "carries nothing over")
 		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "rolling-credits")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 	})
 
 	t.Run("OR-J23-S145/a-credit-allowance-whose-windows-roll-or-follow-the-pricing-period-is-refused", func(t *testing.T) {
@@ -498,7 +498,7 @@ func TestCreditAllowanceDeclarations(t *testing.T) {
 			require.Contains(t, failure.Message, "once per fixed window")
 		}
 		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "moving-credits")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 
 		// A calendar window is accepted; each its own allowance, as a credit
 		// allowance keeps its period.

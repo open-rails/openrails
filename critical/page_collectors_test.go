@@ -56,8 +56,8 @@ func TestPageCollectors(t *testing.T) {
 	t.Run("OR-J16-S217/a-bank-debit-on-an-invoices-stripe-page-holds-it-past-its-deadline-and-its-scheduled-charge-sends-nothing", func(t *testing.T) {
 		a, gateway, pages, customer := pagedNMIAccount(t)
 		report := oneOffPrice(t, a, "debit-report", amount("25 USD"), nil)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "debit-report", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
-			CollectionMethod: billing.CollectChargeAutomatically})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
+			CollectionMethod: billing.CollectChargeAutomatically}, openrails.WithIdempotencyKey("debit-report"))
 		require.NoError(t, err)
 		// The customer pays on the invoice's Stripe page with a bank debit:
 		// Stripe completes the page and processes the payment for days.

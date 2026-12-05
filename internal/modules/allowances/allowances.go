@@ -141,10 +141,10 @@ func (r Row) Decode() (Definition, error) {
 }
 
 // ErrNotFound is an allowance the catalog does not declare.
-var ErrNotFound = apperr.New(http.StatusNotFound, billing.CodeAllowanceNotFound, "the catalog declares no such allowance")
+var ErrNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the catalog declares no such allowance").WithParam("allowance")
 
 func notFound(key string) error {
-	return apperr.New(http.StatusNotFound, billing.CodeAllowanceNotFound, fmt.Sprintf("the catalog declares no allowance %q", key))
+	return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, fmt.Sprintf("the catalog declares no allowance %q", key)).WithParam("allowance")
 }
 
 // Definitions are the merchant's declared allowances, by key.

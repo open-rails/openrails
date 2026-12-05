@@ -102,9 +102,9 @@ func TestHostTransactions(t *testing.T) {
 			require.Zero(t, hostRows)
 			_, err := w.alpha.Charges().Get(t.Context(), "host-work")
 			require.ErrorIs(t, err, billing.ErrNotFound)
-			events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
+			events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: before.NextCursor, Limit: 100})
 			require.NoError(t, err)
-			require.Empty(t, events.Events)
+			require.Empty(t, events.Data)
 		}
 	}
 	t.Run("OR-J23-S04/host-transaction-owns-financial-commit", func(t *testing.T) { hostTransaction(t, true) })

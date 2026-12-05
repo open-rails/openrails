@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -30,7 +31,7 @@ func publicGrant(t *testing.T, a *authorityWorld, key string, hours int) billing
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"library:read"}})
 	require.NoError(t, err)
-	grants, err := a.alphaRemote.Access().Grant(t.Context(), key, []billing.CreateProductAccessParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), ProductID: product.ID, Hours: ptr(hours), Reason: billing.GrantReasonComp}})
+	grants, err := a.alphaRemote.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), ProductID: product.ID, Hours: ptr(hours), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.Len(t, grants, 1)
 	require.Equal(t, product.ID, grants[0].ProductID)
@@ -117,7 +118,10 @@ func TestPublicEntitlements(t *testing.T) {
 		first := publicGrant(t, a, "short-source", 24)
 		second := publicGrant(t, a, "surviving-source", 48)
 		a.clock.Advance(time.Hour)
-		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), first.ID, billing.RevokeProductAccessParams{Reason: "One complimentary source ends"}))
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), first.ID, billing.RevokeProductAccessParams{Reason: "One complimentary source ends"})
+			require.NoError(t, err)
+		}
 		granter, revoker := accessRevoker(t, a, first.ID.UUID())
 		require.NotNil(t, granter)
 		require.Equal(t, *granter, revoker, "the revoke's destructive action names the staff member who made it, as the grant does")
@@ -175,7 +179,7 @@ func TestPublicEntitlements(t *testing.T) {
 		a, p := newPaymentWorld(t, atMicrosecond)
 		product, price := publicSale(t, a, "comp-and-pass", amount("9.99 USD"), ptr(24))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		granted, err := a.alphaRemote.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		granted, err := a.alphaRemote.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp"))
 		require.NoError(t, err)
 		require.Len(t, granted, 1)
 		a.clock.Advance(time.Hour)
@@ -198,7 +202,10 @@ func TestPublicEntitlements(t *testing.T) {
 		sameInstant(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
 		require.Equal(t, "moved:"+granted[0].ID.String(), rest.SourceID)
 		sameInstant(t, *pass.EndsAt, rest.StartsAt)
-		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), rest.ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), rest.ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"})
+			require.NoError(t, err)
+		}
 		publicAccess(t, a, a.clock.Now(), true)
 		windows, err = invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alphaRemote, "ListProductAccess", billing.ProductAccessListParams{IDs: []billing.ProductAccessID{pass.ID}})
 		require.NoError(t, err)
@@ -223,7 +230,7 @@ func TestPublicEntitlements(t *testing.T) {
 			product, price := publicSale(t, a, "month-comp-then-pass", amount("9.99 USD"), ptr(30*24))
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 			compAt := a.clock.Now()
-			comp, err := a.alphaRemote.Access().Grant(t.Context(), "month-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp, Note: ptr("Welcome month")}})
+			comp, err := a.alphaRemote.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp, Note: ptr("Welcome month")}}, openrails.WithIdempotencyKey("month-comp"))
 			require.NoError(t, err)
 			require.Len(t, comp, 1)
 			a.clock.Advance(10 * day)
@@ -258,7 +265,7 @@ func TestPublicEntitlements(t *testing.T) {
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 			firstAt := a.clock.Now()
 			publicPurchase(t, a, p, price.ID, 1, 9_990_000, "first-pass")
-			comp, err := a.alphaRemote.Access().Grant(t.Context(), "queued-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+			comp, err := a.alphaRemote.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("queued-comp"))
 			require.NoError(t, err)
 			require.Len(t, comp, 1)
 			sameInstant(t, firstAt.Add(24*time.Hour), comp[0].StartsAt, "a comp queues after the paid pass")
@@ -273,7 +280,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, comp[0].ID, moved.ID, "a comp not yet started moves as itself")
 			sameInstant(t, firstAt.Add(48*time.Hour), moved.StartsAt)
 			sameInstant(t, end, *moved.EndsAt)
-			replay, err := a.alphaRemote.Access().Grant(t.Context(), "queued-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+			replay, err := a.alphaRemote.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("queued-comp"))
 			require.NoError(t, err, "the moved comp still replays under its key")
 			require.Equal(t, comp[0].ID, replay[0].ID)
 		})
@@ -285,7 +292,7 @@ func TestPublicEntitlements(t *testing.T) {
 		product, price := publicSale(t, a, key, amount("9.99 USD"), ptr(24))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		grant = func(ends *time.Time, hours *int) ([]billing.ProductAccessGrant, error) {
-			return a.alphaRemote.Access().Grant(t.Context(), key+"-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, EndsAt: ends, Hours: hours, Reason: billing.GrantReasonComp}})
+			return a.alphaRemote.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, EndsAt: ends, Hours: hours, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(key+"-comp"))
 		}
 		pass = func() { publicPurchase(t, a, p, price.ID, 1, 9_990_000, key+"-pass") }
 		windowOf = func(id billing.ProductAccessID) billing.ProductAccessGrant {
@@ -520,11 +527,11 @@ func TestPublicEntitlements(t *testing.T) {
 				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 				require.NoError(t, err)
 				publicAccess(t, a, time.Time{}, true)
-				partial, err := a.alphaRemote.Payments().Refund(t.Context(), "policy-partial", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: money("1 USD"), Reason: "Goodwill"})
+				partial, err := a.alphaRemote.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: money("1 USD"), Reason: "Goodwill"}, openrails.WithIdempotencyKey("policy-partial"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, partial.Status)
 				publicAccess(t, a, time.Time{}, true)
-				refund, err := a.alphaRemote.Payments().Refund(t.Context(), "policy-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, KeepAccess: keep, Reason: "Customer refund policy"})
+				refund, err := a.alphaRemote.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, KeepAccess: keep, Reason: "Customer refund policy"}, openrails.WithIdempotencyKey("policy-refund"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
 				publicAccess(t, a, time.Time{}, keep)
@@ -566,9 +573,9 @@ func TestPublicEntitlements(t *testing.T) {
 		t.Run("membership-renews-after-a-partial-or-kept-access-refund", func(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
 			payment := membershipPayment(t, a, sub)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-partial", payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial goodwill"}, openrails.WithIdempotencyKey("membership-partial"))
 			require.NoError(t, err)
-			_, err = a.alpha.Payments().Refund(t.Context(), "membership-rest", payment, billing.RefundPaymentParams{Full: true, KeepAccess: true, Reason: "Rest, access kept"})
+			_, err = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, KeepAccess: true, Reason: "Rest, access kept"}, openrails.WithIdempotencyKey("membership-rest"))
 			require.NoError(t, err)
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
@@ -579,7 +586,7 @@ func TestPublicEntitlements(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
 			due := *sub.CurrentPeriodEndsAt
 			a.clock.Advance(time.Hour)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-full", membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"})
+			_, err := a.alpha.Payments().Refund(t.Context(), membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"}, openrails.WithIdempotencyKey("membership-full"))
 			require.NoError(t, err)
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
@@ -604,7 +611,7 @@ func TestPublicEntitlements(t *testing.T) {
 			a.clock.advanceTo(due)
 			runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 			renewalSettled(t, a, p, sub, due)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-first", first, billing.RefundPaymentParams{Full: true, Reason: "Refund the first period"})
+			_, err := a.alpha.Payments().Refund(t.Context(), first, billing.RefundPaymentParams{Full: true, Reason: "Refund the first period"}, openrails.WithIdempotencyKey("membership-first"))
 			require.NoError(t, err)
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
@@ -642,9 +649,9 @@ func TestPublicEntitlements(t *testing.T) {
 			require.NoError(t, err)
 			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: gated.ID, Key: "gated-item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 			require.NoError(t, err)
-			_, err = a.alpha.Access().Grant(t.Context(), "vip-for-an-hour", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pass.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+			_, err = a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pass.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("vip-for-an-hour"))
 			require.NoError(t, err)
-			invoice, err := a.alpha.Invoices().Create(t.Context(), "gated-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+			invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("gated-invoice"))
 			require.NoError(t, err, "a customer holding the key is invoiced")
 			whileHeld := a.clock.Now().Add(30 * time.Minute)
 			// The key lapses before the money arrives outside OpenRails.
@@ -855,7 +862,7 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 			windows = append(windows, window)
 		}
 		// A manual grant overlaps the same product; it must survive the subscription closure.
-		grants, err := a.alpha.Access().Grant(t.Context(), "unrelated-source", []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, EndsAt: &end, Reason: billing.GrantReasonComp}})
+		grants, err := a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, EndsAt: &end, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("unrelated-source"))
 		require.NoError(t, err)
 		require.Len(t, grants, 1)
 		before := grantFacts(t, a)
@@ -1100,7 +1107,10 @@ func TestImportedAdminGrants(t *testing.T) {
 		var live uuid.UUID
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+
 			" WHERE customer_id = $1 AND ends_at IS NULL AND revoked_at IS NULL AND deleted_at IS NULL", customer.UUID()).Scan(&live))
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(live), billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(live), billing.RevokeProductAccessParams{Reason: "comp withdrawn"})
+			require.NoError(t, err)
+		}
 		replay(member)
 		check(now(), false)
 		// A manual expiry set back to an end it had before grants to that end.

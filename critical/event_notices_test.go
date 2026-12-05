@@ -219,10 +219,10 @@ func TestEventNotices(t *testing.T) {
 		require.Equal(t, eventnotice.MessageID(mid, 1), n.id)
 		require.ElementsMatch(t, []string{"type", "data"}, fieldNames(n.raw), "a notice carries no event")
 		require.ElementsMatch(t, []string{"merchant_id", "position"}, fieldNames(n.raw["data"].(map[string]any)))
-		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: start.NextCursor})
+		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: start.NextCursor})
 		require.NoError(t, err)
-		require.Len(t, page.Events, 1, "the host reads what it was told of from its cursor")
-		require.Equal(t, hostevents.ID("told-1"), page.Events[0].ID)
+		require.Len(t, page.Data, 1, "the host reads what it was told of from its cursor")
+		require.Equal(t, hostevents.ID("told-1"), page.Data[0].ID)
 		require.Len(t, eventNoticeJobs(t, fleet), 1, "one fact, one job")
 	})
 
@@ -367,9 +367,9 @@ func TestEventNotices(t *testing.T) {
 		noticesSettle(t, fleet, ep, []int64{2})
 		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{})
 		require.NoError(t, err)
-		require.Len(t, page.Events, 1)
-		require.Equal(t, "host", page.Events[0].Source)
-		require.Equal(t, hostevents.ID("host-after-ntf"), page.Events[0].ID)
+		require.Len(t, page.Data, 1)
+		require.Equal(t, "host", page.Data[0].Source)
+		require.Equal(t, hostevents.ID("host-after-ntf"), page.Data[0].ID)
 	})
 }
 

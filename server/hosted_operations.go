@@ -35,7 +35,7 @@ func (s *Server) CreatePSP(ctx context.Context, merchant billing.MerchantID, par
 
 // UpdatePSP changes a PSP's settings, rotates its credentials or archives
 // it, as PATCH /v1/psps/{id}. Another merchant's PSP is
-// psp_not_found.
+// resource_not_found.
 func (s *Server) UpdatePSP(ctx context.Context, merchant billing.MerchantID, id billing.PSPID, params billing.UpdatePSPParams) (*billing.PSP, error) {
 	return do(ctx, s, "PATCH /v1/psps/{id}", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.PSP, error) {
 		return svc.UpdatePSP(ctx, id, params)

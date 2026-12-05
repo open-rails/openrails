@@ -65,7 +65,7 @@ func (s *Service) ListPriceHistory(ctx context.Context, id billing.PriceID, page
 	if err != nil {
 		return billing.ListPage[billing.PriceKeyMovement]{}, err
 	}
-	out := billing.ListPage[billing.PriceKeyMovement]{Items: make([]billing.PriceKeyMovement, 0, len(movements.Items)), Next: movements.Next}
+	out := billing.ListPage[billing.PriceKeyMovement]{Items: make([]billing.PriceKeyMovement, 0, len(movements.Items)), HasMore: movements.HasMore, Next: movements.Next}
 	reg, err := s.registryFor(ctx, price.Currency)
 	if err != nil {
 		return billing.ListPage[billing.PriceKeyMovement]{}, err

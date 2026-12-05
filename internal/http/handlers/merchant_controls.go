@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
@@ -22,7 +22,7 @@ func GetMerchantControls(r *httprequest.Request) {
 // UpdateMerchantControls handles PATCH /v1/controls: the person
 // deciding is who the change records.
 func UpdateMerchantControls(r *httprequest.Request) {
-	var params billing.UpdateMerchantControlsParams
+	var params ops.UpdateMerchantControlsParams
 	if !r.BindJSON(&params) {
 		return
 	}

@@ -6,7 +6,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 
 | Code | Status | Type | Meaning |
 |---|---|---|---|
-| `allowance_not_found` | 404 | `invalid_request_error` | The catalog declares no allowance under this key. |
 | `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the allowance's meter. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |
@@ -37,7 +36,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `checkout_session_not_draft` | 409 | `invalid_request_error` | The checkout session is no longer a draft: it froze when its customer started to pay. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or a draft (deleted, not expired), or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
-| `consumption_not_found` | 404 | `invalid_request_error` | No consumption has this id. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
@@ -47,7 +45,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `customer_email_required` | 400 | `invalid_request_error` | The rail needs the customer's verified email and username. |
 | `customer_issuer_mismatch` | 403 | `authorization_error` | The customer belongs to another issuer's user with the same subject. |
 | `customer_key_taken` | 409 | `invalid_request_error` | Another customer of the merchant holds the key. |
-| `customer_not_found` | 404 | `invalid_request_error` | The customer does not exist. |
 | `customer_payment_unsupported` | 400 | `invalid_request_error` | Customer-present payment is unsupported for this rail or method. |
 | `customer_session_required` | 403 | `authorization_error` | The operation needs the customer's interactive session. |
 | `dashboard_invalid` | 400 | `invalid_request_error` | The dashboard is invalid; metadata.errors lists why. |
@@ -112,7 +109,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `payment_method_stale` | 402 | `card_error` | The saved payment method can no longer be charged; collect the card again. |
 | `payment_method_update_failed` | 502 | `api_error` | The provider could not update the payment method. |
 | `payment_method_update_unsupported` | 400 | `invalid_request_error` | This payment method cannot be updated through OpenRails. |
-| `payment_not_found` | 404 | `invalid_request_error` | The payment does not exist. |
 | `payment_not_refundable` | 400 | `invalid_request_error` | The payment is not a completed rail charge, or the amount exceeds what remains refundable. |
 | `payment_not_retryable` | 409 | `invalid_request_error` | The resource is not payable now. |
 | `payment_option_unavailable` | 422 | `invalid_request_error` | No PSP that can take the invoice's lines accepts this payment. |
@@ -124,13 +120,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `price_change_currency_mismatch` | 422 | `invalid_request_error` | The target price must be in the subscription's currency. |
 | `price_change_target_archived` | 422 | `invalid_request_error` | The target price is archived. |
 | `price_key_cadence_conflict` | 409 | `invalid_request_error` | The product's default price key is held by a price on another cadence. |
-| `price_key_not_found` | 404 | `invalid_request_error` | No price holds this key. |
 | `price_migration_in_progress` | 409 | `invalid_request_error` | A live price migration already moves these prices' subscribers; cancel it first. |
-| `price_migration_not_found` | 404 | `invalid_request_error` | The price migration does not exist. |
-| `price_not_found` | 404 | `invalid_request_error` | The price does not exist. |
 | `price_not_sellable` | 400 | `invalid_request_error` | None of the price's methods can sell it. |
 | `product_in_use` | 409 | `invalid_request_error` | Records refer to the product; archive it instead. |
-| `product_not_found` | 404 | `invalid_request_error` | The product does not exist. |
 | `product_tier_group_conflict` | 409 | `invalid_request_error` | A customer holds live subscriptions to more than one product of the tier group. |
 | `product_tier_group_in_use` | 409 | `invalid_request_error` | The tier group cannot change while a subscription has a plan change in flight. |
 | `provider_outcome_unknown` | 409 | `api_error` | The provider did not confirm the outcome; read the resource before retrying. |
@@ -143,7 +135,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `psp_import_in_progress` | 409 | `invalid_request_error` | Another import of the PSP is pulling or applying; wait for it to finish. |
 | `psp_key_taken` | 409 | `invalid_request_error` | Another live PSP holds the key. |
 | `psp_last_active` | 409 | `invalid_request_error` | The PSP is the last active one on its rail; pass allow_last to archive it. |
-| `psp_not_found` | 404 | `invalid_request_error` | The PSP does not exist. |
 | `psp_probe_limited` | 429 | `rate_limit_error` | The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again. |
 | `purchase_review_resolved` | 409 | `invalid_request_error` | The purchase review was already resolved. |
 | `quantity_not_allowed` | 422 | `invalid_request_error` | A quantity was sent for a price that is not sold per seat. |
@@ -155,10 +146,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `request_body_too_large` | 413 | `invalid_request_error` | The request body exceeds the deployment's cap. |
 | `resource_access_denied` | 403 | `authorization_error` | The credential may not access this resource. |
 | `resource_conflict` | 409 | `invalid_request_error` | The request conflicts with the resource's current state. |
-| `resource_not_found` | 404 | `invalid_request_error` | The addressed resource does not exist in this merchant. |
+| `resource_not_found` | 404 | `invalid_request_error` | The addressed resource does not exist in this merchant; param names the missing resource or parameter. |
 | `revision_mismatch` | 409 | `invalid_request_error` | The object changed since the revision the edit expected; metadata.revision is the current one. |
 | `route_not_found` | 404 | `invalid_request_error` | No route matches the path. |
-| `running_charge_not_found` | 404 | `invalid_request_error` | No running charge was started under this reference. |
 | `scheduled_change_exists` | 409 | `invalid_request_error` | The subscription already has a scheduled change. |
 | `service_credential_customer_scope_denied` | 403 | `authorization_error` | The service credential may not act for this customer. |
 | `service_unavailable` | 503 | `api_error` | A dependency is temporarily unavailable; retry. |
@@ -182,7 +172,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_change_target_inactive` | 422 | `invalid_request_error` | The target price or its product is archived. |
 | `subscription_change_unsupported_on_rail` | 400 | `invalid_request_error` | The subscription's rail cannot make this change. |
 | `subscription_not_active` | 409 | `invalid_request_error` | The subscription is not active. |
-| `subscription_not_found` | 404 | `invalid_request_error` | The subscription does not exist. |
 | `subscription_paid_through` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid; buy again once its paid period ends. |
 | `subscription_resumable` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again. |
 | `too_many_buckets` | 400 | `invalid_request_error` | The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval. |
@@ -192,10 +181,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start. |
 | `usage_expired` | 422 | `invalid_request_error` | The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed. |
 | `usage_meter_invalid` | 400 | `invalid_request_error` | The meter definition is invalid. |
-| `usage_meter_not_found` | 404 | `invalid_request_error` | The usage meter does not exist. |
 | `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field. |
-| `usage_stream_not_found` | 404 | `invalid_request_error` | No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream. |
 | `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
-| `wallet_grant_not_found` | 404 | `invalid_request_error` | The wallet grant does not exist. |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

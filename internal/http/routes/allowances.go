@@ -7,7 +7,7 @@ import (
 )
 
 // allowanceErrors are the codes of an allowance declaration.
-var allowanceErrors = []billing.ErrorCode{billing.CodeAllowanceNotFound, billing.CodeCurrencyUnsupported, "catalog_managed_by_file", "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
+var allowanceErrors = []billing.ErrorCode{billing.CodeResourceNotFound, billing.CodeCurrencyUnsupported, "catalog_managed_by_file", "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
 
 // allowancesRoutes is allowances, the metered entitlements: the catalog's
 // declarations, where a customer stands on each, exact consumptions, a gate's
@@ -19,7 +19,7 @@ var allowancesRoutes = []Route{
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.Allowance]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListAllowances)},
 	{Method: GET, Path: "/v1/allowances/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetAllowance", Level: LevelRead,
 		Doc:       "GetAllowance reads one allowance.",
-		Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(billing.CodeAllowanceNotFound), Handler: h(handlers.GetAllowance)},
+		Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(billing.CodeResourceNotFound), Handler: h(handlers.GetAllowance)},
 	{Method: PUT, Path: "/v1/allowances/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetAllowance", Level: LevelUpdate,
 		Doc: "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances " +
 			"on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage " +
@@ -51,7 +51,7 @@ var allowancesRoutes = []Route{
 		Doc: "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back " +
 			"to each balance whose window they were taken in still lasts, and, once it commits, to each fixed-window counter the take recorded while that window lasts. Reversing it again answers it reversed. " +
 			"The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
-		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReverseConsumption)},
+		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeResourceNotFound), Handler: h(handlers.ReverseConsumption)},
 	{Method: POST, Path: "/v1/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",
 		Doc: "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters " +
 			"call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it " +
@@ -63,8 +63,8 @@ var allowancesRoutes = []Route{
 			"StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before " +
 			"any other movement of the customer's balance.",
 		Request: billing.SyncUsageParams{}, Responses: []Reply{{200, billing.SyncUsageResult{}}},
-		Errors: codes("currency_unsupported", "customer_not_found", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
+		Errors: codes("currency_unsupported", "invalid_param", "resource_conflict", billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
 	{Method: POST, Path: "/v1/customers/{customer_id}/allowance-refills", Group: Admin, Auth: AuthMerchant, Name: "RefillCustomerAllowance", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Doc:     "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now, in its current window: to its amount, or with rollover by one refill. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
-		Request: billing.RefillCustomerAllowanceParams{}, Responses: []Reply{{200, billing.CustomerAllowance{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeAllowanceNotFound, billing.CodeAllowanceNotGranted), Handler: h(handlers.RefillCustomerAllowance)},
+		Request: billing.RefillCustomerAllowanceParams{}, Responses: []Reply{{200, billing.CustomerAllowance{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeResourceNotFound, billing.CodeAllowanceNotGranted), Handler: h(handlers.RefillCustomerAllowance)},
 }

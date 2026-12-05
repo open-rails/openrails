@@ -85,7 +85,6 @@ const (
 // Scheduled changes and price migrations.
 const (
 	CodeScheduledChangeExists       ErrorCode = "scheduled_change_exists"
-	CodePriceMigrationNotFound      ErrorCode = "price_migration_not_found"
 	CodePriceMigrationInProgress    ErrorCode = "price_migration_in_progress"
 	CodePriceChangeCurrencyMismatch ErrorCode = "price_change_currency_mismatch"
 	CodePriceChangeTargetArchived   ErrorCode = "price_change_target_archived"
@@ -99,16 +98,11 @@ const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
 // current revision; metadata.revision is the current one.
 const CodeRevisionMismatch ErrorCode = "revision_mismatch"
 
-// CodeAllowanceNotFound: the catalog declares no allowance under the key.
-const CodeAllowanceNotFound ErrorCode = "allowance_not_found"
-
 // Consumption codes.
 const (
 	// CodeMeterPriced: a metered price prices the meter, so its usage is
 	// reported through a Gate, not consumed.
 	CodeMeterPriced ErrorCode = "meter_priced"
-	// CodeConsumptionNotFound: no consumption of the merchant has the id.
-	CodeConsumptionNotFound ErrorCode = "consumption_not_found"
 	// CodeAllowanceNotGranted: the customer holds no metered entitlement on
 	// the allowance's meter.
 	CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
@@ -116,10 +110,6 @@ const (
 
 // Usage stream codes.
 const (
-	// CodeUsageStreamNotFound: the stream id is a UUIDv7 older than the
-	// replay horizon and no usage stream of the merchant has it: it was
-	// forgotten, and its events cannot be stored again safely.
-	CodeUsageStreamNotFound ErrorCode = "usage_stream_not_found"
 	// CodeUsageExpired: an event a gate's stream resends that it could first
 	// have sent longer ago than the event store keeps raw usage, or one the
 	// events route takes dated that long ago with no copy found: an earlier
@@ -212,7 +202,6 @@ const (
 	CodePaymentIdempotencyConflict     ErrorCode = "payment_idempotency_conflict"
 	CodePaymentInProgress              ErrorCode = "payment_in_progress"
 	CodePaymentNotRetryable            ErrorCode = "payment_not_retryable"
-	CodePaymentNotFound                ErrorCode = "payment_not_found"
 	CodeRefundRailUnavailable          ErrorCode = "refund_rail_unavailable"
 	CodeRefundUnsupported              ErrorCode = "refund_unsupported"
 	CodePaymentNotRefundable           ErrorCode = "payment_not_refundable"
@@ -230,7 +219,6 @@ const (
 
 // Subscription codes.
 const (
-	CodeSubscriptionNotFound     ErrorCode = "subscription_not_found"
 	CodeSubscriptionNotActive    ErrorCode = "subscription_not_active"
 	CodeCancelUnsupportedOnRail  ErrorCode = "cancel_unsupported_on_rail"
 	CodeRebillTermsCommitted     ErrorCode = "rebill_terms_committed"
@@ -241,21 +229,15 @@ const (
 
 // Credit and customer codes.
 const (
-	CodeWalletGrantNotFound            ErrorCode = "wallet_grant_not_found"
 	CodeCurrencyUnsupported            ErrorCode = "currency_unsupported"
 	CodeMerchantUnitUnsupported        ErrorCode = "merchant_unit_unsupported"
-	CodeRunningChargeNotFound          ErrorCode = "running_charge_not_found"
 	CodeInvalidSettlementStatusRequest ErrorCode = "invalid_settlement_status_request"
-	CodeCustomerNotFound               ErrorCode = "customer_not_found"
 	CodeCustomerKeyTaken               ErrorCode = "customer_key_taken"
 	CodeInvalidCustomerID              ErrorCode = "invalid_customer_id"
 )
 
 // Catalog and metering codes.
 const (
-	CodeProductNotFound           ErrorCode = "product_not_found"
-	CodePriceNotFound             ErrorCode = "price_not_found"
-	CodePriceKeyNotFound          ErrorCode = "price_key_not_found"
 	CodePriceKeyCadenceConflict   ErrorCode = "price_key_cadence_conflict"
 	CodePriceNotSellable          ErrorCode = "price_not_sellable"
 	CodeProviderPriceUnreadable   ErrorCode = "provider_price_unreadable"
@@ -265,7 +247,6 @@ const (
 	CodeCatalogManagedByFile      ErrorCode = "catalog_managed_by_file"
 	CodeCatalogManagedByDashboard ErrorCode = "catalog_managed_by_dashboard"
 	CodeCatalogApplyFailed        ErrorCode = "catalog_apply_failed"
-	CodeUsageMeterNotFound        ErrorCode = "usage_meter_not_found"
 	CodeUsageMeterInvalid         ErrorCode = "usage_meter_invalid"
 	CodeMeterInUse                ErrorCode = "meter_in_use"
 	CodeMeterPriceConflict        ErrorCode = "meter_price_conflict"
@@ -280,7 +261,6 @@ const (
 	// host, takes this action; an API key or service token does not.
 	CodePersonRequired           ErrorCode = "person_required"
 	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
-	CodePSPNotFound              ErrorCode = "psp_not_found"
 	CodePSPExists                ErrorCode = "psp_exists"
 	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
 	CodePSPCredentialsRejected   ErrorCode = "psp_credentials_rejected"
@@ -325,7 +305,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeInvalidParam, 400, invalid, "The request is malformed or a parameter is invalid; param names the parameter when known."},
 	{CodeAuthenticationRequired, 401, authn, "No valid credential was presented."},
 	{CodeResourceAccessDenied, 403, authz, "The credential may not access this resource."},
-	{CodeResourceNotFound, 404, invalid, "The addressed resource does not exist in this merchant."},
+	{CodeResourceNotFound, 404, invalid, "The addressed resource does not exist in this merchant; param names the missing resource or parameter."},
 	{CodeResourceConflict, 409, invalid, "The request conflicts with the resource's current state."},
 	{CodePaymentFailed, 402, card, "The payment was not made."},
 	{CodeRateLimitExceeded, 429, limit, "Too many requests; Retry-After says when to try again."},
@@ -401,7 +381,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePaymentIdempotencyConflict, 409, invalid, "The idempotency key belongs to another payment request."},
 	{CodePaymentInProgress, 409, invalid, "A payment is already unresolved; read the resource before retrying."},
 	{CodePaymentNotRetryable, 409, invalid, "The resource is not payable now."},
-	{CodePaymentNotFound, 404, invalid, "The payment does not exist."},
 	{CodeRefundRailUnavailable, 409, invalid, "The payment's rail cannot accept a refund right now."},
 	{CodeRefundUnsupported, 400, invalid, "The payment's rail cannot refund it automatically."},
 	{CodePaymentNotRefundable, 400, invalid, "The payment is not a completed rail charge, or the amount exceeds what remains refundable."},
@@ -432,7 +411,6 @@ var errorCodes = []ErrorCodeInfo{
 
 	// Subscriptions and tier changes.
 	{CodeCatalogBenefitOverlap, 409, invalid, "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group."},
-	{CodeSubscriptionNotFound, 404, invalid, "The subscription does not exist."},
 	{CodeSubscriptionNotActive, 409, invalid, "The subscription is not active."},
 	{CodeCancelUnsupportedOnRail, 400, invalid, "This rail has no cancel operation."},
 	{CodeSubscriptionResumable, 409, invalid, "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again."},
@@ -457,7 +435,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeSolanaTransactionRefused, 400, invalid, "The wallet transaction could not be prepared or confirmed; the message says why."},
 	{CodeSolanaRPCUnavailable, 502, fault, "The Solana RPC endpoints did not answer; retry."},
 	{CodeScheduledChangeExists, 409, invalid, "The subscription already has a scheduled change."},
-	{CodePriceMigrationNotFound, 404, invalid, "The price migration does not exist."},
 	{CodePriceMigrationInProgress, 409, invalid, "A live price migration already moves these prices' subscribers; cancel it first."},
 	{CodePriceChangeCurrencyMismatch, 422, invalid, "The target price must be in the subscription's currency."},
 	{CodePriceChangeTargetArchived, 422, invalid, "The target price is archived."},
@@ -467,22 +444,16 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeDefaultPaymentMethodInvalid, 400, invalid, "The card cannot be the customer's default."},
 
 	// Credits and admission.
-	{CodeWalletGrantNotFound, 404, invalid, "The wallet grant does not exist."},
 	{CodeCurrencyUnsupported, 400, invalid, "The currency is not in OpenRails' registry."},
 	{CodeMerchantUnitUnsupported, 400, invalid, "The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry."},
-	{CodeRunningChargeNotFound, 404, invalid, "No running charge was started under this reference."},
 	{CodeInvalidSettlementStatusRequest, 400, invalid, "A settlement status read needs a customer and a price."},
 
 	// Customers.
-	{CodeCustomerNotFound, 404, invalid, "The customer does not exist."},
 	{CodeCustomerKeyTaken, 409, invalid, "Another customer of the merchant holds the key."},
 	{CodeInvalidCustomerID, 400, invalid, "The customer id is missing or malformed."},
 
 	// Catalog and metering.
-	{CodeProductNotFound, 404, invalid, "The product does not exist."},
 	{CodeProductInUse, 409, invalid, "Records refer to the product; archive it instead."},
-	{CodePriceNotFound, 404, invalid, "The price does not exist."},
-	{CodePriceKeyNotFound, 404, invalid, "No price holds this key."},
 	{CodePriceKeyCadenceConflict, 409, invalid, "The product's default price key is held by a price on another cadence."},
 	{CodePriceNotSellable, 400, invalid, "None of the price's methods can sell it."},
 	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for its prices or a price's terms; retry."},
@@ -493,18 +464,14 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCatalogManagedByFile, 409, invalid, "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard."},
 	{CodeCatalogManagedByDashboard, 409, invalid, "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file."},
 	{CodeCatalogApplyFailed, 422, invalid, "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed."},
-	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
 	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows and usage history are off."},
 	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
 	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
 	{CodeMeteredPriceOverlap, 409, invalid, "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it."},
-	{CodeAllowanceNotFound, 404, invalid, "The catalog declares no allowance under this key."},
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
-	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},
 	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
-	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
 	{CodeUsageExpired, 422, invalid, "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed."},
 	{CodeUsageValueMissing, 422, invalid, "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
@@ -516,7 +483,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeIncidentFactsMoved, 409, invalid, "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it."},
 
 	// Merchant configuration and PSPs.
-	{CodePSPNotFound, 404, invalid, "The PSP does not exist."},
 	{CodePSPImportInProgress, 409, invalid, "Another import of the PSP is pulling or applying; wait for it to finish."},
 	{CodePSPExists, 409, invalid, "The account is already a PSP, of this merchant or another; update it instead."},
 	{CodePSPKeyTaken, 409, invalid, "Another live PSP holds the key."},

@@ -142,7 +142,7 @@ type candidate struct {
 
 type linkUpdate struct {
 	id       uuid.UUID
-	state    billing.PSPImportRecordState
+	state    billing.PSPImportRecordStatus
 	customer uuid.UUID
 	via      string
 	reason   string
@@ -276,7 +276,7 @@ func (im *Importer) link(ctx context.Context, row gen.BillingImport) error {
 
 // landed reports a record an earlier apply landed: links leave it.
 func landed(r gen.BillingImportRecord) bool {
-	switch billing.PSPImportRecordState(r.State) {
+	switch billing.PSPImportRecordStatus(r.State) {
 	case billing.PSPImportUnmatched, billing.PSPImportLinked, billing.PSPImportConflict, billing.PSPImportBlocked:
 		return false
 	}
@@ -291,7 +291,7 @@ func (l *linker) pass(ctx context.Context, row gen.BillingImport, kind billing.P
 		for _, r := range page {
 			u := linkUpdate{id: r.ID}
 			if landed(r) {
-				u.state, u.customer = billing.PSPImportRecordState(r.State), *r.CustomerID
+				u.state, u.customer = billing.PSPImportRecordStatus(r.State), *r.CustomerID
 			} else {
 				cands, conflict := parents(r)
 				u, err := l.decide(ctx, r, cands, conflict)

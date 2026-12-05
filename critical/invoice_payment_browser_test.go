@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
@@ -35,10 +36,10 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	var invoice billing.Invoice
 	var created json.RawMessage
 	if !slices.Contains(mode, "buy") {
-		issued, err := s.alpha.Invoices().Create(t.Context(), "browser-issued-invoice", billing.CreateInvoiceParams{
+		issued, err := s.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
 			CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID)),
 			Lines:      []billing.LineParams{{PriceID: price.ID}},
-		})
+		}, openrails.WithIdempotencyKey("browser-issued-invoice"))
 		require.NoError(t, err)
 		invoice = *issued
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)

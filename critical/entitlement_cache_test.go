@@ -188,7 +188,10 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		a.clock.Advance(time.Millisecond)
 		short, shortWire := newCachedEntitlementClient(t, a, merchant, a.alphaKey.Secret, 2*time.Second, nil)
 		assertHeld(short, true)
-		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), revocable.ID, billing.RevokeProductAccessParams{Reason: "revoke access early"}))
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), revocable.ID, billing.RevokeProductAccessParams{Reason: "revoke access early"})
+			require.NoError(t, err)
+		}
 		live, err := short.Uncached().Access().Check(t.Context(), held)
 		require.NoError(t, err)
 		require.False(t, live.Entitlements["library:read"])
@@ -206,7 +209,10 @@ func TestRemoteEntitlementCache(t *testing.T) {
 			granted := publicGrant(t, a, fmt.Sprintf("cache-revocation-shared-%d", attempt), 3)
 			revoke := func() {
 				t.Helper()
-				require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), granted.ID, billing.RevokeProductAccessParams{Reason: "revoke shared access early"}))
+				{
+					_, err := a.alphaRemote.Access().Revoke(t.Context(), granted.ID, billing.RevokeProductAccessParams{Reason: "revoke shared access early"})
+					require.NoError(t, err)
+				}
 			}
 			a.clock.Advance(time.Millisecond)
 			age := time.Duration(45+attempt) * time.Second

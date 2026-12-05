@@ -91,7 +91,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.EqualValues(t, 1, whole(t, recorded["sales"]))
 		host, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 10})
 		require.NoError(t, err)
-		require.Len(t, host.Events, 2)
+		require.Len(t, host.Data, 2)
 	})
 	t.Run("OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
@@ -236,7 +236,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Nil(t, session.InvoiceID)
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 1, "the worker persisted the expiry")
+		require.Len(t, events.Data, 1, "the worker persisted the expiry")
 	})
 
 	t.Run("OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice", func(t *testing.T) {

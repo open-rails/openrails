@@ -531,7 +531,7 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
     await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0)
   await open(
     page,
-    `/data/provider-imports/${fx.nmiImport}/records?state=linked`,
+    `/data/provider-imports/${fx.nmiImport}/records?status=linked`,
     "reader"
   )
   await expect(page.locator("tbody tr").first()).toContainText("via ")
@@ -2396,7 +2396,7 @@ test("console-incident-dismissed-with-a-reason", async ({ page }) => {
   await expect(page.locator(`tr[data-incident="${fx.incident}"]`)).toHaveCount(
     0
   )
-  await open(page, "/ops/incidents?state=dismissed")
+  await open(page, "/ops/incidents?status=dismissed")
   await expect(page.locator(`tr[data-incident="${fx.incident}"]`)).toBeVisible()
 })
 

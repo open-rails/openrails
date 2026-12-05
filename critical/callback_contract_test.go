@@ -120,7 +120,7 @@ func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.
 	require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 2)
+	require.Len(t, events.Data, 2)
 	require.Len(t, p.effects(t), 1)
 	require.EqualValues(t, 3000, p.effects(t)[0].Amount)
 	return invoice
@@ -282,7 +282,7 @@ func TestCallbackContracts(t *testing.T) {
 				require.Nil(t, current.InvoiceID)
 				facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 				require.NoError(t, err)
-				require.Empty(t, facts.Events)
+				require.Empty(t, facts.Data)
 				require.Len(t, p.effects(t), 1)
 				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 				require.NoError(t, err)

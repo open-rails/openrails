@@ -221,12 +221,12 @@ func TestDestructiveSafeguards(t *testing.T) {
 		}
 		method := save()
 		status, raw := a.request(t, http.MethodDelete, "/v1/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, 1, removals(), "a staff removal is the staff member's admitted action")
 
 		own := save()
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+own.ID.String(), a.aliceToken, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, 1, removals(), "the customer's own removal is counted by its operation, not as an admitted action")
 
 		// Each counted once, its provider delete included: the hour's two are
