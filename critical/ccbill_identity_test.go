@@ -64,7 +64,7 @@ func ccbillMemberPrice(t *testing.T, client *openrails.Client) billing.PriceID {
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), client, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-monthly", PSP: "ccbill", FlexID: "critical-flex",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -317,7 +317,7 @@ func TestCCBillIdentity(t *testing.T) {
 			upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
 			require.NoError(t, err)
 			_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
-				Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
+				Currency: "USD", UnitAmount: ptr(amount("20 USD")), BillingIntervalHours: ptr(720)})
 			require.NoError(t, err)
 			next := a.clock.Now().UTC().Add(720 * time.Hour)
 			status, body := ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
@@ -363,7 +363,7 @@ func TestCCBillIdentity(t *testing.T) {
 		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
-			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
+			Currency: "USD", UnitAmount: ptr(amount("20 USD")), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 
 		next := a.clock.Now().UTC().Add(720 * time.Hour)
@@ -523,7 +523,7 @@ func TestCCBillIdentity(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-weekly", DisplayName: "CCBill weekly", Entitlements: []string{"ccbill:weekly"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-weekly", PSP: "ccbill", FlexID: "critical-weekly-flex",
-			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(168)})
+			Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(168)})
 		require.NoError(t, err)
 		alice := customerOf(a.alice)
 		// Charges are never in the future: the first rebill was eight days
@@ -609,10 +609,7 @@ func TestCCBillIdentity(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
 		armDestructive(t, a, true)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
 		ended := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "the pull lands the cancel")
@@ -838,10 +835,7 @@ func TestCCBillIdentity(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		customer := billing.CustomerID(uuid.New())
 		importLegacyCCBill(t, a, a.clock.Now())(legacyCCBillMember(customer, price, ccbillStored, "0812233445566778801", rebill))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
 		require.Equal(t, ccbillProvider, *onlySubscription(t, a.alpha, customer).RailSubscriptionID, "the roster's spelling wins")
 		payments := ccbillPayments(t, a.world, customer)
@@ -894,11 +888,11 @@ func TestCCBillIdentity(t *testing.T) {
 		})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"),
 			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
-			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+			Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		lines := []billing.LineParams{{PriceID: price.ID}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})
@@ -914,7 +908,7 @@ func TestCCBillIdentity(t *testing.T) {
 		require.False(t, page.IsZero(), "the card sale's FlexForm stands in for it: %s", raw)
 
 		// Alice opens the CCBill page and leaves; once it lapses she pays by card.
-		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(amount("10 USD")),
 			Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := readCheckout(t, raw)
@@ -922,7 +916,7 @@ func TestCCBillIdentity(t *testing.T) {
 		link, err := url.Parse(*invoice.Payment.NextAction.URL)
 		require.NoError(t, err)
 		a.clock.Advance(61 * time.Minute)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: amount("10 USD"), Reusable: ptr(true),
 			Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card-after-page"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		invoice = readCheckout(t, raw)
@@ -955,7 +949,7 @@ func TestCCBillIdentity(t *testing.T) {
 		}
 		require.Len(t, held, 1, "the second charge is recorded once: %+v", listed.Items)
 		require.Equal(t, billing.PaymentSucceeded, held[0].Status)
-		require.EqualValues(t, 10_000_000, held[0].Amount)
+		require.EqualValues(t, amount("10 USD"), held[0].Amount)
 		require.Equal(t, billing.RailCCBill, *held[0].Rail)
 		require.Equal(t, invoice.InvoiceID, held[0].InvoiceID)
 		require.Nil(t, held[0].SubscriptionID, "the sale grants nothing")
@@ -1002,11 +996,11 @@ func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	}}, configure...)...)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"),
 		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(amount("10 USD")), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	lines := []billing.LineParams{{PriceID: price.ID}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})

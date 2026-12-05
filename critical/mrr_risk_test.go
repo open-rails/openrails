@@ -435,7 +435,7 @@ func TestMRRRisk(t *testing.T) {
 			require.True(t, closed.Equal(end), "churned at the end, %s: %s", closed, why)
 			require.NotNil(t, voluntary, why)
 			require.True(t, *voluntary, "the customer's cancel is voluntary churn: %s", why)
-			require.Equal(t, map[string]int64{"USD": 9_000_000}, atRiskMRR(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), why)
+			require.Equal(t, map[string]int64{"USD": amount("9 USD")}, atRiskMRR(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), why)
 			require.Empty(t, recoveryRate(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), "no case has closed yet: %s", why)
 		}
 		atRisk("as the cancel wrote it")

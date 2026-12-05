@@ -53,7 +53,7 @@ func levelsAsDaysEnd(t *testing.T) {
 		d0 = w.clock.nextLocalMidnight(time.UTC)
 		w.clock.advanceTo(d0.Add(day + 10*time.Hour))
 	})
-	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
 	a.clock.advanceTo(d0.Add(3*day + 9*time.Hour))
 	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
@@ -229,7 +229,7 @@ func mrrRefunded(t *testing.T) {
 // her, with no job. None is left.
 func mrrLeaves(t *testing.T) {
 	a, p := newPaymentWorld(t)
-	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	yearly := func(key string, currency catalog.Currency) billing.PriceID {
 		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}

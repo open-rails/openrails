@@ -362,7 +362,7 @@ func TestProviderTime(t *testing.T) {
 
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("6 USD")}})
 		require.NoError(t, err)
 		chargeInvoice, err := a.alpha.Invoices().Create(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
@@ -506,10 +506,7 @@ func TestProviderTime(t *testing.T) {
 			times = append(times, now.Add(-time.Hour-time.Duration(i)*(26*time.Hour+37*time.Minute+13*time.Second)))
 		}
 		members, rebills := ccbillRebills(t, w, dataLink, times)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		for txn, customer := range members {

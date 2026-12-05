@@ -120,37 +120,43 @@ func traced(t *testing.T, counter *statementCounter) func(*world) {
 
 // syncStatements syncs items on a stream of their own and answers the
 // statements it ran, by name, and those that carried the counter's marker.
+// A view of the first item's customer warms the replica first.
 func syncStatements(t *testing.T, w *world, counter *statementCounter, items []billing.UsageEvent) (map[string]int, []string) {
 	t.Helper()
-	id := uuid.NewString()
-	counter.mu.Lock()
-	counter.ran, counter.carried = map[string]int{}, map[string]bool{}
-	counter.mu.Unlock()
-	counter.request.Store(&id)
-	defer counter.request.Store(nil)
-	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Events: items}})
-	body, err := json.Marshal(in)
-	require.NoError(t, err)
-	var out billing.SyncUsageResult
-	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
-	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
-		return json.NewDecoder(resp.Body).Decode(&out)
-	}))
+	first := items[0]
+	warmReplica(t, w, billing.ViewParams{CustomerID: first.CustomerID, Invoker: first.Invoker, Currency: first.Currency, EventType: ptr(first.EventType)})
+	out, ran, carried := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Events: items})
 	require.Empty(t, out.Refused)
-	counter.mu.Lock()
-	defer counter.mu.Unlock()
-	require.NotEmpty(t, counter.ran, "the sync's statements are counted")
-	ran := maps.Clone(counter.ran)
-	// River wakes a queue's workers on an insert at most once per fetch
-	// cooldown: whether the balance check's job sends that NOTIFY depends on
-	// the time since the last one, not on items.
-	delete(ran, "PGNotifyMany")
-	return ran, slices.Sorted(maps.Keys(counter.carried))
+	return ran, carried
 }
 
 // viewStatements counts the statements one sync asking for views runs,
-// by name.
+// by name, the replica warmed by a view of the first customer first.
 func viewStatements(t *testing.T, w *world, counter *statementCounter, views []billing.ViewParams) map[string]int {
+	t.Helper()
+	warmReplica(t, w, views[0])
+	out, ran, _ := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Views: views})
+	require.Empty(t, out.RefusedViews)
+	require.Len(t, out.Views, len(views))
+	return ran
+}
+
+// warmReplica asks for one customer's view, uncounted: what a replica reads
+// once and keeps (the price versions of the customer's usage) is kept before
+// a count, whichever count runs first. Every other customer's account stays
+// as cold as it was.
+func warmReplica(t *testing.T, w *world, view billing.ViewParams) {
+	t.Helper()
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
+	require.Empty(t, out.RefusedViews)
+}
+
+// countedSync sends one sync through its route under the counter: its answer,
+// the statements it ran by name and those that carried the marker. River
+// wakes a queue's workers on an insert at most once per fetch cooldown:
+// whether a job's insert sends that NOTIFY depends on the time since the last
+// one, not on the sync, so it is not counted.
+func countedSync(t *testing.T, w *world, counter *statementCounter, params billing.SyncUsageParams) (billing.SyncUsageResult, map[string]int, []string) {
 	t.Helper()
 	id := uuid.NewString()
 	counter.mu.Lock()
@@ -158,7 +164,7 @@ func viewStatements(t *testing.T, w *world, counter *statementCounter, views []b
 	counter.mu.Unlock()
 	counter.request.Store(&id)
 	defer counter.request.Store(nil)
-	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Views: views}})
+	route, path, in := routeRequest("SyncUsage", []any{params})
 	body, err := json.Marshal(in)
 	require.NoError(t, err)
 	var out billing.SyncUsageResult
@@ -166,14 +172,12 @@ func viewStatements(t *testing.T, w *world, counter *statementCounter, views []b
 	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
 		return json.NewDecoder(resp.Body).Decode(&out)
 	}))
-	require.Empty(t, out.RefusedViews)
-	require.Len(t, out.Views, len(views))
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
 	require.NotEmpty(t, counter.ran, "the sync's statements are counted")
 	ran := maps.Clone(counter.ran)
 	delete(ran, "PGNotifyMany")
-	return ran
+	return out, ran, slices.Sorted(maps.Keys(counter.carried))
 }
 
 // weeklyCompute is an allowance of compute units a week at plan's level,
@@ -222,7 +226,7 @@ func TestUsageCounting(t *testing.T) {
 		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's transaction")
 		let()
 		require.NoError(t, <-done)
-		require.Equal(t, billedUsage{Requests: 3, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
+		require.Equal(t, billedUsage{Requests: 3, Quantity: qty("3"), PeriodQuantity: qty("3")}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
 	})
 
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
@@ -275,7 +279,7 @@ func TestUsageCounting(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "last-month", 1))
 		// The period ends and its posting takes the account off the queue.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 900, 0, 900)
@@ -464,7 +468,7 @@ func TestUsageCounting(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		day := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "on-time", 2))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		_, end := monthOf(day)
 		// Half an hour after the period's end its invoice is still a draft.
 		w.clock.advanceTo(end.Add(30 * time.Minute))
@@ -481,7 +485,7 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, -300, deductions[0].Amount)
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's own invoice: %s", invoice.Usage.PeriodEndsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 300}}, periodless(t, day, invoice))
+		same(t, []meteredLine{{meter: "compute", quantity: qty("3"), amount: 300}}, periodless(t, day, invoice))
 		walletBalance(t, w.alpha, customer, 700, 0, 700)
 	})
 
@@ -511,7 +515,7 @@ func TestUsageCounting(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoices := usageInvoices(t, a.alpha, customer)
 		require.Len(t, invoices, 3)
-		require.EqualValues(t, 10_000_000, invoices[0].Total, "the next period's unit, and nothing of the moved period again")
+		require.EqualValues(t, amount("10 USD"), invoices[0].Total, "the next period's unit, and nothing of the moved period again")
 		var billed int64
 		for _, inv := range invoices {
 			billed += inv.Total
@@ -524,7 +528,7 @@ func TestUsageCounting(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "posted", 3))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 700, 0, 700)

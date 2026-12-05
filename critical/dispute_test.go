@@ -945,7 +945,7 @@ func newSales(t *testing.T, configure ...func(*world)) *sales {
 	a, p := newPaymentWorld(t, configure...)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 	require.NoError(t, err)
 	return &sales{a: a, p: p, price: price.ID, charges: map[billing.PaymentID][2]string{}}
 }
@@ -1288,9 +1288,9 @@ func disputeBlockedCard(t *testing.T) {
 	subscribe := func(key string, card billing.PaymentMethodID) billing.SubscriptionID {
 		product, err := invoke[*billing.Product](t.Context(), m.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":paid"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), m.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), m.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("5 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("5 USD")), Payment: &billing.PaymentParams{PaymentMethodID: &card}}
 		status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key + "-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, m.a, raw)
@@ -1623,7 +1623,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
 	payment := paid.Items[0]
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-membership"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1793,9 +1793,9 @@ func disputeNMIClosest(t *testing.T) {
 	a.clock.Advance(2 * 24 * time.Hour)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-other-purchase", DisplayName: "NMI other purchase"})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-other-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-other-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-other-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1819,7 +1819,7 @@ func disputeNMIClosest(t *testing.T) {
 	require.NotNil(t, dispute.ReversalPaymentID)
 	read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 10_000_000, read.AmountRefunded)
+	require.EqualValues(t, amount("10 USD"), read.AmountRefunded)
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
@@ -1855,9 +1855,9 @@ func disputeNMISameDay(t *testing.T) {
 				// One product each: a customer owns a one-off product once.
 				product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-same-day-" + key, DisplayName: "NMI same day " + key})
 				require.NoError(t, err)
-				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-same-day-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000}})
+				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-same-day-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("7 USD")}})
 				require.NoError(t, err)
-				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(7_000_000)), Reusable: ptr(true),
+				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("7 USD")), Reusable: ptr(true),
 					Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 				require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1891,7 +1891,7 @@ func disputeNMISameDay(t *testing.T) {
 			paymentB, err = a.alpha.Payments().Get(t.Context(), payments[1])
 			require.NoError(t, err)
 			if name == "refunded-duplicate" {
-				require.EqualValues(t, 7_000_000, paymentA.AmountRefunded)
+				require.EqualValues(t, amount("7 USD"), paymentA.AmountRefunded)
 				require.Len(t, paymentA.Refunds, 1)
 				require.Equal(t, refundID, paymentA.Refunds[0].ID)
 				require.Equal(t, billing.PaymentRefund, paymentA.Refunds[0].Kind)
@@ -1916,7 +1916,7 @@ func disputeNMISameDay(t *testing.T) {
 				require.NotNil(t, dispute.PaymentID)
 				require.Equal(t, payments[1], *dispute.PaymentID)
 				require.NotNil(t, dispute.ReversalPaymentID)
-				require.EqualValues(t, 7_000_000, paymentB.AmountRefunded)
+				require.EqualValues(t, amount("7 USD"), paymentB.AmountRefunded)
 				require.Len(t, paymentB.Refunds, 1)
 				require.Equal(t, billing.PaymentChargeback, paymentB.Refunds[0].Kind)
 				require.Equal(t, *dispute.ReversalPaymentID, paymentB.Refunds[0].ID)
@@ -1939,9 +1939,9 @@ func disputeNMINotByNearness(t *testing.T) {
 			}
 			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-" + key, DisplayName: "NMI " + key})
 			require.NoError(t, err)
-			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("9.99 USD")}})
 			require.NoError(t, err)
-			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(true),
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("9.99 USD")), Reusable: ptr(true),
 				Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusCreated, status, string(raw))
@@ -2020,9 +2020,9 @@ func nmiTwoCharges(t *testing.T, configure ...func(*world)) (*authorityWorld, bi
 	a.clock.Advance(2 * 24 * time.Hour)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-reprocessed-purchase", DisplayName: "NMI reprocessed purchase"})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reprocessed-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reprocessed-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD")}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-reprocessed-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))

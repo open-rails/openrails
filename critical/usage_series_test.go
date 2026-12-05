@@ -242,7 +242,7 @@ func TestUsageSeries(t *testing.T) {
 		stream := newStream()
 		day := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "first", 8))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		// 12 units cost 60 at the cheaper band, 20 less than the 80 posted:
@@ -305,7 +305,7 @@ func TestUsageSeries(t *testing.T) {
 		// Usage admitted now counts in the week it is in: the store keeps each
 		// week's units, which the balance is derived from.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, qty("1"), customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Equal(t, 2, limitRows(), "each use counts in its own week's row")
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})

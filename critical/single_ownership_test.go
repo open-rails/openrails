@@ -33,7 +33,7 @@ func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 	a, p := newPaymentWorld(t, func(w *world) {
 		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
 	})
-	passlessFleet(t, a.world)
+	quietFleet(t, a.world)
 	p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 	return a, p
 }
@@ -163,7 +163,7 @@ func lateIncident(t *testing.T, a *authorityWorld, subject string, payment billi
 func TestSingleOwnership(t *testing.T) {
 	t.Run("OR-J08-S90/two-devices-start-paying-one-product-at-once-and-one-proceeds", func(t *testing.T) {
 		a, _ := ownershipWorld(t)
-		_, price := soleProduct(t, a, "race", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "race", amount("5 USD"), nil, nil)
 		sessions := []billing.CheckoutSession{newCheckout(t, a, "phone", price), newCheckout(t, a, "laptop", price)}
 		require.NotEqual(t, sessions[0].ID, sessions[1].ID, "a checkout is free: another open one refuses nothing")
 		type answer struct {
@@ -205,7 +205,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S91/a-payment-in-progress-refuses-another-payment-start-but-not-a-checkout", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "in-flight", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "in-flight", amount("5 USD"), nil, nil)
 		first := newCheckout(t, a, "phone", price)
 		startHosted(t, a, first, "phone-pay")
 		second := newCheckout(t, a, "laptop", price)
@@ -222,8 +222,8 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S92/a-stale-attempt-stops-refusing-and-its-late-money-is-refunded-when-everything-is-owned", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		bookProduct, book := soleProduct(t, a, "stale-book", 5_000_000, nil, nil)
-		filmProduct, film := soleProduct(t, a, "stale-film", 3_000_000, nil, nil)
+		bookProduct, book := soleProduct(t, a, "stale-book", amount("5 USD"), nil, nil)
+		filmProduct, film := soleProduct(t, a, "stale-film", amount("3 USD"), nil, nil)
 		stalled := newCheckout(t, a, "phone", book, film)
 		page := startHosted(t, a, stalled, "phone-pay")
 		a.clock.Advance(16 * time.Minute)
@@ -252,7 +252,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S93/an-owned-product-is-refused-at-checkout-and-at-payment-start", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "owned", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "owned", amount("5 USD"), nil, nil)
 		before := newCheckout(t, a, "before", price)
 		bought := buyNow(t, a, p, "bought", 5_000_000, price)
 		require.NotEqual(t, before.ID, bought.ID)
@@ -271,8 +271,8 @@ func TestSingleOwnership(t *testing.T) {
 	t.Run("OR-J08-S94/a-tier-group-sibling-is-refused-at-payment-start", func(t *testing.T) {
 		a, p := ownershipWorld(t)
 		group := ptr("plans")
-		_, basic := soleProduct(t, a, "basic", 5_000_000, group, nil)
-		_, pro := soleProduct(t, a, "pro", 9_000_000, group, nil)
+		_, basic := soleProduct(t, a, "basic", amount("5 USD"), group, nil)
+		_, pro := soleProduct(t, a, "pro", amount("9 USD"), group, nil)
 		upgrade := newCheckout(t, a, "pro", pro)
 		buyNow(t, a, p, "basic", 5_000_000, basic)
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, checkoutPath(upgrade)+"/pay", a.aliceToken, cardPayment(p, upgrade.Total), map[string]string{"Idempotency-Key": "pro-pay"}))
@@ -285,7 +285,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S95/a-product-is-bought-again-once-its-access-ends-or-is-revoked", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, pass := soleProduct(t, a, "day-pass", 2_000_000, nil, ptr(24))
+		_, pass := soleProduct(t, a, "day-pass", amount("2 USD"), nil, ptr(24))
 		buyNow(t, a, p, "first", 2_000_000, pass)
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(pass)},
 			map[string]string{"Idempotency-Key": "while-live"}))
@@ -303,12 +303,9 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S96/a-stale-card-sale-on-nmi-delivers-the-free-line-and-refunds-the-owned-one", func(t *testing.T) {
 		nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
-		fleet := hostFleet(t, nmi.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
-		bookProduct, book := soleProduct(t, nmi, "nmi-book", 5_000_000, nil, nil)
-		filmProduct, film := soleProduct(t, nmi, "nmi-film", 3_000_000, nil, nil)
+		fleet := quietFleet(t, nmi.world)
+		bookProduct, book := soleProduct(t, nmi, "nmi-book", amount("5 USD"), nil, nil)
+		filmProduct, film := soleProduct(t, nmi, "nmi-film", amount("3 USD"), nil, nil)
 		card := func() billing.PaymentParams {
 			return billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}
 		}
@@ -375,9 +372,9 @@ func TestSingleOwnership(t *testing.T) {
 	t.Run("OR-J08-S97/a-cart-paid-after-a-tier-group-sibling-was-bought-refunds-that-line-once", func(t *testing.T) {
 		a, p := ownershipWorld(t)
 		group := ptr("plans")
-		_, basic := soleProduct(t, a, "cart-basic", 5_000_000, group, nil)
-		_, pro := soleProduct(t, a, "cart-pro", 9_000_000, group, nil)
-		addonProduct, addon := soleProduct(t, a, "cart-addon", 3_000_000, nil, nil)
+		_, basic := soleProduct(t, a, "cart-basic", amount("5 USD"), group, nil)
+		_, pro := soleProduct(t, a, "cart-pro", amount("9 USD"), group, nil)
+		addonProduct, addon := soleProduct(t, a, "cart-addon", amount("3 USD"), nil, nil)
 		cart := newCheckout(t, a, "phone", pro, addon)
 		page := startHosted(t, a, cart, "phone-pay")
 		a.clock.Advance(16 * time.Minute)
@@ -406,7 +403,7 @@ func TestSingleOwnership(t *testing.T) {
 	t.Run("OR-J08-S103/a-free-line-owned-meanwhile-beside-a-paid-line-refunds-nothing", func(t *testing.T) {
 		a, p := ownershipWorld(t)
 		freeProduct, free := soleProduct(t, a, "free-perk", 0, nil, nil)
-		paidProduct, paid := soleProduct(t, a, "paid-pack", 5_000_000, nil, nil)
+		paidProduct, paid := soleProduct(t, a, "paid-pack", amount("5 USD"), nil, nil)
 		cart := newCheckout(t, a, "phone", free, paid)
 		page := startHosted(t, a, cart, "phone-pay")
 		a.clock.Advance(16 * time.Minute)
@@ -433,7 +430,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S98/an-open-bill-blocks-nothing-and-its-late-payment-is-refunded-as-owned", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		product, price := soleProduct(t, a, "billed", 5_000_000, nil, nil)
+		product, price := soleProduct(t, a, "billed", amount("5 USD"), nil, nil)
 		bill := billFor(t, a, "billed", price)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
 			billing.PayParams{ExpectedTotal: bill.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "bill-page"})

@@ -63,7 +63,7 @@ func TestWallets(t *testing.T) {
 func freeBeforePaid(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, 10_000_000, 5), 10_000_000, "s303-pack")
+	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, amount("10 USD"), 5), 10_000_000, "s303-pack")
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000,
 		Source: "critical", SourceID: "s303-gift", ExpiresAt: ptr(a.clock.Now().Add(300 * 24 * time.Hour))}})
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func remittanceOverpaidForStaff(t *testing.T) {
 func creditsBelowFace(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	payment, grant := s.buy(t, s.pack(t, "s71-api-credits", 100_000_000, 80_000_000, 365), 80_000_000, "s71-api-credits")
+	payment, grant := s.buy(t, s.pack(t, "s71-api-credits", 100_000_000, amount("80 USD"), 365), 80_000_000, "s71-api-credits")
 	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
 	require.Equal(t, [2]int64{100_000_000, 80_000_000}, [2]int64{read.Amount, read.PaidAmount}, "face $100, paid $80")
@@ -226,7 +226,7 @@ func creditsBelowFace(t *testing.T) {
 // dueAt20 sets a merchant amount-due line of $20.
 func dueAt20(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{DueAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 20_000_000}}}
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{DueAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: amount("20 USD")}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -268,13 +268,13 @@ func amountDueAlert(t *testing.T) {
 		w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&alerted))
 	require.Nil(t, alerted, "back under the line, the alert re-arms")
 
-	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{AmountDueLines: []billing.AmountDueLine{{Currency: "USD", Amount: ptr(int64(10_000_000))}}})
+	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{AmountDueLines: []billing.AmountDueLine{{Currency: "USD", Amount: ptr(amount("10 USD"))}}})
 	require.NoError(t, err)
 	events, notices = receivableHighs(t, w, customer)
 	require.Equal(t, [2]int{2, 2}, [2]int{events, notices}, "the customer's own $10 line is crossed: told again")
 	settings, err := a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
-	require.Equal(t, []billing.AmountDueLine{{Currency: "USD", Amount: ptr(int64(10_000_000))}}, settings.Settings.AmountDueLines)
+	require.Equal(t, []billing.AmountDueLine{{Currency: "USD", Amount: ptr(amount("10 USD"))}}, settings.Settings.AmountDueLines)
 }
 
 // A gate holds 80 of the 100 GOLD Alice holds: an invoice of 40 GOLD cannot
@@ -309,7 +309,7 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 func runningChargeOnDefaultLine(t *testing.T) {
 	a, _, customer := usageBillingAccount(t, false)
 	charge, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s305-on-credit", CustomerID: customer, Currency: "USD",
-		RatePerHour: 360_000, MinimumAmount: 1_000_000})
+		RatePerHour: 360_000, MinimumAmount: amount("1 USD")})
 	require.NoError(t, err, "the merchant's default line is capacity")
 	require.Equal(t, "s305-on-credit", charge.Reference)
 }
@@ -321,10 +321,10 @@ func runningChargeUncollectible(t *testing.T) {
 	a, _, _ := usageBillingAccount(t, false)
 	bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
 	require.NoError(t, a.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{bob}))
-	_, err := a.alpha.Customers().Update(t.Context(), bob, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 20_000_000}}})
+	_, err := a.alpha.Customers().Update(t.Context(), bob, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("20 USD")}}})
 	require.NoError(t, err)
 	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s306-on-credit", CustomerID: bob, Currency: "USD",
-		RatePerHour: 360_000, MinimumAmount: 1_000_000})
+		RatePerHour: 360_000, MinimumAmount: amount("1 USD")})
 	requireCode(t, err, billing.CodeInsufficientCredits)
 }
 
@@ -646,7 +646,7 @@ func partialWinLeavesRest(t *testing.T) {
 	win(t, w, service, payment, chargeback.ID, 20_000_000, "s83-first")
 	reopened := chargebackInvoice(t, a, customer)
 	require.Equal(t, billing.InvoiceOpen, reopened.Status)
-	require.EqualValues(t, 10_000_000, reopened.Total, "the win took off what it covered")
+	require.EqualValues(t, amount("10 USD"), reopened.Total, "the win took off what it covered")
 	owedIsReceivable(t, a, customer, 10_000_000)
 	require.EqualValues(t, 30_000_000, netRevenueIn(t, a.alpha, window(w), "USD"))
 	require.Zero(t, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"])
@@ -799,7 +799,7 @@ func partlyPaidWinRefundsNothing(t *testing.T) {
 	owedIsReceivable(t, a, customer, 0)
 	reopened := chargebackInvoice(t, a, customer)
 	require.Equal(t, billing.InvoicePaid, reopened.Status, "the $10 paid what the win left")
-	require.EqualValues(t, 10_000_000, reopened.Total)
+	require.EqualValues(t, amount("10 USD"), reopened.Total)
 	require.Empty(t, overpaymentRefunds(t, w, customer))
 	require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeOverpaid, ""), "nothing for staff to refund")
 	nothingHeld(t, a)

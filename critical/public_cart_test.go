@@ -18,7 +18,7 @@ import (
 func TestPublicCart(t *testing.T) {
 	t.Run("OR-J08-S01/draft-preview-and-checkout-have-exact-totals", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "cart-total", 9_990_000, nil)
+		_, price := publicSale(t, a, "cart-total", amount("9.99 USD"), nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, ptr(3))
 		require.EqualValues(t, 29_970_000, draft.Total)
 		require.Len(t, draft.Lines, 1)
@@ -44,7 +44,7 @@ func TestPublicCart(t *testing.T) {
 	})
 	t.Run("OR-J08-S02/application-invoice-never-charges-the-saved-card", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "saved-card", 9_990_000, nil)
+		_, price := publicSale(t, a, "saved-card", amount("9.99 USD"), nil)
 		paid := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "save-card")
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alphaRemote, "ListPaymentMethods", paid.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestPublicCart(t *testing.T) {
 	})
 	t.Run("OR-J08-S03/unavailable-quantity-and-stale-total-cannot-charge", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "refused-cart", 9_990_000, nil)
+		_, price := publicSale(t, a, "refused-cart", amount("9.99 USD"), nil)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		preview, err := invoke[*billing.Preview](t.Context(), a.alphaRemote, "PreviewInvoice", billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(-1)}}})
 		require.ErrorIs(t, err, billing.ErrInvalid)
@@ -105,7 +105,7 @@ func TestPublicCart(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, sessions.Items)
 		require.Empty(t, p.effects(t))
-		_, payable := publicSale(t, a, "pay-expected-total", 9_990_000, nil)
+		_, payable := publicSale(t, a, "pay-expected-total", amount("9.99 USD"), nil)
 		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), "pay-expected-total", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: payable.ID}}})
 		require.NoError(t, err)
 		pay := map[string]any{"payment": input.Payment}
@@ -123,7 +123,7 @@ func TestPublicCart(t *testing.T) {
 	t.Run("OR-J08-S04/cancel-and-expiry-preserve-settled-invoice", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		fleet := startFleet(t, a.world)
-		_, price := publicSale(t, a, "invoice-expiry", 9_990_000, nil)
+		_, price := publicSale(t, a, "invoice-expiry", amount("9.99 USD"), nil)
 		paid := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "settled-before-expiry")
 		_, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", paid.ID)
 		require.Error(t, err)

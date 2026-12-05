@@ -94,7 +94,7 @@ func TestUsageDecimals(t *testing.T) {
 		require.Empty(t, createEvents(t, w.alpha, storageEvent(quarter, "quarter", "0.25")).Refused)
 		balance(t, w.alpha, quarter, -25_000, 25_000, 0)
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		dollars(t, w.alpha, customer, 0, 55_000)
@@ -144,7 +144,7 @@ func TestUsageDecimals(t *testing.T) {
 			same(t, map[string]int64{"storage": 1_500_000}, meterQuantities(t, w, w.alpha, customer))
 		}
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {

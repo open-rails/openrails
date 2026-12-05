@@ -304,7 +304,7 @@ func unitPackInEUR(t *testing.T) {
 	require.Equal(t, catalog.Currency("EUR"), *goldGrants[1].PaidCurrency)
 	require.EqualValues(t, 18_000_000, goldGrants[1].PaidAmount)
 	require.EqualValues(t, 400, goldGrants[1].Amount)
-	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 18_000_000},
+	require.Equal(t, map[string]int64{"USD": amount("20 USD"), "EUR": amount("18 EUR")},
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: window(a.world)}), "currency", "credits_sold"),
 		"each pack is sold in the money it is priced in; a merchant's unit is never money")
 	for _, currency := range []catalog.Currency{"USD", "EUR"} {
@@ -649,7 +649,7 @@ func unitExpiry(t *testing.T) {
 	captured := b.clock.Now()
 	useImages(t, b, lapsing, "before-lapse", 2)
 	b.clock.Advance(26 * time.Hour)
-	runRegistered(t, startFleet(t, b.world), "openrails.billing_pass", 1)
+	runRegistered(t, quietFleet(t, b.world), "openrails.billing_pass", 1)
 	grant = grants(t, b.alpha, lapsing, "GOLD")[0]
 	require.Equal(t, billing.WalletGrantExpired, grant.State)
 	require.EqualValues(t, 8, grant.SpentAmount, "the grant pays the usage of its life")
@@ -774,7 +774,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	toolkit, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
 	require.NoError(t, err)
-	toolkitPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+	toolkitPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("30 USD")}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: toolkitPrice.ID}}, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -888,7 +888,7 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", -10, 20, 10)
 	// Five images cost 20: the period's end posting takes the 10 and
 	// forgives 10.
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	nextMonth(a.world)
 	postDays(t, fleet)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
@@ -1059,16 +1059,16 @@ func unitInvoiceRevenue(t *testing.T) {
 	statueRevenue := func() map[string]int64 {
 		return map[string]int64{"USD": revenueIn(t, a.alpha, window(a.world), "USD")["one_time_revenue"], "EUR": revenueIn(t, a.alpha, window(a.world), "EUR")["one_time_revenue"]}
 	}
-	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
+	require.Equal(t, map[string]int64{"USD": amount("20 USD"), "EUR": amount("9 EUR")}, statueRevenue())
 	// Recording the invoice's service again changes nothing.
 	reapplyInvoice(t, a, bought.ID)
-	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
+	require.Equal(t, map[string]int64{"USD": amount("20 USD"), "EUR": amount("9 EUR")}, statueRevenue())
 
 	// A 30-day pass of 100 GOLD is €4.50 of the euro grant, recognised over
 	// its 30 days.
 	invoice(pass.ID, "pass")
 	require.Positive(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "recognised as the pass runs")
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(31 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Zero(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "all of it once the pass ends")
@@ -1157,7 +1157,7 @@ func unitPackChargeback(t *testing.T) {
 	require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"])
 
 	// The pass earns its $10 by its end.
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(11 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Equal(t, map[string]int64{"one_time_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))

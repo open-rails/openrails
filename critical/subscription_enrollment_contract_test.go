@@ -22,10 +22,10 @@ func TestEnrollmentContracts(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "concurrent-member", DisplayName: "Concurrent member", Entitlements: []string{"concurrent:member"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
 		type response struct {
 			status int
 			raw    []byte
@@ -128,7 +128,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 1)
-				require.EqualValues(t, 2_000_000, payments.Items[0].Amount)
+				require.EqualValues(t, amount("2 USD"), payments.Items[0].Amount)
 				p.money(t, 1, 200)
 				p.core.AddScheduleSale(schedule, due)
 				p.core.EditSchedule(schedule, func(s *nmimock.Schedule) {
@@ -152,7 +152,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				history, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 				require.NoError(t, err)
 				require.Len(t, history.Items, 1)
-				require.EqualValues(t, 10_000_000, history.Items[0].Amount)
+				require.EqualValues(t, amount("10 USD"), history.Items[0].Amount)
 				require.Equal(t, "collected", history.Items[0].Outcome)
 				eventually(t, func() bool {
 					read, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

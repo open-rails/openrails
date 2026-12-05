@@ -49,7 +49,7 @@ func TestCredits(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		// A billing pass within the period posts nothing; the one past its
 		// end posts it.
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		nextDay(w)

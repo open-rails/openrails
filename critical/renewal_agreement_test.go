@@ -85,15 +85,15 @@ func TestRenewalAgreements(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, cycles.Items, 1)
 		require.Equal(t, "collected", cycles.Items[0].Outcome)
-		require.EqualValues(t, 20_000_000, cycles.Items[0].Amount)
+		require.EqualValues(t, amount("20 USD"), cycles.Items[0].Amount)
 
 		// Seats added mid-period change the invoice's agreement, not replace it.
 		w, provider := newPaymentWorld(t)
 		team, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+		seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
-		invoice := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(1)}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		invoice := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(1)}}, ExpectedTotal: ptr(amount("10 USD")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw = w.request(t, http.MethodPost, "/v1/me/checkout-sessions", w.aliceToken, invoice, map[string]string{"Idempotency-Key": "team-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -147,7 +147,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.NoError(t, err)
 		plus, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team-plus", DisplayName: "Team Plus", TierGroup: ptr("team-level"), TierRank: 2, Entitlements: []string{"team:plus"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: plus.ID, Key: "team-plus-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+		price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: plus.ID, Key: "team-plus-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("20 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 		w.clock.Advance(12 * time.Hour)
 		status, raw := w.request(t, http.MethodPost, "/v1/me/subscriptions/"+member.ID.String()+"/change", w.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "seat-upgrade"})
@@ -172,7 +172,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, cycles.Items, 1)
 		require.Equal(t, "collected", cycles.Items[0].Outcome)
-		require.EqualValues(t, 60_000_000, cycles.Items[0].Amount)
+		require.EqualValues(t, amount("60 USD"), cycles.Items[0].Amount)
 	})
 }
 
@@ -183,7 +183,7 @@ func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *bi
 	w, provider := newPaymentWorld(t)
 	team, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 	require.NoError(t, err)
-	seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+	seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("10 USD"), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 	require.NoError(t, err)
 	total := int64(seats) * 10_000_000
 	in := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(seats)}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
@@ -199,7 +199,7 @@ func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *bi
 	require.EqualValues(t, total, bought.Total)
 	require.Len(t, bought.Lines, 1)
 	require.Equal(t, ptr(seats), bought.Lines[0].Quantity)
-	require.EqualValues(t, 10_000_000, bought.Lines[0].UnitAmount)
+	require.EqualValues(t, amount("10 USD"), bought.Lines[0].UnitAmount)
 	require.EqualValues(t, int64(seats)*1_000, lastCharge(t, provider, 1), "each $10 seat is sent as 1000 cents")
 	require.NotNil(t, bought.Lines[0].SubscriptionID)
 	member, err := w.alpha.Subscriptions().Get(t.Context(), *bought.Lines[0].SubscriptionID)

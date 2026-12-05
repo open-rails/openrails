@@ -858,7 +858,7 @@ products:
 		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
 		require.Error(t, err, "%s", raw)
 		require.Contains(t, string(raw), "Take a fresh purge inventory")
-		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
+		require.EqualValues(t, amount("10 USD"), oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
 		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode)
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))

@@ -15,8 +15,8 @@ import (
 
 // Wallets hold only a merchant's declared units, and scenarios fund theirs in
 // walletUnit: every world the harness builds declares it for alpha and beta,
-// wherever their configuration lives, and a restore declares it for the
-// restored merchant.
+// wherever their configuration lives (a file, Vault, the server fixture's
+// either), and a restore declares it for the restored merchant.
 func TestWorldsDeclareTheWalletUnit(t *testing.T) {
 	declares := func(t *testing.T, clients ...*openrails.Client) {
 		t.Helper()
@@ -74,6 +74,17 @@ func TestWorldsDeclareTheWalletUnit(t *testing.T) {
 	})
 	t.Run("solana", func(t *testing.T) {
 		s := newSolanaWorld(t, false)
+		declares(t, s.alpha, s.beta)
+	})
+	t.Run("server-fixture", func(t *testing.T) {
+		s := newStandaloneWorld(t)
+		declares(t, s.alpha, s.beta)
+	})
+	t.Run("server-fixture-vault", func(t *testing.T) {
+		vault := standaloneVault(t)
+		s := newStandaloneWorld(t, func(settings map[string]any) {
+			settings["VaultAddr"], settings["VaultToken"], settings["VaultMount"] = vault.Addr, vault.Token, vault.Mount
+		})
 		declares(t, s.alpha, s.beta)
 	})
 	t.Run("archive-target", func(t *testing.T) {

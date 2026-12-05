@@ -31,7 +31,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("card", func(t *testing.T) {
 			a, customer, _, _ := cardCollectedUsage(t)
 			w := a.world
-			require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total, "billed as it posted")
+			require.EqualValues(t, amount("30 USD"), oneUsageInvoice(t, a, customer).Total, "billed as it posted")
 			require.Equal(t, []int64{30_000_000}, usageSettlements(t, w), "collected by the card")
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
@@ -162,7 +162,7 @@ func TestUsageReceivable(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
 			w := a.world
 			alpha := cfgMerchant(w.cfg, "alpha")
-			alpha.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "EUR", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}
+			alpha.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "EUR", CreditLimit: amount("30 EUR"), MinimumInvoiceAmount: amount("1 EUR")}}}
 			setCfgMerchant(&w.cfg, "alpha", alpha)
 			ctx, service := paymentService(t, w)
 			_, err := service.Refund(ctx, payment.UUID(), "terms-chargeback", 500_000, payments.ReversalChargeback)
@@ -232,7 +232,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("refunds", func(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.Payments().Refund(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: amount("10 USD"), Reason: "Goodwill"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -250,7 +250,7 @@ func TestUsageReceivable(t *testing.T) {
 			// again; the change is a loss.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.Payments().Refund(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: amount("5 USD"), Reason: "Goodwill"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -268,7 +268,7 @@ func TestUsageReceivable(t *testing.T) {
 			// refund.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: amount("5 USD"), Reason: "Goodwill"})
 			require.NoError(t, err)
 			ctx, service := paymentService(t, w)
 			chargeback, err := service.Refund(ctx, payment.UUID(), "won-chargeback", 9_330_000, payments.ReversalChargeback)
@@ -310,7 +310,7 @@ func TestUsageReceivable(t *testing.T) {
 func usageLinesAreTheOwedLog(t *testing.T) {
 	a, _, customer := usageBillingWorldAt(t, true, 11*time.Hour)
 	w := a.world
-	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3_000_000, DivideBy: 1}})
+	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount("3 USD"), DivideBy: 1}})
 	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "storage",
 		Properties: billing.UsageProperties{"gb": 2}, Source: "critical", ID: "lines-storage"}
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "lines-compute", 1), storage)

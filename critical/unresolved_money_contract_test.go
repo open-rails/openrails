@@ -89,7 +89,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		product := products.Items[0]
-		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 99_000_000}})
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("99 USD")}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.NoError(t, err)
 		queue := hostFleet(t, a.world)
 		settled := recoverSale(t, a, p, queue, session.ID)
-		require.EqualValues(t, 30_000_000, settled.Total)
+		require.EqualValues(t, amount("30 USD"), settled.Total)
 		require.Equal(t, &session.ID, settled.CheckoutSessionID)
 		current, err := invoke[*billing.Product](t.Context(), a.alpha, "GetProduct", product.ID)
 		require.NoError(t, err)
