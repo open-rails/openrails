@@ -11,6 +11,7 @@ import type {
   MetricsPageProduct,
   MetricsResult,
   QueryMetricsParams,
+  Widget,
 } from "#orba/lib/api/metrics"
 
 import {
@@ -249,4 +250,30 @@ export function productOrder<T>(
     return at < 0 ? products.length : at
   }
   return [...items].sort((a, b) => rank(a) - rank(b))
+}
+
+// widgetMatchesProducts reports whether widget belongs in view's picked
+// products: widgets with no product filter always match, and an unfiltered
+// view shows every widget.
+export function widgetMatchesProducts(
+  widget: Widget,
+  view: ProductView
+): boolean {
+  const filters = widget.query?.filters
+  const groups = filters?.[GROUP_DIM]
+  const products = filters?.[PRODUCT_DIM]
+  if (!groups?.length && !products?.length) return true
+  const picked = pickedEntries(view)
+  if (!picked.length) return true
+  if (groups?.length && !groups.some((g) => picked.includes(g))) return false
+  if (products?.length) {
+    const resolved = new Set<string>()
+    for (const id of picked) {
+      const entry = view.offered?.find((p) => p.id === id)
+      const own = entry?.product_ids ?? (id.startsWith("prod_") ? [id] : [])
+      for (const pid of own) resolved.add(pid)
+    }
+    if (!products.some((id) => resolved.has(id))) return false
+  }
+  return true
 }

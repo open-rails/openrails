@@ -1,7 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
 // Product picker for the dashboard and its explorer: every product, or
 // those picked. The choice lives in the URL beside the range, so a link
-// shows the same products. Hidden while the merchant has one product.
+// shows the same products. Hidden while the merchant has no products.
 import type { MetricsPageProduct } from "#orba/lib/api/metrics"
 import {
   Select,
@@ -26,14 +26,16 @@ export function ProductPicker({
 }) {
   const { text: adminText } = useAdminUI()
   const [picked, setPicked] = useDashboardProducts()
-  if (!products || products.length <= 1) return null
+  if (!products || products.length === 0) return null
   const onSale = products.filter((p) => !p.archived)
   const archived = products.filter((p) => p.archived)
   const name = (id: string) => products.find((p) => p.id === id)?.name ?? id
   const value = picked.length ? picked : [ALL]
   const label = (ids: string[]) =>
     ids.length === 0 || ids[0] === ALL
-      ? adminText("All products")
+      ? products.length === 1
+        ? products[0].name
+        : adminText("All products")
       : ids.length === 1
         ? name(ids[0])
         : `${ids.length} ${adminText("products")}`

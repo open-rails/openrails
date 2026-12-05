@@ -545,7 +545,12 @@ func recurringMeasures(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, Range: &billing.MetricsRange{Last: "30d"},
 		Filters: map[string][]string{"currency": {"USD"}}}))["subscribers"]))
 	require.NotContains(t, answers, "kpi-subscribers")
-	require.NotEmpty(t, answers["kpi-members"])
+	require.NotContains(t, answers, "kpi-members")
+	for _, prodID := range []string{membership.ProductID.String(), productOf(t, a, year), productOf(t, a, large), productOf(t, a, euro)} {
+		require.NotEmpty(t, answers["kpi-members:"+prodID], prodID)
+	}
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members:"+productOf(t, a, year)])["members"]), "Bob on mrr-year")
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members:"+productOf(t, a, euro)])["members"]), "Alice on mrr-year-eur")
 	require.NotEmpty(t, answers["cohort-retention"])
 }
 

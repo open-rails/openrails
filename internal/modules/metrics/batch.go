@@ -274,6 +274,12 @@ func (s *Service) products(ctx context.Context) ([]billing.MetricsPageProduct, e
 	if err != nil {
 		return nil, err
 	}
+	return GroupDashboardProducts(rows), nil
+}
+
+// GroupDashboardProducts groups priced products as customers hold them: a
+// tier group once, else each product; those on sale first, by name.
+func GroupDashboardProducts(rows []gen.ListDashboardProductsRow) []billing.MetricsPageProduct {
 	out := []billing.MetricsPageProduct{}
 	at := map[string]int{}
 	for _, r := range rows {
@@ -298,7 +304,7 @@ func (s *Service) products(ctx context.Context) ([]billing.MetricsPageProduct, e
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	return out, nil
+	return out
 }
 
 // takesCurrency reports a query whose measures all take a currency filter

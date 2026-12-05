@@ -401,7 +401,8 @@ const UNSPLIT: Record<string, string> = {
 
 // productNotes say how a tile reads the page's products: per product, its
 // own customers; summed across those picked; or not split at all, and why.
-// A widget whose saved query names a product keeps to it.
+// A widget whose saved query names a product keeps to it; a per-product tile
+// pinned to a product states which product it counts.
 export function productNotes(
   saved: QueryMetricsParams,
   result: MetricsResult | undefined,
@@ -410,10 +411,30 @@ export function productNotes(
   registry: Registry,
   text: (s: string) => string
 ): string[] {
-  const names = (d: string) => d === GROUP_DIM || d === PRODUCT_DIM
-  if (saved.by?.some(names) || Object.keys(saved.filters ?? {}).some(names))
-    return []
   const measures = saved.measures
+  const names = (d: string) => d === GROUP_DIM || d === PRODUCT_DIM
+  if (saved.by?.some(names)) return []
+  const pinned = saved.filters?.[GROUP_DIM]?.length
+    ? saved.filters[GROUP_DIM]
+    : saved.filters?.[PRODUCT_DIM]
+  if (Object.keys(saved.filters ?? {}).some(names)) {
+    if (!pinned?.length || !registry.perProduct(measures)) return []
+    const label = pinned
+      .map(
+        (id) =>
+          view.offered?.find((p) => p.id === id || p.product_ids.includes(id))
+            ?.name ?? productName(products, id)
+      )
+      .join(", ")
+    const notes = [`${text("For")} ${label} ${text("only.")}`]
+    if ((view.offered?.length ?? 0) > 1)
+      notes.push(
+        text(
+          "Each product's own customers: a customer holding two products counts in each."
+        )
+      )
+    return notes
+  }
   const split = !!result && !!productDim(indexColumns(result.columns).dims)
   if (split && registry.perProduct(measures) && products.length > 1)
     return [

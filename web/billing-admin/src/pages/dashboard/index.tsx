@@ -36,6 +36,7 @@ import type { Compare, MetricsPage, Widget } from "#orba/lib/api/metrics"
 import { metricsRange, resolvedDates } from "./range"
 import { FreshnessNote } from "./freshness-note"
 import { ProductPicker } from "./product-picker"
+import { pickedEntries, widgetMatchesProducts } from "./products"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
@@ -160,6 +161,58 @@ function stackedWidgets<T extends { id: string }>(
   return [...widgets].sort(
     (a, b) => (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0)
   )
+}
+
+// compactLayout packs filtered widgets row-by-row into COLS columns without
+// horizontal gaps while keeping section headings on their own full-width rows
+// and separating rows of different heights (e.g., tiles vs charts).
+function compactLayout(widgets: Widget[]): Layout {
+  const ordered = [...widgets].sort(
+    (a, b) => a.grid.y - b.grid.y || a.grid.x - b.grid.x
+  )
+  const items: Layout[number][] = []
+  let x = 0
+  let y = 0
+  let rowH = 0
+  for (const w of ordered) {
+    const width = Math.max(1, Math.min(w.grid.w, COLS))
+    const height = w.grid.h
+    if (w.viz === "heading") {
+      if (x > 0) {
+        y += rowH
+        x = 0
+        rowH = 0
+      }
+      items.push({
+        i: w.id,
+        x: 0,
+        y,
+        w: COLS,
+        h: height,
+        minW: COLS,
+        minH: 1,
+      })
+      y += height
+      continue
+    }
+    if (x > 0 && (x + width > COLS || (rowH > 0 && height !== rowH))) {
+      y += rowH
+      x = 0
+      rowH = 0
+    }
+    items.push({
+      i: w.id,
+      x,
+      y,
+      w: width,
+      h: height,
+      minW: 2,
+      minH: 2,
+    })
+    x += width
+    rowH = Math.max(rowH, height)
+  }
+  return items
 }
 
 // DashboardPage is the console's home: the metrics dashboard for a caller
@@ -293,6 +346,12 @@ function MetricsDashboard() {
     () => ({ ...view, currency, dates, offered: products }),
     [view, currency, dates, products]
   )
+  const filtered = pickedEntries(shown).length > 0
+  const visibleWidgets = React.useMemo(
+    () =>
+      widgets ? widgets.filter((w) => widgetMatchesProducts(w, shown)) : null,
+    [widgets, shown]
+  )
   // The same PSPs while they hold, though each read tells a moved
   // freshness.
   const pspList = JSON.stringify(
@@ -352,7 +411,7 @@ function MetricsDashboard() {
   }
 
   const onLayoutChange = (layout: Layout) => {
-    if (!widgets || !editable) return
+    if (!widgets || !editable || filtered) return
     const byId = new Map(layout.map((l) => [l.i, l]))
     let changed = false
     const next = widgets.map((w) => {
@@ -466,21 +525,25 @@ function MetricsDashboard() {
   // room for a four-digit amount, and never less than the widest label.
   const labels = React.useMemo(
     () =>
-      el && widgets ? labelRoom(widgets, getComputedStyle(el).fontFamily) : 0,
-    [el, widgets]
+      el && visibleWidgets
+        ? labelRoom(visibleWidgets, getComputedStyle(el).fontFamily)
+        : 0,
+    [el, visibleWidgets]
   )
   const layout = React.useMemo<Layout>(
     () =>
-      (widgets ?? []).map((w) => ({
-        i: w.id,
-        x: w.grid.x,
-        y: w.grid.y,
-        w: w.grid.w,
-        h: w.grid.h,
-        minW: w.viz === "heading" ? COLS : 2,
-        minH: w.viz === "heading" ? 1 : 2,
-      })),
-    [widgets]
+      filtered
+        ? compactLayout(visibleWidgets ?? [])
+        : (visibleWidgets ?? []).map((w) => ({
+            i: w.id,
+            x: w.grid.x,
+            y: w.grid.y,
+            w: w.grid.w,
+            h: w.grid.h,
+            minW: w.viz === "heading" ? COLS : 2,
+            minH: w.viz === "heading" ? 1 : 2,
+          })),
+    [visibleWidgets, filtered]
   )
 
   if (loading && !widgets)
@@ -494,7 +557,7 @@ function MetricsDashboard() {
         }
       />
     )
-  if (!widgets)
+  if (!widgets || !visibleWidgets)
     return (
       <div className="flex flex-col gap-4">
         {header}
@@ -518,9 +581,9 @@ function MetricsDashboard() {
   const fits =
     mounted &&
     el !== null &&
-    (widgets.some(isTile)
-      ? narrowest(widgets, width, "tile") >= labels
-      : narrowest(widgets, width, "chart") >= CHART_MIN)
+    (visibleWidgets.some(isTile)
+      ? narrowest(visibleWidgets, width, "tile") >= labels
+      : narrowest(visibleWidgets, width, "chart") >= CHART_MIN)
 
   const tile = (w: Widget) => (
     <WidgetTile
@@ -558,7 +621,7 @@ function MetricsDashboard() {
       ) : null}
 
       <div ref={containerRef} className="min-h-0 w-full">
-        {widgets.length === 0 ? (
+        {visibleWidgets.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
             <p className="text-sm text-muted-foreground">
               <AdminMessage id={"No widgets yet"} />
@@ -566,7 +629,7 @@ function MetricsDashboard() {
           </div>
         ) : mounted && !fits ? (
           <div className="flex flex-col gap-3">
-            {runs(stackedWidgets(widgets, layout)).map((run) => (
+            {runs(stackedWidgets(visibleWidgets, layout)).map((run) => (
               <div
                 key={run.widgets[0].id}
                 className="grid gap-3"
@@ -599,11 +662,15 @@ function MetricsDashboard() {
               rowHeight: ROW_HEIGHT,
               margin: [12, 12],
             }}
-            dragConfig={{ handle: ".widget-drag-handle" }}
+            dragConfig={{
+              enabled: editable && !filtered,
+              handle: ".widget-drag-handle",
+            }}
+            resizeConfig={{ enabled: editable && !filtered }}
             onDragStop={onMoved}
             onResizeStop={onMoved}
           >
-            {widgets.map((w) => (
+            {visibleWidgets.map((w) => (
               <div key={w.id}>{tile(w)}</div>
             ))}
           </GridLayout>
