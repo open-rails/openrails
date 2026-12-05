@@ -20,7 +20,6 @@ type UsageOutcome string
 
 const (
 	UsageSucceeded UsageOutcome = "succeeded"
-	UsageFailed    UsageOutcome = "failed"
 	// UsageRefused is an item a sync refused: kept with its code, counted
 	// nowhere.
 	UsageRefused UsageOutcome = "refused"
@@ -32,13 +31,12 @@ const (
 // does not keep, dates the posting intake queues.
 type UsageEvent struct {
 	// EventID is the identity: EventID of (merchant, Source, ID).
-	EventID     uuid.UUID
-	CustomerID  billing.CustomerID
-	Currency    string
-	EventType   string
-	Invoker     string
-	InvokerType string
-	Outcome     UsageOutcome
+	EventID    uuid.UUID
+	CustomerID billing.CustomerID
+	Currency   string
+	EventType  string
+	Invoker    string
+	Outcome    UsageOutcome
 	// Refusal is a refused item's error code.
 	Refusal billing.ErrorCode
 	Source  string
@@ -51,8 +49,7 @@ type UsageEvent struct {
 	PeriodEndsAt   time.Time
 	// Properties are the event's, as compact JSON.
 	Properties string
-	// Stated is a host-stated amount: a dynamic price's, or what failed
-	// usage cost.
+	// Stated is a host-stated amount: a dynamic price's.
 	Stated  *int64
 	Charges []UsageCharge
 	Limits  []UsageLimit
@@ -78,7 +75,7 @@ type UsageLimit struct {
 }
 
 const insertUsage = "INSERT INTO {database}.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
+	"outcome, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
 	"properties, stated, `charges.meter`, `charges.cell`, `charges.price_id`, " +
 	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
@@ -109,7 +106,7 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 		c := chargeColumns(e.Charges)
 		l := limitColumns(e.Limits)
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
-			e.InvokerType, string(e.Outcome), string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
+			string(e.Outcome), string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
 			e.PeriodStartsAt.UTC(), e.Properties, e.Stated,
 			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)

@@ -299,15 +299,6 @@ func (b *usageAckBatch) Send() error {
 	return nil
 }
 
-// meteredPolicy gives every customer of alpha an hourly grace of 100 for
-// failed usage.
-func meteredPolicy(w *world) {
-	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{
-		BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-	setCfgMerchant(&w.cfg, "alpha", m)
-}
-
 // storeCounts are what counts alpha's usage: its raw copies as stored (with
 // merges held, holdMerges, a second copy of an event shows), its raw events
 // FINAL (one row an event), history's requests as billing reads them, and
@@ -348,7 +339,7 @@ func TestUsageStore(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-counts-without-a-resend", func(t *testing.T) {
-		w := newWorld(t, meteredPolicy, calendarMonthsAtMonthEnd)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
@@ -388,7 +379,7 @@ func TestUsageStore(t *testing.T) {
 
 	t.Run("OR-J24-S86/a-missing-acknowledgment-and-an-outage-each-recover-once", func(t *testing.T) {
 		var conn *refusingInserts
-		w := newWorld(t, meteredPolicy, refusable(&conn))
+		w := newWorld(t, refusable(&conn))
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 1)
@@ -947,7 +938,7 @@ products:
 	})
 
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
-		source := newWorld(t, meteredPolicy)
+		source := newWorld(t)
 		product, _ := walletMeter(t, source.alpha, 100)
 		computeQuota(t, source.alpha)
 		fixed, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",

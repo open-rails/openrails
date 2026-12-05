@@ -30,7 +30,7 @@ func meterForCaptureIn(t *testing.T, w *world, currency catalog.Currency) {
 
 // computeSpend is one compute request costing amount (meterForCapture).
 func computeSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount)}}
 }
 
@@ -51,7 +51,7 @@ func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, 
 // spendOn is spend through stream, which a host mints on its own clock.
 func spendOn(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
-	return settleUsage(t, client, stream, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	return settleUsage(t, client, stream, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(),
 		Currency: walletUnit, EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: id})
 }
 

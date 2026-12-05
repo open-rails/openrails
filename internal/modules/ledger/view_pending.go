@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -75,28 +74,16 @@ type pendingEntry struct {
 	readAt, usedAt time.Time
 }
 
-// pendingAdd is a committed event's line, numbered in commit order: a meter
-// cell's, or a grace window's (grace set).
+// pendingAdd is a committed event's line, numbered in commit order.
 type pendingAdd struct {
 	seq              uint64
 	period           time.Time
 	key              lineKey
 	quantity, stated int64
-	grace            *graceAdd
-}
-
-// graceAdd is what a committed failure counts in one grace window.
-type graceAdd struct {
-	id           graceID
-	grace, units int64
 }
 
 // apply adds a to u.
 func (a pendingAdd) apply(u *customerUsage) {
-	if a.grace != nil {
-		u.failed.add(a.grace.id, a.grace.grace, a.grace.units)
-		return
-	}
 	u.total.add(a.period, a.key, a.quantity, a.stated)
 }
 
@@ -189,10 +176,6 @@ func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readA
 		if a.seq <= seq {
 			continue
 		}
-		if a.grace != nil {
-			a.apply(u)
-			continue
-		}
 		// Usage of a meter an allowance includes counts whole, as if none
 		// were included, in the view that read it; the next view reads it.
 		missed = missed || u.charged[a.key.meter]
@@ -248,7 +231,7 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 			}
 			// A known account's usage of a meter an allowance includes is read
 			// again by its next view.
-			if known && a.grace == nil && entry.usage.charged[a.key.meter] {
+			if known && entry.usage.charged[a.key.meter] {
 				delete(vp.accounts, k)
 				known = false
 			}
@@ -259,11 +242,6 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 		period := e.PeriodStartsAt.UTC()
 		for _, c := range e.Charges {
 			add(pendingAdd{period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated})
-		}
-		for _, l := range e.Limits {
-			if _, grace, window, ok := eventstore.ParseGraceKey(l.Key); ok && l.WindowEndsAt != nil {
-				add(pendingAdd{grace: &graceAdd{id: graceID{window, l.WindowStartsAt.UTC(), l.WindowEndsAt.UTC()}, grace: grace, units: l.Units}})
-			}
 		}
 	}
 }
@@ -403,11 +381,6 @@ func (u *customerUsage) clone() *customerUsage {
 			}
 		}
 	}
-	for id, w := range u.failed {
-		out.failed[id] = &graceWindow{grace: w.grace, units: w.units}
-	}
-	maps.Copy(out.failedPosted, u.failedPosted)
-	out.failedSince = u.failedSince
 	return out
 }
 

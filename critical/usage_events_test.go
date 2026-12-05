@@ -360,17 +360,14 @@ products:
 		require.EqualValues(t, 2, storedCopies(t, w, "req_7f3a"))
 	})
 
-	t.Run("OR-J24-S163/a-resend-after-a-lost-answer-takes-an-allowance-or-a-failed-charge-once", func(t *testing.T) {
-		// The allowance and the failure's grace window are derived from the
-		// stored events, which hold one copy of each: the resend takes the
-		// allowance once, and the posting charges the window once.
+	t.Run("OR-J24-S163/a-resend-after-a-lost-answer-takes-an-allowance-once", func(t *testing.T) {
+		// The allowance is derived from the stored events, which hold one copy
+		// of each: the resend takes the allowance once.
 		lostAnswer := func(t *testing.T, path string) {
 			w, _ := exactlyOnceWorld(t, calendarMonths)
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
-			failed := usageInput(customer, "failed-"+path, 0)
-			failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
-			events := []billing.UsageEvent{usageInput(customer, "used-"+path, 5), failed}
+			events := []billing.UsageEvent{usageInput(customer, "used-"+path, 5)}
 			send := func(resend bool) error {
 				if path == "events-route" {
 					_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
@@ -390,17 +387,15 @@ products:
 				return nil
 			}))
 			require.Error(t, send(false))
-			// 5 units of quota and, pending, 300 of the failure past its grace.
 			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer))
-			dollars(t, w.alpha, customer, 305, 0)
+			dollars(t, w.alpha, customer, 5, 0)
 			require.NoError(t, send(true))
 			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
-			dollars(t, w.alpha, customer, 305, 0)
+			dollars(t, w.alpha, customer, 5, 0)
 			fleet := startFleet(t, w)
 			nextMonth(w)
 			postDays(t, fleet)
-			dollars(t, w.alpha, customer, 0, 305)
-			require.EqualValues(t, 300, failedCharged(t, w, customer), "the failure is charged once")
+			dollars(t, w.alpha, customer, 0, 5)
 		}
 		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
 		t.Run("events-route", func(t *testing.T) { lostAnswer(t, "events-route") })
@@ -489,13 +484,11 @@ products:
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 1)
 		refusals := map[string]func(*billing.UsageEvent){
-			"no-event-type":     func(e *billing.UsageEvent) { e.EventType = "" },
-			"long-event-type":   func(e *billing.UsageEvent) { e.EventType = strings.Repeat("e", 256) },
-			"negative-amount":   func(e *billing.UsageEvent) { e.Amount = ptr(int64(-1)) },
-			"failed-no-amount":  func(e *billing.UsageEvent) { e.Outcome, e.Amount = billing.UsageFailed, nil },
-			"delegated-success": func(e *billing.UsageEvent) { e.InvokerType = billing.InvokerTypeDelegated },
-			"long-invoker":      func(e *billing.UsageEvent) { e.Invoker = strings.Repeat("i", 256) },
-			"array-property":    func(e *billing.UsageEvent) { e.Properties["tags"] = []any{"a"} },
+			"no-event-type":   func(e *billing.UsageEvent) { e.EventType = "" },
+			"long-event-type": func(e *billing.UsageEvent) { e.EventType = strings.Repeat("e", 256) },
+			"negative-amount": func(e *billing.UsageEvent) { e.Amount = ptr(int64(-1)) },
+			"long-invoker":    func(e *billing.UsageEvent) { e.Invoker = strings.Repeat("i", 256) },
+			"array-property":  func(e *billing.UsageEvent) { e.Properties["tags"] = []any{"a"} },
 			"too-many-props": func(e *billing.UsageEvent) {
 				e.Properties["note"] = strings.Repeat("a", billing.MaxUsagePropertiesBytes)
 			},
@@ -598,35 +591,27 @@ products:
 		require.EqualValues(t, 4*catalog.Unit, customerAllowance(t, a.alpha, customer, "weekly-votes").Used)
 	})
 
-	t.Run("OR-J24-S185/a-gates-first-send-retried-with-the-same-id-takes-an-allowance-and-a-failed-charge-once", func(t *testing.T) {
+	t.Run("OR-J24-S185/a-gates-first-send-retried-with-the-same-id-takes-an-allowance-once", func(t *testing.T) {
 		// Record returned nil, so the host records the event again under its
 		// id; the gate sends it as a first send, which looks no id up. The
-		// store counts each event once, and the allowance and the failure's
-		// grace window are derived from it.
+		// store counts each event once, and the allowance is derived from it.
 		w, _ := exactlyOnceWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
 		g := newGate(t, w.alpha, openrails.GateDeps{})
 		used := usageInput(customer, "retried-work", 5)
-		failed := usageInput(customer, "retried-failure", 0)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
 		for range 2 {
-			for _, e := range []billing.UsageEvent{used, failed} {
-				require.NoError(t, g.Record(t.Context(), e))
-			}
+			require.NoError(t, g.Record(t.Context(), used))
 			flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			require.NoError(t, g.Flush(flush))
 			cancel()
 		}
-		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
+		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests, "the event counts once")
 		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
-		// 300 of the failure past its hour's grace of 100, pending once and
-		// charged once.
-		dollars(t, w.alpha, customer, 305, 0)
+		dollars(t, w.alpha, customer, 5, 0)
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		dollars(t, w.alpha, customer, 0, 305)
-		require.EqualValues(t, 300, failedCharged(t, w, customer))
+		dollars(t, w.alpha, customer, 0, 5)
 	})
 
 	t.Run("OR-J24-S232/usage-the-store-took-counts-in-rate-allowances-once-whether-its-commit-failed-or-its-answer-was-lost", func(t *testing.T) {
@@ -724,27 +709,6 @@ products:
 		// Each good event is taken; the refused are stored refused.
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		require.EqualValues(t, 8, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused'"))
-	})
-
-	t.Run("OR-J24-S187/a-backfill-with-no-admitted-at-counts-in-the-windows-of-its-own-days", func(t *testing.T) {
-		// A grace of 100 an hour forgives each failure within its own hour.
-		w, _ := exactlyOnceWorld(t)
-		customer, _ := fundedCustomer(t, w)
-		backfill := make([]billing.UsageEvent, 30)
-		for d := range backfill {
-			e := usageInput(customer, fmt.Sprintf("day-%d", d+1), 0)
-			e.Outcome, e.Amount, e.Timestamp = billing.UsageFailed, ptr(int64(100)), w.clock.Now().Add(-time.Duration(d+1)*24*time.Hour)
-			backfill[d] = e
-		}
-		require.Empty(t, createEvents(t, w.alpha, backfill...).Refused)
-		balance(t, w.alpha, customer, 0, 0, 0)
-		// Two failures of this hour share its grace: the second is pending.
-		now := []billing.UsageEvent{usageInput(customer, "now-1", 0), usageInput(customer, "now-2", 0)}
-		for i := range now {
-			now[i].Outcome, now[i].Amount = billing.UsageFailed, ptr(int64(100))
-		}
-		require.Empty(t, createEvents(t, w.alpha, now...).Refused)
-		dollars(t, w.alpha, customer, 100, 0)
 	})
 
 	t.Run("OR-J24-S169/a-meters-group-by-is-refused-naming-dimensions", func(t *testing.T) {

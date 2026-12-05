@@ -273,8 +273,7 @@ func wireValid(v reflect.Value, depth int) {
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
-		// A pointer to a nil list is null on the wire, as a nil pointer is,
-		// and means what it means (BillingPolicyTerms.BadSpendWindows).
+		// A pointer to a nil list is null on the wire, as a nil pointer is.
 		if v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Kind() == reflect.Slice && v.Elem().IsNil() {
 			v.Set(reflect.Zero(v.Type()))
 		}

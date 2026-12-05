@@ -289,8 +289,6 @@ func (r *syncRun) checkView(vp billing.ViewParams) error {
 		return invalid("customer_id", "customer_id is required")
 	case r.Allows != nil && !r.Allows(vp.CustomerID):
 		return apperr.New(http.StatusForbidden, billing.CodeServiceCredentialCustomerScopeDenied, "the credential's customer scope does not include the customer").WithParam("customer_id")
-	case vp.InvokerType != "" && vp.InvokerType != billing.InvokerTypeCustomer && vp.InvokerType != billing.InvokerTypeDelegated:
-		return invalid("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	case !r.viewable[ledger.NormalizeCurrency(string(vp.Currency))]:
 		return apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, "currency is not supported").WithParam("currency")
 	}
@@ -414,8 +412,7 @@ func viewLine(l allowances.Line) billing.ViewAllowance {
 
 // allowanceSet selects the built view's allowances which measure this request.
 func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
-	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), strings.TrimSpace(vp.Invoker),
-		cmp.Or(vp.InvokerType, billing.InvokerTypeCustomer), b.key.currency)
+	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency)
 	if err != nil {
 		return nil, err
 	}

@@ -126,7 +126,7 @@ func (s *creditShop) owe(t *testing.T, amount int64, request string) {
 	t.Helper()
 	w := s.a.world
 	priceMeter(t, s.a.alpha, "usd-compute", "usd-compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelDynamic})
-	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(),
 		Currency: "USD", EventType: "usd-compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: request})
 	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)

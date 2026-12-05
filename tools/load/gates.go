@@ -539,7 +539,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 	defer w.inflight.Add(-1)
 	units := w.spec.Units[0] + rand.Int64N(w.spec.Units[1]-w.spec.Units[0]+1)
 	id := fmt.Sprintf("%s-%d", w.spec.Prefix, w.seq.Add(1))
-	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 	pr := &probe{}
 	ctx := context.WithValue(w.ctx, probeKey{}, pr)

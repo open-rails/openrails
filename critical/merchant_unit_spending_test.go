@@ -436,7 +436,7 @@ func imageMeter(t *testing.T, a *authorityWorld) billing.ProductID {
 // admitImages admits n images of customer's in GOLD.
 func admitImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) decided {
 	t.Helper()
-	return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
+	return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "GOLD",
 		Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": n}}})
 }
 
@@ -447,7 +447,7 @@ func imageUse(n int64) billing.CaptureUsage {
 // useImages settles n images of customer's usage through a stream of its own.
 func useImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) {
 	t.Helper()
-	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: customer, Invoker: customer.String(),
 		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": n}, Source: "critical", ID: id})
 }
 
@@ -477,11 +477,10 @@ func unitUsage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	admit := func(id, event string, properties billing.UsageProperties) decided {
-		return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		return admitOne(t, a.alpha, billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(),
 			Currency: map[string]catalog.Currency{"image": "GOLD", "completion": "CREDITS"}[event], Usage: &billing.UsageEstimate{EventType: event, Properties: properties}})
 	}
-	_, err = newGate(t, a.alpha, openrails.GateDeps{}).Admit(t.Context(), billing.AdmitParams{RequestID: "pings", CustomerID: customer, Invoker: customer.String(),
-		InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", Usage: &billing.UsageEstimate{EventType: "ping", Properties: billing.UsageProperties{"n": 3}}})
+	_, err = newGate(t, a.alpha, openrails.GateDeps{}).Admit(t.Context(), billing.AdmitParams{RequestID: "pings", CustomerID: customer, Invoker: customer.String(), Currency: "GOLD", Usage: &billing.UsageEstimate{EventType: "ping", Properties: billing.UsageProperties{"n": 3}}})
 	requireCode(t, err, billing.CodeUsageNotPriced)
 	// An open ticket holds nothing on the server; captured usage is pending.
 	three := admit("three-images", "image", billing.UsageProperties{"images": 3})
@@ -531,10 +530,7 @@ func unitUsage(t *testing.T) {
 }
 
 func unitOverrun(t *testing.T) {
-	// A delegated invoker's failed-usage limit in dollars binds no unit.
-	s, _ := unitPaymentWorld(t, calendarMonthDeclared, func(alpha *billing.MerchantDeclaration) {
-		alpha.DelegatedInvokerWastedSpendLimits = []billing.BudgetWindow{{Key: "burst", WindowSeconds: 900, Limit: 5_000_000, Currency: "USD"}}
-	})
+	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
 	a := s.a
 	imageMeter(t, a)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
@@ -544,7 +540,7 @@ func unitOverrun(t *testing.T) {
 	// request beyond what is left is refused.
 	g := newGate(t, a.alpha, openrails.GateDeps{})
 	images := func(id, invoker string, n int64) decided {
-		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
+		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, Currency: "GOLD",
 			Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": n}}})
 		require.NoError(t, err)
 		return decided{g, ticket}
@@ -553,12 +549,6 @@ func unitOverrun(t *testing.T) {
 	require.True(t, first.Allowed())
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
 	requireDenied(t, images("beyond", s.alice.String(), 3), billing.DenyInsufficientBalance)
-	delegated := admitOne(t, a.alpha, billing.AdmitParams{RequestID: "agent", CustomerID: s.alice, Invoker: "agent-1", InvokerType: billing.InvokerTypeDelegated, Currency: "GOLD",
-		Usage: &billing.UsageEstimate{EventType: "image", Properties: billing.UsageProperties{"images": 1}}})
-	// Nothing grants a delegated invoker spend; its failed-usage gate, which
-	// runs first, neither converts the dollar limit into GOLD (no rate
-	// does) nor cuts it off.
-	requireDenied(t, delegated, billing.DenyDelegatedSpendNotAllowed)
 	phone := images("second", "alice-phone", 2)
 	require.True(t, phone.Allowed())
 
@@ -906,7 +896,7 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	// A sixth of the same day, reported late, brings the period's price to
 	// 6: it billed 20. Its marginal price is never below zero.
-	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, newStream(), billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(),
 		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "sixth", Timestamp: day.Add(time.Hour)})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	nextMonth(a.world)
@@ -938,7 +928,7 @@ func unitLeaseUsage(t *testing.T) {
 	imageMeter(t, a)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
-	item := billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
+	item := billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), Currency: "GOLD", EventType: "image",
 		Properties: billing.UsageProperties{"images": 1}, Source: "critical", ID: "gate"}
 	undeclared := item
 	undeclared.Currency, undeclared.ID = "SILVER", "undeclared"

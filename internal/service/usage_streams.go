@@ -33,7 +33,6 @@ func (s *Service) CreateUsageEvents(ctx context.Context, params billing.CreateUs
 
 func (s *Service) usageSyncer(allows func(billing.CustomerID) bool) usagestreams.Syncer {
 	adm := admission.NewAdmitter().
-		WithFailedUsageCutoff(failedUsageCutoff{s}).
 		WithDelinquency(s.delinquencyService())
-	return usagestreams.Syncer{DB: s.rt.DB, Ledger: s.ledgerService(), Admitter: adm, FX: s.rt.FXProvider, FailedWindows: s.failedUsageWindows, Allows: allows, Now: s.now}
+	return usagestreams.Syncer{DB: s.rt.DB, Ledger: s.ledgerService(), Admitter: adm, FX: s.rt.FXProvider, Allows: allows, Now: s.now}
 }

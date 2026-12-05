@@ -85,7 +85,7 @@ products:
 
 // promptUse is n of a customer's prompts, priced in credits.
 func promptUse(customer billing.CustomerID, id string, n int64) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "prompt",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: "prompt",
 		Properties: billing.UsageProperties{"n": n}, Source: "critical", ID: id}
 }
 

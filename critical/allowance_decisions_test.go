@@ -96,7 +96,7 @@ products:
 `
 
 func usageAdmission(customer billing.CustomerID, id, eventType string, properties billing.UsageProperties) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 		Usage: &billing.UsageEstimate{EventType: eventType, Properties: properties}}
 }
 
@@ -110,7 +110,7 @@ func chatUsage(model string, tokens int64) billing.CaptureUsage {
 
 // reservation is a host-stated amount of compute (meterForCapture).
 func reservation(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EstimatedAmount: amount}
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD", EstimatedAmount: amount}
 }
 
 // computeUsage is a reservation's usage: it charges the stated amount.
@@ -233,7 +233,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		other := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, other, "plan", 24)
 		work := func(id string, units int64) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: other, Invoker: other.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			return billing.UsageEvent{CustomerID: other, Invoker: other.String(), Currency: "USD",
 				EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(int64(0)), Source: "critical", ID: id}
 		}
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{work("most", most), work("one", 1)}})
@@ -423,32 +423,6 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"])
 	})
 
-	t.Run("OR-J23-S17/a-delegated-invoker-is-refused-and-takes-nothing", func(t *testing.T) {
-		w := newWorld(t)
-		applyAllowances(t, w.alpha, unitPlan)
-		customer := billing.CustomerID(uuid.New())
-		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
-		fund(t, w.alpha, customer, "funded", 1000)
-		work := func(id string) billing.AdmitParams {
-			p := usageAdmission(customer, id, "work", billing.UsageProperties{"units": 5})
-			p.Usage.Amount = ptr(int64(0))
-			return p
-		}
-		delegated := func(p billing.AdmitParams) billing.AdmitParams {
-			p.Invoker, p.InvokerType = "agent:"+uuid.NewString(), billing.InvokerTypeDelegated
-			return p
-		}
-		for _, p := range []billing.AdmitParams{delegated(walletReservation(customer, "money", 100)), delegated(work("units"))} {
-			requireDenied(t, admitOne(t, w.alpha, p), billing.DenyDelegatedSpendNotAllowed)
-		}
-		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
-		quota := customerAllowance(t, w.alpha, customer, "quota")
-		require.Nil(t, quota.WindowStartsAt, "a refused request opens no window")
-		require.Zero(t, quota.Held)
-		own := admitOne(t, w.alpha, work("own"))
-		require.True(t, own.Allowed(), "the customer's own credential is admitted")
-	})
-
 	t.Run("OR-J23-S18/invokers-share-the-customers-tier-allowance", func(t *testing.T) {
 		w := newWorld(t)
 		meterForCaptureIn(t, w, "USD")
@@ -556,8 +530,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		// charged, so what is owed stays owed.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(20_000_000)),
-				BadSpendWindows: &[]billing.BudgetWindow{{Key: "grace", WindowSeconds: 3600, Limit: 1, Currency: "USD"}}}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(20_000_000))}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
@@ -574,11 +547,8 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Equal(t, billing.DenyInsufficientCredit, set.BalanceDenyCode)
 		require.EqualValues(t, 15_000_000, window.Remaining)
 
-		// $20 owed takes the whole line: a failure past its grace, owed once
-		// its window posts.
-		failed := usageInput(customer, "owed", 0)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(20_000_001))
-		settleUsage(t, a.alpha, newStream(), failed)
+		// $20 owed takes the whole line once its period posts.
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "owed", 2))
 		require.Zero(t, owed(t, a.alpha, customer), "pending until a posting")
 		postUsageMonth(t, a.world, startFleet(t, a.world))
 		require.EqualValues(t, 20_000_000, owed(t, a.alpha, customer))

@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -24,7 +23,6 @@ func TestBillingPolicyLevels(t *testing.T) {
 	t.Run("OR-J23-S98/each-trust-tier-level-raises-the-credit-line", tierLevels)
 	t.Run("OR-J23-S99/an-entitlement-level-listed-after-a-tier-level-overrides-it", entitlementLevelAfterTier)
 	t.Run("OR-J23-S100/a-customers-own-credit-limit-wins-over-the-policy", ownCreditLimitWins)
-	t.Run("OR-J23-S101/an-empty-bad-spend-windows-list-on-a-level-survives-the-api-and-vault", emptyLevelWindows)
 	t.Run("OR-J23-S102/a-customer-whose-entitlement-ends-falls-back-to-its-tier-level", entitlementEnds)
 	t.Run("OR-J23-S103/a-level-overrides-only-the-terms-it-names", levelMergesFieldByField)
 }
@@ -125,26 +123,6 @@ func ownCreditLimitWins(t *testing.T) {
 	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: catalog.Currency("USD"), Amount: 7_000_000}}})
 	require.NoError(t, err)
 	require.EqualValues(t, 7_000_000, creditLine(t, a.alpha, customer))
-}
-
-// A level naming an empty bad_spend_windows clears the base's: the list
-// survives the configuration API, Vault and the read back, present and empty.
-func emptyLevelWindows(t *testing.T) {
-	a, _ := newPSPWorld(t)
-	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"billing_policy": map[string]any{
-			"bad_spend_windows": []any{map[string]any{"key": "hourly", "window_seconds": 3600, "limit": "100", "currency": "USD"}},
-			"levels":            []any{map[string]any{"entitlement": "strict", "bad_spend_windows": []any{}}},
-		},
-	})
-	require.Equal(t, http.StatusOK, status, string(raw))
-	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
-	require.NoError(t, err)
-	level := held.Data["data"].(map[string]any)["billing_policy"].(map[string]any)["levels"].([]any)[0].(map[string]any)
-	require.Equal(t, []any{}, level["bad_spend_windows"], "Vault keeps the empty list")
-	announceReload(t, a)
-	served := merchantConfigState(t, a)["billing_policy"].(map[string]any)["levels"].([]any)[0].(map[string]any)
-	require.Equal(t, []any{}, served["bad_spend_windows"], "and serves it")
 }
 
 // A tier-1 customer lent $100,000 while it holds enterprise for an hour is

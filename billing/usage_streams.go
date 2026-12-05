@@ -83,13 +83,12 @@ type UsageHold struct {
 // AdmitParams names them, whose view a sync answers. EventType is null for
 // requests that state an amount.
 type ViewParams struct {
-	CustomerID  CustomerID       `json:"customer_id"`
-	Invoker     string           `json:"invoker"`
-	InvokerType InvokerType      `json:"invoker_type"`
-	Roles       []uuid.UUID      `json:"roles"`
-	Resource    *string          `json:"resource"`
-	Currency    catalog.Currency `json:"currency"`
-	EventType   *string          `json:"event_type"`
+	CustomerID CustomerID       `json:"customer_id"`
+	Invoker    string           `json:"invoker"`
+	Roles      []uuid.UUID      `json:"roles"`
+	Resource   *string          `json:"resource"`
+	Currency   catalog.Currency `json:"currency"`
+	EventType  *string          `json:"event_type"`
 }
 
 // SyncUsageResult answers a sync: the stream, the events it refused (every

@@ -51,7 +51,7 @@ func writtenRateBills(t *testing.T) {
 	month, _ := monthOf(w.clock.Now())
 	calls := make([]billing.UsageEvent, 7)
 	for i := range calls {
-		calls[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "call",
+		calls[i] = billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "call",
 			Source: "critical", ID: uuid.NewString()}
 	}
 	settleUsage(t, w.alpha, newStream(), calls...)

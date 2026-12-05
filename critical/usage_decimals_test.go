@@ -40,7 +40,7 @@ products:
 // storageEvent is one storage event of the customer's, its value as the
 // sender wrote it.
 func storageEvent(customer billing.CustomerID, id string, gbHours any) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "storage",
 		Properties: billing.UsageProperties{"gb_hours": gbHours}, Source: "critical", ID: id}
 }
 
@@ -205,7 +205,7 @@ products:
 			return c
 		}
 		render := func(c billing.CustomerID, id, hours string) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit,
 				Usage: &billing.UsageEstimate{EventType: "render", Properties: billing.UsageProperties{"hours": hours}}}
 		}
 		g := newGate(t, a.alpha, openrails.GateDeps{})
@@ -268,11 +268,11 @@ products:
 			return c
 		}
 		upload := func(c billing.CustomerID, id string, mb any) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "upload",
+			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: walletUnit, EventType: "upload",
 				Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
 		}
 		estimate := func(c billing.CustomerID, id string, mb any, strict bool) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, Strict: strict,
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit, Strict: strict,
 				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
 		}
 		used := func(c billing.CustomerID, key string) int64 { return customerAllowance(t, a.alpha, c, key).Used }
@@ -410,7 +410,7 @@ products:
 
 // uploadEvent is one upload of the customer's, mb as the sender wrote it.
 func uploadEvent(c billing.CustomerID, id, mb string) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "upload",
+	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: "upload",
 		Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
 }
 

@@ -399,7 +399,7 @@ func TestAllowances(t *testing.T) {
 		priced, err := g.Admit(t.Context(), computeSpend(customer, "priced", 1_000_000))
 		require.NoError(t, err)
 		require.False(t, priced.Allowed())
-		voteRequest := billing.AdmitParams{RequestID: "gate-vote", CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		voteRequest := billing.AdmitParams{RequestID: "gate-vote", CustomerID: customer, Invoker: customer.String(),
 			Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}}
 		ticket := gateAdmit(t, g, voteRequest)
 		require.NoError(t, ticket.Capture(t.Context(), new(billing.CaptureUsage{})))
@@ -709,8 +709,7 @@ allowances:
 		}
 		wg.Go(func() {
 			for i := range 20 {
-				ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: fmt.Sprintf("gate-%d", i), CustomerID: customer, Invoker: customer.String(),
-					InvokerType: billing.InvokerTypeCustomer, Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}})
+				ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: fmt.Sprintf("gate-%d", i), CustomerID: customer, Invoker: customer.String(), Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}})
 				if err != nil || !ticket.Allowed() {
 					t.Errorf("gate %d: %v", i, err)
 					return

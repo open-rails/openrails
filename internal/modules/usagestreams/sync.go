@@ -91,9 +91,6 @@ type Syncer struct {
 	Ledger   *ledger.Service
 	Admitter *admission.Admitter
 	FX       *fx.Rates
-	// FailedWindows are the windows a failed event counts toward; read
-	// before intake's transaction.
-	FailedWindows func(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]ledger.FailedUsageWindow, error)
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time

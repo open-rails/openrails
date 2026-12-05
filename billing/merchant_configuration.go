@@ -30,9 +30,8 @@ func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for name, present := range map[string]bool{
-		"trust_tiers":                           p.TrustTiers != nil,
-		"delegated_invoker_wasted_spend_limits": p.DelegatedInvokerWastedSpendLimits != nil,
-		"currencies":                            p.Currencies != nil,
+		"trust_tiers": p.TrustTiers != nil,
+		"currencies":  p.Currencies != nil,
 	} {
 		if _, exists := document[name]; present && !exists {
 			document[name] = json.RawMessage("[]")

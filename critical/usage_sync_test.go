@@ -44,7 +44,7 @@ func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.
 
 // usageInput is one compute event of units for a customer.
 func usageInput(customer billing.CustomerID, id string, units int64) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "compute",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "compute",
 		Properties: billing.UsageProperties{"units": units, "source": "host work receipt"}, Source: "critical", ID: id}
 }
 

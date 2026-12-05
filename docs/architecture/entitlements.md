@@ -199,13 +199,12 @@ Checks:
 - OR-J24-S34, OR-J24-S70: a sync takes all its events or none, up to 10,000 or 4 MiB of them, so a backlog clears in a few syncs, every event once.
 
 ### 8. Abuse protection
-Allowances are themselves the consumption limit: views bound spend and units before work starts, and `Gate.Admit` takes nothing past a line; a delegated invoker cannot spend (`delegated_spend_not_allowed`) and is cut off past its wasted-spend limit (`failure_rate_limited`). The check and sync routes take application credentials and bound each request (100 keys, 10 prefixes and `prefix_limit` up to 10,000; `billing.MaxUsageEvents`, `MaxSyncViews`). `middleware.AdminOperationGrant` meters each invoker by item: one full batch (`billing.MaxBatchItems`, 100 grants) a minute, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. `/v1/me/entitlements` and `/v1/me/allowances` take no OpenRails rate limit; the proxy owns a generic ceiling ([limits](../standalone.md#abuse-limits)). SDK Redis calls wait at most 25 ms (lookups and fills) or 250 ms (a live denial's eviction), at most 64 outstanding each, so a slow Redis falls back to OpenRails.
+Allowances are themselves the consumption limit: views bound spend and units before work starts, and `Gate.Admit` takes nothing past a line. The check and sync routes take application credentials and bound each request (100 keys, 10 prefixes and `prefix_limit` up to 10,000; `billing.MaxUsageEvents`, `MaxSyncViews`). `middleware.AdminOperationGrant` meters each invoker by item: one full batch (`billing.MaxBatchItems`, 100 grants) a minute, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. `/v1/me/entitlements` and `/v1/me/allowances` take no OpenRails rate limit; the proxy owns a generic ceiling ([limits](../standalone.md#abuse-limits)). SDK Redis calls wait at most 25 ms (lookups and fills) or 250 ms (a live denial's eviction), at most 64 outstanding each, so a slow Redis falls back to OpenRails.
 Checks:
 - `ValidateCheck` (`internal/modules/entitlements/resource_checks.go`) refuses an oversize or malformed check before any read; `validate` (`internal/modules/usagestreams/sync.go`) an oversize sync before any I/O.
 - The `POST /v1/admin/product-access` and `POST /v1/admin/customers/{customer_id}/allowance-refills` routes set
   `Limit: middleware.AdminOperationGrant`.
 - `TestEntitlementRedisBudgetLimitsOutstandingWork` bounds outstanding Redis work.
-- OR-J23-S17 refuses a delegated invoker, who takes nothing.
 
 ### 9. Destructive-action safeguards
 Revoking a window is a `revoke_access` destructive command

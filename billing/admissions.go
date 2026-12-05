@@ -5,28 +5,15 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// InvokerType says whose credential an invoker presents.
-type InvokerType string
-
-const (
-	// InvokerTypeCustomer is the paying customer's own credential: failed usage
-	// draws the customer's grace, then is charged.
-	InvokerTypeCustomer InvokerType = "customer"
-	// InvokerTypeDelegated is another party acting for the customer: a gate
-	// refuses its spend, and its failed usage meets flat cutoffs.
-	InvokerTypeDelegated InvokerType = "delegated"
-)
-
 // AdmitParams is one request a Gate decides against a customer's money
-// (customer capacity, spend windows and failed-usage cutoffs) and the usage
+// (customer capacity and spend windows) and the usage
 // allowances its usage counts toward, on the gate's view: nothing is held on
 // the server.
 type AdmitParams struct {
 	// RequestID names the request: its capture's event id by default.
-	RequestID   string      `json:"request_id"`
-	CustomerID  CustomerID  `json:"customer_id"`
-	Invoker     string      `json:"invoker"`
-	InvokerType InvokerType `json:"invoker_type"`
+	RequestID  string     `json:"request_id"`
+	CustomerID CustomerID `json:"customer_id"`
+	Invoker    string     `json:"invoker"`
 	// Resource is attribution only.
 	Resource string           `json:"resource,omitempty"`
 	Currency catalog.Currency `json:"currency"`

@@ -125,13 +125,7 @@ func TestCustomerKeys(t *testing.T) {
 
 func TestUsageByCustomerKey(t *testing.T) {
 	t.Run("OR-J24-S132/a-usage-item-naming-its-customer-by-key-bills-that-customer", func(t *testing.T) {
-		w := newWorld(t, calendarMonths, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
-		// Dollars, which the grace window counts in: owed, as no wallet
-		// holds them.
+		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
 		usageMeter(t, w.alpha, 100)
 		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-billed"))
@@ -144,19 +138,12 @@ func TestUsageByCustomerKey(t *testing.T) {
 		require.Equal(t, [][]string{{customer.String(), "succeeded"}},
 			storeRows(t, w, "SELECT toString(customer_id), toString(outcome) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 
-		// A failed item by key counts in the customer's own grace window: 100
-		// forgiven, the 300 left pending until a posting.
-		failed := byKey(usageInput(customer, "failed-by-key", 0), "acct-billed")
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
-		settleUsage(t, w.alpha, newStream(), failed)
-		dollars(t, w.alpha, customer, 500, 0)
-
-		// The period's end posts both to the customer.
+		// The period's end posts it to the customer.
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		dollars(t, w.alpha, customer, 0, 500)
-		require.EqualValues(t, 500, owed(t, w.alpha, customer))
+		dollars(t, w.alpha, customer, 0, 200)
+		require.EqualValues(t, 200, owed(t, w.alpha, customer))
 	})
 
 	t.Run("OR-J24-S133/an-item-naming-an-unknown-key-is-refused-alone-and-the-rest-of-the-sync-settles", func(t *testing.T) {

@@ -215,7 +215,7 @@ func boundOf(t *testing.T, out *billing.SyncUsageResult, meter string) int64 {
 
 // workReport reports n work units for a customer.
 func workReport(customer billing.CustomerID, id string, units int64) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "work",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "work",
 		Properties: billing.UsageProperties{"units": units}, Source: "critical", ID: id}
 }
 
@@ -413,7 +413,7 @@ func TestUsageStreamVersions(t *testing.T) {
 			v.Currency = walletUnit
 			return v
 		}
-		stated := billing.ViewParams{CustomerID: one, Invoker: one.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit}
+		stated := billing.ViewParams{CustomerID: one, Invoker: one.String(), Currency: walletUnit}
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{work(one), work(two), stated}})
 		require.Len(t, out.Views, 2, "one view per customer and currency")
 		for i, c := range []billing.CustomerID{one, two} {
@@ -747,7 +747,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		applyAllowances(t, w.alpha, "schema_version: 1\nmeters:\n  pings: {event_type: ping, aggregation: count}\n")
 		customer := billing.CustomerID(uuid.New())
 		ping := func(id string) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD",
 				EventType: "ping", Source: "critical", ID: id}
 		}
 		stream := newStream()

@@ -105,7 +105,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		require.Len(t, ledger.Items, 1)
 		meterForCapture(t, w)
 		stream := newStream()
-		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
 			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1000)), Source: "critical", ID: "deplete"}}
 		settleUsage(t, w.alpha, stream, deplete...)
 		walletBalance(t, w.alpha, customer, 0, 1000, 1000)

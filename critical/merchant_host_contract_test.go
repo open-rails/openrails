@@ -764,19 +764,14 @@ products:
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		// Vault holds the merchant's configuration: its policy is set there.
-		windows := []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}
-		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}},
-		}})
-		require.NoError(t, err)
-		// Dollars, which the window counts in.
 		usageMeter(t, a.alpha, 100)
+		// An allowance on the meter counts usage in limit_usage to delete.
+		_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "daily", billing.SetAllowanceParams{
+			Meter: "compute", Amount: "1000", UsagePeriod: &catalog.UsagePeriod{Interval: "1 day"},
+		})
+		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
-		// A failed item counts in its grace window: limit usage to delete.
-		failed := usageInput(customer, "purged-failure", 1)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
-		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2), failed)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2))
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)

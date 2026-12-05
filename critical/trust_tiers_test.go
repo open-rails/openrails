@@ -103,7 +103,7 @@ func trustViews(t *testing.T, s *sales, customers ...billing.CustomerID) *billin
 	t.Helper()
 	views := make([]billing.ViewParams, 0, len(customers))
 	for _, c := range customers {
-		views = append(views, billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"})
+		views = append(views, billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "USD"})
 	}
 	out := syncUsage(t, s.a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: views})
 	require.Len(t, out.AllowanceSets, len(customers))
@@ -322,8 +322,8 @@ func TestTrustTiers(t *testing.T) {
 
 		// Bob's first tier is pending: his view alone is refused.
 		out := syncUsage(t, s.a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
-			{CustomerID: alice(s), Invoker: alice(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
-			{CustomerID: bob(s), Invoker: bob(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
+			{CustomerID: alice(s), Invoker: alice(s).String(), Currency: "USD"},
+			{CustomerID: bob(s), Invoker: bob(s).String(), Currency: "USD"},
 		}})
 		requireTierView(t, out, 0, alice(s), "builder", billing.TrustLevelRule, 50_000_000)
 		require.Nil(t, out.AllowanceSets[1])
@@ -331,15 +331,13 @@ func TestTrustTiers(t *testing.T) {
 		require.Equal(t, 1, out.RefusedViews[0].Index)
 		require.Equal(t, http.StatusServiceUnavailable, out.RefusedViews[0].Status)
 		require.Equal(t, billing.CodeTrustTierPending, out.RefusedViews[0].Error.Code)
-		// One batch of both customers' usage, a failed request of Bob's among
-		// it, settles all of it: Bob's counts in the default tier.
+		// One batch of both customers' usage settles all of it: Bob's counts in
+		// the default tier.
 		usage := func(c billing.CustomerID, id string) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD",
 				EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1_000_000)), Source: "critical", ID: id}
 		}
-		failed := usage(bob(s), "bob-failed-work")
-		failed.Outcome = billing.UsageFailed
-		settleUsage(t, s.a.alpha, newStream(), usage(alice(s), "alice-work"), usage(bob(s), "bob-work"), failed)
+		settleUsage(t, s.a.alpha, newStream(), usage(alice(s), "alice-work"), usage(bob(s), "bob-work"))
 
 		// A replica serving the active rules takes the refresh at once.
 		startReplicaFleet(t, s.a.world, replica)

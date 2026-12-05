@@ -49,12 +49,12 @@ products:
 
 // tokenUse is n tokens of a customer's completions, priced in credits.
 func tokenUse(customer billing.CustomerID, id string, n int64) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "completion",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: "completion",
 		Properties: billing.UsageProperties{"tokens": n}, Source: "critical", ID: id}
 }
 
 func tokensView(customer billing.CustomerID) billing.ViewParams {
-	return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: ptr("completion")}
+	return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: ptr("completion")}
 }
 
 // tokensAdmission asks a gate for n tokens of a customer's, in credits.

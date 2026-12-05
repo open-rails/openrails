@@ -40,10 +40,8 @@ const (
 //
 // Currency is inferred when the merchant's metered prices price EventType in
 // exactly one currency; when none prices it, several do, or a price takes any
-// currency, it is required (invalid_param). Outcome is succeeded when empty;
-// a failed event states its cost in Amount, which otherwise is what a
-// dynamic price charges. Invoker is who acted, of InvokerType (customer when
-// empty). AdmittedAt is when a gate admitted its request, placing it in the
+// currency, it is required (invalid_param). Amount is what a
+// dynamic price charges. Invoker is who acted. AdmittedAt is when a gate admitted its request, placing it in the
 // limit windows current then; null is Timestamp.
 type UsageEvent struct {
 	ID          string           `json:"id,omitempty"`
@@ -54,9 +52,7 @@ type UsageEvent struct {
 	Timestamp   time.Time        `json:"timestamp,omitzero"`
 	Properties  UsageProperties  `json:"properties,omitempty"`
 	Currency    catalog.Currency `json:"currency,omitempty"`
-	Outcome     UsageOutcome     `json:"outcome,omitempty"`
 	Invoker     string           `json:"invoker,omitempty"`
-	InvokerType InvokerType      `json:"invoker_type,omitempty"`
 	Amount      *int64           `json:"amount,omitempty,string"`
 	AdmittedAt  *time.Time       `json:"admitted_at,omitempty"`
 

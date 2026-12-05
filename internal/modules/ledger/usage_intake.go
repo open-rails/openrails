@@ -35,14 +35,13 @@ import (
 // Usage is taken in, not priced: intake stamps each item with its meter
 // cells and quantities under the price version in force for its customer
 // when it occurred (its plan's, else the meter's default), its pricing period,
-// the rate allowances it counts in, the allowance windows it counts toward
-// and, failed, its grace or cutoff windows, and makes it one event in the
+// the rate allowances it counts in, and the allowance windows it counts toward,
+// and makes it one event in the
 // event store. The event store's running totals are the record: pending
 // usage is their price less what postings took, and a posting takes the
 // total less that. An allowance's balance is derived from its windows'
 // totals (limit_usage) and folded into the customer's grant once a window
-// closes (allowances.Customer.Fold); what failed usage holds beyond its grace
-// windows is charged by the postings (failed_usage.go). Intake writes nothing
+// closes (allowances.Customer.Fold). Intake writes nothing
 // per item to PostgreSQL, so an event's id alone makes it count once.
 //
 // Intake is two steps per sync in the caller's transaction, gathered in its
@@ -118,20 +117,15 @@ type UsageItem struct {
 	Source, ID string
 	Customer   billing.CustomerID
 	Invoker    string
-	Delegated  bool
 	Currency   string
 	EventType  string
 	Properties map[string]any
-	// Amount is the stated amount a dynamic card charges; a failed item's cost.
+	// Amount is the stated amount a dynamic card charges.
 	Amount     *int64
-	Failed     bool
 	OccurredAt time.Time
 	// AdmittedAt places an item in the windows current when its request was
 	// admitted; nil, in those current when it occurred.
 	AdmittedAt *time.Time
-	// FailedWindows are the windows a failed item counts toward: its
-	// customer's grace, or its delegated invoker's cutoff, as in force now.
-	FailedWindows []FailedUsageWindow
 	// properties are Properties as stored, set by PrepareUsageTx.
 	properties string
 }
@@ -393,9 +387,6 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 			return nil, err
 		}
 		stamped[i] = stampedItem{period: period, end: end, units: map[string]int64{}}
-		if it.Failed {
-			continue
-		}
 		usage := allowances.Usage{EventType: it.EventType, Properties: it.Properties}
 		for _, def := range defs {
 			if def.Restriction() || !allowances.Counts(def, meters, it.EventType) {
@@ -455,7 +446,7 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usageP
 	var since, until time.Time
 	seen := map[uuid.UUID]bool{}
 	for i, it := range b.items {
-		if b.Results[i].Err != nil || it.Failed {
+		if b.Results[i].Err != nil {
 			continue
 		}
 		if !slices.Contains(eventTypes, it.EventType) {
@@ -475,10 +466,9 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usageP
 	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until)
 }
 
-// locateItems places each failed item in its grace or cutoff windows, adds
-// what each item counts to the rate allowances the customer holds, and
-// places what it counts of each allowance kept as a grant that the customer
-// holds in the window it falls in (allowances.Stamp): one line per
+// locateItems adds what each item counts to the rate allowances the customer
+// holds, and places what it counts of each allowance kept as a grant that the
+// customer holds in the window it falls in (allowances.Stamp): one line per
 // allowance, so allowances on one meter each bind at their own bound. A use
 // of an allowance the customer does not hold counts toward none. Reads
 // derive each grant's balance from its lines, and a fold burns them into it
@@ -496,27 +486,6 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 		}
 		customer := it.Customer.UUID()
 		at := admittedAt(it, b.now)
-		if it.Failed {
-			periods, err := failedUsagePeriods(it.FailedWindows, at)
-			if err != nil {
-				return err
-			}
-			for _, fp := range periods {
-				end := fp.end
-				key := eventstore.GraceKey(it.Currency, fp.window.Limit, fp.window.Duration, fp.window.Key)
-				if it.Delegated {
-					// Admission reads a cutoff window only while it is current.
-					if !end.After(b.now) {
-						continue
-					}
-					key = eventstore.CutoffKey(it.Currency, fp.window.Key, it.Invoker)
-				}
-				// A grace window counts late failures too: a posting charges what
-				// it holds beyond its grace whenever they arrive.
-				p.limits = append(p.limits, eventstore.UsageLimit{Key: key, WindowStartsAt: fp.start, WindowEndsAt: &end, Units: *it.Amount})
-			}
-			continue
-		}
 		if len(p.units) == 0 {
 			continue
 		}
@@ -619,17 +588,9 @@ func admittedAt(it UsageItem, now time.Time) time.Time {
 
 // event is an item as the event store keeps it.
 func (b *UsageIntake) event(it UsageItem, p stampedItem) *eventstore.UsageEvent {
-	outcome := eventstore.UsageSucceeded
-	if it.Failed {
-		outcome = eventstore.UsageFailed
-	}
 	admitted := admittedAt(it, b.now)
-	invokerType := string(billing.InvokerTypeCustomer)
-	if it.Delegated {
-		invokerType = string(billing.InvokerTypeDelegated)
-	}
 	return &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
-		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, ID: it.ID, StreamID: it.StreamID,
+		Invoker: it.Invoker, Outcome: eventstore.UsageSucceeded, Source: it.Source, ID: it.ID, StreamID: it.StreamID,
 		OccurredAt: it.OccurredAt, AdmittedAt: admitted, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
 		Properties: it.properties, Stated: it.Amount, Charges: p.charges, Limits: p.limits}
 }
@@ -868,12 +829,8 @@ func (u *UsageCurrencies) Check(ctx context.Context, it *UsageItem, now time.Tim
 		return apperr.New(400, billing.CodeCurrencyUnsupported, "currency is not supported").WithParam("currency")
 	case it.Amount != nil && *it.Amount < 0:
 		return apperr.Invalidf("amount must be nonnegative").WithParam("amount")
-	case it.Failed && it.Amount == nil:
-		return apperr.Invalidf("failed usage must state amount").WithParam("amount")
 	case len(it.Invoker) > 255:
 		return apperr.Invalidf("invoker must be at most 255 bytes").WithParam("invoker")
-	case it.Delegated && (!it.Failed || it.Invoker == ""):
-		return apperr.Invalidf("a delegated invoker reports only failed usage, and names its invoker").WithParam("invoker_type")
 	case propertiesErr != nil:
 		return propertiesErr
 	case it.OccurredAt.Before(now.Add(-retention.UsageIngestWindow)) || it.OccurredAt.After(now.Add(retention.UsageClockSkew)):

@@ -43,10 +43,6 @@ merchants:
     # docs/client.md.
     arrears_grace_days: 7
 
-    delegated_invoker_wasted_spend_limits:
-      - { key: burst, window_seconds: 900, limit: 5 USD }
-      - { key: sustained, window_seconds: 18000, limit: 20 USD }
-
     # Processor routing: ordered rules, FIRST MATCH WINS. `prefer` is
     # both the ranked candidate list and the whitelist: a PSP the winning rule
     # does not name cannot be routed to, which is how you pin a product to one

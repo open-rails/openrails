@@ -65,7 +65,6 @@ var Tables = map[string]Table{
 	"usage_streams":          {Rows, "rows are deleted 61 days after last_sync_at."},
 	"signal_counts":          {Rows, "rows are deleted 90 days after hour_at."},
 	"usage_totals":           {Rows, "rows are deleted two days after their period is last read, 113 days after period_starts_at."},
-	"failed_usage_totals":    {Rows, "rows are deleted two days after their window is last read, 113 days after window_ends_at."},
 
 	"merchants":              {Class: State},
 	"book_identity":          {Class: State},
@@ -101,6 +100,6 @@ var Tables = map[string]Table{
 var EventStoreTTLs = map[string]string{
 	"usage_events":  "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
 	"usage_periods": "kept: no TTL, per pricing period, meter cell and price version; a merchant purge deletes its rows",
-	"limit_usage":   "a cutoff window a day after it ends, an allowance's 40 days, a grace window's 112 and a meter's charged usage 180 days; a window without an end is kept",
+	"limit_usage":   "an allowance window 40 days after it ends and a meter's charged usage 180 days; a window without an end is kept",
 	"usage_history": "kept: no TTL, by UTC quarter hour; a merchant purge deletes its rows",
 }

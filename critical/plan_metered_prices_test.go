@@ -100,7 +100,7 @@ func planRates(t *testing.T) {
 
 	// A gate's views price each holder at its own plan.
 	view := func(customer billing.CustomerID) billing.ViewParams {
-		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("compute")}
 	}
 	views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view(onBasic), view(onPro)}})
 	priced := map[billing.CustomerID][]billing.PriceID{}
@@ -328,7 +328,7 @@ func planOnlyRefused(t *testing.T) {
 	require.NoError(t, w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"}))
 	w.clock.Advance(2 * time.Hour)
 	view := func(customer billing.CustomerID) billing.ViewParams {
-		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: ptr("compute")}
 	}
 	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(),
 		Events: []billing.UsageEvent{usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)},

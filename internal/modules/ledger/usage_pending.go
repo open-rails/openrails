@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -25,9 +24,7 @@ import (
 // usage_excess.go), less what earlier postings took (usage_totals, the
 // posted positions), so each event posts once and late usage on the next
 // posting. Pending usage is that difference priced, per period never below
-// zero: a volume tier's fall is credited when it posts, not before; and what
-// failed usage holds beyond its grace windows less what postings charged of
-// them (failed_usage_totals). What posted stays posted. A total below what
+// zero: a volume tier's fall is credited when it posts, not before. What posted stays posted. A total below what
 // posted (a store restored from an older copy) is read as what posted, and
 // the posting raises usage.store_behind_postings.
 
@@ -51,8 +48,7 @@ func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageRe
 
 // customerUsage is one customer's usage in a currency: the store's running
 // totals and the posted positions, by period (its start), meter cell and
-// price version; and its failed usage's grace windows and what postings
-// charged of their families.
+// price version.
 type customerUsage struct {
 	// total is what is billable: the store's totals, of a charged meter what
 	// allowances leave of them, never below what posted.
@@ -64,14 +60,7 @@ type customerUsage struct {
 	excess  []excessLine
 	// moved are the charged lines usage that reached their buckets later
 	// left below what posted of them.
-	moved  []movedLine
-	failed graceWindows
-	// failedPosted is what postings charged of each grace window's family,
-	// by the window they recorded it on.
-	failedPosted map[graceID]int64
-	// failedSince is where the read range starts: a family that began before
-	// it is no longer read whole, and charges nothing more.
-	failedSince time.Time
+	moved []movedLine
 	// recorded is when each posted position was written.
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
@@ -158,97 +147,11 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 		u.charged = ex.charged
 		u.settle(ex.of(c, currency))
 	}
-	return out, s.readFailed(ctx, q, store, merchantID, currency, customers, ids, now, out)
-}
-
-// readFailed reads customers' grace windows in a currency that end within
-// the read range, and what postings charged of their families. A window
-// with a position the store no longer holds still counts in its family, as
-// one holding nothing. No grace window is in a merchant's unit.
-func (s *Service) readFailed(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID uuid.UUID, currency string, customers []uuid.UUID,
-	ids []billing.CustomerID, now time.Time, out map[uuid.UUID]*customerUsage) error {
-	if IsMerchantUnit(currency) {
-		return nil
-	}
-	since := usageOpenSince(now)
-	for _, u := range out {
-		u.failedSince = since
-	}
-	rows, err := store.GraceUsage(merchant.WithID(ctx, billing.MerchantID(merchantID)), ids, currency, since)
-	if err != nil || len(rows) == 0 {
-		return err
-	}
-	for _, r := range rows {
-		if u := out[r.CustomerID.UUID()]; u != nil {
-			u.failed.add(graceID{r.Window, r.StartsAt, r.EndsAt}, r.Grace, r.Units)
-		}
-	}
-	charged, err := q.ListFailedUsagePositions(ctx, gen.ListFailedUsagePositionsParams{MerchantID: merchantID, CustomerIds: customers, Currency: currency, EndedAfter: since})
-	if err != nil {
-		return err
-	}
-	for _, r := range charged {
-		if u := out[r.CustomerID]; u != nil {
-			id := graceID{r.WindowKey, r.WindowStartsAt.UTC(), r.WindowEndsAt.UTC()}
-			u.failedPosted[id] = r.Charged
-			if u.failed[id] == nil {
-				u.failed[id] = &graceWindow{grace: math.MaxInt64}
-			}
-		}
-	}
-	return nil
+	return out, nil
 }
 
 func newCustomerUsage() *customerUsage {
-	return &customerUsage{total: periodTotals{}, posted: periodTotals{}, failed: graceWindows{}, failedPosted: map[graceID]int64{}, recorded: map[periodLine]time.Time{}}
-}
-
-// failedFamily is a family of grace windows read whole: what postings
-// charged of it, what it charges that they have not (none where the store is
-// behind them), and what the windows left out of its charge would charge
-// beyond that.
-type failedFamily struct {
-	graceFamily
-	posted, unposted, uncharged int64
-}
-
-// failedFamilies are its grace windows' families that began within the read
-// range: an older one may have windows that ended before it, unread, and
-// would read as charging less inside, more in the windows holding them.
-func (u *customerUsage) failedFamilies() []failedFamily { return u.readFamilies(false) }
-
-// finalFamilies are its grace windows' families that began before the read
-// range with a charge no posting took: none takes it any more
-// (usage.failed_usage_final).
-func (u *customerUsage) finalFamilies() []failedFamily {
-	var out []failedFamily
-	for _, f := range u.readFamilies(true) {
-		if f.unposted > 0 {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// readFamilies are its grace windows' families that began within the read
-// range, or with final those that began before it, and what postings charged
-// of each.
-func (u *customerUsage) readFamilies(final bool) []failedFamily {
-	var out []failedFamily
-	for _, f := range u.failed.families() {
-		if f.start.Before(u.failedSince) != final {
-			continue
-		}
-		var posted, straddled int64
-		for _, id := range f.windows {
-			posted = addSat(posted, u.failedPosted[id])
-		}
-		for _, share := range f.straddled {
-			straddled = addSat(straddled, share)
-		}
-		out = append(out, failedFamily{graceFamily: f, posted: posted, unposted: max(f.charge-posted, 0), uncharged: max(straddled-max(posted-f.charge, 0), 0)})
-	}
-	return out
+	return &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
 }
 
 // addStored adds a store total; one past int64 is also an overflow line.
@@ -380,18 +283,6 @@ func (u *customerUsage) earliest() (time.Time, bool) {
 	return at, !at.IsZero()
 }
 
-// earliestFailed is the start of the oldest family of grace windows with a
-// charge not posted.
-func (u *customerUsage) earliestFailed() (time.Time, bool) {
-	var at time.Time
-	for _, f := range u.failedFamilies() {
-		if f.unposted > 0 && (at.IsZero() || f.start.Before(at)) {
-			at = f.start
-		}
-	}
-	return at, !at.IsZero()
-}
-
 // versionIDs are the price versions its totals and positions name.
 func (u *customerUsage) versionIDs() []uuid.UUID {
 	var ids []uuid.UUID
@@ -406,13 +297,9 @@ func (u *customerUsage) versionIDs() []uuid.UUID {
 }
 
 // pending is what its usage not posted costs: per period, the price of the
-// total less the price of what posted, never below zero; and what its grace
-// windows' families charge that postings have not.
+// total less the price of what posted, never below zero.
 func (u *customerUsage) pending(versions priceVersions) (int64, error) {
 	var out int64
-	for _, f := range u.failedFamilies() {
-		out = addSat(out, f.unposted)
-	}
 	for period := range u.total {
 		if !u.unposted(period) {
 			continue
@@ -518,36 +405,14 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 }
 
 // postingDue is when an event's posting falls due: an hour's grace after its
-// pricing period ends, or after the last of its grace windows ends if that
-// is sooner. A family of grace windows then posts while postings read it
-// whole (failedFamilies): its windows run at most a pricing period's longest,
-// and a failure arrives at most UsageIngestWindow late.
+// pricing period ends.
 func postingDue(e eventstore.UsageEvent) time.Time {
-	due := e.PeriodEndsAt.UTC()
-	var last time.Time
-	for _, l := range e.Limits {
-		if strings.HasPrefix(l.Key, eventstore.GracePrefix) && l.WindowEndsAt != nil && l.WindowEndsAt.After(last) {
-			last = l.WindowEndsAt.UTC()
-		}
-	}
-	if !last.IsZero() && last.Before(due) {
-		due = last
-	}
-	return due.Add(UsageInvoiceGrace)
+	return e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
 }
 
-// postsUsage reports an event a posting takes: priced, or counted in a grace
-// window.
+// postsUsage reports an event a posting takes: priced usage.
 func postsUsage(e eventstore.UsageEvent) bool {
-	if len(e.Charges) > 0 {
-		return true
-	}
-	for _, l := range e.Limits {
-		if strings.HasPrefix(l.Key, eventstore.GracePrefix) {
-			return true
-		}
-	}
-	return false
+	return len(e.Charges) > 0
 }
 
 // queueUsage queues each account's usage for posting, due when due says, in

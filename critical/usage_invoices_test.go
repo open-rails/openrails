@@ -327,7 +327,7 @@ func lateFallLine(t *testing.T) {
 	w.clock.Advance(10 * time.Hour)
 	late := walletInput(customer, "late", 4)
 	late.Timestamp = last.Add(time.Hour)
-	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "storage",
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: "storage",
 		Properties: billing.UsageProperties{"gb": 5}, Source: "critical", ID: "storage"}
 	settleUsage(t, w.alpha, stream, late, storage)
 	nextMonth(w)
