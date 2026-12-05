@@ -1248,6 +1248,19 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 	return findings
 }
 
+// unresolvedAliases are the successful sales naming a PaymentIntent that no
+// local payment records by their own id: without the rail's resolver, whether
+// one is the PaymentIntent's recorded payment is unknown.
+func unresolvedAliases(snap *RemoteSnapshot, payments map[string]*LocalPayment) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range snap.Transactions {
+		if t.Type == TransactionTypeSale && t.Success && payments[t.TransactionID] == nil && decodeBreadcrumbs(t.Raw).PaymentIntent != "" {
+			out[t.TransactionID] = true
+		}
+	}
+	return out
+}
+
 // diffTransactions covers PS-4 (missing charge), PS-5 (unrecorded refund) and
 // PS-6 (chargeback vs live subscription).
 func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, traits ProviderTraits, now time.Time, opts diffOptions) []Finding {
@@ -1255,8 +1268,12 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 	var findings []Finding
 
 	var conflicts map[string]bool
-	if opts.ResolvePaymentAliases != nil {
+	conflict := "Stripe charge contradicts its retained PaymentIntent allocation"
+	switch {
+	case opts.ResolvePaymentAliases != nil:
 		conflicts = opts.ResolvePaymentAliases(snap, paymentsByTxnID)
+	case traits.UsesPaymentIntentAliases:
+		conflicts, conflict = unresolvedAliases(snap, paymentsByTxnID), "the charge's PaymentIntent allocation could not be resolved; review it before recording it"
 	}
 
 	for i := range snap.Transactions {
@@ -1268,7 +1285,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 				if t.Type == TransactionTypeRefund {
 					kind = FindingRefundUnrecorded
 				}
-				findings = append(findings, Finding{Provider: provider, Type: kind, SubjectKey: t.TransactionID, Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remoteTxnEvidence(t), RecommendedAction: "Stripe charge contradicts its retained PaymentIntent allocation"})
+				findings = append(findings, Finding{Provider: provider, Type: kind, SubjectKey: t.TransactionID, Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remoteTxnEvidence(t), RecommendedAction: conflict})
 				continue
 			}
 		}
@@ -1671,6 +1688,12 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		}
 	}
 
+	if traits.RailRefundRule {
+		// The rail's own rule qualifies its refunds; this pass has none.
+		f.Status, f.RequiresAdmin = FindingStatusRequiresReview, true
+		f.RecommendedAction = "the provider's refund rule is unavailable to this pass; review the refund before recording it"
+		return f, true
+	}
 	f.Apply = &ApplyAction{RecordRefund: action}
 	return f, true
 }

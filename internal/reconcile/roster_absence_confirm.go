@@ -19,17 +19,22 @@ import (
 // schedule and one NMI never held under this key alike. A deletion tombstone
 // keeps the finding; a live record drops it; E_NOT_FOUND is no evidence it
 // ended and becomes the provider-absent finding. A failed read defers the
-// subscription to the next pass.
+// subscription to the next pass, as does a fetcher that cannot re-read it: an
+// unconfirmed absence never ends a subscription.
 func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Provider, fetcher RailFetcher, findings []Finding) []Finding {
-	confirmer, ok := UnwrapFetcher(fetcher).(RosterAbsenceConfirmer)
-	if !ok {
+	if !TraitsFor(provider).AbsenceMeansCanceled {
 		return findings
 	}
-	out := make([]Finding, 0, len(findings))
+	confirmer, _ := UnwrapFetcher(fetcher).(RosterAbsenceConfirmer)
+	out, unconfirmed := make([]Finding, 0, len(findings)), 0
 	for _, f := range findings {
 		id, _ := f.RemoteEvidence["rail_subscription_id"].(string)
 		if f.Type != FindingLocalActiveRemoteDead || f.RemoteEvidence["absent_from_recurring_report"] != true {
 			out = append(out, f)
+			continue
+		}
+		if confirmer == nil {
+			unconfirmed++
 			continue
 		}
 		found, deleted, err := confirmer.ConfirmRosterAbsence(ctx, id)
@@ -46,6 +51,9 @@ func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Pr
 				RemoteEvidence:    map[string]any{"rail_subscription_id": id, "found": false},
 				RecommendedAction: providerAbsentAction(string(provider), id)})
 		}
+	}
+	if unconfirmed > 0 {
+		logger.WarnContext(ctx, "reconcile: the fetcher cannot re-read schedules the roster omits; their absence waits", "provider", string(provider), "subscriptions", unconfirmed)
 	}
 	return out
 }

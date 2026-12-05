@@ -57,8 +57,16 @@ type ProviderTraits struct {
 	// vault, paused) against local subscription terms.
 	ChecksScheduleTermsDrift bool
 	// UsesPaymentIntentAliases: charges may alias local PaymentIntent rows and
-	// refunds may look up the original payment by PaymentIntent.
+	// refunds may look up the original payment by PaymentIntent. A fetcher
+	// without a PaymentAliasResolver holds such a charge for review.
 	UsesPaymentIntentAliases bool
+	// RailRefundRule: a refund is recorded only through the fetcher's
+	// RefundDiffer; without one it is held for review.
+	RailRefundRule bool
+	// UnsignedCallbacks: the provider signs no callback, so every read
+	// confirms the rebills callbacks reported (CallbackRebillConfirmer); a
+	// fetcher that cannot fails the pass.
+	UnsignedCallbacks bool
 	// IgnoresWonDisputes: a dispute whose raw status is "won" is not reported
 	// as an active chargeback finding.
 	IgnoresWonDisputes bool
@@ -90,6 +98,7 @@ func TraitsFor(p Provider) ProviderTraits {
 			CorrelatesByScheduleVaultOrder:   true,
 			VaultChargeRequiresRecurring:     true,
 			ChecksScheduleTermsDrift:         true,
+			RailRefundRule:                   true,
 			SettlesFullRead:                  true,
 			RenewalDeadline:                  NMIRebillDeadline,
 		}
@@ -104,6 +113,7 @@ func TraitsFor(p Provider) ProviderTraits {
 		return ProviderTraits{
 			FirstPeriod:                     FirstPeriodCCBill,
 			ChecksLapseInDoubt:              true,
+			UnsignedCallbacks:               true,
 			StoppedRebillingOnlyRawStatuses: []string{"CANCELLATION", "1"},
 		}
 	case ProviderSolana:
