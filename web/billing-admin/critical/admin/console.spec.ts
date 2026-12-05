@@ -231,7 +231,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
-  for (const section of ["Members", "Revenue", "Retention", "Payment health"])
+  for (const section of ["Members and revenue", "Retention", "Payment health"])
     await expect(
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
@@ -270,7 +270,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   ).toHaveText(/^Members · /)
   for (const [tile, title] of [
     ["kpi-new-customers", "New customers"],
-    ["kpi-reactivated-customers", "Reactivated customers"],
     ["kpi-voluntary-churn", "Voluntary churn"],
     ["kpi-involuntary-churn", "Involuntary churn"],
   ])
@@ -358,12 +357,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   for (const tile of [
     "kpi-mrr",
     "kpi-new-customers",
-    "kpi-reactivated-customers",
     "kpi-voluntary-churn",
     "kpi-involuntary-churn",
     "kpi-nrr",
     "kpi-at-risk",
-    "kpi-members-at-risk",
   ]) {
     const card = page.locator(`[data-widget="${tile}"]`)
     await expect(card).toBeVisible()
@@ -371,12 +368,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   }
   // Members now is the total; no tile repeats it.
   await expect(page.locator('[data-widget="members-by-state"]')).toHaveCount(0)
-  for (const chart of [
-    "members-today",
-    "members-by-day",
-    "customers-gained-by-day",
-    "scheduled-mrr",
-  ])
+  for (const chart of ["members-by-day", "scheduled-mrr"])
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
   // Revenue is the churn already scheduled: no MRR, revenue or cash charts.
@@ -390,7 +382,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   ])
     await expect(page.locator(`[data-widget="${gone}"]`)).toHaveCount(0)
   const health = page
-    .locator('[data-widget="attempts-by-psp"]')
+    .locator('[data-widget="authorization-by-psp"]')
     .getByRole("table")
   await expect(health.getByRole("columnheader").first()).toHaveText("PSP")
   await expect(health.getByRole("cell").first()).toHaveText("stripe")
@@ -622,26 +614,13 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     "title",
     /in the previous 30 days$/
   )
-  const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
-  await expect(rate.locator("span.uppercase[title]")).toHaveText(
-    "Growth from existing customers"
-  )
-  await expect(rate).toContainText("150")
-  // Alice first upgraded 35 days after she first paid; nobody was new in
-  // the 30 days, so what new customers began with is unknown.
-  const first = page.locator('[data-widget="kpi-first-upgrade"]')
-  await expect(first.locator("span.uppercase[title]")).toHaveText(
-    "Time to first upgrade"
-  )
-  await expect(first).toContainText("35 d")
+  // Nobody was new in the 30 days, so what new customers began with is unknown.
   await expect(page.locator('[data-widget="kpi-entry-arpa"]')).toContainText(
     "—"
   )
   for (const [tile, says] of [
     ["kpi-net-expansion", "Its standard name: net expansion MRR."],
-    ["kpi-net-expansion-rate", "not churn"],
     ["kpi-entry-arpa", "Its standard name: entry ARPA"],
-    ["kpi-first-upgrade", "first upgrade"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
     await expect(page.locator("[data-tile-info-content]")).toContainText(says)
@@ -1166,11 +1145,11 @@ test("console-member-tiles-count-each-product-apart", async ({ page }) => {
   )
   await page.mouse.move(0, 0)
   await expect(info).toHaveCount(0)
-  // Members by state today: a donut per product.
+  // Members by state over time: a chart per product.
   for (const product of fx.products)
     await expect(
       page.locator(
-        `[data-widget="members-today"] [data-product="${product.id}"]`
+        `[data-widget="members-by-day"] [data-product="${product.id}"]`
       )
     ).toContainText(product.name)
 

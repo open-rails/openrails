@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -574,12 +575,15 @@ func programLevels(t *testing.T) {
 	for _, w := range board.Widgets {
 		shown[w.ID] = w
 	}
-	for id, measure := range map[string]string{"kpi-chargeback-ratio": "vamp_ratio", "vamp-ratio": "vamp_ratio", "ecm-ratio": "ecm_ratio"} {
-		require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
-	}
+	require.Equal(t, []string{"vamp_ratio"}, shown["kpi-chargeback-ratio"].Query.Measures, "kpi-chargeback-ratio")
 	require.Equal(t, "kpi", shown["kpi-chargeback-ratio"].Viz)
-	require.Equal(t, "line", shown["vamp-ratio"].Viz)
-	require.Equal(t, "line", shown["ecm-ratio"].Viz)
+	require.Equal(t, dashboard.Programs, shown["dispute-programs"].Viz)
+	for _, measure := range []string{"vamp_ratio", "ecm_ratio"} {
+		rows := metricTable(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{measure}, By: []string{"time"}, Grain: "month", Range: &billing.MetricsRange{Last: "30d"},
+		})
+		require.NotEmpty(t, rows, measure)
+	}
 
 	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
 	require.NoError(t, err)

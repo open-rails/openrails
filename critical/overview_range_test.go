@@ -236,9 +236,8 @@ func rangeTiles(t *testing.T) {
 	require.NoError(t, err)
 	monthlyMembers, otherMembers := "kpi-members:"+productOf(t, a, plan), "kpi-members:"+productOf(t, a, other)
 	titles := map[string]string{"kpi-mrr": "MRR", monthlyMembers: "Members · range-monthly", otherMembers: "Members · range-other",
-		"kpi-new-customers": "New customers", "kpi-reactivated-customers": "Reactivated customers",
-		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR",
-		"kpi-members-at-risk": "Members at risk"}
+		"kpi-new-customers": "New customers",
+		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR"}
 	for id, title := range titles {
 		w := widget(t, board.Widgets, id)
 		require.Equal(t, title, w.Title, "a title names no window: the page's range is the tile's")
@@ -263,12 +262,17 @@ func rangeTiles(t *testing.T) {
 	now, before := over("kpi-new-customers", month)
 	require.EqualValues(t, 2, whole(t, now["subscriber_movements"]), "Alice and Bob")
 	require.EqualValues(t, 1, whole(t, before["subscriber_movements"]), "Carol's first start, the 30 days before")
-	now, before = over("kpi-reactivated-customers", month)
+	reactivation := func(r *billing.MetricsRange) (map[string]any, map[string]any) {
+		return compared(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"subscriber_movements"}, Filters: map[string][]string{"movement": {"reactivation"}}, Range: r, Compare: "previous_period",
+		})
+	}
+	now, before = reactivation(month)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Carol came back")
 	require.Zero(t, whole(t, before["subscriber_movements"]), "nobody came back before")
 	now, _ = over("kpi-new-customers", week)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Bob alone in 7 days")
-	now, _ = over("kpi-reactivated-customers", week)
+	now, _ = reactivation(week)
 	require.Zero(t, whole(t, now["subscriber_movements"]))
 	now, _ = over("kpi-voluntary-churn", month)
 	require.Positive(t, fraction(t, now["subscriber_churn_rate"]), "Carol's cancel ended her MRR in the 30 days")
@@ -284,20 +288,12 @@ func rangeTiles(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, now["members"]), "Carol on range-other")
 	require.Zero(t, whole(t, before["members"]), "nobody held range-other as the 30 days began")
 
-	// Members draws who joined and came back each day of the range.
-	gained := widget(t, board.Widgets, "customers-gained-by-day")
-	require.Equal(t, "day", gained.Query.Grain)
-	members := -1
-	for i, w := range board.Widgets {
-		if w.ID == "section-members" {
-			members = i
-		}
-		if w.ID == "customers-gained-by-day" {
-			require.True(t, members >= 0 && i > members, "in the Members section")
-		}
-	}
+	// New and reactivated customers remain queryable by day over the range.
 	byDay := map[string]map[string]int64{}
-	for _, row := range metricTable(t, a.alpha, gained.Query) {
+	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"subscriber_movements"}, By: []string{"time", "movement"}, Grain: "day",
+		Filters: map[string][]string{"movement": {"new", "reactivation"}}, Range: month,
+	}) {
 		if n := whole(t, row["subscriber_movements"]); n != 0 {
 			bucket := row["time"].(string)
 			if byDay[bucket] == nil {

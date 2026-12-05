@@ -103,7 +103,6 @@ function labelRoom(widgets: Widget[], font: string, editable: boolean): number {
 }
 
 type Kind = "tile" | "chart" | "heading"
-// A forecast reflows with the charts: its chain needs their width.
 const kindOf = (widget: Widget): Kind =>
   widget.viz === "heading" ? "heading" : isTile(widget) ? "tile" : "chart"
 
@@ -147,11 +146,10 @@ function balancedColumns(count: number, width: number, min: number) {
   const fit = Math.max(1, Math.floor((width + MARGIN) / (min + MARGIN)))
   return Math.ceil(count / Math.ceil(count / fit))
 }
-// A reflowed widget's height: a kpi has room for its sparkline.
+// A reflowed widget's height: a kpi or forecast has room for its figure and change.
 function reflowHeight(widget: Widget): string {
   if (widget.viz === "heading") return "h-9"
-  if (widget.viz === "kpi") return "h-[164px]"
-  if (widget.viz === "forecast") return "h-[188px]"
+  if (widget.viz === "kpi" || widget.viz === "forecast") return "h-[164px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
 
