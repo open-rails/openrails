@@ -178,6 +178,31 @@ func TestScaleGateHoldsWritesToTheReferenceStep(t *testing.T) {
 	}
 }
 
+// WAL is held per stored event: a step that stores four times the events
+// may write twice the WAL, never more per event.
+func TestScaleGateHoldsWALPerStoredEvent(t *testing.T) {
+	sp := defaultPlan().Scale
+	load := func(stored, wal float64) *StepLoad {
+		return &StepLoad{Stored: stored, PGWriteXacts: 40, PGInserted: 400, PGWALBytes: wal, CHMaxParts: 12, CHFlushes: 5, CHFlushP99MS: 300}
+	}
+	w := &WorldResult{Name: "scale", Steps: []Step{
+		{Rate: 10_000, Warm: 10, WarmP99US: 40, Load: load(1000, 400_000)},
+		{Rate: 40_000, Warm: 10, WarmP99US: 40, Load: load(4000, 800_000)},
+		{Rate: 80_000, Warm: 10, WarmP99US: 40, Load: load(4000, 2_000_000)},
+		{Rate: 150_000, Warm: 10, WarmP99US: 40, Load: load(0, 400_000)},
+	}}
+	checkScale(w, sp, "")
+	got := map[string]Check{}
+	for _, c := range w.Checks {
+		got[c.Name] = c
+	}
+	for name, want := range map[string]bool{"step-40000/pg-writes-flat": true, "step-80000/pg-writes-flat": false, "step-150000/pg-writes-flat": false} {
+		if c, seen := got[name]; !seen || c.OK != want {
+			t.Errorf("%s: ok %v (reported %v), want %v: %s", name, c.OK, seen, want, c.Detail)
+		}
+	}
+}
+
 func TestScalePlanSplitsTheHotMerchant(t *testing.T) {
 	plan := defaultPlan()
 	plan.DSN, plan.ClickHouse, plan.Worlds = "postgres://x", "x:9000", []string{"scale"}

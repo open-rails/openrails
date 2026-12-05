@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"sort"
@@ -99,6 +100,10 @@ func inWholeUnits(sum string) string {
 // checkWorld compares what the gates captured with what ClickHouse stored,
 // the draining customers' balances with the bound, and the balances' audit.
 func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded, admin map[string]*openrails.Client) {
+	// The rollups catch up first, within their own limit: how long they
+	// take is a result.
+	var rolled caughtUp
+	rolled.took, rolled.err = e.awaitRollups(ctx, schema)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	bySlug := map[string]string{}
@@ -173,7 +178,7 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 			"captured %d, stored %d under FINAL (%d rows as stored); missing %d, extra %d, amount difference %s; gates closed with %d unsent, %d missing beyond them",
 			captured, kept, raw[slug], missing, extra, credits(amountGap), unsent, max(0, missing-unsent))
 	}
-	e.checkRollups(ctx, w, schema, bySlug, final)
+	e.checkRollups(ctx, w, schema, bySlug, final, rolled)
 	e.checkDrains(ctx, w, seeds, admin)
 	e.checkLedger(ctx, w, schema, seeds)
 	w.Rows = e.rowStats(ctx, w, schema)
@@ -183,18 +188,30 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 	w.Queries = e.queryStats(ctx, w, schema)
 }
 
+// caughtUp is how long the rollups took to roll up the newest raw event's
+// window, or why they had not within rollupLimit.
+type caughtUp struct {
+	took time.Duration
+	err  error
+}
+
 // storedEvents are a customer's raw events under FINAL: how many, their
 // charged quantity and its amount at the plan's unit price.
 type storedEvents struct{ n, quantity, amount int64 }
 
-// checkRollups compares each merchant's running totals in the rollups,
-// read as stored (no FINAL: they sum), with its raw events under FINAL, once
-// the rollup job has rolled up the window of the last raw event:
+// checkRollups reports how long the rollups took to catch up, then compares
+// each merchant's running totals in them, read as stored (no FINAL: they
+// sum), with its raw events under FINAL:
 // usage_periods and usage_history each count every event once (their
 // no-meter rows) and sum the charges' quantities.
-func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents) {
-	lag, err := e.awaitRollups(ctx, schema)
-	w.check("rollups-caught-up", err == nil, "%s after the checks began; %v", lag.Round(time.Second), err)
+func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents, rolled caughtUp) {
+	w.RollupSeconds = -1
+	if rolled.err == nil {
+		w.RollupSeconds = rolled.took.Seconds()
+		w.check("rollups-caught-up", true, "every rollup rolled up the newest event's window %s after the checks began (limit %s)", rolled.took.Round(time.Second), rollupLimit)
+	} else {
+		w.check("rollups-caught-up", false, "not within %s: %v", rolled.took.Round(time.Second), rolled.err)
+	}
 	type sums struct{ requests, quantity int64 }
 	want := map[string]sums{}
 	for _, slug := range bySlug {
@@ -624,7 +641,8 @@ func abs(v int64) int64 {
 // The load gate each scale step is held to.
 const (
 	// writeGrowth is how far Postgres's writes may pass the reference
-	// step's: they must not grow with events.
+	// step's: transactions and tuples a second, and WAL per stored event,
+	// must not grow with events.
 	writeGrowth     = 0.10
 	maxLockWaitMS   = 100
 	maxPartsInPart  = 300
@@ -637,8 +655,9 @@ const (
 	maxUnserved = 0.01
 )
 
-// pgWrite is one measure of Postgres's writes; growth under slack a second
-// is housekeeping that runs whatever the event rate.
+// pgWrite is one measure of Postgres's writes; growth under slack is
+// housekeeping that runs whatever the event rate, or for WAL a step's
+// checkpoint's full-page images spread over its events.
 type pgWrite struct {
 	name  string
 	of    func(*StepLoad) float64
@@ -648,7 +667,16 @@ type pgWrite struct {
 var pgWrites = []pgWrite{
 	{"write transactions/s", func(l *StepLoad) float64 { return l.PGWriteXacts }, 5},
 	{"tuples written/s", (*StepLoad).tuples, 50},
-	{"WAL bytes/s", func(l *StepLoad) float64 { return l.PGWALBytes }, 256 << 10},
+	{"WAL bytes per stored event", walPerEvent, 64},
+}
+
+// walPerEvent is a step's WAL over the events every merchant stored in it;
+// one that stored none writes infinitely much per event.
+func walPerEvent(l *StepLoad) float64 {
+	if l.Stored <= 0 {
+		return math.Inf(1)
+	}
+	return l.PGWALBytes / l.Stored
 }
 
 // backlogGrew reports a step whose hot backlog grew by more than
@@ -684,8 +712,8 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 			continue
 		}
 		if st.Rate > sp.Reference {
-			ok, detail := ref != nil, "no reference step measured"
-			if ref != nil {
+			ok, detail := ref != nil && ref.Stored > 0, "no reference step measured, or it stored nothing"
+			if ok {
 				var parts []string
 				for _, m := range pgWrites {
 					got, bound := m.of(l), max(m.of(ref)*(1+writeGrowth), m.of(ref)+m.slack)
