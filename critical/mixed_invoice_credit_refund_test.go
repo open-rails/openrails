@@ -93,8 +93,10 @@ func mixedPendingRefund(t *testing.T) {
 	a, p := m.a, m.p
 	payment := m.buy(t, "mixed-pending-refund")
 	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-	// Credit without expiry is drawn after the purchased grant.
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
+	// Credit without expiry, given at a paid grant's priority, is drawn
+	// after the purchased grant.
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill",
+		Priority: ptr(2)}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
@@ -135,7 +137,8 @@ func mixedPendingRefund(t *testing.T) {
 	spend(t, a.alpha, m.customer, "unrefunded", 5_000_000)
 	// The usage is pending; a top-up does not post it.
 	a.clock.Advance(time.Second)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "top-up",
+		Priority: ptr(2)}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, m.customer, 26_000_000, 5_000_000, 31_000_000)
 

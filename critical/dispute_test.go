@@ -1395,7 +1395,8 @@ func disputeOtherCardCredits(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// A chargeback's shortfall comes out of the customer's other live grants,
+// A chargeback's shortfall comes out of the customer's other live grants in
+// spending order: at one priority (the gift given at a paid grant's),
 // soonest expiry first, paid or given, credit without expiry last. One the
 // balance cannot cover takes what is left, records it and owes nothing.
 func disputeCreditsOneBalance(t *testing.T) {
@@ -1409,7 +1410,8 @@ func disputeCreditsOneBalance(t *testing.T) {
 	require.EqualValues(t, 3_000_000, grantUnits(t, w, grantA.UUID()))
 	paymentLate, grantLate := pack("pack-late", 4_000_000, 200)
 	_, grantSoon := pack("pack-soon", 4_000_000, 30)
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "goodwill",
+		Priority: ptr(2)}})
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
 
