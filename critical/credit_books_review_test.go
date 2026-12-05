@@ -128,6 +128,7 @@ func restoresCreditBooks(t *testing.T) {
 	target, client := archiveTarget(t, w)
 	_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 	require.NoError(t, err, "the restore's commit accepts both grants")
+	client = bindRestoredMerchant(t, w, target, client.MerchantID())
 	walletBalance(t, client, s.customer, 46_000_000, 0, 46_000_000)
 	for _, grant := range []billing.WalletGrantID{pack, gift[0].ID} {
 		var restored int64
@@ -329,9 +330,7 @@ func packsMoveByArchive(t *testing.T) {
 	}
 	walletBalance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
 
-	target, client := archiveTarget(t, w)
-	_, err := importArchive(t.Context(), client, bytes.NewReader(archiveBytes(t, a.alpha)))
-	require.NoError(t, err)
+	target, client := restoreArchive(t, w, archiveBytes(t, a.alpha))
 	destinationRead(t, target, client)
 	for _, payment := range bought {
 		_, err := client.Payments().Get(t.Context(), payment)

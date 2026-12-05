@@ -40,6 +40,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	merchantctx "github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/server"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -300,11 +301,21 @@ func TestServerFixture(t *testing.T) {
 		_, err = host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
 		require.NoError(t, err)
 		// Wallets hold a merchant's own units. Where Vault holds its
-		// configuration each declares CREDITS; without Vault configuration
-		// is read-only and no edit is mounted.
+		// configuration each declares CREDITS, written into its document as
+		// its operator would: no edit is admitted or recorded as an actor's.
+		// Without Vault configuration is read-only.
 		if cfg.VaultMount != "" {
-			_, err = host.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-				Currencies: []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}}})
+			config := embedded.Graph(srv.Engine()).Runtime.MerchantConfig
+			source, ok := config.Source().(*merchantdocs.VaultSource)
+			require.True(t, ok)
+			ctx := merchantctx.WithID(t.Context(), created.MerchantID)
+			held, err := config.Reload(ctx, created.MerchantID)
+			require.NoError(t, err)
+			doc := held.Merchant.Value
+			doc.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
+			_, err = source.PutMerchant(ctx, created.MerchantID, doc, held.Merchant.Revision)
+			require.NoError(t, err)
+			_, err = config.Reload(ctx, created.MerchantID)
 			require.NoError(t, err)
 		}
 		group := iam.GroupByID(created.GroupID)

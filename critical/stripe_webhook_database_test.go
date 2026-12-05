@@ -123,9 +123,11 @@ func TestStripeWebhookDatabase(t *testing.T) {
 		require.NoError(t, target.engine.Close(t.Context()))
 		cfg := target.cfg
 		cfg.Merchants = slices.Clone(target.cfg.Merchants)
-		setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored",
-			PSPs: billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
-				WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}}})
+		declaration := restoredDeclaration(source.world)
+		declaration.Issuer = alphaSite
+		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
+			WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		setCfgMerchant(&cfg, "restored-source", declaration)
 		target.engine, err = openrails.New(t.Context(), cfg, target.deps)
 		require.NoError(t, err)
 		client, err = target.engine.Merchant(source.alpha.MerchantID())

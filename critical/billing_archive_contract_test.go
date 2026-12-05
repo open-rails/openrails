@@ -69,6 +69,24 @@ func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*wor
 	return target, client
 }
 
+// restoredDeclaration is the restored merchant's declaration at a target:
+// the source's units, which an archive does not carry.
+func restoredDeclaration(source *world) billing.MerchantDeclaration {
+	return billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Restored",
+		MerchantSettings: billing.MerchantSettings{Currencies: cfgMerchant(source.cfg, "alpha").Currencies}}}
+}
+
+// restoreArchive imports the source's archive into a new deployment and
+// declares the restored merchant there, as an operator restores one: the
+// merchant's client from then.
+func restoreArchive(t *testing.T, source *world, archive []byte) (*world, *openrails.Client) {
+	t.Helper()
+	target, client := archiveTarget(t, source)
+	_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+	require.NoError(t, err)
+	return target, bindRestoredMerchant(t, source, target, client.MerchantID())
+}
+
 // bindRestoredMerchant declares the restored merchant at the target with the
 // source's units, as an operator declares a restored merchant's
 // configuration once its archive is in, and restarts the target on it: the
@@ -77,8 +95,7 @@ func bindRestoredMerchant(t *testing.T, source, target *world, merchant billing.
 	t.Helper()
 	require.NoError(t, target.engine.Close(t.Context()))
 	target.cfg.Merchants = slices.Clone(target.cfg.Merchants)
-	setCfgMerchant(&target.cfg, "restored-source", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Restored",
-		MerchantSettings: billing.MerchantSettings{Currencies: cfgMerchant(source.cfg, "alpha").Currencies}}})
+	setCfgMerchant(&target.cfg, "restored-source", restoredDeclaration(source))
 	var err error
 	target.engine, err = openrails.New(t.Context(), target.cfg, target.deps)
 	require.NoError(t, err)
@@ -116,7 +133,10 @@ func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *o
 	cfg := target.cfg
 	cfg.Merchants = slices.Clone(target.cfg.Merchants)
 	// The restored merchant keeps its issuer: its return URLs' origin.
-	setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored", PSPs: billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}}})
+	declaration := restoredDeclaration(s.world)
+	declaration.Issuer = alphaSite
+	declaration.PSPs = billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
+	setCfgMerchant(&cfg, "restored-source", declaration)
 	target.engine, err = openrails.New(t.Context(), cfg, target.deps)
 	require.NoError(t, err)
 	client, err = target.engine.Merchant(s.alpha.MerchantID())
@@ -690,7 +710,10 @@ func TestBillingArchive(t *testing.T) {
 		cfg := target.cfg
 		cfg.Merchants = slices.Clone(target.cfg.Merchants)
 		// The restored merchant keeps its issuer: its return URLs' origin.
-		setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored", PSPs: billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}}})
+		declaration := restoredDeclaration(source.world)
+		declaration.Issuer = alphaSite
+		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		setCfgMerchant(&cfg, "restored-source", declaration)
 		deps := target.deps
 		page := declareCheckoutPage(t, &cfg, &deps)
 		target.engine, err = openrails.New(t.Context(), cfg, deps)
