@@ -655,7 +655,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S173/a-dollar-credit-allowance-pays-dollar-calls-and-the-rest-is-owed", func(t *testing.T) {
 		w, week := creditsWorld(t, dollarCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		use := callUse(customer, "s173-calls", 40)
