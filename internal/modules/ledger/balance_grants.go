@@ -225,13 +225,16 @@ func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingWalletGrant,
 	return b.q.GetWalletGrantByID(ctx, gen.GetWalletGrantByIDParams{MerchantID: b.merchant, ID: id})
 }
 
-// GiveBack returns to the customer, as a new grant worth its amount at face that
-// never lapses, what a usage period posted beyond its price: a positive spend
-// at the posting's source under its own source_id, apart from the posting's
-// draws, which may draw the grant it makes. sourceID is the posting's own id,
-// the grant's once-only key: a replay finds the grant already given.
-func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
-	coord.SourceID += "/given_back"
+// GiveBack returns to the customer, as a new grant worth its amount at face
+// lapsing at expiresAt (nil: never), what a usage period posted beyond its
+// price: a positive spend at the posting's source under the grant's own
+// source_id, apart from the posting's draws, which may draw the grant it
+// makes. sourceID is the grant's once-only key, the posting's own id (and
+// the grant the credit came from, after a colon): a replay finds the grant
+// already given.
+func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, expiresAt *time.Time,
+	invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
+	coord.SourceID = sourceID + "/given_back"
 	if err := coord.Validate(); err != nil {
 		return gen.BillingWalletGrant{}, err
 	}
@@ -252,7 +255,7 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 	}
 	grant, err = b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
 		MerchantID: b.merchant, CustomerID: customer, Currency: currency, UnitScale: int16(scale), Amount: amount, // #nosec G115 -- a scale is at most 18
-		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: b.now(),
+		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: b.now(), ExpiresAt: expiresAt,
 	})
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the usage given back: %w", err)

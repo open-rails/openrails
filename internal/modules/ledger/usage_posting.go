@@ -773,6 +773,18 @@ func (r *posting) spent() (spent, credited int64) {
 	return spent, credited
 }
 
+// fellSince is when the earliest period whose price fell began; zero with
+// none.
+func (r *posting) fellSince() time.Time {
+	var since time.Time
+	for _, p := range r.periods {
+		if p.amount < 0 && (since.IsZero() || p.start.Before(since)) {
+			since = p.start
+		}
+	}
+	return since
+}
+
 // forgive shares what a merchant's unit could not take across the periods
 // whose price rose, by their amounts, and each period's share across its
 // positive lines, to the largest remainder.
@@ -935,7 +947,7 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		due = -min(-net, usage.Due(*a.draft))
 		if rest := -net + due; rest > 0 {
 			if unit {
-				if err := s.creditFall(ctx, q, a, coord, rest); err != nil {
+				if err := s.creditFall(ctx, q, a, coord, rest, r.fellSince()); err != nil {
 					return err
 				}
 			} else {
@@ -1027,13 +1039,48 @@ func periodForgiveness(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	return out, nil
 }
 
-// creditFall credits what a posting's falls gave back beyond what the draft
-// owed, as a grant that never lapses, naming the invoice.
-func (s *Service) creditFall(ctx context.Context, q *gen.Queries, a *usageAccount, coord Coord, amount int64) error {
-	// The revenue it takes back is the grant's, worth its units at face.
+// creditFall gives back what a posting's falls gave beyond what the draft
+// owed, naming the invoice: the credit the customer's usage drew since the
+// earliest fallen period began, newest draw first, less what earlier falls
+// gave back of each grant, one grant per grant drawn (source_id the
+// posting's id and that grant's). A credit allowance's credit comes back
+// lapsing when it does, and not at all once it has, drawn last so that a
+// fall gives back first what still can be; any other credit, and what no
+// draw explains, comes back as a grant that never lapses.
+func (s *Service) creditFall(ctx context.Context, q *gen.Queries, a *usageAccount, coord Coord, amount int64, since time.Time) error {
 	invoice := a.draft.ID
-	if _, err := NewBook(q, a.merchant, func() time.Time { return a.now }).GiveBack(ctx, a.customer, a.currency, amount, coord, coord.SourceID, &invoice); err != nil {
-		return fmt.Errorf("usage invoice %s: give the usage back: %w", invoice, err)
+	book := NewBook(q, a.merchant, func() time.Time { return a.now })
+	drawn, err := q.ListUsageFallGrants(ctx, gen.ListUsageFallGrantsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency,
+		Operation: string(OpUsagePosting), Since: since})
+	if err != nil {
+		return err
+	}
+	lapsed := func(g gen.ListUsageFallGrantsRow) bool {
+		return g.Allowance && g.ExpiresAt != nil && !g.ExpiresAt.After(a.now)
+	}
+	order := slices.Concat(slices.DeleteFunc(slices.Clone(drawn), lapsed), slices.DeleteFunc(slices.Clone(drawn), func(g gen.ListUsageFallGrantsRow) bool { return !lapsed(g) }))
+	left := amount
+	for _, g := range order {
+		take := min(left, g.Drawn-g.GivenBack)
+		if take <= 0 {
+			continue
+		}
+		left -= take
+		if lapsed(g) {
+			continue
+		}
+		var expires *time.Time
+		if g.Allowance {
+			expires = g.ExpiresAt
+		}
+		if _, err := book.GiveBack(ctx, a.customer, a.currency, take, coord, coord.SourceID+":"+g.ID.String(), expires, &invoice); err != nil {
+			return fmt.Errorf("usage invoice %s: give the usage back: %w", invoice, err)
+		}
+	}
+	if left > 0 {
+		if _, err := book.GiveBack(ctx, a.customer, a.currency, left, coord, coord.SourceID, nil, &invoice); err != nil {
+			return fmt.Errorf("usage invoice %s: give the usage back: %w", invoice, err)
+		}
 	}
 	return db.MarkBalanceChanged(ctx, q, a.merchant, a.customer, a.currency)
 }

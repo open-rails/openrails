@@ -108,6 +108,39 @@ JOIN billing.wallet_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND 
 LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'
 ORDER BY g.customer_id, g.effective_at, g.created_at, g.id;
 
+-- name: ListUsageFallGrants :many
+-- The grants the customer's usage postings in a currency drew since an
+-- instant, in the order a fall gives them back: the newest draw first, and
+-- of one posting's draws the reverse of spending order. Each with its
+-- expiry, whether it is a credit allowance's credit (issued by one, or given
+-- back from it with its expiry), what usage drew of it in all and what
+-- earlier falls gave back of it (grants of usage given back whose source_id
+-- names it second).
+SELECT g.id, g.expires_at, (g.carried_amount IS NOT NULL OR (g.source = 'usage_reversal' AND g.expires_at IS NOT NULL))::boolean AS allowance,
+       COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(r.given_back, 0)::bigint AS given_back
+FROM (
+    SELECT x.grant_id, max(x.occurred_at) AS last_drawn_at
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid
+      AND x.currency = sqlc.arg(currency)::text AND x.type = 'spend' AND x.amount < 0
+      AND x.operation = sqlc.arg(operation)::text AND x.occurred_at >= sqlc.arg(since)::timestamptz
+    GROUP BY x.grant_id
+) d
+JOIN billing.wallet_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = sqlc.arg(customer_id)::uuid AND g.id = d.grant_id
+CROSS JOIN LATERAL (
+    SELECT -sum(x.amount) AS drawn
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
+      AND x.type = 'spend' AND x.amount < 0 AND x.operation = sqlc.arg(operation)::text
+) t
+LEFT JOIN LATERAL (
+    SELECT sum(b.amount) AS given_back
+    FROM billing.wallet_grants b
+    WHERE b.merchant_id = g.merchant_id AND b.customer_id = g.customer_id AND b.currency = g.currency
+      AND b.source = 'usage_reversal' AND split_part(b.source_id, ':', 2) = g.id::text
+) r ON true
+ORDER BY d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC;
+
 -- name: CreditExpiryDueBy :one
 -- CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit
 -- allowance's grant is due once it expired by allowance_now.

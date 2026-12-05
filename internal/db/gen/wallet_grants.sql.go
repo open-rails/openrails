@@ -696,6 +696,88 @@ func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendab
 	return items, nil
 }
 
+const listUsageFallGrants = `-- name: ListUsageFallGrants :many
+SELECT g.id, g.expires_at, (g.carried_amount IS NOT NULL OR (g.source = 'usage_reversal' AND g.expires_at IS NOT NULL))::boolean AS allowance,
+       COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(r.given_back, 0)::bigint AS given_back
+FROM (
+    SELECT x.grant_id, max(x.occurred_at) AS last_drawn_at
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = $1::uuid AND x.customer_id = $2::uuid
+      AND x.currency = $3::text AND x.type = 'spend' AND x.amount < 0
+      AND x.operation = $4::text AND x.occurred_at >= $5::timestamptz
+    GROUP BY x.grant_id
+) d
+JOIN billing.wallet_grants g ON g.merchant_id = $1::uuid AND g.customer_id = $2::uuid AND g.id = d.grant_id
+CROSS JOIN LATERAL (
+    SELECT -sum(x.amount) AS drawn
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
+      AND x.type = 'spend' AND x.amount < 0 AND x.operation = $4::text
+) t
+LEFT JOIN LATERAL (
+    SELECT sum(b.amount) AS given_back
+    FROM billing.wallet_grants b
+    WHERE b.merchant_id = g.merchant_id AND b.customer_id = g.customer_id AND b.currency = g.currency
+      AND b.source = 'usage_reversal' AND split_part(b.source_id, ':', 2) = g.id::text
+) r ON true
+ORDER BY d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC
+`
+
+type ListUsageFallGrantsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Operation  string
+	Since      time.Time
+}
+
+type ListUsageFallGrantsRow struct {
+	ID        uuid.UUID
+	ExpiresAt *time.Time
+	Allowance bool
+	Drawn     int64
+	GivenBack int64
+}
+
+// The grants the customer's usage postings in a currency drew since an
+// instant, in the order a fall gives them back: the newest draw first, and
+// of one posting's draws the reverse of spending order. Each with its
+// expiry, whether it is a credit allowance's credit (issued by one, or given
+// back from it with its expiry), what usage drew of it in all and what
+// earlier falls gave back of it (grants of usage given back whose source_id
+// names it second).
+func (q *Queries) ListUsageFallGrants(ctx context.Context, arg ListUsageFallGrantsParams) ([]ListUsageFallGrantsRow, error) {
+	rows, err := q.db.Query(ctx, listUsageFallGrants,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Operation,
+		arg.Since,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsageFallGrantsRow
+	for rows.Next() {
+		var i ListUsageFallGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExpiresAt,
+			&i.Allowance,
+			&i.Drawn,
+			&i.GivenBack,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWalletGrantsByIDs = `-- name: ListWalletGrantsByIDs :many
 SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
