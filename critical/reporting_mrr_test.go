@@ -577,7 +577,8 @@ func programLevels(t *testing.T) {
 	}
 	require.Equal(t, []string{"vamp_ratio"}, shown["kpi-chargeback-ratio"].Query.Measures, "kpi-chargeback-ratio")
 	require.Equal(t, "kpi", shown["kpi-chargeback-ratio"].Viz)
-	require.Equal(t, dashboard.Programs, shown["dispute-programs"].Viz)
+	require.NotContains(t, shown, "dispute-programs", "dispute programs table lives on /payments/health, not default overview")
+	require.Nil(t, dashboard.ValidateWidgets([]dashboard.Widget{{ID: "dispute-programs", Title: "Dispute programs", Viz: dashboard.Programs, Grid: dashboard.Grid{W: 12, H: 6}}}, time.UTC))
 	for _, measure := range []string{"vamp_ratio", "ecm_ratio"} {
 		rows := metricTable(t, a.alpha, billing.QueryMetricsParams{
 			Measures: []string{measure}, By: []string{"time"}, Grain: "month", Range: &billing.MetricsRange{Last: "30d"},

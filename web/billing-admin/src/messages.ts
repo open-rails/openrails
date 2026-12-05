@@ -1580,4 +1580,21 @@ export const billingAdminMessages = {
     ": its work did not complete. Approve it again, or dismiss it.",
   ": its work did not complete. Dismiss it once you have handled it.":
     ": its work did not complete. Dismiss it once you have handled it.",
+  "Payment health alert:": "Payment health alert:",
+  "Review payment health": "Review payment health",
+  "suspected card tester in the last 7 days":
+    "suspected card tester in the last 7 days",
+  "suspected card testers in the last 7 days":
+    "suspected card testers in the last 7 days",
+  "Authorization rate": "Authorization rate",
+  "First-try rebill approval": "First-try rebill approval",
+  "Visa chargeback ratio (VAMP)": "Visa chargeback ratio (VAMP)",
+  "Refund rate": "Refund rate",
+  "Dispute programs by PSP and network": "Dispute programs by PSP and network",
+  "Card testers": "Card testers",
+  "Fraud warnings": "Fraud warnings",
+  "Disputes by reason": "Disputes by reason",
+  "Authorization by PSP": "Authorization by PSP",
+  "Authorization by brand": "Authorization by brand",
+  "Authorization by BIN": "Authorization by BIN",
 } as const

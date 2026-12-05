@@ -329,13 +329,11 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.keyboard.press("Escape")
   // A churn tile reads its rate and draws what it is made of each day: the
   // cancel decisions, the ends for a failed payment.
-  // At-risk MRR opens on its reasons, first-try approval on the renewals
-  // paid at the first try and after retries.
+  // At-risk MRR opens on its reasons.
   for (const [tile, label] of [
     ["kpi-voluntary-churn", "Cancellations each day"],
     ["kpi-involuntary-churn", "Ended for failed payment each day"],
     ["kpi-at-risk", "At-risk MRR by reason"],
-    ["kpi-first-try-rebill", "Renewals paid: first try and after retries"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-expand]`).click()
     const opened = page.locator(`[data-expanded-widget="${tile}"]`)
@@ -372,6 +370,8 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
   // Revenue is the churn already scheduled: no MRR, revenue or cash charts.
+  // Payment health on Overview keeps only the headline KPIs (authorization rate
+  // and VAMP ratio); its forensic charts and tables live on /payments/health.
   for (const gone of [
     "mrr",
     "revenue-vs-cash",
@@ -379,13 +379,17 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     "mrr-movements",
     "at-risk-by-reason",
     "rebill-rate",
+    "kpi-refund-rate",
+    "rebills-by-outcome",
+    "dunning-recovery",
+    "failed-first-payments",
+    "authorization-by-psp",
+    "dispute-programs",
   ])
     await expect(page.locator(`[data-widget="${gone}"]`)).toHaveCount(0)
-  const health = page
-    .locator('[data-widget="authorization-by-psp"]')
-    .getByRole("table")
-  await expect(health.getByRole("columnheader").first()).toHaveText("PSP")
-  await expect(health.getByRole("cell").first()).toHaveText("stripe")
+  for (const tile of ["kpi-authorization-rate", "kpi-chargeback-ratio"])
+    await expect(page.locator(`[data-widget="${tile}"]`)).toBeVisible()
+  await expect(page.getByTestId("payment-health-alert")).toHaveCount(0)
   // In a narrower or wider column every tile label still fits its two
   // lines: a tile too narrow for one reflows the grid instead of clamping.
   for (let width = 1000; width <= 1440; width += 40) {
@@ -405,6 +409,14 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
 
   await page.waitForTimeout(1_200)
   expect(saves).toEqual([])
+
+  // Forensic payment health tables live on /payments/health, resolving PSP keys.
+  await open(page, "/payments/health")
+  const health = page
+    .locator('[data-panel="authorization-by-psp"]')
+    .getByRole("table")
+  await expect(health.getByRole("columnheader").first()).toHaveText("PSP")
+  await expect(health.getByRole("cell").first()).toHaveText("stripe")
 
   // Lists lead with who and what: the customer's contact and the plan, on
   // the customer's page what each subscription and payment bought.
