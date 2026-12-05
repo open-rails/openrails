@@ -1122,7 +1122,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	t.Run("OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("USDC"))
 		// A card charges fiat only: the default extends credit in dollars,
-		// none in USDC, under the same usage terms; no wallet holds USDC.
+		// none in USDC, under the same usage terms.
 		mode := func(currency catalog.Currency) billing.BillingMode {
 			t.Helper()
 			w, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", customer, billing.GetWalletParams{Currency: currency})

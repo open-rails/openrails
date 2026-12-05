@@ -25,7 +25,7 @@ func TestUsageInvoices(t *testing.T) {
 	t.Run("OR-J24-S102/a-grant-lapsing-mid-period-pays-the-usage-before-it-on-the-periods-invoice", lapseOnTheDraft)
 	t.Run("OR-J24-S103", func(t *testing.T) {
 		t.Run("a-running-charge-is-a-line-of-the-periods-invoice", runningChargeLine)
-		t.Run("what-a-unit-forgives-is-on-the-line-it-forgave", forgivenOnTheLine)
+		t.Run("what-a-units-grants-cannot-pay-is-its-overdraft-which-the-next-grant-settles", overdraftOnTheLine)
 	})
 	t.Run("OR-J24-S104/a-volume-tier-crossed-late-is-a-negative-line-on-the-next-invoice", lateFallLine)
 	t.Run("OR-J26-S82", func(t *testing.T) {
@@ -47,14 +47,13 @@ func periodUsageInvoices(t *testing.T, client *openrails.Client, customer billin
 }
 
 // meteredLine is what a usage invoice's metered line says: its meter, price
-// version, pricing period's start, quantity, amount and forgiveness.
+// version, pricing period's start, quantity and amount.
 type meteredLine struct {
 	meter    string
 	price    billing.PriceID
 	period   time.Time
 	quantity int64
 	amount   int64
-	forgiven int64
 }
 
 func meteredLines(t *testing.T, invoice billing.Invoice) []meteredLine {
@@ -67,7 +66,7 @@ func meteredLines(t *testing.T, invoice billing.Invoice) []meteredLine {
 		require.NotNil(t, l.PriceID, "a metered line names its price version")
 		require.NotNil(t, l.Usage.Quantity)
 		out = append(out, meteredLine{meter: *l.Usage.MeterKey, price: *l.PriceID, period: l.Usage.PeriodStartsAt.UTC(), quantity: *l.Usage.Quantity,
-			amount: l.Amount, forgiven: l.Usage.Forgiven})
+			amount: l.Amount})
 	}
 	return out
 }
@@ -280,7 +279,10 @@ func runningChargeLine(t *testing.T) {
 	require.Equal(t, charged, running.PostedAmount)
 }
 
-func forgivenOnTheLine(t *testing.T) {
+// Alice holds 10 GOLD and uses 5 images at 4: the posting bills the 20 in
+// full, her grant pays 10 and the other 10 are her wallet's overdraft, owed
+// nowhere. Her next grant settles it first.
+func overdraftOnTheLine(t *testing.T) {
 	a := unitWorld(t, calendarMonthsAtMonthEnd)
 	imageMeter(t, a)
 	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -297,11 +299,18 @@ func forgivenOnTheLine(t *testing.T) {
 	require.Equal(t, catalog.Currency("GOLD"), invoice.Currency)
 	lines := meteredLines(t, invoice)
 	require.Len(t, lines, 1)
-	require.Equal(t, [3]any{"images", int64(20), int64(10)}, [3]any{lines[0].meter, lines[0].amount, lines[0].forgiven}, "20 GOLD of images, 10 forgiven")
-	require.EqualValues(t, 10, invoice.Total, "the total is what the balance took")
+	require.Equal(t, [2]any{"images", int64(20)}, [2]any{lines[0].meter, lines[0].amount}, "20 GOLD of images")
+	require.EqualValues(t, 20, invoice.Total, "the total is the usage, in full")
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	require.Equal(t, []int64{-10}, invoiceLegs(t, a.alpha, alice, "GOLD", invoice.ID))
-	unitBalance(t, a.alpha, alice, "GOLD", 0, 0, 0)
+	require.Equal(t, []int64{-10}, invoiceLegs(t, a.alpha, alice, "GOLD", invoice.ID), "the grant paid 10")
+	b := unitBalance(t, a.alpha, alice, "GOLD", -10, 0, 0)
+	require.EqualValues(t, 10, b.OverdraftAmount, "the other 10 are the overdraft")
+
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 15, Source: "critical", SourceID: "fifteen"}})
+	require.NoError(t, err)
+	b = unitBalance(t, a.alpha, alice, "GOLD", 5, 0, 5)
+	require.Zero(t, b.OverdraftAmount, "the next grant settled it")
+	booksAudited(t, a.world)
 }
 
 func lateFallLine(t *testing.T) {
@@ -367,7 +376,7 @@ func postpaidCollected(t *testing.T, manual bool) {
 	same(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: qty("2"), amount: 20_000_000}},
 		meteredLines(t, invoice))
 	require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
-	require.Empty(t, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "no wallet holds dollars: the invoice is what is owed")
+	require.Empty(t, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "no dollar credit: the invoice is what is owed")
 
 	runUsageDue(t, fleet)
 	if manual {

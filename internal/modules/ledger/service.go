@@ -187,14 +187,15 @@ func (s *Service) GetWalletBalance(ctx context.Context, customer billing.Custome
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
 // service-admit gate.
 type AdmissionCapacity struct {
-	// Balance is the account's balance; Pending is usage not yet posted,
-	// priced from the event store's totals; Accrued is running charges'
-	// accrual since their last posting.
-	Balance, Pending, Accrued int64
-	BillingMode               string
+	// Balance is the account's balance; Overdraft what a unit's usage took
+	// beyond its grants; Pending is usage not yet posted, priced from the
+	// event store's totals; Accrued is running charges' accrual since their
+	// last posting.
+	Balance, Overdraft, Pending, Accrued int64
+	BillingMode                          string
 	// CreditLimit is the arrears credit line once usageAdmissionCapacity
-	// resolved it: the customer's own, else its policy's cap, else the
-	// merchant's usage terms'.
+	// resolved it: the customer's own, else the merchant's per-currency
+	// usage_billing default.
 	CreditLimit int64
 	// OutstandingOwed is what the customer owes (its receivable's
 	// amount_due), read in the same lookup. The credit line caps debt, so the
@@ -215,12 +216,12 @@ func (c AdmissionCapacity) CreditLine() int64 {
 }
 
 // Standing is what the customer may spend before its pending usage: the
-// balance and credit line less what it owes (prepaid; the credit line has
-// it already) and its running charges' accrual. It is PostgreSQL's alone and
-// moves only with a posting, payment, grant or grant; admission takes pending
-// usage off it.
+// balance less its overdraft and the credit line less what it owes
+// (prepaid; the credit line has it already) and its running charges' accrual.
+// It is PostgreSQL's alone and moves only with a posting, payment or grant;
+// admission takes pending usage off it.
 func (c AdmissionCapacity) Standing() int64 {
-	s := satAdd(satSub(c.Balance, c.Accrued), c.CreditLine())
+	s := satAdd(satSub(satSub(c.Balance, c.Overdraft), c.Accrued), c.CreditLine())
 	if c.BillingMode != BillingModeArrears {
 		s = satSub(s, c.OutstandingOwed)
 	}
@@ -230,6 +231,7 @@ func (c AdmissionCapacity) Standing() int64 {
 func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued int64) AdmissionCapacity {
 	return AdmissionCapacity{
 		Balance:         row.Balance,
+		Overdraft:       row.Overdraft,
 		Pending:         pending,
 		Accrued:         accrued,
 		BillingMode:     row.BillingMode,
@@ -679,7 +681,7 @@ func (s *Service) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, c
 		return nil, err
 	}
 	// A balance read never opens a wallet: none is a zero balance, its
-	// unposted usage pending all the same (a real currency has no wallet).
+	// unposted usage pending all the same.
 	row, found, err := s.balances(q, tenantID).Get(ctx, customerID, cur)
 	if err != nil {
 		return nil, err
@@ -688,6 +690,7 @@ func (s *Service) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, c
 		Pending: unposted.Pending, Accrued: unposted.Accrued}
 	if found {
 		out.Balance = row.Balance
+		out.Overdraft = row.Overdraft
 	}
 	return out, nil
 }

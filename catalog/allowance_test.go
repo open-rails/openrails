@@ -32,6 +32,7 @@ allowances:
   api-calls-per-minute: {meter: api-calls, usage_period: {interval: "1 minute"}, amount: "10", levels: [{entitlement: trusted, amount: "100"}]}
   votes: {meter: votes, usage_period: {interval: "1 week"}, amount: 1, levels: [{entitlement: premium, amount: "10", max_rollover_amount: "20"}]}
   api-credits: {usage_period: {interval: "1 month"}, amount: "0 CREDITS", levels: [{entitlement: pro, amount: "10 CREDITS"}]}
+  usd-credit: {usage_period: {interval: "1 month"}, amount: "5 USD"}
   spend: {meter: rated-spend, amount: "100 USD", usage_period: {interval: "1 day", kind: rolling}}
   lifetime: {meter: votes, amount: "3", max_rollover_amount: "0"}
 `))
@@ -46,6 +47,11 @@ allowances:
 	require.Equal(t, UsagePeriod{Interval: "1 minute", Anchor: AnchorCalendar, Kind: PeriodFixed}, period)
 	require.Equal(t, 60, period.Seconds())
 	require.False(t, app.Allowances["lifetime"].UsagePeriod.Set, "no usage_period never resets")
+	for code, want := range map[string]Spends{"USD": SpendsCredit, "CREDITS": SpendsCredit} {
+		spends, err := AllowanceSpends("", code)
+		require.NoError(t, err)
+		require.Equal(t, want, spends, "credit in %s", code)
+	}
 
 	for document, refusal := range map[string]string{
 		"allowances:\n  a: {meter: votes, unit: votes, amount: \"1\"}\n":                                     "unit is gone",
@@ -54,9 +60,8 @@ allowances:
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                      "kind week is gone",
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n": "window_seconds is gone",
 		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                "ambiguous",
-		"allowances:\n  a: {amount: \"10 USD\"}\n":                                                           "never a real currency",
 		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                         "counts its units",
-		"allowances:\n  a: {amount: \"10\"}\n":                                                               "names a meter, or an amount in a declared unit",
+		"allowances:\n  a: {amount: \"10\"}\n":                                                               "names a meter, or an amount in a currency or a declared unit",
 		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                           "names a real currency",
 		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                "overage must be refuse or charge",
 		includedDocument: includedRefusal,

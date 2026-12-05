@@ -141,16 +141,15 @@ func Schema() SchemaDoc {
 				Measures: []string{"usage_charged"},
 				By:       []string{"customer"},
 				Range:    &QueryRange{From: "2026-06-01", To: "2026-06-30"},
-				Filters:  map[string][]string{"charge": {"charged"}},
 				Order:    []OrderTerm{{Measure: "usage_charged", Dir: "desc"}},
 				Limit:    intp(10),
 			},
 		},
 		{
-			Intent: "one customer's usage this month by rate card and charge (forgiven usage apart)",
+			Intent: "one customer's usage this month by rate card",
 			Query: Query{
 				Measures: []string{"usage_charged"},
-				By:       []string{"rate_card", "charge"},
+				By:       []string{"rate_card"},
 				Range:    &QueryRange{From: "2026-06-01", To: "2026-06-30"},
 				Filters:  map[string][]string{"customer": {"0b9f6d3e-5c7a-4c1e-9f2a-6d8e1b2c3d4e"}},
 			},

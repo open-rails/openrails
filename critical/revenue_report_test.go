@@ -60,8 +60,8 @@ func revenueReport(t *testing.T) {
 	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", amount("30 USD"), nil)}}, 30_000_000)
 
 	// Dollar usage on the customer's credit line, billed at once: owed, as
-	// no wallet holds dollars and no credit repays them. A gift after New
-	// York's day ends (04:00 UTC) is drawn after paid credit.
+	// it holds no dollar credit. A gift after New York's day ends (04:00
+	// UTC) is drawn after paid credit.
 	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: amount("100 USD")}}})
 	require.NoError(t, err)
 	s.owe(t, 3_000_000, "s15-owed")

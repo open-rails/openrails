@@ -49,17 +49,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC;
 
--- name: SumCustomersSpendableGrants :many
--- What ListSpendableWalletGrants can take, summed per customer, for many.
-SELECT customer_id, COALESCE(sum(remaining), 0)::bigint AS available
-FROM billing.wallet_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
-  AND effective_at <= sqlc.arg(as_of)::timestamptz
-  AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
-  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
-GROUP BY customer_id;
-
 -- name: LockSpendableWalletGrants :many
 -- ListSpendableWalletGrants, locked in spending order for a draw.
 SELECT id, amount, expires_at, remaining AS available

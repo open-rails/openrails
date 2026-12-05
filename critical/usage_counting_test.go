@@ -373,7 +373,7 @@ func TestUsageCounting(t *testing.T) {
 		require.NoError(t, tx.Rollback(t.Context()))
 	})
 
-	t.Run("OR-J24-S231/a-syncs-views-in-a-unit-bought-on-account-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
+	t.Run("OR-J24-S231/a-syncs-views-in-dollars-with-a-dollar-credit-allowance-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
 		w, counter, views := creditViews(t)
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.
@@ -596,27 +596,21 @@ func TestUsageCounting(t *testing.T) {
 const UsageGrace = time.Hour
 
 // creditViews is a world counting its statements where a thousand customers
-// and one more each used CREDITS this week, which a credit allowance gives
-// every customer and a shortfall of which is bought on account from the USD
-// line; and a view of each customer's, the extra one last.
+// and one more each used dollars this week, which a credit allowance gives
+// every customer beside its dollar line; and a view of each customer's, the
+// extra one last.
 func creditViews(t *testing.T) (*world, *statementCounter, []billing.ViewParams) {
 	t.Helper()
 	counter := &statementCounter{}
 	w := newWorld(t, traced(t, counter), func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = []billing.MerchantCurrency{creditsUnit}
 		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: amount("10 USD"), MinimumInvoiceAmount: amount("1 USD")}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
-	// CREDITS' list price in USD: a shortfall is bought on account from
-	// the USD line, which each customer's view reads.
-	_, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
-	require.NoError(t, err)
-	priceMeter(t, w.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
-	// Every customer holds a credit allowance's week in CREDITS, which its
-	// view counts unissued.
-	_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly-credits", billing.SetAllowanceParams{Amount: "1 CREDITS", UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
+	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+	// Every customer holds a credit allowance's week in dollars, which its
+	// view counts unissued beside its dollar line.
+	_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly-credit", billing.SetAllowanceParams{Amount: "1 USD", UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 	require.NoError(t, err)
 	// A thousand customers, and one more whose view comes first.
 	customers := make([]billing.CustomerID, billing.MaxSyncViews+1)
@@ -624,12 +618,11 @@ func creditViews(t *testing.T) (*world, *statementCounter, []billing.ViewParams)
 	for i := range customers {
 		customers[i] = billing.CustomerID(uuid.New())
 		used[i] = usageInput(customers[i], "first-use-"+strconv.Itoa(i), 1)
-		used[i].Currency = "CREDITS"
 	}
 	settleUsage(t, w.alpha, newStream(), used...)
 	views := make([]billing.ViewParams, len(customers))
 	for i, c := range customers {
-		views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "CREDITS", EventType: ptr("compute")}
+		views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: ptr("compute")}
 	}
 	return w, counter, views
 }

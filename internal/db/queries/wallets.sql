@@ -74,9 +74,29 @@ FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS k(c
 WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = k.customer_id AND a.currency = k.currency
   AND a.opened_at IS NULL;
 
+-- name: AddWalletOverdraft :one
+-- Adds to a unit's overdraft what its usage took beyond its grants, opening
+-- the wallet at now when it had none. A real currency's never moves
+-- (wallets_overdraft_unit_check): its excess is owed.
+INSERT INTO billing.wallets AS w (merchant_id, customer_id, currency, balance, overdraft, opened_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, 0, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz)
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
+SET overdraft = w.overdraft + EXCLUDED.overdraft,
+    opened_at = COALESCE(w.opened_at, EXCLUDED.opened_at), updated_at = now()
+RETURNING overdraft;
+
+-- name: ReduceWalletOverdraft :one
+-- Takes up to amount off a unit's overdraft, as a grant settles it or a
+-- price fall gives it back; answers the overdraft left.
+UPDATE billing.wallets
+SET overdraft = overdraft - LEAST(overdraft, sqlc.arg(amount)::bigint), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND overdraft > 0
+RETURNING overdraft;
+
 -- name: ListCustomersWallets :many
 -- The named customers' opened wallets, one row per customer and currency.
-SELECT w.customer_id::uuid AS customer_id, w.currency, w.balance
+SELECT w.customer_id::uuid AS customer_id, w.currency, w.balance, w.overdraft
 FROM billing.wallets w
 WHERE w.merchant_id = sqlc.arg(merchant_id)::uuid AND w.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND w.opened_at IS NOT NULL

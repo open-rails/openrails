@@ -645,7 +645,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge, chargeback, units:<unit> (a merchant's units bought on account) or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed.
+	// A usage line's kind: metered:<meter>, running_charge, chargeback or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed. An earlier build's units:<unit> lines are units bought on account.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool
@@ -665,8 +665,6 @@ type BillingInvoiceLine struct {
 	Cell *string
 	// The usage a metered line bills, in micro-units (millionths) of its meter's unit: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
 	MeteredQuantity *int64
-	// Of a metered line's amount, what a merchant's unit could not take (negative: forgiveness a fall took back); the invoice's total excludes it.
-	Forgiven        *int64
 	RunningChargeID *uuid.UUID
 }
 
@@ -1594,14 +1592,14 @@ type BillingUsageTotal struct {
 	UpdatedAt time.Time
 }
 
-// A customer's wallet in one of the merchant's units, never a real currency (real currency lives only in receivables), read in one row on the admission path: what its grants hold, when it opened and its low-balance alerts. Its first movement opens it.
+// A customer's credit in one currency or one of the merchant's units, read in one row on the admission path: what its grants hold, a unit's overdraft, when it opened and its low-balance alerts. Credit is a closed-loop offset against the merchant's own invoices, never withdrawn or transferred; what a customer owes is receivables'. Its first movement opens it.
 type BillingWallet struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 	// Its grants' remaining amounts: the ending_balance of its latest wallet_transactions row. Moved only by balance.Post with each transaction.
 	Balance int64
-	// When the customer first held the unit, NULL before.
+	// When the customer first held the currency or unit, NULL before.
 	OpenedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time
@@ -1609,9 +1607,11 @@ type BillingWallet struct {
 	DepletedAlertedAt *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	// What a unit's usage took beyond its grants when it posted, settled by its next grants and reduced by a price fall; 0 in a real currency, whose excess is owed.
+	Overdraft int64
 }
 
-// Wallet grants: prepaid money or units added to a customer's wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
+// Wallet grants: credit in a currency or the merchant's unit added to a customer's wallet (bought, given, imported, issued by an allowance or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
 type BillingWalletGrant struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID

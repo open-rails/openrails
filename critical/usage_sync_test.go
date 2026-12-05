@@ -169,7 +169,7 @@ func periodless(t *testing.T, at time.Time, invoice *billing.Invoice) []meteredL
 		}
 		require.True(t, !at.Before(l.Usage.PeriodStartsAt) && at.Before(l.Usage.PeriodEndsAt), "line %d's period %s to %s holds %s", i, l.Usage.PeriodStartsAt, l.Usage.PeriodEndsAt, at)
 		require.NotNil(t, l.Usage.Quantity)
-		out = append(out, meteredLine{meter: *l.Usage.MeterKey, quantity: *l.Usage.Quantity, amount: l.Amount, forgiven: l.Usage.Forgiven})
+		out = append(out, meteredLine{meter: *l.Usage.MeterKey, quantity: *l.Usage.Quantity, amount: l.Amount})
 	}
 	return out
 }

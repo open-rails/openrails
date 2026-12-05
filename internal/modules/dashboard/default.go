@@ -183,7 +183,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	tiles, charts = nil, nil
 	if p.Usage {
 		tiles = append(tiles,
-			kpi("kpi-usage-charged", "Usage charged", "usage_charged", map[string][]string{"charge": {"charged"}}),
+			kpi("kpi-usage-charged", "Usage charged", "usage_charged", nil),
 			kpi("kpi-active-customers", "Active customers", "active_customers", nil))
 	}
 	if p.Credits {
@@ -193,7 +193,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	case p.Usage && p.Credits:
 		charts = append(charts, chart("usage-vs-credits", "Usage against credits sold", "line", series([]string{"usage_charged", "credits_sold"})))
 	case p.Usage:
-		charts = append(charts, chart("usage-by-charge", "Usage charged and forgiven", "bar", series([]string{"usage_charged"}, "charge")))
+		charts = append(charts, chart("usage-by-rate-card", "Usage charged by event", "bar", series([]string{"usage_charged"}, "rate_card")))
 	case p.Credits:
 		charts = append(charts, chart("credits-sold", "Credits sold", "line", series([]string{"credits_sold"})))
 	}
@@ -201,8 +201,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		charts = append(charts,
 			chart("active-customers", "Active customers", "line", series([]string{"active_customers"})),
 			chart("top-customers", "Top customers by usage", "table", metrics.Query{Measures: []string{"usage_charged"}, By: []string{"customer"},
-				Filters: map[string][]string{"charge": {"charged"}},
-				Order:   []metrics.OrderTerm{{Measure: "usage_charged", Dir: "desc"}}, Limit: intp(10)}),
+				Order: []metrics.OrderTerm{{Measure: "usage_charged", Dir: "desc"}}, Limit: intp(10)}),
 		)
 	}
 	if p.Credits {

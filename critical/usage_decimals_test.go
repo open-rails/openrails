@@ -60,8 +60,8 @@ func meterQuantities(t *testing.T, w *world, client *openrails.Client, customer 
 	return out
 }
 
-// decimalCustomer is a customer who uses dollars, which no wallet holds:
-// what it uses is owed.
+// decimalCustomer is a customer who uses dollars with no dollar credit: what
+// it uses is owed.
 func decimalCustomer() billing.CustomerID { return billing.CustomerID(uuid.New()) }
 
 // inWallet are events in walletUnit: usage a wallet pays.

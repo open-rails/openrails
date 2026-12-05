@@ -23,7 +23,7 @@ func TestWrittenAmounts(t *testing.T) {
 	t.Run("OR-J05-S38/the-integer-form-of-an-amount-is-refused-with-the-written-amount-it-means", integerAmountRefused)
 	t.Run("OR-J05-S39/an-amount-in-another-currency-than-its-price-is-refused", foreignAmountRefused)
 	t.Run("OR-J48-S26/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
-	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-own-unit-never-a-currency", creditGrantInUnit)
+	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-unit-or-a-currency-each-at-its-scale", creditGrantInUnit)
 	t.Run("OR-J48-S23/catalog-staff-read-the-merchants-units-without-its-configuration", catalogStaffReadUnits)
 }
 
@@ -83,15 +83,14 @@ func applyRaw(t *testing.T, a *authorityWorld, document string) (int, string) {
 }
 
 // unit_amount "1000", what a price's native units once read, is refused
-// naming "0.001 USD", and a fixed price's unit_amount naming "9.99 USD"; a
-// credit grant's integer amount beside a currency is refused because credits
-// are the merchant's own unit.
+// naming "0.001 USD", a fixed price's unit_amount naming "9.99 USD", and a
+// credit grant's naming "25 USD".
 func integerAmountRefused(t *testing.T) {
 	a := newAuthorityWorld(t)
 	for document, hint := range map[string]string{
 		`{"schema_version":1,"meters":{"calls":{"event_type":"call","aggregation":"count"}},"products":{"api":{"display_name":"API","prices":{"calls":{"kind":"metered","currency":"USD","metered":{"meter":"calls","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1000"}}}}}}}}`: `unit_amount \"1000\" needs a currency: write \"0.001 USD\"`,
 		`{"schema_version":1,"products":{"plan":{"display_name":"Plan","prices":{"monthly":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"9990000","billing_interval":"1 month"}}}}}}`:                                                                                            `unit_amount \"9990000\" needs a currency: write \"9.99 USD\"`,
-		`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"currency":"USD","amount":"25000000"},"prices":{"buy":{"kind":"fixed","fixed":{"amount":"25 USD"}}}}}}`:                                                                                              `credit_grant: credits are the merchant's own unit, never a currency (USD)`,
+		`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"currency":"USD","amount":"25000000"},"prices":{"buy":{"kind":"fixed","fixed":{"amount":"25 USD"}}}}}}`:                                                                                              `credit_grant.amount \"25000000\" needs a currency: write \"25 USD\"`,
 	} {
 		status, raw := applyRaw(t, a, document)
 		require.Equal(t, http.StatusBadRequest, status, raw)
@@ -164,10 +163,8 @@ products:
 }
 
 // A pack of 100 CREDITS for 10 USD is stored at the unit's two places and
-// reads back written. A grant in a currency, even sold 1:1, is refused naming
-// a unit, and so is a unit price on a grant that is not from_payment. A pack
-// in a currency the API made still writes a catalog the Go client decodes,
-// and applying it back is refused naming the fix.
+// reads back written, as a pack of 25 USD credit is at the dollar's six; a
+// unit price on a grant that is not from_payment is refused.
 func creditGrantInUnit(t *testing.T) {
 	// Writes full: the top-up is sold at the end.
 	a := newAuthorityWorld(t, fullWrites, func(w *world) {
@@ -195,22 +192,29 @@ products:
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"credit_grant":{"amount":"100 CREDITS"`)
 
-	for document, refusal := range map[string]string{
-		"schema_version: 1\nproducts:\n  usd: {display_name: USD, credit_grant: {amount: 25 USD}}\n":                        `credit_grant.amount "25 USD": credits are the merchant's own unit, never a currency: declare one in the merchant configuration's currencies and write its amount in it, as in "25 CREDITS"`,
-		"schema_version: 1\nproducts:\n  usd: {display_name: USD, credit_grant: {currency: USD, from_payment: true}}\n":     `credits are the merchant's own unit, never a currency`,
-		"schema_version: 1\nproducts:\n  priced: {display_name: P, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n": `credit_grant.unit_price: only a from_payment grant takes one`,
-	} {
-		_, err := catalog.ParseApplicationYAML([]byte(document))
-		require.ErrorContains(t, err, refusal, document)
-	}
+	receipt, err = declare(t, w.alpha, catalogFile(t, `schema_version: 1
+products:
+  usd-pack:
+    display_name: USD pack
+    credit_grant: {amount: 25 USD}
+    prices:
+      buy: {kind: fixed, fixed: {amount: 20 USD}}
+`))
+	require.NoError(t, err)
+	require.Empty(t, receipt.Failed)
+	usdPack := productByKey(t, w.alpha, "usd-pack")
+	require.EqualValues(t, "USD", usdPack.CreditGrant.Currency)
+	require.EqualValues(t, amount("25 USD"), *usdPack.CreditGrant.Amount)
+	document, err = invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
+	require.NoError(t, err)
+	raw, err = json.Marshal(document.Products["usd-pack"])
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"credit_grant":{"amount":"25 USD"`)
+	_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  priced: {display_name: P, credit_grant: {amount: 5 CREDITS, unit_price: 1 USD}}\n"))
+	require.ErrorContains(t, err, `credit_grant.unit_price: only a from_payment grant takes one`)
 
-	// The API refuses a dollar pack as the document does.
-	_, err = invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-pack", DisplayName: "USD pack",
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
-	require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
-
-	// The top-up the refusal recommends applies and is sold: it grants what
-	// was paid divided by its unit price (OR-J22-S306).
+	// A top-up of the unit applies and is sold: it grants what was paid
+	// divided by its unit price (OR-J22-S306).
 	receipt, err = declare(t, w.alpha, catalogFile(t, `schema_version: 1
 products:
   top-up:

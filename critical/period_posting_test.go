@@ -22,7 +22,7 @@ func TestPeriodPosting(t *testing.T) {
 	t.Run("OR-J25-S45/usage-and-a-running-charge-post-at-the-periods-end-through-it-and-nothing-at-a-days-end", chargeAtPeriodEnd)
 	t.Run("OR-J25-S46/a-stop-posts-nothing-until-its-periods-end", stopPostsNothing)
 	t.Run("OR-J24-S88/an-invoice-nets-a-periods-volume-fall-against-new-usage", invoiceNetsAFall)
-	t.Run("OR-J48-S20/a-posting-in-a-unit-waits-for-the-event-store-then-forgives-once", unitPostingWithoutStore)
+	t.Run("OR-J48-S20/a-posting-in-a-unit-waits-for-the-event-store-then-overdraws-once", unitPostingWithoutStore)
 	t.Run("OR-J24-S89/a-periods-end-posts-its-own-usage-and-dates-its-owed-before-its-end", owedInItsPeriod)
 	t.Run("OR-J24-S90", func(t *testing.T) {
 		t.Run("a-fall-pays-a-later-rise-in-usd", fallPaysRiseOwed)
@@ -138,8 +138,7 @@ func fallPaysRise(t *testing.T) {
 
 	// Four more of the last month's day bring its price to 60, 20 less than
 	// billed; the new month's storage costs 15. The new period's posting nets
-	// them: the fall pays the rise and 5 is credited, nothing owed or
-	// forgiven.
+	// them: the fall pays the rise and 5 is credited, nothing owed.
 	w.clock.Advance(10 * time.Hour)
 	settleUsage(t, client, stream, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))
 	nextMonth(w)
@@ -149,13 +148,10 @@ func fallPaysRise(t *testing.T) {
 	invoices := periodUsageInvoices(t, client, customer)
 	require.Len(t, invoices, 2)
 	require.EqualValues(t, -5, invoices[1].Total)
-	for _, l := range meteredLines(t, invoices[1]) {
-		require.Zero(t, l.forgiven, "nothing is forgiven")
-	}
 	require.Equal(t, []int64{5}, invoiceLegs(t, client, customer, currency, invoices[1].ID), "only the net fall moves the balance")
 }
 
-// fallPaysRiseOwed is the fall in dollars, which no wallet holds: the first
+// fallPaysRiseOwed is the fall in dollars, with no dollar credit: the first
 // period's 80 is owed, the fall pays the new period's rise, and the 5 left
 // comes off the issued invoice still due, never a credit.
 func fallPaysRiseOwed(t *testing.T) {
@@ -178,7 +174,7 @@ func fallPaysRiseOwed(t *testing.T) {
 
 	// Four more of the last month's day bring its price to 60, 20 less than
 	// billed; the new month's storage costs 15. The fall pays the rise; the
-	// 5 left comes off the issued invoice, nothing forgiven or credited.
+	// 5 left comes off the issued invoice, nothing credited.
 	w.clock.Advance(10 * time.Hour)
 	settleUsage(t, w.alpha, stream, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))
 	nextMonth(w)
@@ -188,12 +184,9 @@ func fallPaysRiseOwed(t *testing.T) {
 	lines := sortedLines(meteredLines(t, invoices[1]))
 	require.Len(t, lines, 2)
 	require.Equal(t, [2]int64{-20, 15}, [2]int64{lines[0].amount, lines[1].amount})
-	for _, l := range lines {
-		require.Zero(t, l.forgiven, "nothing is forgiven")
-	}
 	require.EqualValues(t, 75, invoices[0].Usage.AmountDue, "the 5 left came off the issued invoice")
 	require.EqualValues(t, 75, owed(t, w.alpha, customer))
-	require.Empty(t, invoiceLegs(t, w.alpha, customer, "USD", invoices[1].ID), "no wallet holds dollars")
+	require.Empty(t, invoiceLegs(t, w.alpha, customer, "USD", invoices[1].ID), "no dollar credit moved")
 }
 
 func chargeAtPeriodEnd(t *testing.T) {
@@ -387,8 +380,8 @@ func unitPostingWithoutStore(t *testing.T) {
 	unitBalance(t, a.alpha, alice, "GOLD", -10, 20, 10)
 
 	// The period's end posting reads the store's total: while it is out of
-	// reach the posting fails and is retried, then it takes the 10 the grant
-	// holds and forgives the rest on the invoice's line, once.
+	// reach the posting fails and is retried, then it bills the 20, takes the
+	// 10 the grant holds and overdraws the wallet the rest, once.
 	conn.down.Store(true)
 	fleet := quietFleet(t, a.world)
 	nextDay(a.world)
@@ -401,17 +394,17 @@ func unitPostingWithoutStore(t *testing.T) {
 	require.False(t, runPass(t, fleet))
 	invoices := periodUsageInvoices(t, a.alpha, alice)
 	require.Len(t, invoices, 1, "it posts once the store answers, and once")
-	unitBalance(t, a.alpha, alice, "GOLD", 0, 0, 0)
+	require.EqualValues(t, 10, unitBalance(t, a.alpha, alice, "GOLD", -10, 0, 0).OverdraftAmount, "overdrawn once")
 	invoice := invoices[0]
-	require.Equal(t, [2]any{int64(10), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
+	require.Equal(t, [2]any{int64(20), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
 	lines := meteredLines(t, invoice)
 	require.Len(t, lines, 1)
-	require.Equal(t, [3]any{"images", int64(20), int64(10)}, [3]any{lines[0].meter, lines[0].amount, lines[0].forgiven})
+	require.Equal(t, [2]any{"images", int64(20)}, [2]any{lines[0].meter, lines[0].amount})
 
-	// Forgiven usage shows by rate card, with no invoker.
-	require.Equal(t, map[string]int64{"charged": 10, "forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now()))
-	require.Equal(t, map[string]int64{"image/charged": 10, "image/forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "rate_card"))
-	require.Equal(t, map[string]int64{alice.String() + "/charged": 20, "/charged": -10, "/forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "invoker"))
+	// The usage shows what it cost, by rate card and by invoker.
+	require.Equal(t, map[string]int64{"": 20}, usageChargedBetween(t, a, alice, used, a.clock.Now()))
+	require.Equal(t, map[string]int64{"image": 20}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "rate_card"))
+	require.Equal(t, map[string]int64{alice.String(): 20}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "invoker"))
 }
 
 // chargeLines are a usage invoice's running charge lines.

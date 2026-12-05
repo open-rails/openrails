@@ -718,15 +718,17 @@ export type Receivable = z.infer<typeof receivableSchema>
 
 /**
  * A customer's wallet in one currency or unit, as of `as_of`: `balance` is
- * what its grants hold. `pending_amount` is usage and `accrued_amount` what
- * its running charges have charged that the wallet has not taken yet, both
- * already taken off `available_amount`; until `depletes_at` (null with no
- * running charge) show `available_amount - accrual_rate_per_hour x hours since
- * as_of`.
+ * what its grants hold, and `overdraft_amount` what a unit's usage took
+ * beyond them, which its next grant pays ("0" in a currency).
+ * `pending_amount` is usage and `accrued_amount` what its running charges
+ * have charged that the wallet has not taken yet, all three already taken
+ * off `available_amount`; until `depletes_at` (null with no running charge)
+ * show `available_amount - accrual_rate_per_hour x hours since as_of`.
  */
 export const walletSchema = z.object({
   currency: z.string(),
   balance: amount,
+  overdraft_amount: amount,
   pending_amount: amount,
   accrued_amount: amount,
   available_amount: amount,

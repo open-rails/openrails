@@ -163,29 +163,27 @@ func TestAllowanceLevels(t *testing.T) {
 		same(t, ptr(hour.Truncate(time.Hour).Add(time.Hour)), hourly.ResetsAt, "the calendar hour's end")
 	})
 
-	t.Run("OR-J23-S121/a-meter-allowance-declaring-unit-and-a-credit-allowance-in-a-real-currency-are-refused", func(t *testing.T) {
+	t.Run("OR-J23-S121/a-meter-allowance-declaring-unit-is-refused-and-a-credit-allowance-in-a-real-currency-is-declared", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alphaRemote, levelsCatalog)
-		for document, refusal := range map[string]string{
-			"schema_version: 1\nmeters:\n  votes: {event_type: vote, aggregation: count}\nallowances:\n  tally: {meter: votes, unit: votes, amount: \"1\"}\n": "unit is gone",
-			"schema_version: 1\nallowances:\n  api-credits: {amount: \"10 USD\", usage_period: {interval: \"1 month\"}}\n":                                    "declare a unit",
-		} {
-			_, err := catalog.ParseApplicationYAML([]byte(document))
-			require.ErrorContains(t, err, refusal, document)
-		}
+		_, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  votes: {event_type: vote, aggregation: count}\nallowances:\n  tally: {meter: votes, unit: votes, amount: \"1\"}\n"))
+		require.ErrorContains(t, err, "unit is gone")
+		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  api-credits: {amount: \"10 USD\", usage_period: {interval: \"1 month\"}}\n"))
+		require.NoError(t, err, "credit in dollars is an allowance's")
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(`{"schema_version": 1,
 			"allowances": {"tally": {"meter": "votes", "unit": "votes", "amount": "1"}}}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), "unit is gone")
 		status, raw = a.request(t, http.MethodPut, "/v1/catalog/allowances/tally", a.alphaKey.Secret, json.RawMessage(`{"meter": "votes", "unit": "votes", "amount": "1"}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
-		_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "api-credits", billing.SetAllowanceParams{Amount: "10 USD",
+		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "tally")
+		requireCode(t, err, billing.CodeAllowanceNotFound)
+		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "api-credits", billing.SetAllowanceParams{Amount: "10 USD",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}})
-		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
-		for _, key := range []string{"tally", "api-credits"} {
-			_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", key)
-			requireCode(t, err, billing.CodeAllowanceNotFound)
-		}
+		require.NoError(t, err)
+		credit, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "api-credits")
+		require.NoError(t, err)
+		require.EqualValues(t, "10 USD", credit.Amount)
 	})
 
 	t.Run("OR-J23-S122/an-interval-of-1m-is-refused-and-1-minute-accepted", func(t *testing.T) {

@@ -30,7 +30,7 @@ import (
 func TestCreditBooks(t *testing.T) {
 	t.Run("OR-J40-S10/a-pack-releases-its-price-at-its-rate-and-the-last-credit-the-remainder", packReleasesAtItsRate)
 	t.Run("OR-J40-S11/credit-expiry-releases-the-unspent-value-to-breakage", creditBreakage)
-	t.Run("OR-J40-S12/what-a-wallet-cannot-pay-is-forgiven-never-owed-and-later-credit-repays-nothing", giftSpendAndRepaidOwed)
+	t.Run("OR-J40-S12/what-a-wallet-cannot-pay-is-its-overdraft-never-owed-and-the-next-credit-settles-it", giftSettlesOverdraft)
 	t.Run("OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute", creditRefundsAndWonDispute)
 	t.Run("OR-J40-S89/a-refund-of-a-partly-spent-pack-withdraws-only-its-own-rest-and-leaves-other-packs-and-gifts", refundWithdrawsOwnGrant)
 }
@@ -122,7 +122,7 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	require.Equal(t, amount, invoice.Total)
 }
 
-// owe settles amount of dollar usage, which no wallet holds, and bills it at
+// owe settles amount of dollar usage, with no dollar credit, and bills it at
 // once: all of it owed on its usage invoice. It prices its meter first.
 func (s *creditShop) owe(t *testing.T, amount int64, request string) {
 	t.Helper()
@@ -220,22 +220,25 @@ func creditBreakage(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// An empty wallet's 3 CREDITS of usage are forgiven, never owed: a unit is
-// never debt. A gift after repays nothing and is no revenue.
-func giftSpendAndRepaidOwed(t *testing.T) {
+// An empty wallet's 3 CREDITS of usage are billed in full and are its
+// overdraft, never owed: a unit is never debt. A gift after settles the
+// overdraft first, and is no revenue.
+func giftSettlesOverdraft(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
 	spendOn(t, a.alpha, streamMintedAt(w.clock.Now()), s.customer, "beyond-the-wallet", 3_000_000)
 	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
 	require.NoError(t, err)
-	if invoice != nil {
-		require.Zero(t, invoice.Total, "forgiven: nothing billed, nothing owed")
-	}
+	require.NotNil(t, invoice)
+	require.EqualValues(t, 3_000_000, invoice.Total, "billed in full")
+	require.NotNil(t, invoice.AmountPaid)
+	require.Equal(t, invoice.Total, *invoice.AmountPaid, "nothing owed")
+	walletBalance(t, a.alpha, s.customer, -3_000_000, 0, 0)
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	require.Empty(t, grantTransactions(t, w, gift[0].ID, "spend"), "nothing to repay")
-	walletBalance(t, a.alpha, s.customer, 5_000_000, 0, 5_000_000)
-	require.Zero(t, netRevenueIn(t, a.alpha, window(w), "USD"), "forgiven usage and a gift are no revenue")
+	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"), "the gift settles the overdraft")
+	walletBalance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
+	require.Zero(t, netRevenueIn(t, a.alpha, window(w), "USD"), "a gift's credit is no revenue")
 	booksAudited(t, w)
 }
 

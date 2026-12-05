@@ -184,15 +184,15 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
+      price_id, cell, period_starts_at, period_ends_at, metered_quantity, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
       $7::text, $2::bigint, $2::bigint, $7::text,
       $8::uuid, $9::text, $10::timestamptz, $11::timestamptz,
-      $12::bigint, $13::bigint, $3::timestamptz)
+      $12::bigint, $3::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
-      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, forgiven = l.forgiven + EXCLUDED.forgiven
+      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity
   RETURNING l.id
 )
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
@@ -212,7 +212,6 @@ type AddUsageMeteredLineParams struct {
 	PeriodStartsAt time.Time
 	PeriodEndsAt   time.Time
 	Quantity       int64
-	Forgiven       int64
 }
 
 // What a posting took of one meter cell under one price version in a pricing
@@ -231,12 +230,11 @@ func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLi
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
 		arg.Quantity,
-		arg.Forgiven,
 	)
 	return err
 }
 
-const addUsageUnitsLine = `-- name: AddUsageUnitsLine :exec
+const addUsagePriceDropLine = `-- name: AddUsagePriceDropLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
@@ -248,7 +246,7 @@ INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at
 SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
-type AddUsageUnitsLineParams struct {
+type AddUsagePriceDropLineParams struct {
 	MerchantID  uuid.UUID
 	Amount      int64
 	Now         time.Time
@@ -259,10 +257,10 @@ type AddUsageUnitsLineParams struct {
 	Source      string
 }
 
-// A merchant's units a posting bought on account, at their list price: a
-// line of their own on the customer's draft in the policy currency.
-func (q *Queries) AddUsageUnitsLine(ctx context.Context, arg AddUsageUnitsLineParams) error {
-	_, err := q.db.Exec(ctx, addUsageUnitsLine,
+// A price fall's line: positive on the draft it moves off, negative on each
+// issued invoice it comes off.
+func (q *Queries) AddUsagePriceDropLine(ctx context.Context, arg AddUsagePriceDropLineParams) error {
+	_, err := q.db.Exec(ctx, addUsagePriceDropLine,
 		arg.MerchantID,
 		arg.Amount,
 		arg.Now,
@@ -1116,66 +1114,6 @@ func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageC
 			&i.CustomerID,
 			&i.Origin,
 			&i.NextCollectionAttemptAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listForgivenUsageLines = `-- name: ListForgivenUsageLines :many
-SELECT l.customer_id, i.currency, i.period_ends_at::timestamptz AS period_ends_at,
-       p.meter_key::text AS meter_key, COALESCE(NULLIF(m.event_type, ''), m.key)::text AS event_type, l.cell, l.forgiven::bigint AS forgiven
-FROM billing.invoices i
-JOIN billing.invoice_lines l ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
-JOIN billing.prices p ON p.merchant_id = l.merchant_id AND p.id = l.price_id
-JOIN billing.catalog_meters m ON m.merchant_id = p.merchant_id AND m.key = p.meter_key
-WHERE i.merchant_id = $1::uuid AND i.origin = 'usage' AND i.status <> 'draft'
-  AND i.period_ends_at > $2::timestamptz AND i.period_ends_at <= $3::timestamptz
-  AND l.forgiven <> 0
-ORDER BY i.period_ends_at, i.id, l."position"
-`
-
-type ListForgivenUsageLinesParams struct {
-	MerchantID uuid.UUID
-	After      time.Time
-	Through    time.Time
-}
-
-type ListForgivenUsageLinesRow struct {
-	CustomerID   uuid.UUID
-	Currency     string
-	PeriodEndsAt time.Time
-	MeterKey     string
-	EventType    string
-	Cell         *string
-	Forgiven     int64
-}
-
-// The lines of the merchant's issued usage invoices ending after one instant
-// and through another that forgave usage or took forgiveness back, with the
-// event type their meter counts.
-func (q *Queries) ListForgivenUsageLines(ctx context.Context, arg ListForgivenUsageLinesParams) ([]ListForgivenUsageLinesRow, error) {
-	rows, err := q.db.Query(ctx, listForgivenUsageLines, arg.MerchantID, arg.After, arg.Through)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListForgivenUsageLinesRow
-	for rows.Next() {
-		var i ListForgivenUsageLinesRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.Currency,
-			&i.PeriodEndsAt,
-			&i.MeterKey,
-			&i.EventType,
-			&i.Cell,
-			&i.Forgiven,
 		); err != nil {
 			return nil, err
 		}
@@ -2220,55 +2158,6 @@ func (q *Queries) StopUsageCollection(ctx context.Context, arg StopUsageCollecti
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const sumUsagePeriodForgiveness = `-- name: SumUsagePeriodForgiveness :many
-SELECT l.period_starts_at::timestamptz AS period_starts_at, sum(l.forgiven)::bigint AS forgiven
-FROM billing.invoice_lines l
-JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
-WHERE l.merchant_id = $1::uuid AND l.customer_id = $2::uuid
-  AND l.forgiven <> 0 AND l.period_starts_at = ANY($3::timestamptz[])
-  AND i.origin = 'usage' AND i.currency = $4::text
-GROUP BY 1
-`
-
-type SumUsagePeriodForgivenessParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Periods    []time.Time
-	Currency   string
-}
-
-type SumUsagePeriodForgivenessRow struct {
-	PeriodStartsAt time.Time
-	Forgiven       int64
-}
-
-// What a customer's usage invoices in a currency forgave, net, of each of
-// some pricing periods.
-func (q *Queries) SumUsagePeriodForgiveness(ctx context.Context, arg SumUsagePeriodForgivenessParams) ([]SumUsagePeriodForgivenessRow, error) {
-	rows, err := q.db.Query(ctx, sumUsagePeriodForgiveness,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Periods,
-		arg.Currency,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SumUsagePeriodForgivenessRow
-	for rows.Next() {
-		var i SumUsagePeriodForgivenessRow
-		if err := rows.Scan(&i.PeriodStartsAt, &i.Forgiven); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const usageRecoveryAccounts = `-- name: UsageRecoveryAccounts :many

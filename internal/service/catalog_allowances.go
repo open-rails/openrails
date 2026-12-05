@@ -53,7 +53,7 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units curren
 		u, _ := currency.Lookup(code)
 		code, scale = u.Code, u.Decimals
 	case catalogwire.SpendsCredit:
-		u, ok := units.Unit(code)
+		u, ok := units.Lookup(code)
 		if !ok {
 			return allowances.Definition{}, fmt.Errorf("%w: allowance %q names unit %s, which the merchant does not declare", ErrCurrencyUnsupported.WithParam("amount"), key, code)
 		}

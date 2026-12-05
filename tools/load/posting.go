@@ -99,7 +99,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 
 	var items []billing.UsageEvent
 	item := func(customer billing.CustomerID, units int64) {
-		items = append(items, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: loadUnit.Code,
+		items = append(items, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: loadCurrency,
 			EventType: "compute", Properties: billing.UsageProperties{"units": units}, Source: "load", ID: fmt.Sprintf("post-%d", len(items)+1)})
 	}
 	units := func() int64 { return plan.Units[0] + rand.Int64N(plan.Units[1]-plan.Units[0]+1) }
@@ -185,7 +185,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 
 	// The grant lapses; usage after it is the lasting grant's.
 	clock.Advance(lapseAt.Sub(clock.Now()) + time.Second)
-	if err := e.sendAll(ctx, c, []billing.UsageEvent{{CustomerID: lapsing, Invoker: lapsing.String(), Currency: loadUnit.Code,
+	if err := e.sendAll(ctx, c, []billing.UsageEvent{{CustomerID: lapsing, Invoker: lapsing.String(), Currency: loadCurrency,
 		EventType: "compute", Properties: billing.UsageProperties{"units": 500}, Source: "load", ID: "after-lapse"}}, r.Syncs); err != nil {
 		r.fail("usage after lapse: %v", err)
 	}
@@ -226,21 +226,21 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	return r
 }
 
-// wallet is the customer's loadUnit wallet; absent is zero.
+// wallet is the customer's loadCurrency wallet; absent is zero.
 func wallet(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.Wallet, error) {
 	got, err := c.Customers().Get(ctx, customer)
 	if errors.Is(err, billing.ErrNotFound) {
-		return billing.Wallet{CustomerID: customer, Currency: loadUnit.Code}, nil
+		return billing.Wallet{CustomerID: customer, Currency: loadCurrency}, nil
 	}
 	if err != nil {
 		return billing.Wallet{}, err
 	}
 	for _, b := range got.Wallets {
-		if b.Currency == loadUnit.Code {
+		if b.Currency == loadCurrency {
 			return b, nil
 		}
 	}
-	return billing.Wallet{CustomerID: customer, Currency: loadUnit.Code}, nil
+	return billing.Wallet{CustomerID: customer, Currency: loadCurrency}, nil
 }
 
 // walletGrant reads a grant over its route: the client has no operation for it.

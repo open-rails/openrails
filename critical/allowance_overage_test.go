@@ -144,9 +144,9 @@ func modelUse(customer billing.CustomerID, id, model string, n int64) billing.Us
 }
 
 func TestAllowanceOverage(t *testing.T) {
-	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-owed", func(t *testing.T) {
-		// Alice can owe: the merchant's dollar usage terms collect from her
-		// card, and the policy caps her line at $5.
+	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-overdrawn", func(t *testing.T) {
+		// Alice can owe dollars, $5 on the merchant's usage terms; what her
+		// credits cannot pay never spills into them.
 		a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, calendarMonths, owingPolicy)
 		w := a.world
 		monday := overageMonday(w)
@@ -182,15 +182,16 @@ func TestAllowanceOverage(t *testing.T) {
 		require.EqualValues(t, 1100, pendingCredits(t, w.alpha, customer), "the 110 tokens past the allowances")
 
 		// The month's posting bills the 110 tokens: the credits pay ten, and
-		// the one credit past them is bought on account at its dollar.
+		// the one credit past them is the wallet's overdraft, never owed.
 		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		lines := creditUsageLines(t, w.alpha, customer)
 		require.Len(t, lines, 1)
 		require.Equal(t, [3]any{"tokens", qty("110"), int64(1100)}, [3]any{lines[0].meter, lines[0].quantity, lines[0].amount})
-		require.EqualValues(t, 1_000_000, owed(t, w.alpha, customer), "a credit's dollar owed")
-		walletBalance(t, w.alpha, customer, 0, 0, 0)
+		require.Zero(t, owed(t, w.alpha, customer), "nothing owed in dollars")
+		walletBalance(t, w.alpha, customer, -100, 0, 0)
+		require.EqualValues(t, 100, overdraftIn(t, w.alpha, customer, walletUnit))
 	})
 
 	t.Run("OR-J24-S204/a-prepaid-customer-is-admitted-free-within-the-allowance-and-refused-once-its-credits-run-out-past-it", func(t *testing.T) {

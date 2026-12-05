@@ -397,15 +397,15 @@ func settingsCurrency(code, param string, seen map[string]bool) (string, error) 
 	return normalized, nil
 }
 
-// lowLineCurrency is a low-balance line's currency: a merchant's unit, the
-// only thing a wallet holds; a real currency is refused.
+// lowLineCurrency is a low-balance line's currency: a wallet's, a registry
+// currency or a merchant's unit.
 func lowLineCurrency(code, param string, seen map[string]bool) (string, error) {
 	normalized := moneyutil.NormalizeCurrency(strings.TrimSpace(code))
 	if normalized == "" {
 		return "", apperr.Invalidf("currency is required").WithParam(param)
 	}
-	if moneyutil.ValidateCurrency(normalized) == nil || !currency.IsUnitCode(normalized) {
-		return "", apperr.Invalidf("a low-balance line is a wallet's, and a wallet holds one of the merchant's units, never %s: declare a unit in settings.currencies", normalized).WithParam(param)
+	if moneyutil.ValidateCurrency(normalized) != nil && !currency.IsUnitCode(normalized) {
+		return "", apperr.Invalidf("currency %s is neither a registered currency nor a merchant's unit", normalized).WithParam(param)
 	}
 	if seen[normalized] {
 		return "", apperr.Invalidf("currency %s is named twice", normalized).WithParam(param)

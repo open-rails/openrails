@@ -8,6 +8,7 @@ sql:
       - "internal/migrate/postgres/0003_failed_usage_contract.up.sql"
       - "internal/migrate/postgres/0004_remove_trust_tiers_contract.up.sql"
       - "internal/migrate/postgres/0005_customer_terms.up.sql"
+      - "internal/migrate/postgres/0006_currency_credits_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

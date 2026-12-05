@@ -539,7 +539,7 @@ func (s *Service) PublicWallet(ctx context.Context, bal *models.MoneyBalance, re
 	}
 	out := &billing.Wallet{
 		CustomerID: billing.CustomerID(bal.CustomerID), Currency: catalog.Currency(bal.Currency),
-		Balance: bal.Balance, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
+		Balance: bal.Balance, OverdraftAmount: bal.Overdraft, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
 		AvailableAmount: bal.Available(), AsOf: bal.AsOf, Receivable: receivable,
 	}
 	q := s.db.Gen(ctx)

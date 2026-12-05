@@ -90,11 +90,12 @@ func (in Issue) priority() int {
 }
 
 func (in Issue) validate() error {
+	_, registered := unit.Lookup(in.Currency)
 	switch {
 	case in.Customer == uuid.Nil || in.Amount <= 0 || in.Currency == "":
-		return fmt.Errorf("balance: a grant needs its customer, unit and positive amount")
-	case !unit.IsUnitCode(in.Currency):
-		return fmt.Errorf("%w: %s", ErrRealCurrencyWallet, in.Currency)
+		return fmt.Errorf("balance: a grant needs its customer, currency and positive amount")
+	case !registered && !unit.IsUnitCode(in.Currency):
+		return fmt.Errorf("balance: %q is neither a registered currency nor a merchant unit", in.Currency)
 	case !in.Funding.Valid():
 		return fmt.Errorf("balance: unknown funding source %q", in.Funding)
 	case in.PaidAmount < 0:
@@ -139,11 +140,18 @@ func (b *Book) UnitScale(ctx context.Context, code string) (int, error) {
 	return b.declaredScale(ctx, code)
 }
 
-// UnitScaleOf is the scale the merchant's unit code is counted at, read
-// without the units lock: its grants' scale once it has one, else the
-// merchant's declaration. A quote reads it; the grant it promises takes the
-// lock when it is issued.
+// UnitScaleOf is the decimal scale code is counted at, read without the units
+// lock: the registry's for a currency, else the merchant's unit's grants'
+// scale once it has one, else the merchant's declaration. A quote reads it;
+// the grant it promises takes the lock when it is issued.
 func UnitScaleOf(ctx context.Context, q *gen.Queries, merchant uuid.UUID, code string) (int, error) {
+	if !unit.IsUnitCode(code) {
+		u, ok := unit.Lookup(code)
+		if !ok {
+			return 0, fmt.Errorf("balance: unknown currency %s", code)
+		}
+		return u.Decimals, nil
+	}
 	b := NewBook(q, merchant, nil)
 	if scale, found, err := b.grantScale(ctx, code); err != nil || found {
 		return scale, err
@@ -176,7 +184,9 @@ func (b *Book) grantScale(ctx context.Context, code string) (int, bool, error) {
 	return int(scale), err == nil, err
 }
 
-// Issue appends a grant with its deposit, under the customer's lock.
+// Issue appends a grant with its deposit, under the customer's lock. A
+// grant in a unit effective now first settles what it can of the wallet's
+// overdraft.
 func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, error) {
 	if err := in.validate(); err != nil {
 		return gen.BillingWalletGrant{}, err
@@ -211,6 +221,29 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Deposit, Grant: grant.ID, Amount: grant.Amount,
 		Coord: Coord{Operation: OpDeposit, Source: "grant", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
 		return grant, fmt.Errorf("balance: deposit grant %s: %w", grant.ID, err)
+	}
+	// It pays first for usage the unit's earlier grants could not, revenue
+	// as it is spent.
+	if unit.IsUnitCode(grant.Currency) && !effective.After(b.now()) {
+		w, err := b.q.GetWallet(ctx, gen.GetWalletParams{MerchantID: b.merchant, CustomerID: grant.CustomerID, Currency: grant.Currency})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return grant, fmt.Errorf("balance: read the overdraft: %w", err)
+		}
+		if err == nil && w.Overdraft > 0 {
+			settle := min(w.Overdraft, grant.Amount)
+			if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Spend, Grant: grant.ID, Amount: -settle,
+				Coord: Coord{Operation: OpOverdraftSettle, Source: "overdraft", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
+				return grant, fmt.Errorf("balance: settle the overdraft from grant %s: %w", grant.ID, err)
+			}
+			if _, err := b.q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{
+				MerchantID: b.merchant, CustomerID: grant.CustomerID, Currency: grant.Currency, Amount: settle,
+			}); err != nil {
+				return grant, fmt.Errorf("balance: settle the overdraft: %w", err)
+			}
+			if grant, err = b.Grant(ctx, grant.ID); err != nil {
+				return grant, fmt.Errorf("balance: reload grant %s: %w", grant.ID, err)
+			}
+		}
 	}
 	return grant, nil
 }
@@ -393,9 +426,6 @@ func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 // transaction): the windows its usage was stamped in, and with current the
 // window now falls in, as the customer's own read or a spend does.
 func (b *Book) IssueCredit(ctx context.Context, customer uuid.UUID, currency string, current bool) error {
-	if !unit.IsUnitCode(currency) {
-		return nil
-	}
 	l := db.UsageLedgerOf(b.q)
 	if l == nil {
 		return nil

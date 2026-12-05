@@ -52,11 +52,11 @@ func (id *WalletTransactionID) UnmarshalText(text []byte) error {
 	return err
 }
 
-// CreateWalletGrantParams grants a customer prepaid credit. SourceID identifies the
-// grant per customer and must be reproducible across retries: an identical
-// retry returns the existing grant (Replayed), one whose amount, currency,
-// expiry, priority or named funding source differs is
-// ErrIdempotencyKeyReused; a retry that names no funding source or priority
+// CreateWalletGrantParams grants a customer prepaid credit, in a registry
+// currency or a merchant's unit. SourceID identifies the grant per customer
+// and must be reproducible across retries: an identical retry returns the
+// existing grant (Replayed), one whose amount, currency, expiry, priority or
+// named funding source differs is ErrIdempotencyKeyReused; a retry that names no funding source or priority
 // matches the grant's. Source labels where the credit came from; Invoker
 // records who granted it (default: the customer), at most 512 bytes.
 // Priority orders spending, 0 to 255, lowest first; absent, a staff grant
@@ -228,12 +228,14 @@ type GetWalletParams struct {
 	Currency catalog.Currency `form:"currency"`
 }
 
-// Wallet is a customer's wallet in one currency or merchant unit, as of AsOf.
-// Balance is what its grants hold; AvailableAmount is Balance less
-// PendingAmount and AccruedAmount. No wallet holds a real currency: there
-// Balance is 0, AvailableAmount is minus what is pending and accrued, and it
-// returns to 0 when a posting moves that usage onto a usage invoice, owed in
-// Receivable.
+// Wallet is a customer's credit in one currency or merchant unit, as of
+// AsOf: a closed-loop offset against the merchant's own invoices, never
+// withdrawn as cash or transferred. Balance is what its grants hold;
+// OverdraftAmount what a unit's usage took beyond them, which its next
+// grants settle (0 in a currency, whose excess is owed); AvailableAmount is
+// Balance less OverdraftAmount, PendingAmount and AccruedAmount, negative
+// where usage has gone beyond the credit: in a currency owed, in Receivable,
+// once a posting bills it.
 //
 // PendingAmount is usage the wallet has not taken yet, at the prices intake
 // gave it: it posts at the end of the merchant's accounting day, before a
@@ -253,6 +255,7 @@ type Wallet struct {
 	// scale its amounts show at; null for a currency of OpenRails' registry.
 	Unit               *MerchantCurrency `json:"unit"`
 	Balance            int64             `json:"balance,string"`
+	OverdraftAmount    int64             `json:"overdraft_amount,string"`
 	PendingAmount      int64             `json:"pending_amount,string"`
 	AccruedAmount      int64             `json:"accrued_amount,string"`
 	AvailableAmount    int64             `json:"available_amount,string"`
@@ -406,9 +409,9 @@ type MerchantSettings struct {
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
-	// They join the currency registry for this merchant alone: balances,
-	// wallet grants, prices and wallet grants may count them; the
-	// money settings refuse them (merchant_unit_unsupported).
+	// They join the currency registry for this merchant alone: wallets,
+	// wallet grants and prices may count them; receivables and the money
+	// settings refuse them (merchant_unit_unsupported).
 	Currencies []MerchantCurrency `json:"currencies,omitempty"`
 	// Limits are the abuse limits every customer is held to, by key; a
 	// patch replaces them whole.

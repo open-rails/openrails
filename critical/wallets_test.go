@@ -279,7 +279,7 @@ func amountDueAlert(t *testing.T) {
 
 // A gate holds 80 of the 100 GOLD Alice holds: an invoice of 40 GOLD cannot
 // be paid from the wallet, and the 80 the hold's usage costs posts in full,
-// nothing forgiven.
+// nothing overdrawn.
 func heldUnitsPayNoInvoice(t *testing.T) {
 	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
 	a := s.a
@@ -301,7 +301,7 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	nextMonth(a.world)
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
-	require.Equal(t, [][]lineForgiveness{{{"images", 80, 0}}}, invoiceForgiveness(t, a, s.alice), "the hold's usage posted in full")
+	require.Equal(t, [][]lineAmount{{{"images", 80}}}, unitInvoiceLines(t, a, s.alice), "the hold's usage posted in full")
 }
 
 // Alice's $30 credit line is the merchant's usage terms' own, not hers: a

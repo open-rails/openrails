@@ -395,14 +395,15 @@ const (
 	SpendsMeter Spends = "meter"
 	// SpendsRatedSpend caps what usage cost, in a real currency.
 	SpendsRatedSpend Spends = "rated_spend"
-	// SpendsCredit is credit in a declared unit's wallet.
+	// SpendsCredit is credit in a wallet: a real currency's or a declared
+	// unit's.
 	SpendsCredit Spends = "credit"
 )
 
 // AllowanceSpends checks an allowance's meter against its amount's form and
 // says what it spends: a plain number with a meter, a real currency with
-// rated-spend, a declared unit without a meter. code is the amount's
-// currency ("" for a plain count).
+// rated-spend, a real currency or a declared unit without a meter (credit).
+// code is the amount's currency ("" for a plain count).
 func AllowanceSpends(meter, code string) (Spends, error) {
 	_, registered := currency.Lookup(code)
 	switch {
@@ -415,10 +416,8 @@ func AllowanceSpends(meter, code string) (Spends, error) {
 	case meter != "":
 		return SpendsMeter, nil
 	case code == "":
-		return "", fmt.Errorf("an allowance names a meter, or an amount in a declared unit (\"10 CREDITS\") for credit")
-	case registered:
-		return "", fmt.Errorf("a credit allowance's amount names a declared unit, never a real currency (%s): declare a unit in merchant configuration currencies, as CREDITS, and write \"10 CREDITS\"", code)
-	case !currency.IsUnitCode(code):
+		return "", fmt.Errorf("an allowance names a meter, or an amount in a currency or a declared unit (\"10 USD\", \"10 CREDITS\") for credit")
+	case !registered && !currency.IsUnitCode(code):
 		return "", fmt.Errorf("%q is neither a declared unit's code (4 to 12 upper-case letters or digits) nor a real currency", code)
 	}
 	return SpendsCredit, nil
