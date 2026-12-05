@@ -260,6 +260,7 @@ export const ko: BillingUiMessageBundle = {
     timezone: "시간대",
     total: "합계",
     requests: "요청",
+    chart: "사용량 차트",
     discount: "볼륨 할인",
     empty: "이 기간에 사용량이 없습니다",
     emptyDescription: "사용량은 기록되는 대로 여기에 표시됩니다.",

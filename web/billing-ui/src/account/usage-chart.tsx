@@ -1,5 +1,7 @@
 import * as React from "react"
 
+import { useMessages } from "#orck/i18n/context"
+
 /** One bucket of a usage chart: its label and cost in major units. */
 export interface UsagePoint {
   startsAt: string
@@ -63,6 +65,7 @@ export default function UsageChart({
   money: (amount: string) => string
   requestsLabel: string
 }) {
+  const { t } = useMessages()
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null)
   const values = data.map((p) =>
     Number.isFinite(p.value) && p.value > 0 ? p.value : 0
@@ -78,7 +81,7 @@ export default function UsageChart({
     <div
       className="relative flex h-full w-full flex-col select-none"
       role="region"
-      aria-label="Usage chart"
+      aria-label={t("usage.chart")}
     >
       <div className="flex min-h-0 flex-1 items-stretch">
         {/* Y-axis ticks (HTML text so labels never distort across viewports) */}

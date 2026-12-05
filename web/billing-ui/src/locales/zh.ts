@@ -246,6 +246,7 @@ export const zh: BillingUiMessageBundle = {
     timezone: "时区",
     total: "合计",
     requests: "请求",
+    chart: "用量图表",
     discount: "批量折扣",
     empty: "此期间没有用量",
     emptyDescription: "用量记录后会显示在这里。",

@@ -270,6 +270,7 @@ export const de: BillingUiMessageBundle = {
     timezone: "Zeitzone",
     total: "Gesamt",
     requests: "Anfragen",
+    chart: "Nutzungsdiagramm",
     discount: "Mengenrabatt",
     empty: "Keine Nutzung in diesem Zeitraum",
     emptyDescription: "Nutzung erscheint hier, sobald sie erfasst wird.",

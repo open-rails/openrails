@@ -265,6 +265,7 @@ export const ja: BillingUiMessageBundle = {
     timezone: "タイムゾーン",
     total: "合計",
     requests: "リクエスト",
+    chart: "利用状況グラフ",
     discount: "ボリューム割引",
     empty: "この期間の利用はありません",
     emptyDescription: "利用は記録されるとここに表示されます。",

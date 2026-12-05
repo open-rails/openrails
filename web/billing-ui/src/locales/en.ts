@@ -319,6 +319,7 @@ export const en = {
     timezone: "Time zone",
     total: "Total",
     requests: "Requests",
+    chart: "Usage chart",
     discount: "Volume discount",
     empty: "No usage in this period",
     emptyDescription: "Usage appears here as it is recorded.",
