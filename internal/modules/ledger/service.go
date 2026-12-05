@@ -156,9 +156,10 @@ func (s *Service) GetBalanceForCustomer(ctx context.Context, customer billing.Cu
 }
 
 // GetWalletBalance is GetBalanceForCustomer with what the customer's credit
-// allowances in currency owe it and have not issued (unissuedCredit), read in
-// the same snapshot: a staff or host read counts that credit as held, and a
-// grant issued while it reads is counted once, as owed or in the balance.
+// allowances in currency hold beside the balance (allowanceCredit), read in
+// the same snapshot: a staff or host read counts the credit owed as held and
+// an ended window's credit beyond its usage as gone, and a grant issued while
+// it reads is counted once, as owed or in the balance.
 func (s *Service) GetWalletBalance(ctx context.Context, customer billing.CustomerID, currency string, now time.Time) (*models.MoneyBalance, int64, error) {
 	if s == nil || s.db == nil {
 		return nil, 0, fmt.Errorf("ledger service not initialized")
@@ -172,16 +173,16 @@ func (s *Service) GetWalletBalance(ctx context.Context, customer billing.Custome
 		return nil, 0, err
 	}
 	var out *models.MoneyBalance
-	var owed map[uuid.UUID]int64
+	var credit map[uuid.UUID]windowCredit
 	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		svc, q := s.WithDatabase(s.db.NewWithPgxTx(tx)), gen.New(tx)
 		if out, err = svc.deriveBalance(ctx, q, tid.UUID(), customer.UUID(), cur); err != nil {
 			return err
 		}
-		owed, err = svc.unissuedCredit(ctx, q, tid.UUID(), []uuid.UUID{customer.UUID()}, cur, now.UTC().Truncate(time.Microsecond))
+		credit, err = svc.allowanceCredit(ctx, q, tid.UUID(), []uuid.UUID{customer.UUID()}, cur, now.UTC().Truncate(time.Microsecond))
 		return err
 	})
-	return out, owed[customer.UUID()], err
+	return out, credit[customer.UUID()].held(), err
 }
 
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
