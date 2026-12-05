@@ -3507,9 +3507,9 @@ pkg openrails/billing, type RefundKeyState string
 pkg openrails/billing, type RefundPaymentParams struct
 pkg openrails/billing, type RefundPaymentParams struct, Amount int64 `json:"amount,omitempty,string"`
 pkg openrails/billing, type RefundPaymentParams struct, Full bool `json:"full,omitempty"`
+pkg openrails/billing, type RefundPaymentParams struct, KeepAccess bool `json:"keep_access,omitempty"`
 pkg openrails/billing, type RefundPaymentParams struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type RefundPaymentParams struct, RefundReason RefundReason `json:"refund_reason,omitempty"`
-pkg openrails/billing, type RefundPaymentParams struct, RevokeAccess bool `json:"revoke_access,omitempty"`
 pkg openrails/billing, type RefundReason string
 pkg openrails/billing, type Refusal struct
 pkg openrails/billing, type Refusal struct, Allowance *string `json:"allowance"`
