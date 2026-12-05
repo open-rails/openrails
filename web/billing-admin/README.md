@@ -66,6 +66,29 @@ where `billing.renderCustomerSummary(id)` and `billing.loadConfirmWarnings(id)`
 embed OpenRails customer billing details and ban/delete warnings inside your
 user directory.
 
+`AdminConsole` sets up no step-up. AuthKit asks for a recent sign-in before its sensitive admin writes, so wrap `AuthAdmin` in `StepUpProvider` and pass it `useStepUpGuard()`; without the guard those writes fail with "sign in again" instead of prompting for it:
+
+```tsx
+import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
+import { AuthAdmin, type AuthAdminProps } from "@openrails/auth-ui/admin"
+
+function GuardedAuthAdmin(props: AuthAdminProps) {
+  return <AuthAdmin {...props} guard={useStepUpGuard()} />
+}
+
+<AdminConsole
+  {...consoleProps}
+  accounts={{
+    allowed: canAdministerAccounts,
+    render: ({ basePath, navigation }) => (
+      <StepUpProvider key={user.id}>
+        <GuardedAuthAdmin auth={auth} basePath={basePath} navigation={navigation} />
+      </StepUpProvider>
+    ),
+  }}
+/>
+```
+
 ## Notes
 
 - `auth` supplies `authFetch` (and `resourceFetch` with `exchange`); the
