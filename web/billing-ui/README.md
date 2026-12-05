@@ -77,9 +77,9 @@ The browser never reads the catalog: your server reads the products it sells
   (`{ ccbill: { for: ["nmi-main"], afterFailures: 2 } }`), then offers it under
   "Card payment isn't working?". `BuyButton`, `ProductList`, `Cart`,
   `CheckoutPayment`, `InvoicePayment` and `EmbeddedPayment` take it.
-- A `customer_amount` price takes the buyer's `amount`: parse it with
-  `decimalToAmount(text, currency.decimals)` and check the price's bounds with
-  `BigInt`. `<Cart>` shows the customer's draft checkout session, their cart, and freezes it into the checkout it pays or hands to a host through `onCheckout`; hosts fill it with `client.setDraftLine`.
+- A `customer_amount` price takes the buyer's `amount`: validate and normalize it with
+  `parseAmount(text, currency.decimals)` and check the price's bounds with
+  `compareDecimals`. `<Cart>` shows the customer's draft checkout session, their cart, and freezes it into the checkout it pays or hands to a host through `onCheckout`; hosts fill it with `client.setDraftLine`.
 
 The form's fields, autofill and exact money rules: [payment form
 contract](docs/payment-form-contract.md).
@@ -109,9 +109,9 @@ or month in a zone it picks (the browser's by default), from
   resolves. More seats and upgrades charge now; fewer and downgrades apply at
   the next renewal. `authenticateChange` runs a card challenge in the page;
   Solana changes sign in the wallet (`signWalletAction`).
-- **Money and periods** are exact: amounts are int64 native-unit strings scaled
-  by OpenRails' currency registry (`formatAmount`), and 720 hours reads "every
-  30 days", never "monthly".
+- **Money and periods** are exact: amounts are major-unit decimal strings
+  validated against OpenRails' currency registry precision (`formatAmount`),
+  and 720 hours reads "every 30 days", never "monthly".
 - **Words and styles.** English is complete and the fallback; `messages` layers
   bundles and `t` lets your i18n win. Styles are scoped under `.orck`;
   `appearance.theme` is `light`, `dark`, `auto` or `inherit` (your shadcn tokens).

@@ -36,6 +36,8 @@ import {
   currencyScale,
   formatDay,
   formatSummaryAmount,
+  isNegativeDecimal,
+  isPositiveDecimal,
 } from "#orck/admin/lib/format"
 import type { Customer } from "#orck/client/generated/wire"
 
@@ -62,7 +64,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
   const usage = (configuration?.usage_billing?.currencies ?? []).map((c) =>
     c.currency.toUpperCase()
   )
-  const held = limits.some((l) => BigInt(l.amount) > 0n)
+  const held = limits.some((l) => isPositiveDecimal(l.amount))
   if (!sells?.credit && !sells?.usage && usage.length === 0 && !held)
     return null
   const currencies = [
@@ -75,7 +77,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
   const chosen = currency || currencies[0] || "USD"
   const scale = currencyScale(chosen)
   const parsed = scale === undefined ? null : amountFromInput(amount, scale)
-  const valid = amount !== "" && parsed !== null && !parsed.startsWith("-")
+  const valid = amount !== "" && parsed !== null && !isNegativeDecimal(parsed)
 
   // A limit of the customer's own; without one the merchant's default
   // applies.
@@ -148,7 +150,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                   <TableRow key={code} data-currency={code}>
                     <TableCell className="font-medium">{code}</TableCell>
                     <TableCell className="tabular-nums">
-                      {limit && BigInt(limit.amount) > 0n
+                      {limit && isPositiveDecimal(limit.amount)
                         ? formatSummaryAmount(limit.amount, code)
                         : text("None")}
                     </TableCell>

@@ -8,7 +8,11 @@ import type {
   RevenueReport,
   RevenueReportLine,
 } from "#orck/admin/lib/api/metrics"
-import { currencyScale, unitsToDecimal } from "#orck/admin/lib/format"
+import {
+  addDecimals,
+  currencyScale,
+  parseAmount,
+} from "#orck/admin/lib/format"
 
 import { calendarDate, metricsRange, type DashboardRange } from "./range"
 
@@ -168,8 +172,8 @@ const NET_FIGURES = REVENUE_FIGURES.slice(0, 7)
 export interface RevenueRow {
   currency: string
   product: string | null
-  figures: Partial<Record<RevenueReportLine["figure"], bigint>>
-  net: bigint
+  figures: Partial<Record<RevenueReportLine["figure"], string>>
+  net: string
 }
 
 // revenueRows pivots a report into one row per currency and product.
@@ -183,23 +187,33 @@ export function revenueRows(report: RevenueReport): RevenueRow[] {
         currency: line.currency,
         product: line.product_id,
         figures: {},
-        net: 0n,
+        net: "0",
       }
       rows.set(key, row)
     }
-    const amount = BigInt(line.amount)
-    row.figures[line.figure] = (row.figures[line.figure] ?? 0n) + amount
-    if (NET_FIGURES.includes(line.figure)) row.net += amount
+    const sum = addDecimals(row.figures[line.figure] ?? "0", line.amount)
+    if (sum === null)
+      throw new Error(
+        `${line.currency} amount ${line.amount} cannot be summed exactly`
+      )
+    row.figures[line.figure] = sum
+    if (NET_FIGURES.includes(line.figure)) {
+      const nextNet = addDecimals(row.net, line.amount)
+      if (nextNet === null)
+        throw new Error(
+          `${line.currency} amount ${line.amount} cannot be summed exactly`
+        )
+      row.net = nextNet
+    }
   }
   return [...rows.values()]
 }
 
 // revenueDecimal is an exact major-unit decimal; an amount that cannot be
 // written exactly aborts the export rather than writing a wrong figure.
-export function revenueDecimal(amount: bigint, currency: string): string {
+export function revenueDecimal(amount: string, currency: string): string {
   const scale = currencyScale(currency)
-  const decimal =
-    scale === undefined ? null : unitsToDecimal(amount.toString(), scale)
+  const decimal = scale === undefined ? null : parseAmount(amount, scale)
   if (decimal === null)
     throw new Error(`${currency} amount ${amount} cannot be exported exactly`)
   return decimal
@@ -221,7 +235,7 @@ export function revenueCsv(report: RevenueReport) {
       row.currency,
       row.product ?? "",
       ...REVENUE_FIGURES.map((f) =>
-        revenueDecimal(row.figures[f] ?? 0n, row.currency)
+        revenueDecimal(row.figures[f] ?? "0", row.currency)
       ),
       revenueDecimal(row.net, row.currency),
     ]),

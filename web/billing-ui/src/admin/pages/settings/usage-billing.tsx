@@ -32,6 +32,7 @@ import {
   amountFromInput,
   currencyScale,
   formatSummaryAmount,
+  isNegativeDecimal,
 } from "#orck/admin/lib/format"
 import type {
   MerchantConfigurationState,
@@ -186,7 +187,7 @@ function CreditLimitDialog({
   const scale = currencyScale(code)
   const [amount, setAmount] = React.useState("")
   const parsed = scale === undefined ? null : amountFromInput(amount, scale)
-  const valid = amount !== "" && parsed !== null && !parsed.startsWith("-")
+  const valid = amount !== "" && parsed !== null && !isNegativeDecimal(parsed)
   React.useEffect(() => {
     edit.open()
     // eslint-disable-next-line react-hooks/exhaustive-deps

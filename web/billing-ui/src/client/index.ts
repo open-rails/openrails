@@ -86,8 +86,12 @@ export type {
   UsageSeries,
 } from "./types"
 export {
-  amountToDecimal,
-  decimalToAmount,
+  addDecimals,
+  compareDecimals,
+  decimalToMinorUnits,
   formatAmount,
+  isAmount,
+  parseAmount,
+  subDecimals,
   type Amount,
 } from "../lib/money"
