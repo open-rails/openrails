@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -196,6 +197,9 @@ type landing struct {
 	records    []outcome
 	// reads are the subscriptions whose provider a read should settle.
 	reads []uuid.UUID
+	// mrrIDs are the unread, priced, dated subscriptions touched by this book
+	// whose imported MRR history should be restated.
+	mrrIDs []uuid.UUID
 	// unresolved is why a read could not settle a held row, by source id.
 	unresolved map[string]string
 	// conflicts are the rows the book ends while a read holds them live,
@@ -230,6 +234,11 @@ func (l *landing) land(ctx context.Context) error {
 	}
 	if err := l.subscriptions(ctx); err != nil {
 		return err
+	}
+	if len(l.mrrIDs) > 0 {
+		if err := mrrhistory.Restate(ctx, l.q, l.merchant, l.mrrIDs, l.book.AsOf); err != nil {
+			return fmt.Errorf("restate the book's MRR history: %w", err)
+		}
 	}
 	if err := l.grants(ctx); err != nil {
 		return err
