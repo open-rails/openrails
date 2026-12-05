@@ -12,6 +12,28 @@ import (
 	"github.com/google/uuid"
 )
 
+const allowanceIssuedCredit = `-- name: AllowanceIssuedCredit :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.wallet_grants
+    WHERE merchant_id = $1::uuid AND source = 'allowance'
+      AND starts_with(source_id, 'allowance:' || $2::text || ':')
+)::boolean AS issued
+`
+
+type AllowanceIssuedCreditParams struct {
+	MerchantID   uuid.UUID
+	AllowanceKey string
+}
+
+// Whether a credit allowance issued any customer a grant: its source_id
+// names the allowance.
+func (q *Queries) AllowanceIssuedCredit(ctx context.Context, arg AllowanceIssuedCreditParams) (bool, error) {
+	row := q.db.QueryRow(ctx, allowanceIssuedCredit, arg.MerchantID, arg.AllowanceKey)
+	var issued bool
+	err := row.Scan(&issued)
+	return issued, err
+}
+
 const allowanceUse = `-- name: AllowanceUse :one
 SELECT (EXISTS (
     SELECT 1 FROM billing.allowance_balances

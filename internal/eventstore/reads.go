@@ -515,25 +515,42 @@ GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
 // which must still be kept (EventsKept): a caller cuts an older at to its
 // quarter hour.
 func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
+	return s.UsageBeforeOf(ctx, []billing.CustomerID{customer}, currency, periodsFrom, at)
+}
+
+// UsageBeforeOf is UsageBefore for several customers at one instant, read
+// at once.
+func (s *Store) UsageBeforeOf(ctx context.Context, customers []billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
 	at = at.UTC()
 	bucket := at.Truncate(HistoryBucket)
-	out, err := s.UsagePositions(ctx, customer, currency, periodsFrom, bucket)
-	if err != nil || !at.After(bucket) {
-		return out, err
-	}
-	where := fmt.Sprintf("merchant_id = %s AND customer_id = %s AND currency = %s AND period_starts_at >= %s",
-		mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(currency), timeLiteral(periodsFrom))
-	sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
+	var out []PeriodUsage
+	for chunk := range slices.Chunk(customers, customerChunk) {
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		rows, err := s.usagePositions(ctx, who, currency, periodsFrom, bucket)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+		if !at.After(bucket) {
+			continue
+		}
+		where := fmt.Sprintf("%s AND currency = %s AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(periodsFrom))
+		sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
        charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE %s AND occurred_at >= %s AND occurred_at < %s AND outcome != 'refused'
 GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where, timeLiteral(bucket), timeLiteral(at))
-	raw, err := s.periodRows(ctx, "read usage events", sql)
-	return append(out, raw...), err
+		raw, err := s.periodRows(ctx, "read usage events", sql)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw...)
+	}
+	return out, nil
 }
 
 // UsagePositions are what of the selected usage occurred before at, which
@@ -549,6 +566,11 @@ func (s *Store) UsagePositions(ctx context.Context, customer billing.CustomerID,
 	if !customer.IsZero() {
 		who += " AND customer_id = " + uuidLiteral(uuid.UUID(customer))
 	}
+	return s.usagePositions(ctx, who, currency, periodsFrom, at)
+}
+
+// usagePositions are UsagePositions of the customers who selects.
+func (s *Store) usagePositions(ctx context.Context, who, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
 	w := []string{who, "meter != ''", "period_starts_at >= " + timeLiteral(periodsFrom),
 		"bucket_at >= " + timeLiteral(periodsFrom.Truncate(HistoryBucket)), "bucket_at < " + timeLiteral(at)}
 	if currency != "" {

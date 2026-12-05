@@ -374,42 +374,24 @@ func TestUsageCounting(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S231/a-syncs-views-in-a-unit-bought-on-account-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
-		counter := &statementCounter{}
-		w := newWorld(t, traced(t, counter), func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.Currencies = []billing.MerchantCurrency{creditsUnit}
-			m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: amount("10 USD"), MinimumInvoiceAmount: amount("1 USD")}}}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
-		// CREDITS' list price in USD: a shortfall is bought on account from
-		// the USD line, which each customer's view reads.
-		_, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
-		require.NoError(t, err)
-		priceMeter(t, w.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
-		// Every customer holds a credit allowance's week in CREDITS, which its
-		// view counts unissued.
-		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly-credits", billing.SetAllowanceParams{Amount: "1 CREDITS", UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
-		require.NoError(t, err)
-		// A thousand customers, and one more whose view comes first.
-		customers := make([]billing.CustomerID, billing.MaxSyncViews+1)
-		used := make([]billing.UsageEvent, len(customers))
-		for i := range customers {
-			customers[i] = billing.CustomerID(uuid.New())
-			used[i] = usageInput(customers[i], "first-use-"+strconv.Itoa(i), 1)
-			used[i].Currency = "CREDITS"
-		}
-		settleUsage(t, w.alpha, newStream(), used...)
-		views := make([]billing.ViewParams, len(customers))
-		for i, c := range customers {
-			views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "CREDITS", EventType: ptr("compute")}
-		}
+		w, counter, views := creditViews(t)
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
 		// The settings, receivables, collection agreements, unposted usage
 		// and credit allowances' grants and levels the lines read are read
 		// once for every customer.
+		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
+			"views of ten customers and of a thousand run the same statements")
+	})
+
+	t.Run("OR-J24-S238/views-just-after-a-credit-week-ends-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
+		w, counter, views := creditViews(t)
+		// A minute after the week ends, before each customer's posting
+		// issues its grant, every view counts the ended week's credit owed
+		// against its unposted usage: read once for every customer.
+		w.clock.advanceTo(nextWeekday(w, time.Monday).Truncate(24 * time.Hour).Add(time.Minute))
+		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
 		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
 			"views of ten customers and of a thousand run the same statements")
 	})
@@ -612,3 +594,42 @@ func TestUsageCounting(t *testing.T) {
 
 // UsageGrace is how long after a period's end its posting waits.
 const UsageGrace = time.Hour
+
+// creditViews is a world counting its statements where a thousand customers
+// and one more each used CREDITS this week, which a credit allowance gives
+// every customer and a shortfall of which is bought on account from the USD
+// line; and a view of each customer's, the extra one last.
+func creditViews(t *testing.T) (*world, *statementCounter, []billing.ViewParams) {
+	t.Helper()
+	counter := &statementCounter{}
+	w := newWorld(t, traced(t, counter), func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: amount("10 USD"), MinimumInvoiceAmount: amount("1 USD")}}}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	// CREDITS' list price in USD: a shortfall is bought on account from
+	// the USD line, which each customer's view reads.
+	_, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
+	require.NoError(t, err)
+	priceMeter(t, w.alpha, "compute", "compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+	// Every customer holds a credit allowance's week in CREDITS, which its
+	// view counts unissued.
+	_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly-credits", billing.SetAllowanceParams{Amount: "1 CREDITS", UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
+	require.NoError(t, err)
+	// A thousand customers, and one more whose view comes first.
+	customers := make([]billing.CustomerID, billing.MaxSyncViews+1)
+	used := make([]billing.UsageEvent, len(customers))
+	for i := range customers {
+		customers[i] = billing.CustomerID(uuid.New())
+		used[i] = usageInput(customers[i], "first-use-"+strconv.Itoa(i), 1)
+		used[i].Currency = "CREDITS"
+	}
+	settleUsage(t, w.alpha, newStream(), used...)
+	views := make([]billing.ViewParams, len(customers))
+	for i, c := range customers {
+		views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "CREDITS", EventType: ptr("compute")}
+	}
+	return w, counter, views
+}

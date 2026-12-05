@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -373,6 +374,10 @@ func (s *Service) PendingUsage(ctx context.Context, q *gen.Queries, merchantID, 
 // once it has committed.
 func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+	held, err := s.heldCreditOf(ctx, q, merchantID, events)
+	if err != nil {
+		return err
+	}
 	due := map[account]time.Time{}
 	var accounts []account
 	for _, e := range events {
@@ -380,7 +385,7 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 			continue
 		}
 		a := account{e.CustomerID.UUID(), e.Currency}
-		d := postingDue(e)
+		d := postingDue(e, held[a.customer])
 		if have, ok := due[a]; !ok {
 			accounts = append(accounts, a)
 			due[a] = d
@@ -406,18 +411,45 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 
 // postingDue is when an event's posting falls due: an hour's grace after its
 // pricing period ends, or AllowanceFoldDelay after the window of a credit
-// allowance it used ends if that is sooner, so that window's grant is issued
-// and its usage posts against it.
-func postingDue(e eventstore.UsageEvent) time.Time {
+// allowance it used ends if that is sooner and the window issues a grant
+// (held), so the grant is issued and the window's usage posts against it.
+func postingDue(e eventstore.UsageEvent, held []creditWindow) time.Time {
 	due := e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
 	for _, l := range e.Limits {
-		if strings.HasPrefix(l.Key, eventstore.CreditPrefix) && l.WindowEndsAt != nil {
-			if end := l.WindowEndsAt.UTC().Add(AllowanceFoldDelay); end.Before(due) {
-				due = end
-			}
+		key, ok := strings.CutPrefix(l.Key, eventstore.CreditPrefix)
+		if !ok || l.WindowEndsAt == nil || !slices.ContainsFunc(held, func(w creditWindow) bool { return w.key == key && w.window.StartsAt.Equal(l.WindowStartsAt) }) {
+			continue
+		}
+		if end := l.WindowEndsAt.UTC().Add(AllowanceFoldDelay); end.Before(due) {
+			due = end
 		}
 	}
 	return due
+}
+
+// heldCreditOf are the credit windows events' usage was stamped in that
+// issue their customers a grant (heldCredit), by customer.
+func (s *Service) heldCreditOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent) (map[uuid.UUID][]creditWindow, error) {
+	stamped := map[uuid.UUID][]creditWindow{}
+	for _, e := range events {
+		if !postsUsage(e) {
+			continue
+		}
+		for _, l := range e.Limits {
+			if key, ok := strings.CutPrefix(l.Key, eventstore.CreditPrefix); ok && l.WindowEndsAt != nil {
+				c := e.CustomerID.UUID()
+				stamped[c] = append(stamped[c], creditWindow{key, allowances.Window{StartsAt: l.WindowStartsAt.UTC(), EndsAt: ptr(l.WindowEndsAt.UTC()), Open: true}})
+			}
+		}
+	}
+	if len(stamped) == 0 {
+		return nil, nil
+	}
+	defs, err := allowances.Definitions(ctx, q, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	return s.heldCredit(ctx, q, merchantID, defs, stamped, s.now())
 }
 
 // postsUsage reports an event a posting takes: priced usage.
