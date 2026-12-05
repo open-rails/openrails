@@ -320,8 +320,10 @@ func TestCreditAllowanceDeclarations(t *testing.T) {
 		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "moving-credits")
 		requireCode(t, err, billing.CodeAllowanceNotFound)
 
-		for _, period := range []catalog.UsagePeriod{{Interval: "1 month"}, {Interval: "1 day"}} {
-			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "moving-credits", billing.SetAllowanceParams{Amount: "10 CREDITS", UsagePeriod: &period})
+		// A calendar window is accepted; each its own allowance, as a credit
+		// allowance keeps its period.
+		for key, period := range map[string]catalog.UsagePeriod{"monthly-credits": {Interval: "1 month"}, "daily-credits": {Interval: "1 day"}} {
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", key, billing.SetAllowanceParams{Amount: "10 CREDITS", UsagePeriod: &period})
 			require.NoError(t, err, "%+v", period)
 		}
 	})
@@ -1248,7 +1250,7 @@ func TestCreditAllowanceDue(t *testing.T) {
 
 // What a credit allowance issued and what usage gives back are the system's.
 func TestCreditAllowanceGuards(t *testing.T) {
-	t.Run("OR-J23-S169/a-credit-allowance-that-issued-credit-keeps-its-unit-and-usage-period", func(t *testing.T) {
+	t.Run("OR-J23-S169/a-credit-allowance-keeps-the-unit-and-usage-period-it-was-declared-with", func(t *testing.T) {
 		w := newWorld(t, calendarMonths, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.Currencies = []billing.MerchantCurrency{creditsUnit, goldUnit}
@@ -1256,44 +1258,62 @@ func TestCreditAllowanceGuards(t *testing.T) {
 		})
 		w.clock.advanceTo(overageMonday(w))
 		applyAllowances(t, w.alpha, apiCredits)
-		set := func(key, amount, interval string) error {
+		set := func(key, meter, amount, interval string) error {
 			t.Helper()
-			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", key, billing.SetAllowanceParams{Amount: catalog.AllowanceAmount(amount),
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", key, billing.SetAllowanceParams{Meter: meter, Amount: catalog.AllowanceAmount(amount),
 				UsagePeriod: &catalog.UsagePeriod{Interval: interval}})
 			return err
 		}
-		// One that issued nothing changes its unit and period freely.
-		require.NoError(t, set("idle-credits", "10 CREDITS", "1 week"))
-		require.NoError(t, set("idle-credits", "10 GOLD", "1 day"))
-
-		customer := billing.CustomerID(uuid.New())
-		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
-		ownRead(t, w, customer)
-		require.Len(t, issuedCredits(t, w, customer), 1)
-
-		// Its grants' keys name the allowance and the window's start: another
-		// unit or window length would find them and issue nothing. Refused,
-		// by SetAllowance and by a document alike.
-		for _, err := range []error{set("api-credits", "100 GOLD", "1 week"), set("api-credits", "100 CREDITS", "1 day")} {
+		refused := func(err error) {
+			t.Helper()
 			failure := requireCode(t, err, billing.CodeResourceConflict)
 			require.NotNil(t, failure.Param)
 			require.Equal(t, "key", *failure.Param)
-			require.Contains(t, failure.Message, "issued credit")
+			require.Contains(t, failure.Message, "keeps the unit and usage period")
 		}
+		// Its revisions' amounts are in its unit, and a window holds the most
+		// any of them gave; its grants are keyed by the allowance and the
+		// window's start. Another unit or window length is another
+		// allowance, refused before it issued anything as after, and so is
+		// an allowance on a meter turned into one.
+		require.NoError(t, set("idle-credits", "", "10 CREDITS", "1 week"))
+		refused(set("idle-credits", "", "10 GOLD", "1 week"))
+		refused(set("idle-credits", "", "10 CREDITS", "1 day"))
+		require.NoError(t, set("call-quota", "calls", "100", "1 week"))
+		refused(set("call-quota", "", "10 CREDITS", "1 week"))
+
+		// The customer's own read issues each allowance's week in its unit.
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		ownRead(t, w, customer)
+		weeks := func() map[string]int64 {
+			t.Helper()
+			out := map[string]int64{}
+			for _, g := range issuedCredits(t, w, customer) {
+				out[strings.Split(g.sourceID, ":")[1]] += g.amount
+			}
+			return out
+		}
+		require.Equal(t, map[string]int64{"api-credits": 100 * credit, "idle-credits": 10 * credit}, weeks())
+		walletBalance(t, w.alpha, customer, 110*credit, 0, 110*credit)
+
+		// Refused by SetAllowance and by a document alike.
+		refused(set("api-credits", "", "100 GOLD", "1 week"))
+		refused(set("api-credits", "", "100 CREDITS", "1 day"))
 		document, err := catalog.ParseApplicationYAML([]byte(strings.Replace(apiCredits, `usage_period: {interval: "1 week"}`, `usage_period: {interval: "1 month"}`, 1)))
 		require.NoError(t, err)
 		receipt, err := declare(t, w.alpha, document)
 		requireCode(t, err, billing.CodeCatalogApplyFailed)
 		require.Len(t, receipt.Failed, 1)
 		require.Equal(t, "api-credits", receipt.Failed[0].Key)
-		require.Contains(t, receipt.Failed[0].Message, "issued credit")
+		require.Contains(t, receipt.Failed[0].Message, "keeps the unit and usage period")
 
 		// Its amounts still change, and a new key takes another unit.
 		applyAllowances(t, w.alpha, strings.Replace(apiCredits, `amount: "300 CREDITS"`, `amount: "400 CREDITS"`, 1))
-		require.NoError(t, set("api-gold", "100 GOLD", "1 week"))
+		require.NoError(t, set("api-gold", "", "100 GOLD", "1 week"))
 		ownRead(t, w, customer)
-		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
-		require.Len(t, issuedCredits(t, w, customer), 1, "the week stays issued once")
+		require.Equal(t, map[string]int64{"api-credits": 100 * credit, "idle-credits": 10 * credit, "api-gold": amount("100 GOLD")}, weeks(), "each week issued once")
+		walletBalance(t, w.alpha, customer, 110*credit, 0, 110*credit)
 	})
 
 	t.Run("OR-J23-S170/a-staff-grant-naming-the-usage-reversal-source-is-refused", func(t *testing.T) {

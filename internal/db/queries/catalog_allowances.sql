@@ -118,15 +118,6 @@ FROM billing.catalog_grant_versions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY revision;
 
--- Whether a credit allowance issued any customer a grant: its source_id
--- names the allowance.
--- name: AllowanceIssuedCredit :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.wallet_grants
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'allowance'
-      AND starts_with(source_id, 'allowance:' || sqlc.arg(allowance_key)::text || ':')
-)::boolean AS issued;
-
 -- Whether an allowance has a customer's grant or log row, and where the
 -- fold job read ended windows through (the epoch before its first pass):
 -- the event store's usage of windows that ended after it may not be folded
